@@ -290,8 +290,57 @@ impl ConstraintValidator {
     }
 
     /// Quick check: does this strand pass all constraints?
+    ///
+    /// The same answer as [`Self::validate`] without building its report,
+    /// stopping at the first violation. The Fountain encoder asks this of
+    /// hundreds of candidates for every droplet it keeps.
     pub fn is_valid(&self, strand: &DnaStrand) -> bool {
-        self.validate(strand).is_valid()
+        let bases = strand.bases();
+        let len = bases.len();
+        let config = &self.config;
+        if len < config.min_strand_length || len > config.max_strand_length {
+            return false;
+        }
+        if len == 0 {
+            return true;
+        }
+
+        let mut run = 1;
+        for pair in bases.windows(2) {
+            run = if pair[0] == pair[1] { run + 1 } else { 1 };
+            if run > config.max_homopolymer {
+                return false;
+            }
+        }
+        if config.max_homopolymer == 0 {
+            return false;
+        }
+
+        let in_range = |gc_count: usize, of: usize| {
+            let gc = gc_count as f64 / of as f64;
+            !(gc < config.gc_min || gc > config.gc_max)
+        };
+        let window = config.gc_window_size;
+        if window > 0 && len >= window {
+            let mut gc_count = bases[..window].iter().filter(|n| n.is_gc()).count();
+            if !in_range(gc_count, window) {
+                return false;
+            }
+            for end in window..len {
+                gc_count = gc_count + usize::from(bases[end].is_gc()) - usize::from(bases[end - window].is_gc());
+                if !in_range(gc_count, window) {
+                    return false;
+                }
+            }
+        }
+        if !in_range(bases.iter().filter(|n| n.is_gc()).count(), len) {
+            return false;
+        }
+
+        // The middle of a longer palindrome is a palindrome too, so the
+        // shortest length screened for finds them all.
+        let shortest = config.max_palindrome.max(2).next_multiple_of(2);
+        !bases.windows(shortest).any(|w| self.is_palindrome(w))
     }
 
     /// Check overall GC content.
@@ -606,6 +655,36 @@ mod tests {
         let result = v.validate(&strand);
         assert!(!result.is_valid());
         assert!(result.violation_count() >= 2); // GC + homopolymer at minimum
+    }
+
+    /// `is_valid` takes shortcuts `validate` does not; they must agree on
+    /// every strand, whatever the profile.
+    #[test]
+    fn the_quick_check_agrees_with_the_full_report() {
+        let mut rng = crate::stable_rng::StableRng::seed_from_u64(11);
+        let odd = ConstraintConfig { max_palindrome: 7, gc_window_size: 9, min_strand_length: 0, ..ConstraintConfig::relaxed() };
+        let lenient = ConstraintConfig { gc_min: 0.1, gc_max: 0.9, max_homopolymer: 6, max_palindrome: 8, min_strand_length: 0, ..ConstraintConfig::default() };
+        let profiles = [ConstraintConfig::default(), ConstraintConfig::relaxed(), ConstraintConfig::strict(), odd, lenient];
+        let mut passed = 0;
+        for config in profiles {
+            let v = ConstraintValidator::new(config);
+            for round in 0..4_000 {
+                let len = if round < 40 { round } else { rng.gen_range(40..130) };
+                // Alternating weak and strong bases half the time, so enough
+                // strands pass for the comparison to mean something.
+                let strand: DnaStrand = (0..len)
+                    .map(|i| match (round % 2 == 0, i % 2 == 0) {
+                        (true, true) => [Nucleotide::A, Nucleotide::T][rng.gen_range(0..2)],
+                        (true, false) => [Nucleotide::C, Nucleotide::G][rng.gen_range(0..2)],
+                        _ => Nucleotide::ALL[rng.gen_range(0..4)],
+                    })
+                    .collect();
+                let full = v.validate(&strand).is_valid();
+                passed += usize::from(full);
+                assert_eq!(v.is_valid(&strand), full, "{strand} under {:?}", v.config());
+            }
+        }
+        assert!(passed > 100, "only {passed} strands passed");
     }
 
     #[test]
