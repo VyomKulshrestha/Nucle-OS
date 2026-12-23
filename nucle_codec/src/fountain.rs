@@ -21,7 +21,8 @@
 //!
 //! ## Decoding
 //!
-//! Uses belief propagation (peeling decoder) with GF(2) elimination fallback:
+//! Uses belief propagation (peeling decoder), then GF(2) elimination for
+//! whatever that leaves:
 //! 1. Find a droplet that XOR'd only one segment → that segment is solved
 //! 2. XOR the solved segment out of all other droplets
 //! 3. Repeat until all segments are solved
@@ -36,6 +37,8 @@ use crate::constraints::{ConstraintConfig, ConstraintValidator};
 use crate::droplet_rank::DropletSet;
 use crate::stable_rng::StableRng;
 use serde::{Serialize, Deserialize};
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -174,16 +177,97 @@ fn sample_degree(rng: &mut StableRng, num_segments: usize) -> usize {
 
 /// Select `degree` random segment indices from `num_segments` total.
 fn select_segments(rng: &mut StableRng, num_segments: usize, degree: usize) -> Vec<usize> {
-    let mut indices: Vec<usize> = (0..num_segments).collect();
-    // Fisher-Yates partial shuffle
-    let d = degree.min(num_segments);
-    for i in 0..d {
-        let j = rng.gen_range(i..num_segments);
-        indices.swap(i, j);
-    }
-    indices.truncate(d);
-    indices.sort();
+    let mut indices = draw_segments(rng, num_segments, degree);
+    indices.sort_unstable();
     indices
+}
+
+/// The segments [`select_segments`] selects, in the order they are drawn.
+/// Their sum is the same in any order, and the encoder throws away most of
+/// the droplets it draws.
+fn draw_segments(rng: &mut StableRng, num_segments: usize, degree: usize) -> Vec<usize> {
+    // Fisher-Yates partial shuffle of 0..num_segments
+    let d = degree.min(num_segments);
+    let mut indices: Vec<usize>;
+    if d * d > num_segments {
+        indices = (0..num_segments).collect();
+        for i in 0..d {
+            let j = rng.gen_range(i..num_segments);
+            indices.swap(i, j);
+        }
+        indices.truncate(d);
+    } else {
+        // Most droplets sum a few segments. Only the places a swap wrote
+        // to differ from their own number, so those are all that is kept.
+        indices = Vec::with_capacity(d);
+        let mut moved: Vec<(usize, usize)> = Vec::with_capacity(d);
+        for i in 0..d {
+            let j = rng.gen_range(i..num_segments);
+            let at = |place: usize| moved.iter().rev().find(|&&(p, _)| p == place).map_or(place, |&(_, segment)| segment);
+            let (here, picked) = (at(i), at(j));
+            indices.push(picked);
+            moved.push((j, here));
+        }
+    }
+    indices
+}
+
+/// `a ^= b`, for as many of either as both have.
+fn xor_into<T: Copy + std::ops::BitXorAssign>(a: &mut [T], b: &[T]) {
+    for (a, b) in a.iter_mut().zip(b) {
+        *a ^= *b;
+    }
+}
+
+/// Gaussian elimination over GF(2): the values of `count` unknowns from
+/// equations that are each a set of unknowns, as bits, and their sum. Stops
+/// reading equations once there are enough. The error is their rank, if
+/// they do not determine every unknown.
+fn eliminate(count: usize, equations: impl Iterator<Item = (Vec<u64>, Vec<u8>)>) -> Result<Vec<Vec<u8>>, usize> {
+    // The equation whose lowest unknown is each one.
+    let mut leading: Vec<Option<(Vec<u64>, Vec<u8>)>> = vec![None; count];
+    let mut rank = 0;
+    for (mut row, mut sum) in equations {
+        let mut word = 0;
+        while word < row.len() {
+            if row[word] == 0 {
+                word += 1;
+                continue;
+            }
+            let lowest = word * 64 + row[word].trailing_zeros() as usize;
+            match &leading[lowest] {
+                Some((other, other_sum)) => {
+                    xor_into(&mut row[word..], &other[word..]);
+                    xor_into(&mut sum, other_sum);
+                }
+                None => {
+                    leading[lowest] = Some((row, sum));
+                    rank += 1;
+                    break;
+                }
+            }
+        }
+        if rank == count {
+            break;
+        }
+    }
+
+    // From the last unknown back, each equation has one unknown left.
+    let mut values: Vec<Vec<u8>> = vec![Vec::new(); count];
+    for (lowest, equation) in leading.into_iter().enumerate().rev() {
+        let (row, mut value) = equation.ok_or(rank)?;
+        for (word, mut bits) in row.into_iter().enumerate() {
+            while bits != 0 {
+                let unknown = word * 64 + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                if unknown != lowest {
+                    xor_into(&mut value, &values[unknown]);
+                }
+            }
+        }
+        values[lowest] = value;
+    }
+    Ok(values)
 }
 
 // ---------------------------------------------------------------------------
@@ -212,18 +296,39 @@ struct DropletSource {
 }
 
 impl DropletSource {
-    /// The segments droplet `seed` sums.
+    /// The segments droplet `seed` sums, in no order.
     fn segments_of(&self, seed: u64) -> Vec<usize> {
-        segments_of(seed, self.segments.len())
+        let mut rng = StableRng::seed_from_u64(seed);
+        let degree = sample_degree(&mut rng, self.segments.len());
+        draw_segments(&mut rng, self.segments.len(), degree)
+    }
+
+    /// Droplet `seed`'s segments and strand, if it passes the screen.
+    fn droplet(&self, seed: u64) -> Option<(Vec<usize>, DnaStrand)> {
+        if !self.seed_passes(seed) {
+            return None;
+        }
+        let indices = self.segments_of(seed);
+        let strand = self.strand(seed, &indices)?;
+        Some((indices, strand))
+    }
+
+    /// Whether the bases that spell the seed pass the screen. More than
+    /// half of all seeds do not, and need no segments and no payload to be
+    /// refused.
+    fn seed_passes(&self, seed: u64) -> bool {
+        self.validator.as_ref().is_none_or(|v| v.allows(&FountainCodec::seed_bases(seed)))
     }
 
     /// The strand for droplet `seed`, if it passes the screen.
-    fn strand(&self, seed: u64, indices: Vec<usize>) -> Option<DnaStrand> {
-        let droplet = Droplet { seed, data: FountainCodec::xor_segments(&self.segments, &indices), segment_indices: indices };
-        let strand = FountainCodec::droplet_to_strand(&droplet);
+    fn strand(&self, seed: u64, indices: &[usize]) -> Option<DnaStrand> {
+        let strand = FountainCodec::droplet_to_strand(seed, &FountainCodec::xor_segments(&self.segments, indices));
         self.validator.as_ref().is_none_or(|v| v.is_valid(&strand)).then_some(strand)
     }
 }
+
+/// Bases of the 8-byte seed each strand starts with.
+const SEED_BASES: usize = 32;
 
 /// The segments, out of `num_segments`, that droplet `seed` sums.
 fn segments_of(seed: u64, num_segments: usize) -> Vec<usize> {
@@ -328,22 +433,6 @@ impl FountainCodec {
         result
     }
 
-    /// Convert bytes to nucleotides using simple 2-bit mapping
-    /// with a ternary prefix to break homopolymers.
-    fn bytes_to_nucleotides(data: &[u8]) -> Vec<Nucleotide> {
-        let mut nucleotides = Vec::new();
-
-        for &byte in data {
-            // Each byte → 4 nucleotides (2 bits each)
-            for shift in (0..8).step_by(2).rev() {
-                let bits = (byte >> shift) & 0b11;
-                nucleotides.push(Nucleotide::from_bits(bits).unwrap());
-            }
-        }
-
-        nucleotides
-    }
-
     /// Convert nucleotides back to bytes.
     fn nucleotides_to_bytes(nucs: &[Nucleotide]) -> Result<Vec<u8>, DnaError> {
         if !nucs.len().is_multiple_of(4) {
@@ -369,19 +458,23 @@ impl FountainCodec {
     ///
     /// Strand structure:
     /// [4-byte seed as 16 nt] [payload as N nt]
-    fn droplet_to_strand(droplet: &Droplet) -> DnaStrand {
-        let mut nucleotides = Vec::new();
-
+    fn droplet_to_strand(seed: u64, data: &[u8]) -> DnaStrand {
         // Scramble the seed and payload before the 2-bit mapping. This is
         // reversible, but avoids deterministic A-rich headers and lets the
         // biological screen work for arbitrary binary input.
-        let seed_bytes = Self::permute_seed(droplet.seed).to_be_bytes();
-        nucleotides.extend(Self::bytes_to_nucleotides(&seed_bytes));
-
-        let whitened = Self::whiten_payload(droplet.seed, &droplet.data);
-        nucleotides.extend(Self::bytes_to_nucleotides(&whitened));
+        let mut nucleotides = Vec::with_capacity(SEED_BASES + 4 * data.len());
+        nucleotides.extend(Self::seed_bases(seed));
+        for byte in Self::whiten_payload(seed, data) {
+            nucleotides.extend(Nucleotide::byte_to_bases(byte));
+        }
 
         DnaStrand::new(nucleotides)
+    }
+
+    /// The bases a droplet's strand starts with, which spell its seed.
+    fn seed_bases(seed: u64) -> [Nucleotide; SEED_BASES] {
+        let bytes = Self::permute_seed(seed).to_be_bytes();
+        std::array::from_fn(|i| Nucleotide::byte_to_bases(bytes[i / 4])[i % 4])
     }
 
     /// Decode a DNA strand back to a droplet.
@@ -446,149 +539,60 @@ impl FountainCodec {
         })
     }
 
-    /// Peeling decoder: iteratively solve segments from droplets.
+    /// The segments from their droplets, which are equations over GF(2):
+    /// every set of droplets of full rank gives them.
     ///
-    /// This is the core LT code decoding algorithm:
-    /// 1. Find droplets with degree 1 (only one unsolved segment)
-    /// 2. That droplet's data IS the segment
-    /// 3. XOR the solved segment out of all other droplets
-    /// 4. Repeat until all segments solved or stuck
-    fn peeling_decode(
-        droplets: &mut [Droplet],
-        num_segments: usize,
-        segment_size: usize,
-    ) -> Result<Vec<Vec<u8>>, DnaError> {
-        let mut solved: Vec<Option<Vec<u8>>> = vec![None; num_segments];
-        let mut solved_count = 0;
-
-        // Track which segments each droplet still references
-        let droplet_segments: Vec<Vec<usize>> = droplets
-            .iter()
-            .map(|d| d.segment_indices.clone())
-            .collect();
-        let droplet_data: Vec<Vec<u8>> = droplets
-            .iter()
-            .map(|d| d.data.clone())
-            .collect();
-
-        // Iterative peeling
-        let max_iterations = droplets.len() * 2;
-        for _ in 0..max_iterations {
-            if solved_count == num_segments {
-                break;
-            }
-
-            // Find a droplet with exactly one unsolved segment
-            let mut found = false;
-            for i in 0..droplet_segments.len() {
-                let unsolved: Vec<usize> = droplet_segments[i]
-                    .iter()
-                    .filter(|&&idx| solved[idx].is_none())
-                    .copied()
-                    .collect();
-
-                if unsolved.len() == 1 {
-                    let seg_idx = unsolved[0];
-
-                    // This droplet's data (after XOR-ing out solved segments)
-                    // IS the unsolved segment
-                    let mut seg_data = droplet_data[i].clone();
-
-                    // XOR out any already-solved segments
-                    for &idx in &droplet_segments[i] {
-                        if idx != seg_idx {
-                            if let Some(ref solved_data) = solved[idx] {
-                                for (j, byte) in solved_data.iter().enumerate() {
-                                    if j < seg_data.len() {
-                                        seg_data[j] ^= byte;
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    seg_data.resize(segment_size, 0);
-                    solved[seg_idx] = Some(seg_data);
-                    solved_count += 1;
-                    found = true;
-                    break;
-                }
-            }
-
-            if !found {
-                break; // No more degree-1 droplets — stuck
+    /// Peeling comes first, the core of LT decoding. A droplet with only
+    /// one segment not yet known is that segment; summing it out of every
+    /// other droplet leaves more of them with only one. The droplet with
+    /// the lowest number goes first. When none is left, elimination solves
+    /// what peeling has not, which is a small part of a large file.
+    fn solve(droplets: &[Droplet], num_segments: usize, segment_size: usize) -> Result<Vec<Vec<u8>>, DnaError> {
+        let mut sums: Vec<Vec<u8>> = droplets.iter().map(|d| d.data[..segment_size].to_vec()).collect();
+        let mut unknown: Vec<usize> = droplets.iter().map(|d| d.segment_indices.len()).collect();
+        let mut found_in: Vec<Vec<usize>> = vec![Vec::new(); num_segments];
+        for (i, droplet) in droplets.iter().enumerate() {
+            for &segment in &droplet.segment_indices {
+                found_in[segment].push(i);
             }
         }
 
-        if solved_count < num_segments {
-            return Err(DnaError::DecodingError(format!(
-                "peeling decoder stuck: solved {}/{} segments. Need more droplets.",
-                solved_count, num_segments
-            )));
-        }
-
-        Ok(solved.into_iter().map(|s| s.unwrap()).collect())
-    }
-
-    /// Solve the droplet equations over GF(2). This recovers every full-rank
-    /// surviving set, including sets where the peeling decoder has no
-    /// degree-one equation and stalls.
-    fn gaussian_decode(
-        droplets: &[Droplet],
-        num_segments: usize,
-        segment_size: usize,
-    ) -> Result<Vec<Vec<u8>>, DnaError> {
-        let mut rows: Vec<(Vec<bool>, Vec<u8>)> = droplets
-            .iter()
-            .map(|droplet| {
-                let mut coefficients = vec![false; num_segments];
-                for &index in &droplet.segment_indices {
-                    coefficients[index] = true;
-                }
-                (coefficients, droplet.data[..segment_size].to_vec())
-            })
-            .collect();
-        let mut pivot_rows = vec![None; num_segments];
-        let mut next_row = 0;
-
-        for (column, pivot_row) in pivot_rows.iter_mut().enumerate() {
-            let Some(pivot) = (next_row..rows.len()).find(|&row| rows[row].0[column]) else {
-                continue;
-            };
-            rows.swap(next_row, pivot);
-
-            for row in 0..rows.len() {
-                if row == next_row || !rows[row].0[column] {
-                    continue;
-                }
-                let pivot_coefficients = rows[next_row].0.clone();
-                let pivot_data = rows[next_row].1.clone();
-                for (coefficient, pivot_coefficient) in rows[row].0[column..]
-                    .iter_mut()
-                    .zip(&pivot_coefficients[column..])
-                {
-                    *coefficient ^= *pivot_coefficient;
-                }
-                for (value, pivot_value) in rows[row].1.iter_mut().zip(&pivot_data) {
-                    *value ^= *pivot_value;
+        let mut segments: Vec<Option<Vec<u8>>> = vec![None; num_segments];
+        let mut ready: BinaryHeap<Reverse<usize>> = (0..droplets.len()).filter(|&i| unknown[i] == 1).map(Reverse).collect();
+        while let Some(Reverse(i)) = ready.pop() {
+            // Another droplet may have given its last segment since.
+            let Some(&segment) = droplets[i].segment_indices.iter().find(|&&s| segments[s].is_none()) else { continue };
+            let value = sums[i].clone();
+            for &holder in &found_in[segment] {
+                xor_into(&mut sums[holder], &value);
+                unknown[holder] -= 1;
+                if unknown[holder] == 1 {
+                    ready.push(Reverse(holder));
                 }
             }
-
-            *pivot_row = Some(next_row);
-            next_row += 1;
+            segments[segment] = Some(value);
         }
 
-        if pivot_rows.iter().any(Option::is_none) {
-            return Err(DnaError::DecodingError(format!(
-                "fountain equations are rank deficient: rank {}/{}; generate or retain more droplets",
-                next_row, num_segments
-            )));
+        let left: Vec<usize> = (0..num_segments).filter(|&s| segments[s].is_none()).collect();
+        if !left.is_empty() {
+            let equations = droplets.iter().zip(sums).zip(&unknown).filter(|(_, &unknown)| unknown > 0).map(|((d, sum), _)| {
+                let mut row = vec![0u64; left.len().div_ceil(64)];
+                for column in d.segment_indices.iter().filter_map(|s| left.binary_search(s).ok()) {
+                    row[column / 64] |= 1 << (column % 64);
+                }
+                (row, sum)
+            });
+            let values = eliminate(left.len(), equations).map_err(|rank| {
+                DnaError::DecodingError(format!(
+                    "fountain equations are rank deficient: rank {}/{num_segments}; generate or retain more droplets",
+                    num_segments - left.len() + rank
+                ))
+            })?;
+            for (segment, value) in left.into_iter().zip(values) {
+                segments[segment] = Some(value);
+            }
         }
-
-        Ok(pivot_rows
-            .into_iter()
-            .map(|row| rows[row.unwrap()].1.clone())
-            .collect())
+        Ok(segments.into_iter().flatten().collect())
     }
 
     fn decode_droplets(
@@ -603,8 +607,7 @@ impl FountainCodec {
             .iter()
             .map(|strand| Self::strand_to_droplet(strand, num_segments, segment_size, legacy_raw))
             .collect::<Result<Vec<_>, _>>()?;
-        let segments = Self::peeling_decode(&mut droplets.clone(), num_segments, segment_size)
-            .or_else(|_| Self::gaussian_decode(&droplets, num_segments, segment_size))?;
+        let segments = Self::solve(&droplets, num_segments, segment_size)?;
         let all_data: Vec<u8> = segments.into_iter().flatten().collect();
         if all_data.len() < 4 {
             return Err(DnaError::DecodingError("decoded data has no length header".into()));
@@ -695,7 +698,7 @@ impl FountainCodec {
         for _ in 0..max_attempts {
             let droplet_seed = seed;
             seed = seed.wrapping_add(1);
-            let Some(strand) = source.strand(droplet_seed, source.segments_of(droplet_seed)) else {
+            let Some((_, strand)) = source.droplet(droplet_seed) else {
                 continue;
             };
             strands.push(strand);
@@ -757,9 +760,7 @@ impl FountainCodec {
             if screened_out >= budget || refused >= budget {
                 return exhausted(format!("constraint screening produced only {}/{base} droplets", strands.strand_count()), budget);
             }
-            let candidate = next_seed();
-            let indices = source.segments_of(candidate);
-            let Some(strand) = source.strand(candidate, indices.clone()) else {
+            let Some((indices, strand)) = source.droplet(next_seed()) else {
                 screened_out += 1;
                 continue;
             };
@@ -797,11 +798,14 @@ impl FountainCodec {
             }
             attempts += 1;
             let candidate = next_seed();
+            if !source.seed_passes(candidate) {
+                continue;
+            }
             let indices = source.segments_of(candidate);
             if equation_first && equations.help(losses, &indices) < enough {
                 continue;
             }
-            let Some(strand) = source.strand(candidate, indices.clone()).filter(|s| accept(s)) else { continue };
+            let Some(strand) = source.strand(candidate, &indices).filter(|s| accept(s)) else { continue };
             if equation_first || equations.help(losses, &indices) >= enough {
                 equations.take(&indices);
                 strands.push(strand);
@@ -816,8 +820,7 @@ impl FountainCodec {
                 return exhausted(format!("constraint screening produced only {}/{at_least} droplets", strands.strand_count()), budget);
             }
             attempts += 1;
-            let candidate = next_seed();
-            if let Some(strand) = source.strand(candidate, source.segments_of(candidate)).filter(|s| accept(s)) {
+            if let Some((_, strand)) = source.droplet(next_seed()).filter(|(_, s)| accept(s)) {
                 strands.push(strand);
                 attempts = 0;
             }
@@ -904,6 +907,124 @@ impl DnaCodec for FountainCodec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bytes_to_nucleotides(data: &[u8]) -> Vec<Nucleotide> {
+        DnaStrand::from_packed_bytes(data).bases().to_vec()
+    }
+
+    /// Gauss-Jordan elimination over every segment, one flag to a
+    /// coefficient: what [`FountainCodec::solve`] replaced.
+    fn plain_elimination(
+        droplets: &[Droplet],
+        num_segments: usize,
+        segment_size: usize,
+    ) -> Result<Vec<Vec<u8>>, DnaError> {
+        let mut rows: Vec<(Vec<bool>, Vec<u8>)> = droplets
+            .iter()
+            .map(|droplet| {
+                let mut coefficients = vec![false; num_segments];
+                for &index in &droplet.segment_indices {
+                    coefficients[index] = true;
+                }
+                (coefficients, droplet.data[..segment_size].to_vec())
+            })
+            .collect();
+        let mut pivot_rows = vec![None; num_segments];
+        let mut next_row = 0;
+
+        for (column, pivot_row) in pivot_rows.iter_mut().enumerate() {
+            let Some(pivot) = (next_row..rows.len()).find(|&row| rows[row].0[column]) else {
+                continue;
+            };
+            rows.swap(next_row, pivot);
+
+            for row in 0..rows.len() {
+                if row == next_row || !rows[row].0[column] {
+                    continue;
+                }
+                let pivot_coefficients = rows[next_row].0.clone();
+                let pivot_data = rows[next_row].1.clone();
+                for (coefficient, pivot_coefficient) in rows[row].0[column..]
+                    .iter_mut()
+                    .zip(&pivot_coefficients[column..])
+                {
+                    *coefficient ^= *pivot_coefficient;
+                }
+                for (value, pivot_value) in rows[row].1.iter_mut().zip(&pivot_data) {
+                    *value ^= *pivot_value;
+                }
+            }
+
+            *pivot_row = Some(next_row);
+            next_row += 1;
+        }
+
+        if pivot_rows.iter().any(Option::is_none) {
+            return Err(DnaError::DecodingError(format!(
+                "fountain equations are rank deficient: rank {}/{}; generate or retain more droplets",
+                next_row, num_segments
+            )));
+        }
+
+        Ok(pivot_rows
+            .into_iter()
+            .map(|row| rows[row.unwrap()].1.clone())
+            .collect())
+    }
+
+    /// Droplets with and without enough equations, for one segment up to
+    /// files where peeling leaves more than 64 to elimination.
+    #[test]
+    fn peeling_then_elimination_solves_what_plain_elimination_does() {
+        let mut rng = StableRng::seed_from_u64(12);
+        let (mut solved, mut deficient) = (0, 0);
+        for case in 0..300 {
+            let num_segments = if case % 30 == 0 { 400 } else { rng.gen_range(1..40) };
+            let segments: Vec<Vec<u8>> = (0..num_segments).map(|_| (0..3).map(|_| rng.gen_u8()).collect()).collect();
+            let count = num_segments * rng.gen_range(10..18) / 10 + 1;
+            // Every other set has no droplet of one segment, so that
+            // peeling cannot begin.
+            let droplets: Vec<Droplet> = (0u64..)
+                .map(|k| k + 10_000 * case)
+                .map(|seed| (seed, segments_of(seed, num_segments)))
+                .filter(|(_, indices)| case % 2 == 0 || num_segments < 3 || indices.len() > 1)
+                .map(|(seed, indices)| Droplet { seed, data: FountainCodec::xor_segments(&segments, &indices), segment_indices: indices })
+                .take(count)
+                .collect();
+            let result = FountainCodec::solve(&droplets, num_segments, 3);
+            assert_eq!(result, plain_elimination(&droplets, num_segments, 3), "case {case}");
+            match result {
+                Ok(values) => {
+                    assert_eq!(values, segments);
+                    solved += 1;
+                }
+                Err(_) => deficient += 1,
+            }
+        }
+        assert!(solved > 50 && deficient > 50, "{solved} solved, {deficient} deficient");
+    }
+
+    /// Segments are drawn by a partial shuffle that keeps only the places
+    /// it wrote to; the shuffle of the whole list picks the same ones.
+    #[test]
+    fn segments_are_those_of_a_full_shuffle() {
+        for num_segments in [1usize, 2, 5, 100, 3_000] {
+            for degree in [1, 2, 3, 10, 54, 55, 1_500, 4_000] {
+                for seed in 0..20 {
+                    let (mut a, mut b) = (StableRng::seed_from_u64(seed), StableRng::seed_from_u64(seed));
+                    let mut all: Vec<usize> = (0..num_segments).collect();
+                    let d = degree.min(num_segments);
+                    for i in 0..d {
+                        let j = a.gen_range(i..num_segments);
+                        all.swap(i, j);
+                    }
+                    all.truncate(d);
+                    assert_eq!(draw_segments(&mut b, num_segments, degree), all);
+                    assert_eq!(a.next_u64(), b.next_u64());
+                }
+            }
+        }
+    }
 
     /// FNV-1a over `bytes`, folded into `hash`.
     fn fnv(hash: u64, bytes: &[u8]) -> u64 {
@@ -1092,7 +1213,7 @@ mod tests {
     #[test]
     fn test_bytes_nucleotides_roundtrip() {
         let data = vec![0x00, 0xFF, 0xAA, 0x55, 42, 137];
-        let nucs = FountainCodec::bytes_to_nucleotides(&data);
+        let nucs = bytes_to_nucleotides(&data);
         let decoded = FountainCodec::nucleotides_to_bytes(&nucs).unwrap();
         assert_eq!(decoded, data);
     }
@@ -1142,7 +1263,7 @@ mod tests {
             segment_indices: vec![0, 2, 5],
         };
 
-        let strand = FountainCodec::droplet_to_strand(&droplet);
+        let strand = FountainCodec::droplet_to_strand(droplet.seed, &droplet.data);
         let recovered =
             FountainCodec::strand_to_droplet(&strand, 10, 4, false).unwrap();
 
@@ -1235,8 +1356,8 @@ mod tests {
             let mut rng = StableRng::seed_from_u64(seed);
             let degree = sample_degree(&mut rng, segments.len());
             let indices = select_segments(&mut rng, segments.len(), degree);
-            let mut bases = FountainCodec::bytes_to_nucleotides(&seed.to_be_bytes());
-            bases.extend(FountainCodec::bytes_to_nucleotides(
+            let mut bases = bytes_to_nucleotides(&seed.to_be_bytes());
+            bases.extend(bytes_to_nucleotides(
                 &FountainCodec::xor_segments(&segments, &indices),
             ));
             collection.push(DnaStrand::new(bases));

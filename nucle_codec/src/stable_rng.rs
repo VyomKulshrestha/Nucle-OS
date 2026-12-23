@@ -11,7 +11,7 @@
 //!
 //! [`StableRng`] is a fixed copy of what those streams were written with:
 //! rand 0.8's `StdRng` (ChaCha with 12 rounds, a 64-bit block counter and a
-//! zero stream, refilled four blocks at a time), seeded the way rand_core
+//! zero stream), seeded the way rand_core
 //! 0.6's `seed_from_u64` fills the key from PCG32, and sampled the way rand
 //! 0.8 samples an `f64`, a `u8`, a `usize` range and an `f64` range. It was
 //! checked against rand 0.8 draw for draw while that was still the
@@ -20,8 +20,11 @@
 
 use std::ops::Range;
 
-/// Words of keystream generated per refill: four 16-word ChaCha blocks.
-const BUFFER_WORDS: usize = 64;
+/// Words of keystream generated per refill: one ChaCha block. rand 0.8 made
+/// four at a time. That does not change the stream, and the Fountain
+/// encoder starts two generators for every droplet it tries and seldom
+/// needs a second block of either.
+const BUFFER_WORDS: usize = 16;
 
 /// A deterministic generator whose output never changes; see the module
 /// documentation.
@@ -120,11 +123,8 @@ impl StableRng {
     }
 
     fn refill(&mut self) {
-        for block in 0..4 {
-            let words = chacha12_block(&self.key, self.counter);
-            self.buffer[block * 16..block * 16 + 16].copy_from_slice(&words);
-            self.counter = self.counter.wrapping_add(1);
-        }
+        self.buffer = chacha12_block(&self.key, self.counter);
+        self.counter = self.counter.wrapping_add(1);
     }
 }
 

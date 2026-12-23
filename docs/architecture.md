@@ -1468,9 +1468,10 @@ megabyte that adds 1 to 5 s. Simulated noise is added after that check,
 since losing a file to a noisy channel is what a simulation is there to
 show.
 
-Decode first tries belief-propagation peeling, then solves the same droplet
-equations over GF(2), removing the old “peeling happened to stall” failure for
-full-rank sets. Pre-whitening raw Fountain strands are attempted as a legacy
+Decode peels first: a droplet with one unknown segment gives it, and summing
+that segment out of the others leaves more such droplets. What peeling leaves
+is solved by elimination over GF(2), so every full-rank set decodes.
+Pre-whitening raw Fountain strands are attempted as a legacy
 fallback. Tests cover arbitrary binary screening, non-repeating continuation
 batches, legacy decode, deterministic droplet loss, final primer-tagged
 constraints, four arbitrary known VFS erasures recovered by RS, persisted
@@ -1478,6 +1479,16 @@ configuration, CLI process restarts, extension, and migration history. The
 segment count comes from the file's size in the catalog. Without a size, each
 count the droplets could determine is tried, and one is accepted only if the
 file it gives has that many segments and every spare droplet agrees with it.
+
+Encoding time goes to the screens: about 560 seeds are tried for each droplet
+that passes the codec's own, and 1,500 for each that passes with its primers
+on. A seed whose own 32 bases break a limit is now refused before its segments
+are drawn, and drawing a few segments no longer lists all of them. The
+decoder's search for the next droplet to peel no longer starts over each time.
+At 16 parity strands a 100 KB file is written in 20 s where it took 308 s, and
+read in 0.34 s where it took 41 s, with the same droplets. Writing still grows
+faster than the file does, because one droplet in twenty sums half of all
+segments: 1 MB takes over 20 minutes.
 
 The remaining boundary is physical, not hidden software debt: these checks are
 in-silico filters, not a wet-lab synthesis or sequencing result. A finite stored

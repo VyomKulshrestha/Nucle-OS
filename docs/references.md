@@ -69,7 +69,7 @@ Strands that violate biological constraints (GC content, homopolymers) are simpl
 | Paper concept | Implementation |
 |---|---|
 | Fountain / LT coding | `nucle_codec::fountain::FountainCodec` — droplet generation with Robust Soliton degree distribution |
-| Decoder | `peeling_decode()` with `gaussian_decode()` fallback for full-rank sets |
+| Decoder | `FountainCodec::solve()`: peeling, then GF(2) elimination of what is left, for any full-rank set |
 | Rateless property | `encode_batch(data, start_seed, count)` returns an exact batch and continuation seed; `overhead` selects the default batch size |
 | Constraint screening | Reversible seed/payload whitening, core screening, and VFS primer-tagged screening reject GC/local-GC/homopolymer/palindrome/length violations |
 | Erasure resilience | `nucle_ecc::fountain_code::FountainErasure` — outer-code layer that recovers from strand dropout |

@@ -304,7 +304,21 @@ impl ConstraintValidator {
         if len == 0 {
             return true;
         }
+        self.allows(bases) && self.gc_in_range(bases.iter().filter(|n| n.is_gc()).count(), len)
+    }
 
+    fn gc_in_range(&self, gc_count: usize, of: usize) -> bool {
+        let gc = gc_count as f64 / of as f64;
+        !(gc < self.config.gc_min || gc > self.config.gc_max)
+    }
+
+    /// Whether `bases` keep the limits that hold for every stretch of a
+    /// strand: on runs, on the GC content of each window and on
+    /// palindromes. A strand with a stretch in it that does not is not
+    /// valid, whatever the rest is.
+    pub(crate) fn allows(&self, bases: &[Nucleotide]) -> bool {
+        let config = &self.config;
+        let len = bases.len();
         let mut run = 1;
         for pair in bases.windows(2) {
             run = if pair[0] == pair[1] { run + 1 } else { 1 };
@@ -316,27 +330,19 @@ impl ConstraintValidator {
             return false;
         }
 
-        let in_range = |gc_count: usize, of: usize| {
-            let gc = gc_count as f64 / of as f64;
-            !(gc < config.gc_min || gc > config.gc_max)
-        };
         let window = config.gc_window_size;
         if window > 0 && len >= window {
             let mut gc_count = bases[..window].iter().filter(|n| n.is_gc()).count();
-            if !in_range(gc_count, window) {
+            if !self.gc_in_range(gc_count, window) {
                 return false;
             }
             for end in window..len {
                 gc_count = gc_count + usize::from(bases[end].is_gc()) - usize::from(bases[end - window].is_gc());
-                if !in_range(gc_count, window) {
+                if !self.gc_in_range(gc_count, window) {
                     return false;
                 }
             }
         }
-        if !in_range(bases.iter().filter(|n| n.is_gc()).count(), len) {
-            return false;
-        }
-
         // The middle of a longer palindrome is a palindrome too, so the
         // shortest length screened for finds them all.
         let shortest = config.max_palindrome.max(2).next_multiple_of(2);
