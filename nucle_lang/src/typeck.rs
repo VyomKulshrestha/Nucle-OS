@@ -3059,6 +3059,7 @@ impl TypeChecker {
                     self.report.error(span, "E-POOL-UNDECLARED", format!("simulate source pool '{}' is not declared{}", pool, did_you_mean(suggestion)));
                     return None;
                 }
+                self.check_simulated_rate(pool, *profile, span);
                 Some(ProbPoolType::new(
                     PoolState::Profile(*profile),
                     profile_error_rate_percent(*profile),
@@ -3303,6 +3304,24 @@ impl TypeChecker {
         self.functions.keys().cloned().chain(crate::stdlib::builtin_functions().into_keys()).collect()
     }
 
+    /// Warns of a `simulate` whose result has fewer errors than the pool it is
+    /// of. The profile says how the reads come out, and a pool with errors of
+    /// its own has those as well.
+    fn check_simulated_rate(&mut self, name: &str, profile: Profile, span: Span) {
+        let (own, of) = match (self.pool_bindings.get(name), self.pools.get(name)) {
+            (Some(pool), _) => (pool.error_rate_percent, pool.state.to_string()),
+            (None, Some(declared)) => (Some(profile_error_rate_percent(declared.profile)), declared.profile.to_string()),
+            (None, None) => return,
+        };
+        let rate = profile_error_rate_percent(profile);
+        if let Some(own) = own.filter(|own| *own > rate + RATE_TOLERANCE_PERCENT) {
+            self.report.warning(span, "E-SIMULATE-CLEANER", format!(
+                "the result has the {}% error of {profile}, though '{name}' is a {of} pool with {}%; simulate it under its own profile to keep that",
+                percent(rate), percent(own)
+            ));
+        }
+    }
+
     /// `consensus_vote(source, coverage)`'s intrinsic return-type
     /// computation -- see the call site in `infer_expr` for why this
     /// can't just be `func.return_type`. Both arguments are exactly what
@@ -3332,7 +3351,15 @@ impl TypeChecker {
             self.report.error(span, "E-CONSENSUS-INVALID-SOURCE", format!("consensus_vote source '{}' is not a probabilistic pool binding", source_name));
             return None;
         };
-        if coverage == 1 {
+        // A consensus has used the reads up: what is left of them is one
+        // sequence for each strand.
+        let voted_on = source_type.state == PoolState::Recovered;
+        if voted_on {
+            let rate = source_type.error_rate_percent.map_or_else(|| "its error rate".to_string(), |rate| format!("its {}% error", percent(rate)));
+            self.report.warning(span, "E-CONSENSUS-REPEATED", format!(
+                "'{source_name}' is already a consensus, and voting on it again brings no new reads: {rate} stays what it is; `sequence` it again for more"
+            ));
+        } else if coverage == 1 {
             self.report.warning(span, "E-CONSENSUS-NOOP-COVERAGE", format!(
                 "consensus_vote on '{}' uses 1x coverage; error budget is unchanged",
                 source_name
@@ -3340,7 +3367,7 @@ impl TypeChecker {
         }
         Some(ProbPoolType {
             state: PoolState::Recovered,
-            error_rate_percent: source_type.error_rate_percent.map(|rate| consensus_error_rate_percent(rate, coverage)),
+            error_rate_percent: source_type.error_rate_percent.map(|rate| if voted_on { rate } else { consensus_error_rate_percent(rate, coverage) }),
             rate_in_1_0: consensus_error_rate_percent(source_type.rate_in_1_0, coverage),
         })
     }

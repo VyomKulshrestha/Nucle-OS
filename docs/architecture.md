@@ -1934,7 +1934,9 @@ Every recovery figure is within 0.13 points of the table above.
 ### Measured consensus curve
 
 `consensus_vote(source, coverage: c)` gives its result the source's error
-rate times the share of error a consensus of `c` reads leaves. That share
+rate times the share of error a consensus of `c` reads leaves. A source that
+is a consensus itself has no reads left to vote on, and the result keeps its
+rate. That share
 was 1/c², a guess the type system treated as a bound. Real reads leave
 more: at 10 reads per strand the MinION sample kept 3.7% of its error, not
 1%. The share is now measured.

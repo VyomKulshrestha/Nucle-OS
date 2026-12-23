@@ -79,6 +79,8 @@ Codes are grouped by which declaration/operation they check, matching
 |------|-------|---------|
 | `E-CONSENSUS-INVALID-SOURCE` | error | `consensus_vote(source, ...)`'s `source` isn't a probabilistic pool binding (i.e. wasn't produced by `simulate`/`synthesize`/`sequence`). |
 | `E-CONSENSUS-NOOP-COVERAGE` | warning | `consensus_vote(..., coverage: 1x)` — voting across a single copy doesn't reduce the error budget at all. |
+| `E-CONSENSUS-REPEATED` | warning | `consensus_vote(source, ...)`'s `source` is a consensus already. Voting on it again brings no new reads, so the result has the error rate `source` has. `sequence` it again for more reads. |
+| `E-SIMULATE-CLEANER` | warning | `simulate pool under profile` gives a pool with fewer errors than `pool` has, as `under Twist` does for a Nanopore pool. The result has the profile's rate, whatever the pool's own is. |
 | `E-CONSENSUS-INVALID-COVERAGE` | error | `consensus_vote`'s second argument isn't a coverage number. Only reachable by hand-constructing an AST that bypasses the parser's `consensus_vote(source, coverage: N)` grammar — see [`docs/stdlib.md`](stdlib.md). |
 | `E-FUNCTION-UNDECLARED` | error | A function call references a name with no matching `fn` declaration, or a typo'd built-in (`consensus_vote`/`protect` — see [`docs/stdlib.md`](stdlib.md)). Includes a "did you mean X?" suggestion against declared function names. Also reported for a call to a function declared inside another function, a closure, or an `if` or a loop at top level, which does not exist when the program runs. |
 | `E-FUNCTION-ARITY` | error | A function call passes the wrong number of arguments. |
