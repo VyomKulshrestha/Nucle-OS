@@ -1015,10 +1015,12 @@ fn archive_with_retry() returns Result<DnaFile, Str> {
   ```
 - **Self-recursion.** A `let`-bound closure can now call itself
   by its own bound name — resolved at runtime by `call_closure`
-  re-inserting the closure under the name it was just invoked through
-  before running its own body, since the closure's own `captured_env`
-  snapshot (taken *before* its enclosing `let` finishes binding) never
-  contains itself on its own. **Mutual recursion between two
+  inserting the closure under the name its `let` gave it before running
+  its own body, since the closure's own `captured_env` snapshot (taken
+  *before* its enclosing `let` finishes binding) never contains itself on
+  its own. That holds whatever name it is called through, a parameter or
+  an alias included, and the caller's name for it never hides one of the
+  body's own. **Mutual recursion between two
   independently-`let`-bound closures is still impossible** — `let` is
   single-assignment and forward-reference-only capture (B must exist
   before A can capture it, and A must exist before B can capture it

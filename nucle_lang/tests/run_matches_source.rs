@@ -138,6 +138,40 @@ fn if_and_for_run_in_a_closure_in_a_test_block() {
     assert!(!report.results[0].passed, "the store of a file that is not there never ran");
 }
 
+/// The name a closure is called through is the caller's, and says nothing
+/// about what the closure's body means by it.
+#[test]
+fn a_closure_passed_to_a_parameter_keeps_its_own_names() {
+    // Both functions call their parameter `action`.
+    let forwarded = "\
+fn go(action: Fn() -> Void) returns Void { let x: Void = action() }
+fn wrap(action: Fn() -> Void) returns Void {
+    let x: Void = go(fn() -> Void {
+        store \"b.txt\" into hot
+        let y: Void = action()
+    })
+}
+let x: Void = wrap(fn() -> Void { store \"a.txt\" into hot })
+";
+    let r = run(forwarded);
+    assert_eq!(r.did, ["store hot/b.txt", "store hot/a.txt"], "{:?}", r.outcome);
+    // One that calls itself still can, by its own name, from anywhere.
+    let recursive = "\
+enum Left { One(Str), None }
+fn go(action: Fn(Left) -> Void) returns Void { let x: Void = action(Left::One(\"a.txt\")) }
+let again: Fn(Left) -> Void = fn(left: Left) -> Void {
+    let r: Void = match left { One(file) => again(Left::None), None => done() }
+    store \"a.txt\" into hot
+}
+fn done() returns Void { store \"b.txt\" into hot }
+let alias: Fn(Left) -> Void = again
+let x: Void = go(again)
+let y: Void = alias(Left::None)
+";
+    let r = run(recursive);
+    assert_eq!(r.did, ["store hot/b.txt", "store hot/a.txt", "store hot/a.txt", "store hot/b.txt", "store hot/a.txt"], "{:?}", r.outcome);
+}
+
 // Order.
 
 #[test]

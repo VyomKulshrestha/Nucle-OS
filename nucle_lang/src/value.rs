@@ -55,6 +55,9 @@ pub enum Value {
     /// (single-assignment `let` bindings mean there is no "later
     /// mutation" a by-value/by-reference distinction could ever observe).
     Closure {
+        /// The name of the `let` the literal was written in, by which its
+        /// body can call itself; `None` for one written anywhere else.
+        own_name: Option<String>,
         params: Vec<FnParam>,
         return_type: TypeExpr,
         body: Vec<Declaration>,

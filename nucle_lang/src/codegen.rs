@@ -118,9 +118,9 @@ fn observe(effect: Effect, confirmed: bool, target: String) {
 /// all in a `Pool<...>` slot is a pool that exists only while checking.
 fn bound_into(value: Value, ty: &TypeExpr) -> Value {
     match (value, ty) {
-        (Value::Closure { params, return_type, body, captured_env, mut ceilings }, TypeExpr::Fn(_, _, Some(ceiling))) => {
+        (Value::Closure { own_name, params, return_type, body, captured_env, mut ceilings }, TypeExpr::Fn(_, _, Some(ceiling))) => {
             ceilings.push(*ceiling);
-            Value::Closure { params, return_type, body, captured_env, ceilings }
+            Value::Closure { own_name, params, return_type, body, captured_env, ceilings }
         }
         (Value::Unit, TypeExpr::Pool(_)) => Value::SimulatedPool,
         (value, _) => value,
@@ -311,6 +311,7 @@ fn eval_expr(
         // see `eval_expr`'s trailing wildcard arm) is just as harmless to
         // capture as it already is to pass around anywhere else.
         Expr::Closure { params, return_type, body, .. } => EvalOutcome::Value(Value::Closure {
+            own_name: None,
             params: params.clone(),
             return_type: return_type.clone(),
             body: body.clone(),
@@ -342,7 +343,7 @@ fn eval_expr(
             // already validated the program against (a closure-bound
             // name shadows a same-named global function) -- see
             // `infer_expr`'s own `FunctionCall` arm comment for why.
-            if let Some(Value::Closure { params, return_type, body, captured_env, ceilings }) = env.get(name).cloned() {
+            if let Some(Value::Closure { own_name, params, return_type, body, captured_env, ceilings }) = env.get(name).cloned() {
                 let mut arg_values = Vec::with_capacity(args.len());
                 for arg in args {
                     match eval_expr(arg, env, funcs, pools, os, base_dir, steps, calling) {
@@ -350,7 +351,7 @@ fn eval_expr(
                         err @ EvalOutcome::Err(_) => return err,
                     }
                 }
-                return call_closure(name, &params, &return_type, &body, &captured_env, &ceilings, arg_values, funcs, pools, os, base_dir, steps, calling);
+                return call_closure(name, own_name.as_deref(), &params, &return_type, &body, &captured_env, &ceilings, arg_values, funcs, pools, os, base_dir, steps, calling);
             }
             let Some(func) = funcs.get(name).cloned() else {
                 fault(format!("call to '{}', which names no function or closure in scope", name));
@@ -828,37 +829,20 @@ fn call_user_function(
 }
 
 /// Calls a closure -- a close mirror of `call_user_function`, except it
-/// starts from `captured_env.clone()` (the snapshot taken when the
-/// closure literal was evaluated) instead of an empty environment before
-/// binding params on top (params intentionally shadow a captured name of
-/// the same name). No cycle guard: a closure literal has no name to
-/// reference inside its own body, so it can call an *earlier*-defined
-/// closure/function but never itself, and two distinct closures can
-/// never be mutually recursive either (each only ever sees what was
-/// already bound *before* its own literal) -- there is no cycle this
-/// could ever need to detect, unlike `call_user_function`'s
-/// `calling`/`func.name` guard.
-/// `name` is the identifier this closure was just looked up and called
-/// through (the `Expr::FunctionCall`'s own `name` field at the call
-/// site) -- re-inserted into this invocation's own `env` as a fresh
-/// self-referential `Value::Closure` before the body runs, specifically
-/// so a self-recursive call (`Err(reason) => retry()?` inside `retry`'s
-/// own body) resolves. Without this, `retry`'s `captured_env` (the
-/// snapshot `Expr::Closure` took at evaluation time, *before* its own
-/// enclosing `let` finished binding -- see that arm's doc comment) never
-/// contains "retry" itself, so a self-call would otherwise fail to
-/// resolve via either `env` or `funcs` (an "internal error: undeclared
-/// function" this interpreter should never actually produce for a
-/// program that type-checked). Re-inserting under `name` on *every*
-/// call (not just the first) is what makes arbitrarily deep recursion
-/// work, not just one level: each nested invocation re-establishes the
-/// same self-reference for its own body. Harmless when `name` is
-/// unrelated to the closure's own real identity (e.g. a `Fn(...)`-typed
-/// parameter's name, for a closure that never references it) -- it's
-/// simply never read.
+/// starts from the environment the literal captured instead of an empty
+/// one, before binding params on top (params intentionally shadow a
+/// captured name of the same name).
+///
+/// A closure that calls itself does so by the name its `let` gave it, which
+/// the captured environment, taken before that `let` finished, cannot hold;
+/// so it is put in here, on every call, and recursion reaches any depth.
+/// `name`, the one this call was made through, can be a different one: a
+/// parameter the closure was passed to, or an alias. It is not put in the
+/// environment, where it could hide what the body means by it.
 #[allow(clippy::too_many_arguments)]
 fn call_closure(
     name: &str,
+    own_name: Option<&str>,
     params: &[FnParam],
     return_type: &TypeExpr,
     body: &[Declaration],
@@ -879,16 +863,17 @@ fn call_closure(
         ));
     };
     let mut env = captured_env.clone();
-    env.insert(
-        name.to_string(),
-        Value::Closure {
+    if let Some(own_name) = own_name {
+        let itself = Value::Closure {
+            own_name: Some(own_name.to_string()),
             params: params.to_vec(),
             return_type: return_type.clone(),
             body: body.to_vec(),
             captured_env: captured_env.clone(),
             ceilings: ceilings.to_vec(),
-        },
-    );
+        };
+        env.insert(own_name.to_string(), itself);
+    }
     for (param, arg) in params.iter().zip(args) {
         check_conforms(&arg, &param.ty, pools, || format!("argument '{}' of closure '{}'", param.name, name));
         env.insert(param.name.clone(), bound_into(arg, &param.ty));
@@ -958,7 +943,10 @@ fn exec_declaration(
         Declaration::Let(binding) => {
             let value = eval_expr(&binding.expr, env, funcs, pools, os, base_dir, steps, calling).into_value()?;
             check_conforms(&value, &binding.annotation, pools, || format!("'{}'", binding.name));
-            let value = bound_into(value, &binding.annotation);
+            let mut value = bound_into(value, &binding.annotation);
+            if let (Expr::Closure { .. }, Value::Closure { own_name, .. }) = (&binding.expr, &mut value) {
+                *own_name = Some(binding.name.clone());
+            }
             env.insert(binding.name.clone(), value.clone());
             return Ok(Some(value));
         }

@@ -497,11 +497,14 @@ automated test asserting the *count* of real steps failed outright, and
 once fixed, the fix immediately produced a stack overflow on the existing
 example -- a closure retrying the exact same failing operation with no
 changing state now genuinely recursed, forever, since nothing ever made a
-later attempt behave differently. Fixed by having `call_closure`
-re-insert the closure under the name it was just called through, into
-its own fresh `env`, before running its own body -- on *every* call, not
-just the first, which is what makes arbitrarily deep recursion work
-rather than one level. The shipped example was redesigned alongside the
+later attempt behave differently. Fixed by having `call_closure` insert
+the closure into its own fresh `env` before running its own body -- on
+*every* call, not just the first, which is what makes arbitrarily deep
+recursion work rather than one level. The name it goes in under is the
+one its `let` gave it (`Value::Closure::own_name`). It was first the name
+the call was made through, which for a closure passed to a parameter is
+the parameter's: that hid whatever the body meant by the same name. The
+shipped example was redesigned alongside the
 fix to retry into a genuinely different fallback target on the second
 attempt, so the recursion is real *and* terminates.
 
