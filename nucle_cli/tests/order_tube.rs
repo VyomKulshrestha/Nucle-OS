@@ -201,7 +201,7 @@ fn every_codec_reads_back_from_its_sheet() {
         std::fs::write(dir.join("p.nsl"), format!("pool p: DnaPool {{ codec: {name}, redundancy: 3x, profile: Twist }}\nstore \"a.txt\" into p\n")).unwrap();
         for (flank, sheet) in [(None, "plain.fasta"), (Some(PAIR), "flanked.fasta")] {
             let mut command = nucle();
-            command.args(["--json", "hardware", "order", "p.nsl", "--vendor", "twist", "--first-primer", "3", "--out", sheet]).current_dir(&dir);
+            command.args(["--json", "hardware", "order", "p.nsl", "--vendor", "twist", "--first-primer", "3", "--out", sheet, "--force"]).current_dir(&dir);
             let v = json(&command.args(flank.map_or(vec![], |pair| vec!["--flank", pair])).output().unwrap());
             let strand = |s: &str| DnaStrand::from_str(s).unwrap();
             let primer = |role: &str| strand(v["primers"][0][role].as_str().unwrap());

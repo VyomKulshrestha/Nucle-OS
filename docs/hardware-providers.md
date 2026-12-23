@@ -145,6 +145,8 @@ nucle hardware order archive.nsl --vendor twist --out order.fasta
 nucle hardware order archive.nsl --vendor idt --out order.csv
 ```
 
+A sheet that is there is replaced only with `--force`.
+
 It runs the program as `nucle run` does, against pools in memory, and
 orders the files that are stored when the program ends: one stored by a
 statement, a `let`, a function, a closure, a loop or a pipeline alike. A

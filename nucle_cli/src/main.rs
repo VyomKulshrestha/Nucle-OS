@@ -88,6 +88,9 @@ enum Commands {
         /// Output file for DNA strands (default: stdout)
         #[arg(short, long)]
         output: Option<String>,
+        /// Replace the output file if it exists
+        #[arg(long, requires = "output")]
+        force: bool,
     },
 
     /// Decode DNA strands back to binary
@@ -530,6 +533,9 @@ enum Commands {
         /// Write the generated Markdown to this file instead of stdout
         #[arg(long)]
         output: Option<String>,
+        /// Replace the output file if it exists
+        #[arg(long, requires = "output")]
+        force: bool,
     },
 
     /// Scaffold a new NucleScript project directory
@@ -651,6 +657,9 @@ enum HardwareSubcommand {
         /// Sheet to write; the extension picks the format
         #[arg(short, long)]
         out: String,
+        /// Replace the output file if it exists
+        #[arg(long)]
+        force: bool,
         #[command(flatten)]
         pool: order_cli::PoolArgs,
     },
@@ -671,6 +680,9 @@ enum BootstrapAction {
     Export {
         /// Output FASTA path
         out: String,
+        /// Replace the output file if it exists
+        #[arg(long)]
+        force: bool,
         /// Write older versions too, and list them in the header
         #[arg(long)]
         all_versions: bool,
@@ -758,7 +770,7 @@ fn run() {
     let pool = PoolAt { dir: &pool_dir, passphrase: passphrase.as_deref(), max_files: MAX_FILES, wait };
 
     match cli.command {
-        Commands::Encode { file, output } => cmd_encode(&file, output.as_deref()),
+        Commands::Encode { file, output, force } => cmd_encode(&file, output.as_deref().map(|path| OutputFile::new(path, force))),
         Commands::Decode { file, output, size } => {
             // The documented round trip ends on the file it started from.
             cmd_decode(&file, output.as_deref().map(|path| OutputFile::new(path, true)), size)
@@ -794,7 +806,7 @@ fn run() {
         Commands::Tenants => cmd_tenants(&resolve_base_pool_dir(cli.pool_dir.as_deref()), cli.json),
         Commands::Block { action } => cmd_block(action, cli.json),
         Commands::Bootstrap { action } => match action {
-            BootstrapAction::Export { out, all_versions } => bootstrap_cli::cmd_export(&out, all_versions, &pool_dir, passphrase.as_deref(), cli.json),
+            BootstrapAction::Export { out, force, all_versions } => bootstrap_cli::cmd_export(&out, force, all_versions, &pool_dir, passphrase.as_deref(), cli.json),
             BootstrapAction::Inspect { file, flank } => bootstrap_cli::cmd_inspect(&file, flank.as_deref(), cli.json),
         },
         Commands::Simulate { file, profile, coverage, years, celsius, medium } => {
@@ -849,7 +861,7 @@ fn run() {
         Commands::Fmt { source, check, write } => cmd_fmt(&source, check, write),
         Commands::Test { source, json } => cmd_test(&source, cli.json || json),
         Commands::Run { source } => cmd_run(&source, cli.pool_dir.is_some().then_some(&pool)),
-        Commands::Doc { source, output } => cmd_doc(&source, output.as_deref()),
+        Commands::Doc { source, output, force } => cmd_doc(&source, output.as_deref().map(|path| OutputFile::new(path, force))),
         Commands::New { name } => cmd_new(&name),
         Commands::Plan { source } => cmd_plan(&source),
         Commands::Packages => cmd_packages(),
@@ -865,7 +877,14 @@ fn run() {
 // Command implementations
 // ---------------------------------------------------------------------------
 
-fn cmd_encode(file: &str, output: Option<&str>) {
+fn cmd_encode(file: &str, output: Option<OutputFile>) {
+    let failed = |why: String| -> ! {
+        eprintln!("Encoding failed: {why}");
+        std::process::exit(1);
+    };
+    if let Some(out) = output {
+        out.check().unwrap_or_else(|e| failed(e));
+    }
     let data = match fs::read(file) {
         Ok(d) => d,
         Err(e) => {
@@ -874,20 +893,11 @@ fn cmd_encode(file: &str, output: Option<&str>) {
         }
     };
 
-    let (result, strand_count) = match strand_file::write(file, &data) {
-        Ok(written) => written,
-        Err(e) => {
-            eprintln!("Encoding failed: {}", e);
-            std::process::exit(1);
-        }
-    };
+    let (result, strand_count) = strand_file::write(file, &data).unwrap_or_else(|e| failed(e.to_string()));
 
     if let Some(out) = output {
-        if let Err(e) = nucle_durable::write_atomic(out.as_ref(), result.as_bytes()) {
-            eprintln!("Error writing '{}': {}", out, e);
-            std::process::exit(1);
-        }
-        println!("✓ Encoded {} → {} ({} strands)", file, out, strand_count);
+        out.write(result.as_bytes()).unwrap_or_else(|e| failed(e));
+        println!("✓ Encoded {} → {} ({} strands)", file, out.path.display(), strand_count);
     } else {
         print!("{}", result);
     }
@@ -1650,11 +1660,6 @@ fn block_failure(message: impl std::fmt::Display) -> ! {
     std::process::exit(1);
 }
 
-/// Whether both paths lead to one file that exists.
-fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
-    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
-}
-
 fn cmd_block(action: BlockAction, json: bool) {
     use nucle_blockdev::{ImageDevice, RewritableNanoporeBlockDevice, RewritableNanoporeConfig};
     use nucle_blockdev::{SynthesisArrayBlockDevice, SynthesisArrayConfig};
@@ -1773,9 +1778,6 @@ fn cmd_block(action: BlockAction, json: bool) {
             let path = std::path::Path::new(&image);
             let to = OutputFile::new(&output, force);
             to.check().unwrap_or_else(|e| block_failure(e));
-            if same_file(path, to.path) {
-                block_failure(format!("'{output}' is the image itself; write the block to another file"));
-            }
             let (read, not_saved) = nucle_blockdev::read_image(path, |device| {
                 warn(device);
                 (device.read_block(lba), device.is_verified(lba))
@@ -2433,7 +2435,7 @@ fn cmd_run(source: &str, pool: Option<&PoolAt>) {
     println!("What this run did is saved in the pool at '{}'.", pool.dir.display());
 }
 
-fn cmd_doc(source: &str, output: Option<&str>) {
+fn cmd_doc(source: &str, output: Option<OutputFile>) {
     let source_content = match fs::read_to_string(source) {
         Ok(content) => content,
         Err(e) => {
@@ -2458,12 +2460,12 @@ fn cmd_doc(source: &str, output: Option<&str>) {
 
     let docs = nucle_lang::generate_docs(&program);
     match output {
-        Some(path) => {
-            if let Err(e) = nucle_durable::write_atomic(path.as_ref(), docs.as_bytes()) {
-                eprintln!("Error writing '{}': {}", path, e);
+        Some(out) => {
+            if let Err(e) = out.write(docs.as_bytes()) {
+                eprintln!("Writing the documentation failed: {}", e);
                 std::process::exit(1);
             }
-            println!("Wrote documentation to {}", path);
+            println!("Wrote documentation to {}", out.path.display());
         }
         None => print!("{}", docs),
     }
@@ -2785,11 +2787,21 @@ fn indexed_output_path(base: &str, index: usize) -> String {
     }
 }
 
+/// Writes a batch to `path`, in place of one that is there but never of a
+/// file that a pool or an image is kept in.
+fn file_export_to(path: &str) -> nucle_hardware::FileExportProvider {
+    if let Err(e) = OutputFile::new(path, true).check() {
+        eprintln!("Export failed: {e}");
+        std::process::exit(1);
+    }
+    nucle_hardware::FileExportProvider::new(path.into())
+}
+
 fn cmd_hardware(subcommand: HardwareSubcommand, pool_dir: &std::path::Path, passphrase: Option<&str>, json: bool) {
     match subcommand {
         HardwareSubcommand::Capabilities { provider } => cmd_hardware_capabilities(provider.as_deref(), json),
-        HardwareSubcommand::Order { source, vendor, out, pool } => {
-            order_cli::cmd_order(order_cli::OrderArgs { source, vendor, out, pool }, passphrase, json)
+        HardwareSubcommand::Order { source, vendor, out, force, pool } => {
+            order_cli::cmd_order(order_cli::OrderArgs { source, vendor, out, force, pool }, passphrase, json)
         }
         HardwareSubcommand::Export {
             source,
@@ -3129,7 +3141,7 @@ fn export_single(source: &str, to: ExportTo) {
             nucle_hardware::submit_with_confirmation(&nucle_hardware::DelayedMockProvider::new(delay), &requests, confirm),
         ),
         "file-export" => {
-            let p = nucle_hardware::FileExportProvider::new(std::path::PathBuf::from(output));
+            let p = file_export_to(output);
             ("file-export", nucle_hardware::submit_with_confirmation(&p, &requests, confirm))
         }
         _ => unreachable!("provider is validated before export"),
@@ -3239,7 +3251,7 @@ fn export_multiple(sources: &[String], to: ExportTo) {
                 ),
             ),
             "file-export" => {
-                let p = nucle_hardware::FileExportProvider::new(std::path::PathBuf::from(&sub.output_path));
+                let p = file_export_to(&sub.output_path);
                 ("file-export", nucle_hardware::submit_with_confirmation_async(&p, &sub.requests, confirm))
             }
             _ => unreachable!("provider is validated before export"),

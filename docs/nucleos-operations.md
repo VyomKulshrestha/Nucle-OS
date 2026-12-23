@@ -40,7 +40,10 @@ meantime: it says so and exits with 1, and you decide.
 
 `retrieve` delivers the file's exact bytes or exits with 1. `--output FILE`
 (`-o`) writes them to a file, refusing one that exists unless `--force` is
-given, and always one of the files a pool is kept in, such as `state.json`.
+given, and always one of the files a pool or a block-device image is kept in,
+such as `state.json`. Every command that writes such a file goes by that rule:
+`restore`, `block read`, `encode`, `doc`, `bootstrap export` and `hardware
+order` as well.
 Without `--output` they go to standard output: into a pipe or a redirect as
 they are, on a terminal as text, and a file that is not text is an error there
 that points to `--output`. The recovery manifest goes to standard error.
@@ -136,7 +139,8 @@ nucle encode report.bin -o report.dna
 nucle decode report.dna -o report.bin -s 1024
 ```
 
-`decode --output` replaces a file that is there, as in this round trip.
+`decode --output` replaces a file that is there, as in this round trip;
+`encode` needs `--force` for it.
 
 The strand file has no parity. It carries the file's SHA-256 and, in each
 strand's label, the first eight digits of that, which name the file, and four

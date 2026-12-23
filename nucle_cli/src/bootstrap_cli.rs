@@ -1,12 +1,19 @@
 //! `nucle bootstrap export|inspect`: write a pool's strands with its
 //! self-describing header, and recover the header from any strand dump.
 
+use crate::output_file::OutputFile;
 use nucle_codec::base::DnaStrand;
 use nucle_codec::bootstrap::{codec_name, ArchiveHeader};
 use nucle_ecc::realdata::parse_sequences;
 use nucle_vfs::export::export;
 
-pub fn cmd_export(out: &str, all_versions: bool, pool_dir: &std::path::Path, passphrase: Option<&str>, json: bool) {
+pub fn cmd_export(out: &str, force: bool, all_versions: bool, pool_dir: &std::path::Path, passphrase: Option<&str>, json: bool) {
+    let to = OutputFile::new(out, force);
+    let failed = |why: String| -> ! {
+        eprintln!("Export failed: {why}");
+        std::process::exit(1);
+    };
+    to.check().unwrap_or_else(|e| failed(e));
     let os = crate::open_pool(pool_dir, passphrase);
     let export = export(&os, all_versions).unwrap_or_else(|e| {
         eprintln!("Could not build the archive header: {e}");
@@ -20,10 +27,7 @@ pub fn cmd_export(out: &str, all_versions: bool, pool_dir: &std::path::Path, pas
         names.extend((0..file.parity.len()).map(|i| format!("data {name} v{} p{}", file.version, file.data.len() + i)));
     }
     let fasta: String = names.iter().zip(export.strands()).enumerate().map(|(i, (name, s))| format!(">strand_{i} {name}\n{s}\n")).collect();
-    if let Err(e) = nucle_durable::write_atomic(out.as_ref(), fasta.as_bytes()) {
-        eprintln!("Error writing '{out}': {e}");
-        std::process::exit(1);
-    }
+    to.write(fasta.as_bytes()).unwrap_or_else(|e| failed(e));
     if os.is_encrypted() {
         eprintln!("Note: the pool's state file is encrypted, but DNA is not: anyone with {out}, or with the strands made from it, can read the files.");
     }

@@ -62,7 +62,7 @@ fn ordinary_files_pass_in_the_codecs_that_whiten_or_screen() {
     let dir = scratch("ordinary");
     for data in [vec![0; 400], b"id,value\n1,42\n2,43\n3,44\n".repeat(16)] {
         for codec in ["Ternary", "Hedges", "Fountain"] {
-            let out = order(&dir, codec, &data, &["--vendor", "twist", "--out", "order.fasta"]);
+            let out = order(&dir, codec, &data, &["--vendor", "twist", "--out", "order.fasta", "--force"]);
             assert!(out.status.success(), "{codec}: {}", text(&out.stderr));
         }
     }

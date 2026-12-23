@@ -81,6 +81,13 @@ pub trait ImageDevice: BlockDevice {
     fn create(&self, path: &Path, replace: bool) -> Result<(), String>;
 }
 
+/// Whether `path` is an image, or one of the files that are kept beside it: its
+/// copy, a damaged one, its lock, and what an unfinished save left. Told from
+/// the image or its copy, whichever is readable.
+pub fn is_image_file(path: &Path) -> bool {
+    persistence::is_image_file(path)
+}
+
 /// The backend of a saved image, `synthesis-array` or `rewritable-nanopore`.
 pub fn image_backend(path: &Path) -> Result<&'static str, String> {
     persistence::backend(path)

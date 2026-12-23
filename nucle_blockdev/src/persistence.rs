@@ -10,6 +10,7 @@
 use crate::support::StoredGroups;
 use nucle_durable::{Current, Loaded, Problem, Unusable};
 use serde::Deserialize;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -109,6 +110,29 @@ pub(crate) fn backend(path: &Path) -> Result<&'static str, String> {
         "rewritable-nanopore" => Ok("rewritable-nanopore"),
         other => Err(format!("unsupported block-device backend '{other}' in '{}'", path.display())),
     }
+}
+
+pub(crate) fn is_image_file(path: &Path) -> bool {
+    // Follow links, and on Windows take `Disk.IMG` for the file it is.
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else { return false };
+    let mut image = name;
+    while let Some((before, suffix)) = image.rsplit_once('.') {
+        if !["previous", "damaged", "lock", "tmp"].contains(&suffix.to_ascii_lowercase().as_str()) {
+            break;
+        }
+        image = before;
+    }
+    let image = path.with_file_name(image);
+    looks_like_an_image(&image) || looks_like_an_image(&nucle_durable::previous_path(&image))
+}
+
+/// Whether a file begins as every image does, without reading all of it.
+fn looks_like_an_image(path: &Path) -> bool {
+    let mut head = Vec::new();
+    let read = std::fs::File::open(path).and_then(|file| file.take(1024).read_to_end(&mut head));
+    let head = String::from_utf8_lossy(&head);
+    read.is_ok() && head.starts_with('{') && ["\"format_version\"", "\"backend\"", "\"block_size\""].iter().all(|field| head.contains(field))
 }
 
 fn missing(path: &Path) -> String {

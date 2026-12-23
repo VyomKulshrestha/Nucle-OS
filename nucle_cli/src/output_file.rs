@@ -1,6 +1,7 @@
-//! Files that `retrieve`, `restore`, `block read` and `decode` write what they
-//! read into, by one rule: a file that is already there is replaced only with
-//! `--force` (`decode` always replaces it), and one a pool is kept in never is.
+//! Files that commands write their result into, by one rule: a file that is
+//! already there is replaced only with `--force` (`decode` and `hardware
+//! export` always replace it), and one that a pool or a block-device image is
+//! kept in never is.
 
 use std::path::Path;
 
@@ -25,6 +26,9 @@ impl<'a> OutputFile<'a> {
     pub fn check(&self) -> Result<(), String> {
         if nucle_vfs::pool_files::is_pool_file(self.path) {
             return Err(format!("'{}' is one of the files a pool is kept in; write to another file", self.path.display()));
+        }
+        if nucle_blockdev::is_image_file(self.path) {
+            return Err(format!("'{}' is one of the files a block-device image is kept in; write to another file", self.path.display()));
         }
         // Something other than a file, such as /dev/stdout, is not replaced
         // by writing to it.

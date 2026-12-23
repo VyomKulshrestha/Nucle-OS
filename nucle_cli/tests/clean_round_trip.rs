@@ -30,7 +30,7 @@ fn text(output: &Output) -> String {
 fn encode(dir: &Path, data: &[u8]) -> Vec<String> {
     let (input, strands) = (dir.join("in.bin"), dir.join("in.dna"));
     std::fs::write(&input, data).unwrap();
-    let out = nucle(&["encode", input.to_str().unwrap(), "-o", strands.to_str().unwrap()]);
+    let out = nucle(&["encode", input.to_str().unwrap(), "-o", strands.to_str().unwrap(), "--force"]);
     assert!(out.status.success(), "{}", text(&out));
     std::fs::read_to_string(&strands).unwrap().lines().map(str::to_string).collect()
 }
@@ -297,7 +297,7 @@ fn a_block_replaces_a_file_only_with_force() {
     assert_eq!(std::fs::read(out).unwrap(), [7; 16]);
     // Over its own image it would be the end of the image.
     let over_itself = nucle(&["block", "read", image, "0", "-o", image, "--force"]);
-    assert!(!over_itself.status.success() && text(&over_itself).contains("the image itself"), "{}", text(&over_itself));
+    assert!(!over_itself.status.success() && text(&over_itself).contains("block-device image"), "{}", text(&over_itself));
     assert!(nucle(&["block", "info", image]).status.success());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -314,5 +314,104 @@ fn decode_replaces_the_file_it_came_from() {
     let decoded = nucle(&["decode", strands, "-o", input, "-s", "40"]);
     assert!(decoded.status.success(), "{}", text(&decoded));
     assert_eq!(std::fs::read(input).unwrap(), [9; 40]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `encode` and `doc` wrote over whatever was there.
+#[test]
+fn encode_and_doc_replace_a_file_only_with_force() {
+    let dir = scratch("made_files");
+    let (input, program, out) = (dir.join("in.bin"), dir.join("p.nsl"), dir.join("mine.txt"));
+    let [input, program, out] = [&input, &program, &out].map(|p| p.to_str().unwrap());
+    std::fs::write(input, [7; 16]).unwrap();
+    std::fs::write(program, "/// Documented.\npool hot: DnaPool { codec: Ternary, redundancy: 2x, profile: Illumina }\n").unwrap();
+    for command in [&["encode", input, "--output", out][..], &["doc", program, "--output", out]] {
+        std::fs::write(out, b"mine").unwrap();
+        let refused = nucle(command);
+        assert!(!refused.status.success() && text(&refused).contains("already exists; use --force to replace it"), "{command:?}: {}", text(&refused));
+        assert_eq!(std::fs::read(out).unwrap(), b"mine");
+        let forced = nucle(&[command, &["--force"]].concat());
+        assert!(forced.status.success(), "{command:?}: {}", text(&forced));
+        assert_ne!(std::fs::read(out).unwrap(), b"mine");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// So did an order sheet, and a pool's strands.
+#[test]
+fn a_sheet_and_an_export_replace_a_file_only_with_force() {
+    let dir = scratch("sheets");
+    let run = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_nucle-cli")).current_dir(&dir).args(args).output().unwrap();
+    std::fs::write(dir.join("a.txt"), "to be ordered").unwrap();
+    std::fs::write(dir.join("p.nsl"), "pool lab: DnaPool { codec: Hedges, redundancy: 4x, profile: Twist }\nstore \"a.txt\" into lab\n").unwrap();
+    let ran = run(&["--pool-dir", "pool", "run", "p.nsl"]);
+    assert!(ran.status.success(), "{}", text(&ran));
+    let out = dir.join("mine.fasta");
+    for command in [&["hardware", "order", "p.nsl", "--vendor", "twist", "--out", "mine.fasta"][..], &["--pool-dir", "pool", "bootstrap", "export", "mine.fasta"]] {
+        std::fs::write(&out, b"mine").unwrap();
+        let refused = run(command);
+        assert!(!refused.status.success() && text(&refused).contains("already exists; use --force to replace it"), "{command:?}: {}", text(&refused));
+        assert_eq!(std::fs::read(&out).unwrap(), b"mine");
+        let forced = run(&[command, &["--force"]].concat());
+        assert!(forced.status.success(), "{command:?}: {}", text(&forced));
+        assert!(std::fs::read(&out).unwrap().starts_with(b">"));
+    }
+    // A batch file is written again and again, but not over a pool's files.
+    let before = std::fs::read(dir.join("pool").join("state.json")).unwrap();
+    for command in [
+        &["--pool-dir", "pool", "bootstrap", "export", "pool/state.json", "--force"][..],
+        &["hardware", "export", "p.nsl", "--provider", "file-export", "--confirm", "--output", "pool/state.json"],
+    ] {
+        let refused = run(command);
+        assert!(!refused.status.success() && text(&refused).contains("a pool is kept in"), "{command:?}: {}", text(&refused));
+    }
+    assert!(std::fs::read(dir.join("pool").join("state.json")).unwrap() == before);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The copy an image falls back to is its last chance, and was as easy to
+/// write over as any file.
+#[test]
+fn no_output_goes_over_an_images_own_files() {
+    let dir = scratch("image_files");
+    let (input, strands, image, pool) = (dir.join("in.bin"), dir.join("in.dna"), dir.join("disk.dnaimg"), dir.join("pool"));
+    let [input, strands, image, pool] = [&input, &strands, &image, &pool].map(|p| p.to_str().unwrap());
+    std::fs::write(input, [7; 16]).unwrap();
+    let block = |rest: &[&str]| nucle(&[&["block"], rest].concat());
+    for done in [
+        nucle(&["encode", input, "-o", strands]),
+        nucle(&["--pool-dir", pool, "store", input]),
+        block(&["create", image, "--backend", "rewritable-nanopore", "--block-size", "16", "--capacity-blocks", "2", "--latency-ms", "0"]),
+        block(&["write", image, "0", input]),
+        block(&["write", image, "1", input]),
+    ] {
+        assert!(done.status.success(), "{}", text(&done));
+    }
+    let previous = format!("{image}.previous");
+    let good = std::fs::read(&previous).unwrap();
+    // The image itself damaged, the copy is what tells whose files they are.
+    for damaged in [false, true] {
+        if damaged {
+            std::fs::write(image, [0; 500]).unwrap();
+        }
+        for own in ["", ".previous", ".damaged", ".lock", ".previous.tmp"].map(|suffix| format!("{image}{suffix}")) {
+            for command in [
+                &["block", "read", image, "0", "-o", &own, "--force"][..],
+                &["--pool-dir", pool, "retrieve", "in.bin", "-o", &own, "--force"],
+                &["decode", strands, "-s", "16", "-o", &own],
+                &["encode", input, "-o", &own, "--force"],
+            ] {
+                let refused = nucle(command);
+                assert!(!refused.status.success() && text(&refused).contains("block-device image"), "{command:?}: {}", text(&refused));
+            }
+        }
+        assert!(std::fs::read(&previous).unwrap() == good, "the copy was changed");
+    }
+    // Only the names around an image are its own.
+    let beside = format!("{image}.txt");
+    assert!(nucle(&["decode", strands, "-s", "16", "-o", &beside]).status.success());
+    let lock = dir.join("other.lock");
+    std::fs::write(&lock, "mine").unwrap();
+    assert!(nucle(&["decode", strands, "-s", "16", "-o", lock.to_str().unwrap()]).status.success());
     let _ = std::fs::remove_dir_all(&dir);
 }

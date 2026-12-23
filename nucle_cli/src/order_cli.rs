@@ -3,6 +3,7 @@
 //! checked against the vendor's limits. Nothing is ordered; the sheet is
 //! for a person to upload (see `nucle_hardware::order_sheet`).
 
+use crate::output_file::OutputFile;
 use crate::tube::{Tube, PAIRS_KNOWN};
 use nucle_codec::base::DnaStrand;
 use nucle_hardware::order_sheet::{check, melting_celsius, oligo_name, render, Difficult, Flanks, Oligo, OrderCheck, Vendor, HAIRPIN_ARM, PRIMER_3P_SCREEN};
@@ -20,6 +21,8 @@ pub struct OrderArgs {
     pub source: String,
     pub vendor: String,
     pub out: String,
+    /// Whether to replace a sheet that is there.
+    pub force: bool,
     pub pool: PoolArgs,
 }
 
@@ -92,6 +95,8 @@ fn order(args: &OrderArgs, passphrase: Option<&str>) -> Result<Order, String> {
     if args.pool.in_tube.iter().any(|path| same_file(path, &args.out)) {
         return Err(format!("'{}' says what the tube already holds; write the new sheet beside it, not over it", args.out));
     }
+    let sheet = OutputFile::new(&args.out, args.force);
+    sheet.check()?;
     let tube = Tube::read(&args.pool.in_tube, passphrase)?;
     let Stored { files, mut notes } = files_left_stored(&args.source)?;
     let mut named = HashSet::new();
@@ -104,9 +109,7 @@ fn order(args: &OrderArgs, passphrase: Option<&str>) -> Result<Order, String> {
     let written = |e: String| format!("{e}\nNo sheet was written.");
     let mut made = make(&files, Some(vendor), &args.pool, &tube, &mut notes).map_err(written)?;
     let report = review(&mut made.oligos, vendor, args.pool.allow_difficult, &mut notes).map_err(written)?;
-    if let Err(e) = nucle_durable::write_atomic(args.out.as_ref(), render(format, &made.oligos).as_ref()) {
-        return Err(format!("Error writing '{}': {e}", args.out));
-    }
+    sheet.write(render(format, &made.oligos).as_ref()).map_err(|e| format!("The sheet was not written: {e}"))?;
     Ok(Order { vendor, made, report, notes })
 }
 
