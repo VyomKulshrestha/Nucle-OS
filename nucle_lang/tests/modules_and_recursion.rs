@@ -149,6 +149,27 @@ fn unbounded_recursion_stops_with_an_error_instead_of_overflowing() {
     assert!(err.contains("exceeded the maximum call depth"), "{err}");
 }
 
+/// The depth limit is only a guard if the deepest nesting it allows fits
+/// the stack. A megabyte, in a debug build, is what Windows gives a
+/// program's first thread and half of what Rust gives a test's.
+#[test]
+fn the_deepest_nesting_allowed_fits_in_a_megabyte_of_stack() {
+    let src = "enum Job { Again, Done }\n\
+               fn go(action: Fn() -> Void) returns Void { let x: Void = action() }\n\
+               fn forever(job: Job) returns Void {\n\
+               \x20   let x: Void = match job {\n\
+               \x20       Again => go(fn() -> Void { let again: Void = forever(Job::Again) }),\n\
+               \x20       Done => go(fn() -> Void { let again: Void = forever(Job::Done) }),\n\
+               \x20   }\n\
+               }\n\
+               let x: Void = forever(Job::Again)\n";
+    let mut plan = compile(src).unwrap();
+    let dir = scratch();
+    let run = move || execute_program(&mut NucleOS::new(1), &mut plan, &dir).unwrap_err();
+    let err = std::thread::Builder::new().stack_size(1024 * 1024).spawn(run).unwrap().join().unwrap();
+    assert!(err.contains("exceeded the maximum call depth"), "{err}");
+}
+
 #[test]
 fn a_function_body_sees_top_level_compile_time_pools_but_not_runtime_values() {
     let ok = "import { archive_with_guarantee, medical_archive, illumina_recovery } from \"nuclescript/presets\"\n\

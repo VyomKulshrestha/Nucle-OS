@@ -11,6 +11,23 @@
 use crate::ast::{Declaration, FnEffectAnnotation, FnParam, TypeExpr};
 use std::collections::HashMap;
 
+/// What a [`Value::Closure`] holds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Closure {
+    /// The name of the `let` the literal was written in, by which its body
+    /// can call itself; `None` for one written anywhere else.
+    pub own_name: Option<String>,
+    pub params: Vec<FnParam>,
+    pub return_type: TypeExpr,
+    pub body: Vec<Declaration>,
+    pub captured_env: HashMap<String, Value>,
+    /// The effect ceilings (`Fn(...) -> T confirm hardware`) of every slot
+    /// this value was bound into on its way here. The checker promised the
+    /// body stays within each; the interpreter holds it to them while it
+    /// runs (see `codegen::observe`).
+    pub ceilings: Vec<FnEffectAnnotation>,
+}
+
 /// A value NucleScript code can bind and pass around at runtime. Never
 /// constructed for `Pool`/`Strand`/`Sequence`/plain-number bindings --
 /// those stay compile-time-only.
@@ -54,20 +71,9 @@ pub enum Value {
     /// why capture-by-snapshot is simply correct for this language
     /// (single-assignment `let` bindings mean there is no "later
     /// mutation" a by-value/by-reference distinction could ever observe).
-    Closure {
-        /// The name of the `let` the literal was written in, by which its
-        /// body can call itself; `None` for one written anywhere else.
-        own_name: Option<String>,
-        params: Vec<FnParam>,
-        return_type: TypeExpr,
-        body: Vec<Declaration>,
-        captured_env: HashMap<String, Value>,
-        /// The effect ceilings (`Fn(...) -> T confirm hardware`) of every
-        /// slot this value was bound into on its way here. The checker
-        /// promised the body stays within each; the interpreter holds it
-        /// to them while it runs (see `codegen::observe`).
-        ceilings: Vec<FnEffectAnnotation>,
-    },
+    /// Boxed, since the interpreter keeps several values on the stack at
+    /// every level of a nested call.
+    Closure(Box<Closure>),
     /// A user-declared `enum`'s runtime instance. Deliberately
     /// NOT how `Result` itself is represented (see `Value::Result` above)
     /// -- keeping them separate means the large amount of existing
@@ -94,10 +100,10 @@ impl Value {
         match (ty, self) {
             (TypeExpr::Result(ok, _), Value::Result(Ok(inner))) => inner.conforms_to(ok),
             (TypeExpr::Result(_, err), Value::Result(Err(_))) => **err == TypeExpr::Str,
-            (TypeExpr::Fn(params, _, _), Value::Closure { params: actual, .. }) => params.len() == actual.len(),
+            (TypeExpr::Fn(params, _, _), Value::Closure(closure)) => params.len() == closure.params.len(),
             (TypeExpr::Enum(name), Value::EnumInstance { enum_name, .. }) => name == enum_name,
             (TypeExpr::Result(..) | TypeExpr::Fn(..) | TypeExpr::Enum(_), _) => false,
-            (_, Value::Result(_) | Value::Closure { .. } | Value::EnumInstance { .. }) => false,
+            (_, Value::Result(_) | Value::Closure(_) | Value::EnumInstance { .. }) => false,
             (TypeExpr::Void, value) => matches!(value, Value::Unit | Value::Deleted { .. }),
             (TypeExpr::Str, value) => matches!(value, Value::Str(_)),
             // A file is named by a string until it is stored; `protect`

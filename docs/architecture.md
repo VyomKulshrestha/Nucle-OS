@@ -516,7 +516,7 @@ later attempt behave differently. Fixed by having `call_closure` insert
 the closure into its own fresh `env` before running its own body -- on
 *every* call, not just the first, which is what makes arbitrarily deep
 recursion work rather than one level. The name it goes in under is the
-one its `let` gave it (`Value::Closure::own_name`). It was first the name
+one its `let` gave it (`value::Closure::own_name`). It was first the name
 the call was made through, which for a closure passed to a parameter is
 the parameter's: that hid whatever the body meant by the same name. The
 shipped example was redesigned alongside the

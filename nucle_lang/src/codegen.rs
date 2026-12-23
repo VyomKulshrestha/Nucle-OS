@@ -20,7 +20,7 @@ use crate::effects::{effect_satisfies_annotation, function_table, FunctionTable}
 use crate::middle::{lower_pipeline, redundancy_written, MirOp};
 use crate::stored_name::{pool_path, stored_name};
 use crate::typeck::TypeReport;
-use crate::value::{EvalOutcome, Value};
+use crate::value::{Closure, EvalOutcome, Value};
 use nucle_synth::noise::SimulationConfig;
 use nucle_synth::profiles::HardwareProfile;
 use nucle_vfs::syscall::{CodecKind, NucleOS, PoolStatus};
@@ -118,9 +118,9 @@ fn observe(effect: Effect, confirmed: bool, target: String) {
 /// all in a `Pool<...>` slot is a pool that exists only while checking.
 fn bound_into(value: Value, ty: &TypeExpr) -> Value {
     match (value, ty) {
-        (Value::Closure { own_name, params, return_type, body, captured_env, mut ceilings }, TypeExpr::Fn(_, _, Some(ceiling))) => {
-            ceilings.push(*ceiling);
-            Value::Closure { own_name, params, return_type, body, captured_env, ceilings }
+        (Value::Closure(mut closure), TypeExpr::Fn(_, _, Some(ceiling))) => {
+            closure.ceilings.push(*ceiling);
+            Value::Closure(closure)
         }
         (Value::Unit, TypeExpr::Pool(_)) => Value::SimulatedPool,
         (value, _) => value,
@@ -249,23 +249,7 @@ fn eval_expr(
         // ordinary (not propagating) code path. `env` itself is never
         // mutated, so a pattern binding can't leak into the surrounding
         // function's own bindings once the arm returns.
-        Expr::Match { scrutinee, arms } => match eval_expr(scrutinee, env, funcs, pools, os, base_dir, steps, calling) {
-            EvalOutcome::Value(Value::Result(Ok(v))) => run_match_arm(arms, "Ok", Some(*v), env, funcs, pools, os, base_dir, steps, calling),
-            EvalOutcome::Value(Value::Result(Err(msg))) => run_match_arm(arms, "Err", Some(Value::Str(msg)), env, funcs, pools, os, base_dir, steps, calling),
-            EvalOutcome::Value(Value::EnumInstance { variant, payload, .. }) => {
-                run_match_arm(arms, &variant, payload.map(|b| *b), env, funcs, pools, os, base_dir, steps, calling)
-            }
-            // Unreachable for a program that passed type-checking
-            // (`check_match` guarantees the scrutinee is Result- or
-            // enum-shaped) -- passed through defensively rather than
-            // panicking.
-            other => {
-                if let EvalOutcome::Value(value) = &other {
-                    fault(format!("`match` on {:?}, which is neither a Result nor an enum", value));
-                }
-                other
-            }
-        },
+        Expr::Match { scrutinee, arms } => eval_match(scrutinee, arms, env, funcs, pools, os, base_dir, steps, calling),
         // Constructs a user enum instance -- mirrors `Expr::Ok`'s own
         // construction exactly: the payload (if any) is evaluated for
         // real, since it may itself be fallible (e.g. `MyEnum::Fallback(
@@ -310,62 +294,21 @@ fn eval_expr(
         // placeholder, same as it already is for any other expression;
         // see `eval_expr`'s trailing wildcard arm) is just as harmless to
         // capture as it already is to pass around anywhere else.
-        Expr::Closure { params, return_type, body, .. } => EvalOutcome::Value(Value::Closure {
+        Expr::Closure { params, return_type, body, .. } => EvalOutcome::Value(Value::Closure(Box::new(Closure {
             own_name: None,
             params: params.clone(),
             return_type: return_type.clone(),
             body: body.clone(),
             captured_env: env.clone(),
             ceilings: Vec::new(),
-        }),
+        }))),
         // `explicit_type_args` is purely a typeck-time hint (which
         // concrete profile a `PoolState::Var` unifies to) -- by the time
         // a program executes, every argument's real `Value` already
         // determines everything the interpreter needs, so it's ignored
         // here entirely, same as `type_params` on a `FunctionDecl` always
         // has been.
-        Expr::FunctionCall { name, args, .. } => {
-            // `protect data for guarantee` is a value-preserving stdlib
-            // intrinsic: at runtime its protected plan carries the same
-            // file/path value as `data`. The safety guarantee is static
-            // metadata, so it has no separate runtime representation.
-            if name == "protect" {
-                return args.first().map_or(EvalOutcome::Value(Value::Unit), |data| {
-                    eval_expr(data, env, funcs, pools, os, base_dir, steps, calling)
-                });
-            }
-            // `consensus_vote(pool, coverage: N)` is worked out by the
-            // checker; its recovered pool has no runtime shape.
-            if name == "consensus_vote" {
-                return EvalOutcome::Value(Value::Unit);
-            }
-            // Closures resolve first, same priority `typeck::TypeChecker`
-            // already validated the program against (a closure-bound
-            // name shadows a same-named global function) -- see
-            // `infer_expr`'s own `FunctionCall` arm comment for why.
-            if let Some(Value::Closure { own_name, params, return_type, body, captured_env, ceilings }) = env.get(name).cloned() {
-                let mut arg_values = Vec::with_capacity(args.len());
-                for arg in args {
-                    match eval_expr(arg, env, funcs, pools, os, base_dir, steps, calling) {
-                        EvalOutcome::Value(v) => arg_values.push(v),
-                        err @ EvalOutcome::Err(_) => return err,
-                    }
-                }
-                return call_closure(name, own_name.as_deref(), &params, &return_type, &body, &captured_env, &ceilings, arg_values, funcs, pools, os, base_dir, steps, calling);
-            }
-            let Some(func) = funcs.get(name).cloned() else {
-                fault(format!("call to '{}', which names no function or closure in scope", name));
-                return EvalOutcome::Err(format!("internal error: undeclared function '{}' reached execution", name));
-            };
-            let mut arg_values = Vec::with_capacity(args.len());
-            for arg in args {
-                match eval_expr(arg, env, funcs, pools, os, base_dir, steps, calling) {
-                    EvalOutcome::Value(v) => arg_values.push(v),
-                    err @ EvalOutcome::Err(_) => return err,
-                }
-            }
-            call_user_function(&func, arg_values, funcs, pools, os, base_dir, steps, calling)
-        }
+        Expr::FunctionCall { name, args, .. } => eval_call(name, args, env, funcs, pools, os, base_dir, steps, calling),
         // A real `Value::Str`, not just an inert placeholder -- this is
         // what makes a `File`/`Str`-typed parameter's argument (a plain
         // string literal at the call site) become a real, bound value
@@ -378,6 +321,92 @@ fn eval_expr(
         // checker has worked out all there is to know about it, and a
         // placeholder stands for it here.
         _ => EvalOutcome::Value(Value::Unit),
+    }
+}
+
+/// The arm of a `match` its scrutinee's value picks, evaluated. Apart from
+/// `eval_expr`, like `eval_call`, so that a call nested in one pays only for
+/// the stack its own path needs.
+#[allow(clippy::too_many_arguments)]
+fn eval_match(
+    scrutinee: &Expr,
+    arms: &[MatchArm],
+    env: &HashMap<String, Value>,
+    funcs: &FunctionTable,
+    pools: &HashMap<String, PoolDecl>,
+    os: &mut NucleOS,
+    base_dir: &Path,
+    steps: &mut Vec<String>,
+    calling: &mut HashSet<String>,
+) -> EvalOutcome {
+    match eval_expr(scrutinee, env, funcs, pools, os, base_dir, steps, calling) {
+        EvalOutcome::Value(Value::Result(Ok(v))) => run_match_arm(arms, "Ok", Some(*v), env, funcs, pools, os, base_dir, steps, calling),
+        EvalOutcome::Value(Value::Result(Err(msg))) => run_match_arm(arms, "Err", Some(Value::Str(msg)), env, funcs, pools, os, base_dir, steps, calling),
+        EvalOutcome::Value(Value::EnumInstance { variant, payload, .. }) => {
+            run_match_arm(arms, &variant, payload.map(|b| *b), env, funcs, pools, os, base_dir, steps, calling)
+        }
+        // Unreachable for a program that passed type-checking
+        // (`check_match` guarantees the scrutinee is Result- or
+        // enum-shaped) -- passed through defensively rather than
+        // panicking.
+        other => {
+            if let EvalOutcome::Value(value) = &other {
+                fault(format!("`match` on {:?}, which is neither a Result nor an enum", value));
+            }
+            other
+        }
+    }
+}
+
+/// `name(args...)`: a built-in, a closure in scope, or a function of the
+/// program's.
+#[allow(clippy::too_many_arguments)]
+fn eval_call(
+    name: &str,
+    args: &[Expr],
+    env: &HashMap<String, Value>,
+    funcs: &FunctionTable,
+    pools: &HashMap<String, PoolDecl>,
+    os: &mut NucleOS,
+    base_dir: &Path,
+    steps: &mut Vec<String>,
+    calling: &mut HashSet<String>,
+) -> EvalOutcome {
+    // `protect data for guarantee` is a value-preserving stdlib intrinsic:
+    // at runtime its protected plan carries the same file/path value as
+    // `data`. The safety guarantee is static metadata, so it has no separate
+    // runtime representation.
+    if name == "protect" {
+        return match args.first() {
+            Some(data) => eval_expr(data, env, funcs, pools, os, base_dir, steps, calling),
+            None => EvalOutcome::Value(Value::Unit),
+        };
+    }
+    // `consensus_vote(pool, coverage: N)` is worked out by the checker; its
+    // recovered pool has no runtime shape.
+    if name == "consensus_vote" {
+        return EvalOutcome::Value(Value::Unit);
+    }
+    let mut arg_values = Vec::with_capacity(args.len());
+    for arg in args {
+        match eval_expr(arg, env, funcs, pools, os, base_dir, steps, calling) {
+            EvalOutcome::Value(v) => arg_values.push(v),
+            err @ EvalOutcome::Err(_) => return err,
+        }
+    }
+    // Closures resolve first, same priority `typeck::TypeChecker` already
+    // validated the program against (a closure-bound name shadows a
+    // same-named global function) -- see `infer_expr`'s own `FunctionCall`
+    // arm comment for why.
+    if let Some(Value::Closure(closure)) = env.get(name) {
+        return call_closure(name, closure, arg_values, funcs, pools, os, base_dir, steps, calling);
+    }
+    match funcs.get(name) {
+        Some(func) => call_user_function(func, arg_values, funcs, pools, os, base_dir, steps, calling),
+        None => {
+            fault(format!("call to '{}', which names no function or closure in scope", name));
+            EvalOutcome::Err(format!("internal error: undeclared function '{}' reached execution", name))
+        }
     }
 }
 
@@ -842,12 +871,7 @@ fn call_user_function(
 #[allow(clippy::too_many_arguments)]
 fn call_closure(
     name: &str,
-    own_name: Option<&str>,
-    params: &[FnParam],
-    return_type: &TypeExpr,
-    body: &[Declaration],
-    captured_env: &HashMap<String, Value>,
-    ceilings: &[FnEffectAnnotation],
+    closure: &Closure,
     args: Vec<Value>,
     funcs: &FunctionTable,
     pools: &HashMap<String, PoolDecl>,
@@ -862,17 +886,10 @@ fn call_closure(
             name, MAX_CALL_DEPTH
         ));
     };
+    let Closure { own_name, params, return_type, body, captured_env, ceilings } = closure;
     let mut env = captured_env.clone();
     if let Some(own_name) = own_name {
-        let itself = Value::Closure {
-            own_name: Some(own_name.to_string()),
-            params: params.to_vec(),
-            return_type: return_type.clone(),
-            body: body.to_vec(),
-            captured_env: captured_env.clone(),
-            ceilings: ceilings.to_vec(),
-        };
-        env.insert(own_name.to_string(), itself);
+        env.insert(own_name.clone(), Value::Closure(Box::new(closure.clone())));
     }
     for (param, arg) in params.iter().zip(args) {
         check_conforms(&arg, &param.ty, pools, || format!("argument '{}' of closure '{}'", param.name, name));
@@ -940,16 +957,7 @@ fn exec_declaration(
     calling: &mut HashSet<String>,
 ) -> Result<Option<Value>, String> {
     match decl {
-        Declaration::Let(binding) => {
-            let value = eval_expr(&binding.expr, env, funcs, pools, os, base_dir, steps, calling).into_value()?;
-            check_conforms(&value, &binding.annotation, pools, || format!("'{}'", binding.name));
-            let mut value = bound_into(value, &binding.annotation);
-            if let (Expr::Closure { .. }, Value::Closure { own_name, .. }) = (&binding.expr, &mut value) {
-                *own_name = Some(binding.name.clone());
-            }
-            env.insert(binding.name.clone(), value.clone());
-            return Ok(Some(value));
-        }
+        Declaration::Let(binding) => return exec_let(binding, env, funcs, pools, os, base_dir, steps, calling).map(Some),
         Declaration::Operation(Operation::Store(op)) => {
             exec_store(op, env, pools, os, base_dir, steps)?;
         }
@@ -978,6 +986,28 @@ fn exec_declaration(
         | Declaration::Test(_) => {}
     }
     Ok(None)
+}
+
+/// `let name: T = expr`: evaluates, binds, and gives back the value.
+#[allow(clippy::too_many_arguments)]
+fn exec_let(
+    binding: &LetDecl,
+    env: &mut HashMap<String, Value>,
+    funcs: &FunctionTable,
+    pools: &HashMap<String, PoolDecl>,
+    os: &mut NucleOS,
+    base_dir: &Path,
+    steps: &mut Vec<String>,
+    calling: &mut HashSet<String>,
+) -> Result<Value, String> {
+    let value = eval_expr(&binding.expr, env, funcs, pools, os, base_dir, steps, calling).into_value()?;
+    check_conforms(&value, &binding.annotation, pools, || format!("'{}'", binding.name));
+    let mut value = bound_into(value, &binding.annotation);
+    if let (Expr::Closure { .. }, Value::Closure(closure)) = (&binding.expr, &mut value) {
+        closure.own_name = Some(binding.name.clone());
+    }
+    env.insert(binding.name.clone(), value.clone());
+    Ok(value)
 }
 
 /// Runs `body` sequentially against `env`, stopping the moment a
