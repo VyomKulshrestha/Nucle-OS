@@ -160,6 +160,9 @@ zero for strands that do not overlap.
 | ERP173549, high fidelity, 5 copies per strand | 11,293 | 657 | 1,335,075 | 125.5 | 0.25% | 9.25% |
 | ERP173549, high fidelity, 2 copies per strand | 11,293 | 1,481 | 1,038,156 | 105.8 | 0.21% | 9.25% |
 | ERP173549, low fidelity, 1000 copies per strand | 11,293 | 69 | 1,062,691 | 94.7 | 1.68% | 9.25% |
+| ERP173549, low fidelity, 50 copies per strand | 11,293 | 440 | 1,051,608 | 96.9 | 1.94% | 9.25% |
+| ERP173549, low fidelity, 25 copies per strand | 11,293 | 510 | 1,107,018 | 102.7 | 1.90% | 9.25% |
+| ERP173549, low fidelity, 10 copies per strand | 11,293 | 1,069 | 1,202,948 | 117.7 | 2.99% | 9.25% |
 | ERP173549, low fidelity, 5 copies per strand | 11,293 | 1,457 | 1,017,671 | 103.5 | 2.19% | 9.25% |
 
 ### All reads, next to published figures
@@ -259,6 +262,9 @@ Recovered exactly, % of the strands with a read; all run here, best in bold.
 | ERP173549, high fidelity, 5 copies per strand | 83.99 | 84.40 | 93.75 | 95.53 | 96.75 | 97.04 | 97.34 |
 | ERP173549, high fidelity, 2 copies per strand | 85.99 | 86.34 | 93.21 | 94.35 | 95.29 | 95.83 | 96.12 |
 | ERP173549, low fidelity, 1000 copies per strand | 17.78 | 26.10 | 86.72 | 95.01 | 96.60 | 96.92 | 96.95 |
+| ERP173549, low fidelity, 50 copies per strand | 14.71 | 20.29 | 72.74 | 84.23 | 88.88 | 90.38 | 90.60 |
+| ERP173549, low fidelity, 25 copies per strand | 15.62 | 21.80 | 71.51 | 83.04 | 87.61 | 89.24 | 89.69 |
+| ERP173549, low fidelity, 10 copies per strand | 14.25 | 19.84 | 58.56 | 71.47 | 77.97 | 81.84 | 83.36 |
 | ERP173549, low fidelity, 5 copies per strand | 14.31 | 17.98 | 55.16 | 66.70 | 74.06 | 78.40 | 80.25 |
 
 ### Recovered exactly, % of all strands designed (vote + length-aware polish)
@@ -274,6 +280,9 @@ Recovered exactly, % of the strands with a read; all run here, best in bold.
 | ERP173549, high fidelity, 5 copies per strand | 79.10 | 79.49 | 88.29 | 89.98 | 91.12 | 91.39 | 91.68 |
 | ERP173549, high fidelity, 2 copies per strand | 74.71 | 75.02 | 80.99 | 81.98 | 82.79 | 83.26 | 83.51 |
 | ERP173549, low fidelity, 1000 copies per strand | 17.67 | 25.94 | 86.19 | 94.43 | 96.01 | 96.33 | 96.36 |
+| ERP173549, low fidelity, 50 copies per strand | 14.14 | 19.50 | 69.91 | 80.95 | 85.42 | 86.86 | 87.07 |
+| ERP173549, low fidelity, 25 copies per strand | 14.91 | 20.82 | 68.28 | 79.29 | 83.65 | 85.21 | 85.64 |
+| ERP173549, low fidelity, 10 copies per strand | 12.90 | 17.96 | 53.02 | 64.70 | 70.59 | 74.09 | 75.47 |
 | ERP173549, low fidelity, 5 copies per strand | 12.47 | 15.66 | 48.05 | 58.10 | 64.51 | 68.28 | 69.89 |
 
 ### Errors left, % of bases (vote + length-aware polish)
@@ -289,6 +298,9 @@ Recovered exactly, % of the strands with a read; all run here, best in bold.
 | ERP173549, high fidelity, 5 copies per strand | 0.373 | 0.319 | 0.141 | 0.116 | 0.090 | 0.083 | 0.079 |
 | ERP173549, high fidelity, 2 copies per strand | 0.365 | 0.313 | 0.172 | 0.150 | 0.134 | 0.127 | 0.124 |
 | ERP173549, low fidelity, 1000 copies per strand | 2.057 | 1.373 | 0.311 | 0.159 | 0.120 | 0.110 | 0.110 |
+| ERP173549, low fidelity, 50 copies per strand | 2.307 | 1.765 | 0.701 | 0.493 | 0.378 | 0.347 | 0.340 |
+| ERP173549, low fidelity, 25 copies per strand | 2.295 | 1.720 | 0.720 | 0.504 | 0.401 | 0.365 | 0.357 |
+| ERP173549, low fidelity, 10 copies per strand | 3.688 | 2.549 | 1.475 | 1.141 | 0.973 | 0.874 | 0.822 |
 | ERP173549, low fidelity, 5 copies per strand | 2.960 | 2.319 | 1.365 | 1.091 | 0.959 | 0.882 | 0.855 |
 
 ### Recovered exactly, % of the strands with a read (vote alone)
@@ -304,10 +316,13 @@ Recovered exactly, % of the strands with a read; all run here, best in bold.
 | ERP173549, high fidelity, 5 copies per strand | 83.99 | 83.51 | 92.59 | 94.04 | 95.59 | 95.94 | 96.49 |
 | ERP173549, high fidelity, 2 copies per strand | 85.99 | 85.82 | 92.41 | 93.18 | 94.30 | 94.86 | 95.15 |
 | ERP173549, low fidelity, 1000 copies per strand | 17.78 | 21.42 | 78.53 | 92.39 | 94.98 | 95.41 | 95.45 |
+| ERP173549, low fidelity, 50 copies per strand | 14.71 | 16.86 | 64.90 | 77.33 | 85.99 | 87.93 | 88.46 |
+| ERP173549, low fidelity, 25 copies per strand | 15.62 | 17.90 | 63.38 | 75.71 | 84.73 | 86.95 | 87.68 |
+| ERP173549, low fidelity, 10 copies per strand | 14.25 | 16.81 | 51.32 | 62.25 | 72.42 | 77.09 | 79.71 |
 | ERP173549, low fidelity, 5 copies per strand | 14.31 | 15.44 | 47.85 | 58.14 | 68.29 | 73.13 | 76.06 |
 
 ### Decoding time, thread-seconds per 1,000 strands read (vote + length-aware polish)
 
-To be re-measured on an idle machine (`run.py --idle`): Clustered Nanopore Reads, MinION; DNAformer, MinION R9.4.1; DNAformer, Illumina; ERP173549, high fidelity, 1000 copies per strand; ERP173549, high fidelity, 25 copies per strand; ERP173549, high fidelity, 10 copies per strand; ERP173549, high fidelity, 5 copies per strand; ERP173549, high fidelity, 2 copies per strand; ERP173549, low fidelity, 1000 copies per strand; ERP173549, low fidelity, 5 copies per strand.
+To be re-measured on an idle machine (`run.py --idle`): Clustered Nanopore Reads, MinION; DNAformer, MinION R9.4.1; DNAformer, Illumina; ERP173549, high fidelity, 1000 copies per strand; ERP173549, high fidelity, 25 copies per strand; ERP173549, high fidelity, 10 copies per strand; ERP173549, high fidelity, 5 copies per strand; ERP173549, high fidelity, 2 copies per strand; ERP173549, low fidelity, 1000 copies per strand; ERP173549, low fidelity, 50 copies per strand; ERP173549, low fidelity, 25 copies per strand; ERP173549, low fidelity, 10 copies per strand; ERP173549, low fidelity, 5 copies per strand.
 
 <!-- end of tables -->
