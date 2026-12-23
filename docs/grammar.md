@@ -371,6 +371,38 @@ history, rather than making the second write a new version of the first.
 from cold where { ... }` returns only files stored in `cold`. Run output and
 `DnaFile` values carry the full `<pool>/<file>` path.
 
+A pool keeps a file under the path the program writes, so
+`store "2025/report.txt" into hot` is `hot/2025/report.txt` and does not
+touch `hot/2026/report.txt`. `./` and `a/..` are worked out, and `\` counts
+as `/`. A path that leaves the program's folder is kept under a folder that
+says how it left, because `nucle restore` takes these names from DNA and
+refuses to write one that climbs out of the folder it restores into:
+
+| Path | Name in the pool |
+|---|---|
+| `2025/report.txt`, `./2025/report.txt`, `2025\report.txt` | `2025/report.txt` |
+| `../shared/report.txt` | `_up/shared/report.txt` |
+| `/srv/report.txt` | `_root/srv/report.txt` |
+| `C:\data\report.txt` | `_drive/C/data/report.txt` |
+| `C:report.txt` | `_cwd/C/report.txt` |
+| `\\server\share\report.txt` | `_unc/server/share/report.txt` |
+
+(A backslash in a string literal is written `\\`.) Two different paths
+never get the same name. The name is worked out from the path alone, so a
+program gives the same names on every machine. It is also written into the
+archive header, and so into DNA, with room for 255 bytes, which is a reason
+to prefer short relative paths to absolute ones.
+
+`delete` finds a file by the path it was stored by. Earlier versions kept
+only the last part of the path, which leaves two cases:
+
+- A file name with no folder (`delete "report.txt" from hot`) also finds
+  `hot/2025/report.txt` when no `hot/report.txt` is there or was during the
+  run. If several files end that way the delete fails and lists them.
+- A pool written by an earlier version still holds `hot/report.txt`, and
+  that name still finds it. `delete "2025/report.txt" from hot` does not
+  delete it, because it could have come from anywhere: the error names it.
+
 ### Storage conditions and retention (`storage` / `retain`)
 
 ```nsl

@@ -20,6 +20,7 @@ pub mod playground;
 pub mod probabilistic;
 pub mod sim_backend;
 pub mod stdlib;
+pub mod stored_name;
 #[cfg(feature = "runtime")]
 pub mod test_runner;
 pub mod typeck;
@@ -43,6 +44,7 @@ pub use formatter::{format_source, is_formatted, FormatError};
 pub use lexer::{Lexer, Token, TokenKind};
 pub use parser::Parser;
 pub use playground::{analyze_source, PlaygroundDiagnostic, PlaygroundReport};
+pub use stored_name::pool_path;
 pub use sim_backend::{compile_simulation, SimulationPlan, SimulationStep};
 #[cfg(feature = "runtime")]
 pub use test_runner::{run_tests, TestFailure, TestResult, TestRunReport};

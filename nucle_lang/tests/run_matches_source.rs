@@ -50,10 +50,10 @@ impl Run {
     }
 }
 
-fn run(body: &str) -> Run {
+fn run_in(os: NucleOS, body: &str) -> Run {
     let source = format!("{POOLS}{body}");
     let mut plan = compile(&source).unwrap_or_else(|e| panic!("compile: {e}\n{source}"));
-    let mut os = NucleOS::new(50);
+    let mut os = os;
     let outcome = execute_program(&mut os, &mut plan, &folder()).map(|report| report.steps);
     let did = take_run_trace()
         .effects
@@ -68,6 +68,10 @@ fn run(body: &str) -> Run {
         })
         .collect();
     Run { os, did, outcome }
+}
+
+fn run(body: &str) -> Run {
+    run_in(NucleOS::new(50), body)
 }
 
 fn diagnostics(body: &str, level: DiagnosticLevel) -> Vec<(String, String)> {
@@ -285,6 +289,17 @@ fn a_deleted_files_variable_cannot_be_stored_again() {
     assert!(r.outcome.unwrap().iter().any(|s| s.starts_with("✗ store into cold") && s.contains("hot/a.txt")));
 }
 
+/// A loop over a pool's files hands each one over as the pool holds it,
+/// whatever folder it came from.
+#[test]
+fn a_file_from_a_loop_over_a_pool_can_be_copied_and_deleted() {
+    let r = run("store \"../shared/report.txt\" into hot\nstore \"2025/report.txt\" into hot\nfor f in files of hot {\n  store f into cold\n  delete f from hot confirm physical_key\n}\n");
+    assert!(r.outcome.is_ok(), "{:?}", r.outcome);
+    let holds = r.holds();
+    assert_eq!(holds.len(), 2, "{holds:?}");
+    assert!(holds.iter().all(|name| name.starts_with("cold/") && name.ends_with("/report.txt")), "{holds:?}");
+}
+
 // Noise.
 
 /// How many strands the pool holds of `name`, and how many it would with
@@ -321,6 +336,74 @@ fn a_function_runs_whatever_it_returns() {
     );
     assert_eq!(r.did, ["store hot/a.txt", "store cold/b.txt", "store hot/c.txt", "store hot/keep"]);
     assert!(r.outcome.unwrap().iter().any(|s| s.starts_with("✓ retrieve from hot")));
+}
+
+// Names inside a pool.
+
+#[test]
+fn files_with_one_base_name_do_not_overwrite_each_other() {
+    let mut r = run("store \"2025/report.txt\" into hot\nstore \"2026/report.txt\" into hot\nstore \"report.txt\" into hot\nstore \"../shared/report.txt\" into hot\n");
+    let holds = r.holds();
+    assert_eq!(holds.len(), 4, "{holds:?}");
+    for name in &holds {
+        assert_eq!(r.os.catalog.get_by_name(name).unwrap().version, 1, "{name}");
+    }
+    assert_eq!(r.os.dna_read("hot/2025/report.txt").unwrap(), b"the contents of 2025/report.txt");
+    assert_eq!(r.os.dna_read("hot/2026/report.txt").unwrap(), b"the contents of 2026/report.txt");
+    assert_eq!(r.os.dna_read("hot/report.txt").unwrap(), b"the contents of report.txt");
+}
+
+#[test]
+fn a_file_is_deleted_by_the_path_it_was_stored_by() {
+    let r = run(
+        "store \"2025/report.txt\" into hot\nstore \"../shared/report.txt\" into hot\nstore \"report.txt\" into hot\n\
+         delete \"./2025/report.txt\" from hot confirm physical_key\ndelete \"../shared/report.txt\" from hot confirm physical_key\n",
+    );
+    assert!(r.outcome.is_ok(), "{:?}", r.outcome);
+    assert_eq!(r.holds(), ["hot/report.txt"]);
+}
+
+/// 1.0 kept the base name alone, so its programs delete by it. That still
+/// works while it can only mean one file.
+#[test]
+fn a_base_name_alone_still_finds_the_one_file_that_has_it() {
+    let one = run("store \"2025/report.txt\" into hot\ndelete \"report.txt\" from hot confirm physical_key\n");
+    assert!(one.outcome.is_ok(), "{:?}", one.outcome);
+    assert_eq!(one.holds(), Vec::<String>::new());
+
+    let two = run("store \"2025/report.txt\" into hot\nstore \"2026/report.txt\" into hot\ndelete \"report.txt\" from hot confirm physical_key\n");
+    let message = two.outcome.as_ref().unwrap_err();
+    assert!(message.contains("hot/2025/report.txt") && message.contains("hot/2026/report.txt"), "{message}");
+    assert_eq!(two.holds().len(), 2);
+
+    // The program stored a file of exactly that name, so the name means it,
+    // even after it is gone.
+    let twice = run("store \"2025/report.txt\" into hot\nstore \"report.txt\" into hot\ndelete \"report.txt\" from hot confirm physical_key\ndelete \"report.txt\" from hot confirm physical_key\n");
+    assert!(twice.outcome.is_err());
+    assert_eq!(twice.holds(), ["hot/2025/report.txt"]);
+}
+
+/// A pool written before names kept their folders holds `hot/report.txt`.
+/// It is found by that name, and never taken for `2025/report.txt`.
+#[test]
+fn a_file_an_earlier_version_stored_is_found_by_its_old_name() {
+    let old_pool = || {
+        let mut os = NucleOS::new(50);
+        os.dna_write("hot/report.txt", b"stored long ago", 4).unwrap();
+        os
+    };
+    let by_name = run_in(old_pool(), "delete \"report.txt\" from hot confirm physical_key\n");
+    assert!(by_name.outcome.is_ok(), "{:?}", by_name.outcome);
+    assert_eq!(by_name.holds(), Vec::<String>::new());
+
+    let mut by_path = run_in(old_pool(), "delete \"2025/report.txt\" from hot confirm physical_key\n");
+    let message = by_path.outcome.as_ref().unwrap_err();
+    assert!(message.contains("hot/report.txt"), "the message does not name the file that is there: {message}");
+    assert_eq!(by_path.os.dna_read("hot/report.txt").unwrap(), b"stored long ago");
+
+    let mut copied = run_in(old_pool(), "for f in files of hot { store f into cold }\nstore \"2025/report.txt\" into hot\n");
+    assert_eq!(copied.holds(), ["cold/report.txt", "hot/2025/report.txt", "hot/report.txt"]);
+    assert_eq!(copied.os.dna_read("cold/report.txt").unwrap(), b"stored long ago");
 }
 
 // Programs that could never work.

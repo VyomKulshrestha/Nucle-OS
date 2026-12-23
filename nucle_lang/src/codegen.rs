@@ -18,6 +18,7 @@
 use crate::ast::*;
 use crate::effects::{effect_satisfies_annotation, function_table, FunctionTable};
 use crate::middle::{lower_pipeline, redundancy_written, MirOp};
+use crate::stored_name::{pool_path, stored_name};
 use crate::typeck::TypeReport;
 use crate::value::{EvalOutcome, Value};
 use nucle_synth::noise::SimulationConfig;
@@ -90,6 +91,9 @@ thread_local! {
     /// `Enum::Variant`, so a closure stored in an enum takes on the
     /// ceiling the payload type names.
     static ENUM_PAYLOADS: std::cell::RefCell<HashMap<String, TypeExpr>> = std::cell::RefCell::new(HashMap::new());
+    /// Every `<pool>/<name>` this run has stored a file under or deleted:
+    /// see `Source::find_in`.
+    static NAMES_USED: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
 }
 
 /// The trace of the last `execute_program` on this thread, taken whether
@@ -154,6 +158,7 @@ pub fn execute_program(
     let mut steps = Vec::new();
     RUN_TRACE.with(|t| *t.borrow_mut() = RunTrace::default());
     CEILINGS.with(|c| c.borrow_mut().clear());
+    NAMES_USED.with(|n| n.borrow_mut().clear());
     ENUM_PAYLOADS.with(|e| {
         let mut payloads = e.borrow_mut();
         payloads.clear();
@@ -479,12 +484,34 @@ impl Source {
         }
     }
 
-    /// Where the file goes when stored into `pool`, and so where a `delete`
-    /// finds it.
+    /// Where the file goes when stored into `pool`.
     fn path_in(&self, pool: &str) -> String {
         match self {
             Source::Disk(file) => pool_path(pool, file),
             Source::Stored(path) => format!("{pool}/{}", path.split_once('/').map_or(path.as_str(), |(_, name)| name)),
+        }
+    }
+
+    /// Where the file is in `pool`, for a `delete`: under the name `store`
+    /// gives it. A file name with no folder can also be the end of a longer
+    /// name (`report.txt` for `2025/report.txt`), since pools kept only the
+    /// file name in 1.0 and programs written for it delete by that; but only
+    /// when it can mean just one file, and never a name this run has used
+    /// for a file of its own.
+    fn find_in(&self, pool: &str, os: &NucleOS) -> Result<String, String> {
+        let path = self.path_in(pool);
+        let Source::Disk(file) = self else { return Ok(path) };
+        let name = stored_name(file);
+        if name.contains('/') || os.catalog.contains_name(&path) || NAMES_USED.with(|n| n.borrow().contains(&path)) {
+            return Ok(path);
+        }
+        let suffix = format!("/{name}");
+        let mut same: Vec<String> = os.dna_list(&format!("{pool}/")).into_iter().map(|f| f.filename).filter(|f| f.ends_with(&suffix)).collect();
+        same.sort();
+        match same.len() {
+            0 => Ok(path),
+            1 => Ok(same.remove(0)),
+            _ => Err(format!("'{name}' could be any of these files in {pool}: {}; write its folder too", same.join(", "))),
         }
     }
 }
@@ -530,6 +557,7 @@ fn store_file(source: &Source, pool: &str, settings: &StoreSettings, os: &mut Nu
         Ok(result) => result,
         Err(msg) => return failed(steps, msg),
     };
+    NAMES_USED.with(|n| n.borrow_mut().insert(path.clone()));
     steps.push(format!("✓ store into {}: {}", pool, result));
     if let Some((years, storage)) = &settings.retain {
         check_retention(os, &result, storage, *years, steps)?;
@@ -565,13 +593,22 @@ fn exec_delete(op: &DeleteOp, env: &HashMap<String, Value>, os: &mut NucleOS, st
     let source = Source::resolve(&op.file, env);
     let pool = resolve_pool(&op.pool, env);
     let deleted = pool.ok_or_else(|| holds_no_files(&op.pool)).and_then(|pool| {
-        let path = source.path_in(pool);
+        let path = source.find_in(pool, os)?;
         observe(Effect::Destructive, op.confirmed, path.clone());
-        os.dna_delete(&path)
+        os.dna_delete(&path).map_err(|err| match path.rsplit_once('/') {
+            // A pool written by an earlier version has the file name alone.
+            // It could be another file, so it is left for the program to ask
+            // for by that name.
+            Some((folder, name)) if folder != pool && os.catalog.contains_name(&format!("{pool}/{name}")) => {
+                format!("{err}; there is a '{pool}/{name}', the name earlier versions kept such a file under: if that is the one, delete \"{name}\"")
+            }
+            _ => err,
+        })
     });
     let pool = pool.unwrap_or(&op.pool);
     match deleted {
         Ok(result) => {
+            NAMES_USED.with(|n| n.borrow_mut().insert(result.filename.clone()));
             steps.push(format!("delete from {}: removed '{}' ({} strands)", pool, result.filename, result.strands_removed));
             Ok(Value::Deleted { filename: result.filename, strands_removed: result.strands_removed })
         }
@@ -680,16 +717,6 @@ fn render_years(y: f64) -> String {
     } else {
         format!("~{:.1} billion years", y / 1e9)
     }
-}
-
-/// The VFS path a pool's file lives at: `<pool>/<file name>`. Each
-/// declared pool is its own namespace, so storing `report.csv` into `hot`
-/// and into `cold` keeps two independent replicas rather than making the
-/// second a new version of the first, and `delete`/`retrieve` only ever
-/// touch the pool they name.
-fn pool_path(pool: &str, file: &str) -> String {
-    let name = Path::new(file).file_name().and_then(|n| n.to_str()).unwrap_or(file);
-    format!("{pool}/{name}")
 }
 
 /// Search hits whose file lives in `pool` (see [`pool_path`]), best first,

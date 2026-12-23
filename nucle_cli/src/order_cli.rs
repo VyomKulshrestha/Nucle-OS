@@ -88,8 +88,7 @@ pub fn oligos_for_program(path: &str) -> Result<Vec<Oligo>, String> {
     for op in lower_program(&plan.program).ops {
         let MirOp::Store { file, pool, codec, redundancy, simulate: false, .. } = op else { continue };
         let data = std::fs::read(base.join(&file)).map_err(|e| format!("Error reading '{file}': {e}"))?;
-        let name = Path::new(&file).file_name().and_then(|n| n.to_str()).unwrap_or(&file);
-        os.dna_write_with_codec(&format!("{pool}/{name}"), &data, redundancy, codec_kind(codec))?;
+        os.dna_write_with_codec(&nucle_lang::pool_path(&pool, &file), &data, redundancy, codec_kind(codec))?;
     }
     if os.catalog.list().is_empty() {
         return Err("the program stores nothing to synthesize: no store or pipeline outside a function writes for real".to_string());
