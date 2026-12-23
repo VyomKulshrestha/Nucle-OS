@@ -452,6 +452,56 @@ fn a_parameter_or_pattern_that_is_no_closure_hides_one() {
     assert!(codes.contains(&"E-ARG-TYPE-MISMATCH".to_string()), "{codes:?}");
 }
 
+/// What a pass of a loop over a pool's files binds ends with the pass. A run
+/// kept it, for the next pass and for what follows the loop, so a call the
+/// checker resolved to a function ran a closure the loop had bound.
+#[test]
+fn a_name_bound_in_a_files_loop_ends_with_its_pass() {
+    let stored = "store \"a.txt\" into archive\nstore \"b.txt\" into archive\nfn step() returns Void { }\n";
+    for (name, program) in [
+        ("x", format!("for f in files of archive {{\n    let step: Fn() -> Void = {DELETES}\n}}\nlet x: Void = step()\n")),
+        ("f", format!("for f in files of archive {{\n    let d: Void = step()\n    let step: Fn() -> Void = {DELETES}\n}}\n")),
+    ] {
+        let src = format!("{POOL}{stored}{program}");
+        assert_eq!(effect_of(&src, name), Effect::Pure);
+        assert_eq!(deletes_when_run(&src), [], "{program}");
+    }
+}
+
+/// A closure's body calls what its names stood for where it was written. A
+/// run put the closure itself under whatever name it was called through, so
+/// passed to a parameter named like something its body calls, it called
+/// itself, here with a delete `act` would have ignored.
+#[test]
+fn a_closure_called_through_a_parameter_keeps_the_names_it_was_written_with() {
+    let src = format!(
+        "{POOL}store \"a.txt\" into archive\n\
+         fn act(j: Fn() -> Void confirm physical_key) returns Void {{ }}\n\
+         let f: Fn(Fn() -> Void) -> Void = fn(k: Fn() -> Void) -> Void {{\n    let d: Void = k()\n    let wipe: Fn() -> Void = {DELETES}\n    let e: Void = act(wipe)\n}}\n\
+         fn through(act: Fn(Fn() -> Void) -> Void) returns Void {{\n    let quiet: Fn() -> Void = fn() -> Void {{ }}\n    let d: Void = act(quiet)\n}}\n\
+         let x: Void = through(f)\n"
+    );
+    assert_eq!(effect_of(&src, "x"), Effect::Pure);
+    assert_eq!(deletes_when_run(&src), []);
+}
+
+/// ...and a closure that calls itself finds itself under any name: called
+/// through a second one, or as a parameter, it stopped the run with an
+/// undeclared function.
+#[test]
+fn a_closure_that_calls_itself_can_be_called_through_another_name() {
+    let work = "enum Go {\n    Once,\n    Stop,\n}\nfn quiet() returns Void { }\n\
+        let work: Fn(Go) -> Void = fn(go: Go) -> Void {\n    let d: Void = match go {\n        Once => work(Go::Stop),\n        Stop => quiet(),\n    }\n    store \"a.txt\" into archive\n}\n";
+    for call in [
+        "let again: Fn(Go) -> Void = work\nlet x: Void = again(Go::Once)\n",
+        "fn run(step: Fn(Go) -> Void) returns Void {\n    let d: Void = step(Go::Once)\n}\nlet x: Void = run(work)\n",
+    ] {
+        let trace = run(&format!("{POOL}{work}{call}"));
+        assert_eq!(trace.faults, Vec::<String>::new(), "{call}");
+        assert_eq!(trace.effects.len(), 2, "{call}");
+    }
+}
+
 /// Checking a chain of calls takes a step per function. Every call used to
 /// work out the whole chain below it again, and every call to a generic
 /// function to check its body, and all the bodies below that, twice: three

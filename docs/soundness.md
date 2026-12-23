@@ -243,7 +243,7 @@ a ceiling may do inside one.
   delete. Both paths now count them. The comparison with the Lean rules
   found this one (below).
 
-Three more were ways round the checker that the generators could not reach,
+Five more were ways round the checker that the generators could not reach,
 since they wrote every operation as a statement or as the whole of a
 `let`, and nearly every name once.
 
@@ -270,6 +270,17 @@ since they wrote every operation as a statement or as the whole of a
   walk now resolves names as a run does. The type rules had a smaller
   version: a pattern, a parameter or a loop's file that is no closure left
   a closure of the same name callable, where a run called the function.
+- **A closure ran under the name it was called through.** A run put a
+  closure into its own scope, so that it can call itself, under the name
+  the call used. Passed to a parameter called `act`, a closure whose body
+  calls the function `act` called itself instead, with arguments the
+  function would have ignored. It is there under its own name now, which
+  also lets a closure that calls itself be passed on; before, that stopped
+  with an undeclared function.
+- **A loop over a pool's files kept its names.** A closure bound in one
+  pass was still there in the next, and after the loop, where the checker
+  had gone back to the function of that name. Each pass now has a scope of
+  its own.
 
 Each is pinned in `soundness_regressions.rs` too, and those tests also
 fail on the code before the fixes.

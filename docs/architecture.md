@@ -722,6 +722,12 @@ which gave a captured name whatever meaning it had there, and took time
 exponential in the depth of calls. `ProgramEffects` now holds one result
 per function, found as a least fixed point over the calls between them.
 
+The interpreter had two of the same kind. A closure was entered into its
+own environment under the name it was called through, not its own, hiding
+whatever its body meant by that name; and what one pass of a `for f in
+files of pool` loop bound was still there in the next pass and after the
+loop. `value::Closure::own_name` and an environment per pass fixed them.
+
 [soundness.md](soundness.md#the-machine-checked-core) proves in Lean that
 these rules, `ceiling_view` included, keep the confirmation, effect-report
 and ceiling promises for a core of the language.
