@@ -1120,20 +1120,13 @@ fn archive_with_retry() returns Result<DnaFile, Str> {
   self-recursive named function with no base case would — the recursive
   call needs to do something different each time (retry a different
   target, in the example below) to actually terminate.
-- **`nucle plan`/`nucle explain` narration through a `let`-bound
-  closure's own call** — the narrator now walks into a
-  `let`-bound closure's real body the same way it already walks a named
-  function's, checked with the same priority effect analysis
-  established (closures before named functions).
-- **Narration and effects through a `Fn(...)`-typed parameter** — a
-  closure passed to a function, `let`-bound or written inline as the
-  argument, is narrated wherever the function calls its parameter:
-  narration walks down from the top level, so at each call it knows which
-  closure the parameter receives. The same call carries that closure's
-  real effect, so `run(fn() -> Void { delete "a" from archive confirm
-  physical_key })` is Destructive where it's called, though `run` alone is
-  Pure. The closure's own operations are confirmed where it's written,
-  as everywhere else.
+- **`nucle plan` lists what a closure does where it is called**, whatever
+  name the call goes through: the plan follows the program from the top, into
+  every function and closure, the way a run does.
+- **A call carries the effect of the closure it passes.** `run(fn() -> Void {
+  delete "a" from archive confirm physical_key })` is Destructive where it's
+  called, though `run` alone is Pure. The closure's own operations are
+  confirmed where it's written, as everywhere else.
 
 See [docs/errors.md](errors.md) for `E-CLOSURE-RETURN-TYPE-MISMATCH`, and
 [`docs/examples/closure_retry.nsl`](examples/closure_retry.nsl) for a
@@ -1209,10 +1202,8 @@ fn run_cleanup() returns Void {
   never walks into a function or closure body: it runs a program that
   stores or deletes in one and asks for what happened, so ceilings don't
   change what that pipeline sees.
-- **Narration follows the real closure, not the ceiling** — see the
-  note on `nucle plan` above; a declared ceiling tells the compiler what
-  confirmation is needed, and the call site supplies the body to
-  narrate.
+- **`nucle plan` lists what the real closure does**, not what its ceiling
+  would allow.
 
 See [docs/errors.md](errors.md) for `E-FN-EFFECT-ARG-MISMATCH`, and
 [`docs/examples/effect_annotated_closure.nsl`](examples/effect_annotated_closure.nsl)

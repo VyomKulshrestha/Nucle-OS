@@ -27,7 +27,10 @@
 
 use nucle_codec::stable_rng::StableRng;
 use nucle_lang::effects::effect_summary;
-use nucle_lang::{compile, execute_program, execute_test, take_run_trace, CompileError, Declaration, Effect, Lexer, Parser, RunTrace};
+use nucle_lang::{
+    compile, compile_for_simulation, execute_program, execute_test, pool_path, take_run_trace, CompileError, Declaration, Effect, Lexer, Parser, RunTrace,
+    SimulationStep,
+};
 use nucle_vfs::syscall::NucleOS;
 use std::path::{Path, PathBuf};
 
@@ -47,6 +50,8 @@ struct Outcome {
     /// Top-level declarations whose static effect was above what ran.
     over_approximated: usize,
     declarations_that_ran: usize,
+    /// Whether the plan lists the stores and deletes that ran, and no other.
+    planned_exactly: bool,
 }
 
 /// `None` when the checker rejects `source`.
@@ -66,6 +71,8 @@ fn run_monitored(source: &str, base_dir: &Path, spare: &NucleOS) -> Option<Outco
     // removed); what it did up to there must still keep every promise.
     let _ = execute_program(&mut os, &mut plan, base_dir);
     let mut trace = take_run_trace();
+    let planned = planned(source);
+    let ran: Vec<String> = trace.effects.iter().map(|seen| format!("{} {}", if seen.effect == Effect::Destructive { "delete" } else { "store" }, seen.target)).collect();
     for at in 0..plan.program.declarations.len() {
         if matches!(plan.program.declarations[at], Declaration::Test(_)) {
             let mut os = NucleOS::new(1);
@@ -80,6 +87,17 @@ fn run_monitored(source: &str, base_dir: &Path, spare: &NucleOS) -> Option<Outco
     }
 
     let mut violations = Vec::new();
+    // `nucle plan` lists what runs, in order, and may list more: the arms of a
+    // `match` on something only the run knows.
+    // A loop over files that only the run knows is one step for all of them,
+    // and a call that may repeat itself for ever is shown twice at most.
+    let for_each = |op: &str| planned.iter().any(|step| step.split_once("(each file in").is_some_and(|(before, _)| op.starts_with(before)));
+    let abridged = ran.len() > planned.len() || planned.iter().any(|step| step.contains("(each file in"));
+    let mut listed = planned.iter();
+    let mut is_listed = |op: &String| if abridged { planned.contains(op) || for_each(op) } else { listed.any(|step| step == op) };
+    if let Some(missing) = ran.iter().find(|&op| !is_listed(op)) {
+        violations.push(format!("`{missing}` ran and is not in the plan, or not there in order:\n    ran {ran:?}\n    planned {planned:?}"));
+    }
     let mut worst = vec![None::<Effect>; promised.declarations.len()];
     for seen in &trace.effects {
         if seen.effect == Effect::Destructive && !seen.confirmed {
@@ -115,7 +133,20 @@ fn run_monitored(source: &str, base_dir: &Path, spare: &NucleOS) -> Option<Outco
         .zip(&promised.declarations)
         .filter(|(w, d)| w.is_some_and(|w| rank(d.effect) > rank(w)))
         .count();
-    Some(Outcome { trace, violations, over_approximated, declarations_that_ran })
+    Some(Outcome { trace, violations, over_approximated, declarations_that_ran, planned_exactly: planned == ran })
+}
+
+/// The stores and deletes of a program's plan, as `store pool/file`.
+fn planned(source: &str) -> Vec<String> {
+    let steps = compile_for_simulation(source).expect("it compiled before").steps;
+    steps
+        .into_iter()
+        .filter_map(|step| match step {
+            SimulationStep::Store { file, pool, .. } => Some(format!("store {}", pool_path(&pool, &file))),
+            SimulationStep::Delete { file, pool, .. } => Some(format!("delete {}", pool_path(&pool, &file))),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
@@ -1162,7 +1193,7 @@ fn generated_programs_keep_their_promises() {
     let spare = NucleOS::new(400);
     // NSL_SOUNDNESS_PROGRAMS runs a longer sweep by hand; CI runs 300.
     let programs: u64 = std::env::var("NSL_SOUNDNESS_PROGRAMS").ok().and_then(|n| n.parse().ok()).unwrap_or(300);
-    let (mut accepted, mut deletes, mut stores, mut over, mut ran) = (0, 0, 0, 0, 0);
+    let (mut accepted, mut deletes, mut stores, mut over, mut ran, mut exact) = (0, 0, 0, 0, 0, 0);
     let mut violations = Vec::new();
     for seed in 0..programs {
         let source = match seed % 5 {
@@ -1176,6 +1207,7 @@ fn generated_programs_keep_their_promises() {
         stores += outcome.trace.effects.iter().filter(|e| e.effect == Effect::Synthesis).count();
         over += outcome.over_approximated;
         ran += outcome.declarations_that_ran;
+        exact += u64::from(outcome.planned_exactly);
         if !outcome.violations.is_empty() {
             violations.push(format!("seed {seed}:\n  {}\n--- program ---\n{source}", outcome.violations.join("\n  ")));
         }
@@ -1183,9 +1215,11 @@ fn generated_programs_keep_their_promises() {
     let _ = std::fs::remove_dir_all(&dir);
     eprintln!(
         "{accepted} of {programs} programs accepted; {stores} stores and {deletes} deletes ran; \
-         {over} of {ran} top-level declarations that ran were given a stronger effect than they used"
+         {over} of {ran} top-level declarations that ran were given a stronger effect than they used; \
+         {exact} plans list exactly what ran"
     );
     assert!(violations.is_empty(), "{} programs broke a promise:\n{}", violations.len(), violations.iter().take(5).cloned().collect::<Vec<_>>().join("\n\n"));
+    assert!(exact >= accepted / 4, "only {exact} of {accepted} plans list what ran and nothing else");
     assert!(accepted >= programs / 3, "only {accepted} of {programs} generated programs were accepted");
     assert!(deletes as u64 >= programs / 3 && stores as u64 >= programs * 3, "too few operations ran: {deletes} deletes, {stores} stores");
 }

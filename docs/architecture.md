@@ -59,8 +59,9 @@ NucleScript source (.nsl)
 `nucle run` interprets the checked program itself, one declaration at a
 time, top level and function bodies through the same
 `codegen::exec_declaration`. The MIR is a summary of the top-level
-operations for `nucle plan`, `nucle explain`, `hardware export` and
-`hardware order`; the run does not go through it. It used to: the
+operations for `nucle explain` and for the hardware requests; the run does
+not go through it, and `nucle plan` takes only its simulated pools from
+there. It used to: the
 interpreter walked the program and took the next operation off a list
 lowered from the MIR at every statement, so a declaration that lowered to
 nothing, such as a pipeline without a store, left every later statement
@@ -570,21 +571,22 @@ fixing a real, latent false-positive `E-ARG-TYPE-MISMATCH` along the way
 (a `Pool<Var>`-typed expected parameter was being compared for flat
 equality against any concrete argument, which is always unequal).
 
-**`nucle plan`/`nucle explain` narration through a `let`-bound closure's
-own call**: `sim_backend.rs`'s `narrate_result_expr` now threads
-a `closures: &mut HashMap<String, Vec<Declaration>>` map (name → body),
-built incrementally by the same two declaration-walking loops that
-already existed, checked *before* the named-function lookup -- the exact
-priority `effects.rs`'s own earlier fix already established. This
-closed the `let`-bound case; a closure received as a `Fn(...)`-typed
-*parameter*, or an inline literal passed as an argument, followed later
-(see "Closures passed to `Fn(...)` parameters").
+**`nucle plan` follows the program** the way the interpreter runs it
+(`sim_backend::Planner`): one declaration after the other, into every call,
+with a scope that knows which file, pool, closure or enum value each name
+holds. Scopes and callees go by the interpreter's own rules (`names.rs`), so
+a step is listed where the run does it, with the file and the pool the run
+would use, and an operation written as an argument is listed like any other.
+What only a run knows, such as whether a store worked, leaves every arm of a
+`match` on it in the plan. A loop over a pool's files goes over those the plan
+has stored there, or is shown once if they hang on such a `match`. The monitor
+(`nucle_lang/tests/soundness.rs`) compares each generated program's plan with
+what it did.
 
 This is also why no cycle-guard machinery was needed for *mutual*
 recursion between closures: capture only ever sees bindings from *before*
 the literal's own position, so two independently-`let`-bound closures can
-never see each other -- `codegen.rs`'s existing `calling`/`func.name`
-guard (built for named function recursion) stays completely untouched.
+never see each other.
 
 `effects.rs` needed a real change, not just an additive match arm -- the
 one place this feature couldn't stay purely additive. Its walk had no
@@ -599,9 +601,7 @@ real, deliberately open gap at the time (its real body isn't knowable
 until runtime, so it was optimistically treated as `Pure`/confirmed, no
 worse than the pre-existing "can't resolve, assume Pure" fallback for
 any unresolvable name) -- closed by effect-annotated function types,
-below. `sim_backend.rs`'s narrator had the identical, symmetric gap for
-the same reason (it resolves callees by static name), closed with the
-effect side in "Closures passed to `Fn(...)` parameters" below -- see the
+below -- see the
 "Closures" section of [docs/grammar.md](grammar.md) for the full
 semantics.
 
@@ -609,9 +609,9 @@ semantics.
 
 Inside a function, a call to an unannotated `Fn(...)` parameter can't be
 analyzed: which closure arrives is only known where the function is
-called. Both passes that needed it now look there instead.
+called, so its effects are worked out there.
 
-- **Effects.** `effects::ProgramEffects` joins into a call's effect the real
+- `effects::ProgramEffects` joins into a call's effect the real
   effect of each closure the call passes to an unannotated `Fn(...)`
   parameter of its callee: an inline literal's body directly, a name the
   way a call to it would resolve (a `let`-bound closure, or a parameter
@@ -624,13 +624,6 @@ called. Both passes that needed it now look there instead.
   unchanged: each closure's own operations are already checked where the
   closure is written (`E-DELETE-UNCONFIRMED` and the rest), so a closure
   passed through a parameter never runs anything unconfirmed.
-- **Narration.** `nucle plan` walks down from the top level, so at every
-  call to a named function it knows which closure each `Fn(...)`
-  parameter receives. `narrate_result_expr` binds the parameter's name to
-  that closure's body (a `let`-bound one or an inline literal) for the
-  length of the call and restores whatever the name meant before, so a
-  `store` inside the closure is narrated wherever the callee calls the
-  parameter.
 
 ### Effect-annotated function types
 
