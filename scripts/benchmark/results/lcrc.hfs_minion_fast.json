@@ -1,0 +1,197 @@
+{
+  "dataset": {
+    "assignment": "by us: what lies between the two primers, found with up to 4 errors each on either strand of the read, goes to the strand most of its 12-mers come from, if at least 10 do and no other strand has as many; inserts more than 10 bases longer or shorter than ordered are left out",
+    "dataset": "lcrc",
+    "pool": "hfs_minion_fast",
+    "reads": {
+      "assigned": 124845,
+      "inserts_of_wrong_length": 2489,
+      "sequenced": 234900,
+      "unassigned": 14,
+      "without_both_primers": 114069
+    },
+    "source_files": [
+      "Grand_Canyon.jpg",
+      "Mount_Everest.jpg",
+      "Tang_Poem.txt"
+    ],
+    "strands": 11745,
+    "strands_with_reads": 11706,
+    "title": "LCRC, high-fidelity synthesis, MinION, fast calls",
+    "warning": null
+  },
+  "idle_machine": false,
+  "raw_error": 0.0643870399295126,
+  "scores": [
+    {
+      "bases": 1872960,
+      "cap": null,
+      "decode_seconds": 74.1094719,
+      "decoder": "vote",
+      "edits": 16419,
+      "exact": 6233,
+      "reads": 124845,
+      "strands": 11745,
+      "strands_with_reads": 11706,
+      "version": "754f386cf689"
+    },
+    {
+      "bases": 1872960,
+      "cap": null,
+      "decode_seconds": 151.0908448,
+      "decoder": "vote_and_polish",
+      "edits": 9913,
+      "exact": 8291,
+      "reads": 124845,
+      "strands": 11745,
+      "strands_with_reads": 11706,
+      "version": "754f386cf689"
+    },
+    {
+      "bases": 1872960,
+      "cap": 1,
+      "decode_seconds": 0.0215665,
+      "decoder": "vote",
+      "edits": 120208,
+      "exact": 58,
+      "reads": 11706,
+      "strands": 11745,
+      "strands_with_reads": 11706,
+      "version": "754f386cf689"
+    },
+    {
+      "bases": 1872960,
+      "cap": 1,
+      "decode_seconds": 0.027208,
+      "decoder": "vote_and_polish",
+      "edits": 120208,
+      "exact": 58,
+      "reads": 11706,
+      "strands": 11745,
+      "strands_with_reads": 11706,
+      "version": "754f386cf689"
+    },
+    {
+      "bases": 1872960,
+      "cap": 2,
+      "decode_seconds": 10.5195431,
+      "decoder": "vote",
+      "edits": 110583,
+      "exact": 65,
+      "reads": 23331,
+      "strands": 11745,
+      "strands_with_reads": 11706,
+      "version": "754f386cf689"
+    },
+    {
+      "bases": 1872960,
+      "cap": 2,
+      "decode_seconds": 37.5610511,
+      "decoder": "vote_and_polish",
+      "edits": 107458,
+      "exact": 104,
+      "reads": 23331,
+      "strands": 11745,
+      "strands_with_reads": 11706,
+      "version": "754f386cf689"
+    },
+    {
+      "bases": 1872960,
+      "cap": 3,
+      "decode_seconds": 22.4906107,
+      "decoder": "vote",
+      "edits": 66127,
+      "exact": 320,
+      "reads": 34756,
+      "strands": 11745,
+      "strands_with_reads": 11706,
+      "version": "754f386cf689"
+    },
+    {
+      "bases": 1872960,
+      "cap": 3,
+      "decode_seconds": 62.7744112,
+      "decoder": "vote_and_polish",
+      "edits": 44611,
+      "exact": 1498,
+      "reads": 34756,
+      "strands": 11745,
+      "strands_with_reads": 11706,
+      "version": "754f386cf689"
+    },
+    {
+      "bases": 1872960,
+      "cap": 5,
+      "decode_seconds": 36.9083528,
+      "decoder": "vote",
+      "edits": 33128,
+      "exact": 2346,
+      "reads": 56318,
+      "strands": 11745,
+      "strands_with_reads": 11706,
+      "version": "754f386cf689"
+    },
+    {
+      "bases": 1872960,
+      "cap": 5,
+      "decode_seconds": 86.7161212,
+      "decoder": "vote_and_polish",
+      "edits": 19241,
+      "exact": 5024,
+      "reads": 56318,
+      "strands": 11745,
+      "strands_with_reads": 11706,
+      "version": "754f386cf689"
+    },
+    {
+      "bases": 1872960,
+      "cap": 10,
+      "decode_seconds": 57.3393688,
+      "decoder": "vote",
+      "edits": 18015,
+      "exact": 5538,
+      "reads": 95746,
+      "strands": 11745,
+      "strands_with_reads": 11706,
+      "version": "754f386cf689"
+    },
+    {
+      "bases": 1872960,
+      "cap": 10,
+      "decode_seconds": 121.3015507,
+      "decoder": "vote_and_polish",
+      "edits": 10702,
+      "exact": 7891,
+      "reads": 95746,
+      "strands": 11745,
+      "strands_with_reads": 11706,
+      "version": "754f386cf689"
+    },
+    {
+      "bases": 1872960,
+      "cap": 20,
+      "decode_seconds": 71.583485,
+      "decoder": "vote",
+      "edits": 16470,
+      "exact": 6207,
+      "reads": 121280,
+      "strands": 11745,
+      "strands_with_reads": 11706,
+      "version": "754f386cf689"
+    },
+    {
+      "bases": 1872960,
+      "cap": 20,
+      "decode_seconds": 146.9039133,
+      "decoder": "vote_and_polish",
+      "edits": 9953,
+      "exact": 8266,
+      "reads": 121280,
+      "strands": 11745,
+      "strands_with_reads": 11706,
+      "version": "754f386cf689"
+    }
+  ],
+  "seed": 2021,
+  "shared_16mers": 0.0005613540611558844
+}
