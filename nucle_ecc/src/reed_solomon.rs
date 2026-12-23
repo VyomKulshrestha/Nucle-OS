@@ -389,7 +389,8 @@ impl ReedSolomon {
     }
 
     fn encode_stripe(&self, data_strands: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, RsError> {
-        let strand_len = data_strands[0].len();
+        // Shorter strands count as if padded with zeros to the longest.
+        let strand_len = data_strands.iter().map(Vec::len).max().unwrap_or(0);
         let k = data_strands.len();
         let n = self.config.parity_count;
 
@@ -445,8 +446,9 @@ impl ReedSolomon {
         }
 
         let mut result = Vec::with_capacity(received.len());
-        for (data_chunk, parity_chunk) in received.chunks(max_per_stripe).zip(parity.chunks(n)) {
-            result.extend(self.decode_stripe(data_chunk, parity_chunk)?);
+        let mut parity_chunks = parity.chunks(n);
+        for data_chunk in received.chunks(max_per_stripe) {
+            result.extend(self.decode_stripe(data_chunk, parity_chunks.next().unwrap_or(&[]))?);
         }
         Ok(result)
     }
@@ -873,6 +875,36 @@ mod tests {
         let received = vec![None, None, Some(data[2].clone())];
         let result = rs.decode_block(&received, &parity_opt);
         assert!(result.is_err());
+    }
+
+    /// The parity used to be as long as the first strand of the stripe.
+    /// Bytes past it had none, and reading them back undamaged gave zeros.
+    #[test]
+    fn parity_covers_strands_longer_than_the_first() {
+        for parity_count in [1, 2, 4] {
+            let rs = ReedSolomon::new(RsConfig::new(parity_count));
+            let data = [vec![1], vec![2, 3], vec![4, 5, 6]];
+            let padded = vec![vec![1, 0, 0], vec![2, 3, 0], vec![4, 5, 6]];
+            let parity: Vec<Option<Vec<u8>>> = rs.encode_block(&data).unwrap().into_iter().map(Some).collect();
+            let mut received: Vec<Option<Vec<u8>>> = data.iter().cloned().map(Some).collect();
+            assert_eq!(rs.decode_block(&received, &parity).unwrap(), padded, "parity {parity_count}, nothing missing");
+            received[2] = None;
+            assert_eq!(rs.decode_block(&received, &parity).unwrap(), padded, "parity {parity_count}, the longest missing");
+        }
+    }
+
+    /// Parity slots left off the end are strands that did not arrive. For
+    /// a file of several stripes they used to take the data of the last
+    /// stripes with them, without an error.
+    #[test]
+    fn a_stripe_without_its_parity_keeps_its_data() {
+        let rs = ReedSolomon::new(RsConfig::new(4));
+        let data: Vec<Vec<u8>> = (0..600u32).map(|i| vec![i as u8, (i >> 8) as u8]).collect();
+        let parity: Vec<Option<Vec<u8>>> = rs.encode_block(&data).unwrap().into_iter().map(Some).collect();
+        let received: Vec<Option<Vec<u8>>> = data.iter().cloned().map(Some).collect();
+        for kept in [12, 9, 8, 4, 0] {
+            assert_eq!(rs.decode_block(&received, &parity[..kept]).unwrap(), data, "{kept} parity slots");
+        }
     }
 
     #[test]
