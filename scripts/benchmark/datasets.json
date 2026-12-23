@@ -1,0 +1,456 @@
+{
+ "cnr": {
+  "title": "Clustered Nanopore Reads (Microsoft)",
+  "source": "https://github.com/microsoft/clustered-nanopore-reads-dataset",
+  "cite": "Srinivasavaradhan et al., ISIT 2021",
+  "licence": "MIT",
+  "redistributable": true,
+  "files": [
+   {
+    "name": "Centers.txt",
+    "url": "https://raw.githubusercontent.com/microsoft/clustered-nanopore-reads-dataset/6938f44796185902a08381943c2895782886c5c3/Centers.txt",
+    "size": 1120000,
+    "git_blob_sha1": "2d72f78cd86f2172578aaae297113a4baa14975c"
+   },
+   {
+    "name": "Clusters.txt",
+    "url": "https://raw.githubusercontent.com/microsoft/clustered-nanopore-reads-dataset/6938f44796185902a08381943c2895782886c5c3/Clusters.txt",
+    "size": 30452518,
+    "git_blob_sha1": "95a71c77cb82f6d501d6aa99c7415591565c5ae3"
+   }
+  ]
+ },
+ "dnaformer": {
+  "title": "DNAformer binned reads",
+  "source": "https://zenodo.org/records/17473983",
+  "cite": "Bar-Lev et al., Nature Machine Intelligence 2025",
+  "licence": "CC-BY-4.0",
+  "redistributable": true,
+  "files": [
+   {
+    "name": "BinnedNanoporeTwoFlowcells_Random.txt",
+    "url": "https://zenodo.org/records/17473983/files/BinnedNanoporeTwoFlowcells_Random.txt?download=1",
+    "size": 174918658,
+    "md5": "54c03234dfe3490f3c039f513f1622bf"
+   },
+   {
+    "name": "BinnedNanoporeSecondFlowcell_Random.txt",
+    "url": "https://zenodo.org/records/17473983/files/BinnedNanoporeSecondFlowcell_Random.txt?download=1",
+    "size": 73099905,
+    "md5": "5b363c8aace79ea63727d7d4567ed4ee",
+    "optional": true
+   },
+   {
+    "name": "BinnedNanoporeFirstFlowcell_Semantic.txt",
+    "url": "https://zenodo.org/records/17473983/files/BinnedNanoporeFirstFlowcell_Semantic.txt?download=1",
+    "size": 98311436,
+    "md5": "cf2831d175ed866a1c20d9a13d7dec5c",
+    "optional": true
+   },
+   {
+    "name": "BinnedNanoporeFirstFlowcell_Random.txt",
+    "url": "https://zenodo.org/records/17473983/files/BinnedNanoporeFirstFlowcell_Random.txt?download=1",
+    "size": 98531513,
+    "md5": "5c627000b488b0ebd48609bfb5655176",
+    "optional": true
+   },
+   {
+    "name": "sequences_random_file.txt",
+    "url": "https://zenodo.org/records/17473983/files/sequences_random_file.txt?download=1",
+    "size": 7755000,
+    "md5": "d6f532510373d23840d56a7491ecd8c7"
+   },
+   {
+    "name": "BinnedNanoporeSecondFlowcell_Semantic.txt",
+    "url": "https://zenodo.org/records/17473983/files/BinnedNanoporeSecondFlowcell_Semantic.txt?download=1",
+    "size": 73476687,
+    "md5": "047a98b40da871f729bc5632338c6eaf",
+    "optional": true
+   },
+   {
+    "name": "BinnedNanoporeTwoFlowcells_Semantic.txt",
+    "url": "https://zenodo.org/records/17473983/files/BinnedNanoporeTwoFlowcells_Semantic.txt?download=1",
+    "size": 174944774,
+    "md5": "e13e0a0e604f29f29276124b75b44ed0"
+   },
+   {
+    "name": "BinnedTestIllumina_Random.txt",
+    "url": "https://zenodo.org/records/17473983/files/BinnedTestIllumina_Random.txt?download=1",
+    "size": 232467308,
+    "md5": "7e198c6c3fdea6e1ed7b2a0af5d29bdb"
+   },
+   {
+    "name": "BinnedTestIllumina_Semantic.txt",
+    "url": "https://zenodo.org/records/17473983/files/BinnedTestIllumina_Semantic.txt?download=1",
+    "size": 235407348,
+    "md5": "92235f64d2df38712cd30f3b85c136cf"
+   },
+   {
+    "name": "rand_file.bin",
+    "url": "https://zenodo.org/records/17473983/files/rand_file.bin?download=1",
+    "size": 1539626,
+    "md5": "3df095b563598e52dbbb751b0d23cdf7"
+   },
+   {
+    "name": "semantic_file.zip",
+    "url": "https://zenodo.org/records/17473983/files/semantic_file.zip?download=1",
+    "size": 1537521,
+    "md5": "7262f40b9a1a0df174e8f065db84bb2d"
+   },
+   {
+    "name": "sequences_semantic_file.txt",
+    "url": "https://zenodo.org/records/17473983/files/sequences_semantic_file.txt?download=1",
+    "size": 7755000,
+    "md5": "287b06f234d84448e3824cf0185fc4ea"
+   }
+  ]
+ },
+ "erp173549": {
+  "title": "Codec comparison pools (ERP173549)",
+  "source": "https://www.ebi.ac.uk/ena/browser/view/PRJEB90546",
+  "cite": "Gimpel et al., Nature Communications 2026",
+  "licence": "reads: open INSDC record, no licence stated; reference strands: GPL-3.0",
+  "redistributable": false,
+  "files": [
+   {
+    "name": "ERR15127735_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR151/035/ERR15127735/ERR15127735_1.fastq.gz",
+    "size": 71637682,
+    "md5": "d028e941cdc772e8644f25f3bbecc5d0"
+   },
+   {
+    "name": "ERR15127736_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR151/036/ERR15127736/ERR15127736_1.fastq.gz",
+    "size": 92290526,
+    "md5": "050f4f442c7d788187ae2ab87cb00daa"
+   },
+   {
+    "name": "ERR15127737_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR151/037/ERR15127737/ERR15127737_1.fastq.gz",
+    "size": 95300484,
+    "md5": "8807d385d6d9bef3fc5d64bb84374f9f"
+   },
+   {
+    "name": "ERR15127738_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR151/038/ERR15127738/ERR15127738_1.fastq.gz",
+    "size": 97543303,
+    "md5": "2ab52fae4b2946c535e6603ab388b56c"
+   },
+   {
+    "name": "ERR15127739_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR151/039/ERR15127739/ERR15127739_1.fastq.gz",
+    "size": 39575980,
+    "md5": "ed8f1c90584eab1fd526d44b2d7650ee"
+   },
+   {
+    "name": "ERR15127740_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR151/040/ERR15127740/ERR15127740_1.fastq.gz",
+    "size": 64895994,
+    "md5": "0b269b90d03bd9e6881b0fc145a34302"
+   },
+   {
+    "name": "ERR15127741_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR151/041/ERR15127741/ERR15127741_1.fastq.gz",
+    "size": 76928125,
+    "md5": "127aee788e59d3ee8fb19cf3a9eb1bfe"
+   },
+   {
+    "name": "ERR15127742_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR151/042/ERR15127742/ERR15127742_1.fastq.gz",
+    "size": 70471943,
+    "md5": "2ef90d3b4adc9f3f177c9d1c4cc0754a"
+   },
+   {
+    "name": "ERR15127743_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR151/043/ERR15127743/ERR15127743_1.fastq.gz",
+    "size": 67076636,
+    "md5": "27d2dbc23b680caf9b1c7657ddc8a347"
+   },
+   {
+    "name": "ERR15127744_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR151/044/ERR15127744/ERR15127744_1.fastq.gz",
+    "size": 67615989,
+    "md5": "4a33cc55b1a2a4df93bb525cd638f8f3"
+   },
+   {
+    "name": "padded_indexed.fasta",
+    "url": "https://raw.githubusercontent.com/fml-ethz/dt4dds-benchmark_notebooks/c45b36098bb3ded2d0c75d6b0e7468056841b7cb/07_PoolExperiments/final/combined/padded_indexed.fasta",
+    "size": 1652495,
+    "git_blob_sha1": "cedb67538d90a6a4fbb320ddfdfc34ee1571c6a7"
+   }
+  ]
+ },
+ "mgcplus": {
+  "title": "DNA-MGC+ in vitro pools",
+  "source": "https://zenodo.org/records/18848901",
+  "cite": "Khabbaz et al., arXiv 2603.14527",
+  "licence": "CC-BY-4.0",
+  "redistributable": true,
+  "files": [
+   {
+    "name": "DNA-MGC+ in vitro experiment data.zip",
+    "url": "https://zenodo.org/records/18848901/files/DNA-MGC%2B%20in%20vitro%20experiment%20data.zip?download=1",
+    "size": 483066723,
+    "md5": "ce93e05f028b706b3a58bc2ab66979fe"
+   }
+  ]
+ },
+ "lcrc": {
+  "title": "LCRC small-scale pools",
+  "source": "https://www.ebi.ac.uk/ena/browser/view/PRJNA1276869",
+  "cite": "Zhang et al., Science Advances 2026",
+  "licence": "reads: open INSDC record, no licence stated; reference strands and source files: MIT",
+  "redistributable": false,
+  "files": [
+   {
+    "name": "SRR33980957_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR339/057/SRR33980957/SRR33980957_1.fastq.gz",
+    "size": 300166,
+    "md5": "33974403b36299754f8db31a5cb2e801"
+   },
+   {
+    "name": "SRR33980957_2.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR339/057/SRR33980957/SRR33980957_2.fastq.gz",
+    "size": 299031,
+    "md5": "3e073ffb59c8d1c1de9c80aef5766af3"
+   },
+   {
+    "name": "SRR33980958_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR339/058/SRR33980958/SRR33980958_1.fastq.gz",
+    "size": 26849011,
+    "md5": "4f54733a84c1ca278b1faef0a2ccf5cf"
+   },
+   {
+    "name": "SRR33980958_2.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR339/058/SRR33980958/SRR33980958_2.fastq.gz",
+    "size": 28624132,
+    "md5": "60f035f5b8a62b131f914a607e7f54f2"
+   },
+   {
+    "name": "SRR33980959_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR339/059/SRR33980959/SRR33980959_1.fastq.gz",
+    "size": 84883890,
+    "md5": "c385177b84e78f3ad7003c3759c7b8e6"
+   },
+   {
+    "name": "SRR33980960_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR339/060/SRR33980960/SRR33980960_1.fastq.gz",
+    "size": 15772081,
+    "md5": "42748b57ba3e2d5e5c09eb048c44e6c0"
+   },
+   {
+    "name": "SRR33980960_2.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR339/060/SRR33980960/SRR33980960_2.fastq.gz",
+    "size": 15409506,
+    "md5": "68fef489b727182b3709fefb741c2373"
+   },
+   {
+    "name": "SRR33980961_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR339/061/SRR33980961/SRR33980961_1.fastq.gz",
+    "size": 19833837,
+    "md5": "da3980396a7ea323d2b302b9a6241c9a"
+   },
+   {
+    "name": "SRR33980962_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR339/062/SRR33980962/SRR33980962_1.fastq.gz",
+    "size": 67154683,
+    "md5": "af3b75704c2fac47c52cf10e176359a0"
+   },
+   {
+    "name": "SRR33980963_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR339/063/SRR33980963/SRR33980963_1.fastq.gz",
+    "size": 15848197,
+    "md5": "b4ba411abd208b25d81f8e5a6927efe5"
+   },
+   {
+    "name": "SRR33980963_2.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR339/063/SRR33980963/SRR33980963_2.fastq.gz",
+    "size": 15767974,
+    "md5": "ed9b54f524e154779dbe4ba25e935258"
+   },
+   {
+    "name": "oligoPool_11.7K.fa",
+    "url": "https://raw.githubusercontent.com/dna-storage-lab/DNAStorage_LCRC/ce35bb2720c49ea6d1e6bc17903655b45f9c6c51/LCRC_SmallScale/reference/DNA_oligoPool/oligoPool_11.7K.fa",
+    "size": 2431854,
+    "git_blob_sha1": "3676efd8535e0b5554408154234ed4e2dd1d18ab"
+   },
+   {
+    "name": "srcdata.txt",
+    "url": "https://raw.githubusercontent.com/dna-storage-lab/DNAStorage_LCRC/ce35bb2720c49ea6d1e6bc17903655b45f9c6c51/LCRC_SmallScale/reference/DNA_oligoPool/srcdata.txt",
+    "size": 1566000,
+    "git_blob_sha1": "4d92a42049af205fbace76e1322f9e8bee17dade"
+   },
+   {
+    "name": "Grand_Canyon.jpg",
+    "url": "https://raw.githubusercontent.com/dna-storage-lab/DNAStorage_LCRC/ce35bb2720c49ea6d1e6bc17903655b45f9c6c51/LCRC_SmallScale/srcdata/Grand_Canyon.jpg",
+    "size": 100161,
+    "git_blob_sha1": "ec3c29f610c8616185ee23223c8be2113e3750f8"
+   },
+   {
+    "name": "Mount_Everest.jpg",
+    "url": "https://raw.githubusercontent.com/dna-storage-lab/DNAStorage_LCRC/ce35bb2720c49ea6d1e6bc17903655b45f9c6c51/LCRC_SmallScale/srcdata/Mount_Everest.jpg",
+    "size": 95558,
+    "git_blob_sha1": "8fa1d6f8b8e7027892d75fcd9dde4950b72370da"
+   },
+   {
+    "name": "Tang_Poem.txt",
+    "url": "https://raw.githubusercontent.com/dna-storage-lab/DNAStorage_LCRC/ce35bb2720c49ea6d1e6bc17903655b45f9c6c51/LCRC_SmallScale/srcdata/Tang_Poem.txt",
+    "size": 945,
+    "git_blob_sha1": "b6154e2b10e4a9526bef32a0b95c7bb8e9976b5a"
+   }
+  ]
+ },
+ "ageing": {
+  "title": "DT4DDS ageing series (PRJEB65931)",
+  "source": "https://www.ebi.ac.uk/ena/browser/view/PRJEB65931",
+  "cite": "Gimpel et al., Nature Communications 2023",
+  "licence": "reads: open INSDC record, no licence stated; reference strands: no licence stated",
+  "redistributable": false,
+  "files": [
+   {
+    "name": "ERR12033803_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR120/003/ERR12033803/ERR12033803_1.fastq.gz",
+    "size": 61887250,
+    "md5": "f1e16ae10dab3b2bbd42bcf0f71adf7d"
+   },
+   {
+    "name": "ERR12033804_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR120/004/ERR12033804/ERR12033804_1.fastq.gz",
+    "size": 67116390,
+    "md5": "a436ca43bfa2e9354dfa198f4011d806"
+   },
+   {
+    "name": "ERR12033805_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR120/005/ERR12033805/ERR12033805_1.fastq.gz",
+    "size": 82622004,
+    "md5": "1c2fdbddc9eca65b72f33677ffc697cd"
+   },
+   {
+    "name": "ERR12033806_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR120/006/ERR12033806/ERR12033806_1.fastq.gz",
+    "size": 61926123,
+    "md5": "50711e496dfc4e661b5543b6f2c7f48d"
+   },
+   {
+    "name": "ERR12033807_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR120/007/ERR12033807/ERR12033807_1.fastq.gz",
+    "size": 62436555,
+    "md5": "a03c5a696d0a94c7853d7725ad781439"
+   },
+   {
+    "name": "ERR12033808_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR120/008/ERR12033808/ERR12033808_1.fastq.gz",
+    "size": 65136023,
+    "md5": "169c27837b2e855337b3be7f5dac6d09"
+   },
+   {
+    "name": "ERR12033809_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR120/009/ERR12033809/ERR12033809_1.fastq.gz",
+    "size": 80713573,
+    "md5": "aa812c687d24c12befe64dbf79392006"
+   },
+   {
+    "name": "ERR12033810_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR120/010/ERR12033810/ERR12033810_1.fastq.gz",
+    "size": 68155347,
+    "md5": "1f242501fb98e4c36b05e89fa8b79cee"
+   },
+   {
+    "name": "ERR12033811_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR120/011/ERR12033811/ERR12033811_1.fastq.gz",
+    "size": 56731476,
+    "md5": "a48384cbed1e2ee6f729cf5a23a63a40"
+   },
+   {
+    "name": "ERR12033812_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR120/012/ERR12033812/ERR12033812_1.fastq.gz",
+    "size": 60004158,
+    "md5": "8691307418b30ebc82562ee713d20a3a"
+   },
+   {
+    "name": "ERR12033813_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR120/013/ERR12033813/ERR12033813_1.fastq.gz",
+    "size": 71999799,
+    "md5": "9a33df705a8ad8dd14dd2bb108d0590e"
+   },
+   {
+    "name": "ERR12033814_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR120/014/ERR12033814/ERR12033814_1.fastq.gz",
+    "size": 78834289,
+    "md5": "77e4a9e9d7f7fa2021ff3adb206f1b04"
+   },
+   {
+    "name": "ERR12033815_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR120/015/ERR12033815/ERR12033815_1.fastq.gz",
+    "size": 73385876,
+    "md5": "71b6ec9a895486f02840ae872d7b7b8d"
+   },
+   {
+    "name": "ERR12033816_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR120/016/ERR12033816/ERR12033816_1.fastq.gz",
+    "size": 66340841,
+    "md5": "b00a7129517edf5341b6afcbb503a0fb"
+   },
+   {
+    "name": "ERR12033817_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR120/017/ERR12033817/ERR12033817_1.fastq.gz",
+    "size": 64128322,
+    "md5": "3ff310f2bf7b97da827a1888ad6297d2"
+   },
+   {
+    "name": "ERR12033818_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR120/018/ERR12033818/ERR12033818_1.fastq.gz",
+    "size": 82730169,
+    "md5": "3db3a849328f09c44fd80732432cdcd8"
+   },
+   {
+    "name": "ERR12033819_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR120/019/ERR12033819/ERR12033819_1.fastq.gz",
+    "size": 73130376,
+    "md5": "72b165209b2aa929177b7a3fc321954e"
+   },
+   {
+    "name": "ERR12033820_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR120/020/ERR12033820/ERR12033820_1.fastq.gz",
+    "size": 64705270,
+    "md5": "ea909abde42543bd6a2ecc9e9db3f39c"
+   },
+   {
+    "name": "ERR12033821_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR120/021/ERR12033821/ERR12033821_1.fastq.gz",
+    "size": 84087613,
+    "md5": "6fcfc789f9b4bb5c70e292031129fb98"
+   },
+   {
+    "name": "ERR12033822_1.fastq.gz",
+    "url": "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR120/022/ERR12033822/ERR12033822_1.fastq.gz",
+    "size": 72878249,
+    "md5": "26ef6d7302607f0ae6d6928f73ee32b1"
+   },
+   {
+    "name": "Genscript_GCall.fasta",
+    "url": "https://raw.githubusercontent.com/fml-ethz/dt4dds_notebooks/126e6da5c41f4e5de072b7a1a0934068b743de6c/data/Aging/0a_Genscript_GCall/design_files.fasta",
+    "size": 1410698,
+    "git_blob_sha1": "cbe3467327585f2dc7483d869d8608e65093c041"
+   },
+   {
+    "name": "Genscript_GCfix.fasta",
+    "url": "https://raw.githubusercontent.com/fml-ethz/dt4dds_notebooks/126e6da5c41f4e5de072b7a1a0934068b743de6c/data/Aging/0a_Genscript_GCfix/design_files.fasta",
+    "size": 1562650,
+    "git_blob_sha1": "466f4024fc9af0efa9188ab88b0065899e0e59e5"
+   },
+   {
+    "name": "Twist_GCall.fasta",
+    "url": "https://raw.githubusercontent.com/fml-ethz/dt4dds_notebooks/126e6da5c41f4e5de072b7a1a0934068b743de6c/data/Aging/0a_Twist_GCall/design_files.fasta",
+    "size": 1416000,
+    "git_blob_sha1": "a87f05318c6bbab78d255984dbc1ee03f6f783a8"
+   },
+   {
+    "name": "Twist_GCfix.fasta",
+    "url": "https://raw.githubusercontent.com/fml-ethz/dt4dds_notebooks/126e6da5c41f4e5de072b7a1a0934068b743de6c/data/Aging/0a_Twist_GCfix/design_files.fasta",
+    "size": 1416000,
+    "git_blob_sha1": "458e79dd3b64054a1289eaf6c48849c9865df095"
+   }
+  ]
+ }
+}

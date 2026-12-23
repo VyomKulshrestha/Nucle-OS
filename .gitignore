@@ -32,3 +32,5 @@ Thumbs.db
 /proofs/.lake/
 # Downloaded and prepared ERP173549 reads (GPL-3.0 references; see scripts/erp173549)
 /scripts/erp173549/data/
+# Python bytecode
+__pycache__/

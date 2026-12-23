@@ -1,0 +1,122 @@
+{
+ "source": "ACOR, arXiv 2610.36500v1, Table S1 (October 2026)",
+ "url": "https://arxiv.org/html/2610.36500v1",
+ "run_by": "the authors of ACOR, who ran the five baselines themselves; nothing here was run by this project",
+ "definition": "exact: share of non-empty clusters rebuilt with edit distance 0; accuracy: 1 minus summed edit distance over summed reference length, over the same clusters; all reads used, except that CPL used at most 32 per cluster",
+ "datasets": [
+  {
+   "row": "cnr",
+   "name": "Microsoft CNR",
+   "clusters": 9984,
+   "reads": 269709,
+   "methods": {
+    "ACOR": {
+     "exact": 0.943309,
+     "accuracy": 0.998303,
+     "mean_edit_distance": 0.186699
+    },
+    "BBS": {
+     "exact": 0.947716,
+     "accuracy": 0.998469,
+     "mean_edit_distance": 0.168369
+    },
+    "VS": {
+     "exact": 0.086538,
+     "accuracy": 0.928032,
+     "mean_edit_distance": 7.916466
+    },
+    "BMALA": {
+     "exact": 0.780048,
+     "accuracy": 0.993643,
+     "mean_edit_distance": 0.699219
+    },
+    "CPL": {
+     "exact": 0.95012,
+     "accuracy": 0.998617,
+     "mean_edit_distance": 0.152143
+    },
+    "MUSCLE": {
+     "exact": 0.846955,
+     "accuracy": 0.997642,
+     "mean_edit_distance": 0.259415
+    }
+   }
+  },
+  {
+   "row": "dnaformer nanopore",
+   "name": "DNAFormer nanopore",
+   "clusters": 109976,
+   "reads": 2354584,
+   "methods": {
+    "ACOR": {
+     "exact": 0.987525,
+     "accuracy": 0.998602,
+     "mean_edit_distance": 0.195706
+    },
+    "BBS": {
+     "exact": 0.987543,
+     "accuracy": 0.998744,
+     "mean_edit_distance": 0.175902
+    },
+    "VS": {
+     "exact": 0.738979,
+     "accuracy": 0.98716,
+     "mean_edit_distance": 1.797601
+    },
+    "BMALA": {
+     "exact": 0.937359,
+     "accuracy": 0.997736,
+     "mean_edit_distance": 0.317024
+    },
+    "CPL": {
+     "exact": 0.984388,
+     "accuracy": 0.998725,
+     "mean_edit_distance": 0.178566
+    },
+    "MUSCLE": {
+     "exact": 0.962719,
+     "accuracy": 0.998383,
+     "mean_edit_distance": 0.22644
+    }
+   }
+  },
+  {
+   "row": "dnaformer illumina",
+   "name": "DNAFormer Illumina",
+   "clusters": 109944,
+   "reads": 3183840,
+   "methods": {
+    "ACOR": {
+     "exact": 0.999154,
+     "accuracy": 0.999902,
+     "mean_edit_distance": 0.013734
+    },
+    "BBS": {
+     "exact": 0.999354,
+     "accuracy": 0.999924,
+     "mean_edit_distance": 0.010678
+    },
+    "VS": {
+     "exact": 0.999909,
+     "accuracy": 0.999998,
+     "mean_edit_distance": 0.000309
+    },
+    "BMALA": {
+     "exact": 0.999927,
+     "accuracy": 0.999998,
+     "mean_edit_distance": 0.000327
+    },
+    "CPL": {
+     "exact": 0.999891,
+     "accuracy": 0.999998,
+     "mean_edit_distance": 0.000337
+    },
+    "MUSCLE": {
+     "exact": 0.999927,
+     "accuracy": 0.999998,
+     "mean_edit_distance": 0.0003
+    }
+   }
+  }
+ ]
+}

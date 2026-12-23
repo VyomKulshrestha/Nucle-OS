@@ -38,6 +38,8 @@ jobs:
         run: cargo build --workspace --all-targets
       - name: Lint without warnings
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test the read benchmark's scripts
+        run: python3 -m unittest discover -s scripts/benchmark
       - name: Build public API documentation
         run: cargo doc --workspace --no-deps
       - name: Build browser runtime
