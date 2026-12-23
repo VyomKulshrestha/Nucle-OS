@@ -13,6 +13,7 @@ pub mod reed_solomon;
 pub mod fountain_code;
 pub mod consensus;
 pub mod cluster;
+pub mod parallel;
 pub mod pipeline;
 pub mod polish;
 pub mod realdata;

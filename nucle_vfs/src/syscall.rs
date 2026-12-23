@@ -27,6 +27,7 @@ use nucle_codec::ternary::{TernaryCodec, TernaryConfig};
 use nucle_codec::yinyang::{YinYangCodec, YinYangConfig};
 use nucle_ecc::reed_solomon::{ReedSolomon, RsConfig, MAX_PARITY};
 use nucle_ecc::consensus::build_consensus_with_length;
+use nucle_ecc::parallel::parallel_map;
 use nucle_ecc::pipeline::{compute_error_distribution, consensus_then_rs_decode_with_retry, pack_bases, vote_groups, RecoveryManifest};
 use nucle_index::primer::{PrimerLibrary, PrimerPair};
 use nucle_index::crispr_sim::{CrisprSimulator, CrisprConfig};
@@ -316,35 +317,6 @@ fn hedges_decode_rows(groups: &[&[DnaStrand]]) -> Vec<Option<Vec<u8>>> {
     let reader = read_by_read.then_some(&per_read);
     rows.extend(parallel_map(&rest, |&i| payload(i, reader, &mut RepairStats::default())));
     rows
-}
-
-/// `f` over `items` on every available core, results in input order. Work
-/// is handed out one item at a time, so a few slow items do not leave the
-/// other threads idle.
-fn parallel_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(items.len());
-    if workers <= 1 {
-        return items.iter().map(f).collect();
-    }
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..workers)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut mine = Vec::new();
-                    loop {
-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(item) = items.get(i) else { break };
-                        mine.push((i, f(item)));
-                    }
-                    mine
-                })
-            })
-            .collect();
-        handles.into_iter().flat_map(|h| h.join().expect("a decoding thread panicked")).collect()
-    });
-    done.sort_unstable_by_key(|(i, _)| *i);
-    done.into_iter().map(|(_, r)| r).collect()
 }
 
 // ---------------------------------------------------------------------------

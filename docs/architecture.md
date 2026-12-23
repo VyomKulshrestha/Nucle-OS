@@ -1129,8 +1129,9 @@ Reading a HEDGES file takes three steps:
    with five wrong bases in disputed columns, the soft search finishes in
    3,000 states where the plain one runs out.
 3. **Parallel.** Strands are independent, so after the trial they are
-   decoded on every available core, handed out one at a time so a few hard
-   strands do not leave the other threads idle.
+   decoded on every available core, up to 16 threads
+   (`nucle_ecc::parallel`), handed out one at a time so a few hard strands
+   do not leave the other threads idle.
 
 The search itself keys its visited states with a multiply-and-rotate hash
 instead of the default SipHash, which halved single-read decoding time
