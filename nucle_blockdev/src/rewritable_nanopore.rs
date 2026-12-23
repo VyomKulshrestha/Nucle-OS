@@ -43,9 +43,9 @@
 //! are caller-supplied with an illustrative (not verified) default.
 
 use crate::device::{BlockDevice, BlockDeviceError};
-use crate::persistence::{check_version, format_version, Origin, Stored};
+use crate::persistence::{blocks_to_save, check_version, saved_blocks, Origin, Stored};
 use crate::ImageDevice;
-use crate::support::{self, StoredGroups};
+use crate::support::{self, PackedGroups, StoredGroups};
 use nucle_codec::base::DnaStrand;
 use nucle_durable::Unusable;
 use nucle_synth::profiles::HardwareProfile;
@@ -116,6 +116,9 @@ struct RewritableNanoporeImage {
     backend: String,
     config: RewritableNanoporeConfig,
     blocks: Vec<Option<StoredGroups>>,
+    /// In place of `blocks` since format version 2.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    packed_blocks: Vec<Option<PackedGroups>>,
     write_generation: Vec<u64>,
     read_counter: u64,
 }
@@ -159,11 +162,13 @@ impl RewritableNanoporeBlockDevice {
 
 impl Stored for RewritableNanoporeBlockDevice {
     fn to_json(&self) -> Result<String, String> {
-        serde_json::to_string_pretty(&RewritableNanoporeImage {
-            format_version: format_version(&self.blocks),
+        let (format_version, blocks, packed_blocks) = blocks_to_save(&self.blocks);
+        serde_json::to_string(&RewritableNanoporeImage {
+            format_version,
             backend: "rewritable-nanopore".to_string(),
             config: self.config.clone(),
-            blocks: self.blocks.clone(),
+            blocks,
+            packed_blocks,
             write_generation: self.write_generation.clone(),
             read_counter: self.read_counter.load(std::sync::atomic::Ordering::Relaxed),
         })
@@ -174,19 +179,20 @@ impl Stored for RewritableNanoporeBlockDevice {
         check_version(bytes)?;
         let image: RewritableNanoporeImage =
             serde_json::from_slice(bytes).map_err(|e| format!("failed to parse device image: {e}"))?;
+        let blocks = saved_blocks(image.blocks, image.packed_blocks, image.config.coverage_depth)?;
         if image.backend != "rewritable-nanopore" {
             return Err(Unusable::Damaged(format!("invalid rewritable-nanopore image backend '{}'", image.backend)));
         }
         let expected = image.config.capacity_blocks as usize;
-        if image.blocks.len() != expected || image.write_generation.len() != expected {
+        if blocks.len() != expected || image.write_generation.len() != expected {
             return Err(Unusable::Damaged(format!(
                 "invalid rewritable-nanopore image: {} block slots and {} generations for capacity {}",
-                image.blocks.len(), image.write_generation.len(), image.config.capacity_blocks
+                blocks.len(), image.write_generation.len(), image.config.capacity_blocks
             )));
         }
         Ok(Self {
             config: image.config,
-            blocks: image.blocks,
+            blocks,
             write_generation: image.write_generation,
             read_counter: std::sync::atomic::AtomicU64::new(image.read_counter),
             origin: Origin::of(bytes),

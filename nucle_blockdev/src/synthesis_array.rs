@@ -34,9 +34,9 @@
 //! illustrative (not verified) default.
 
 use crate::device::{BlockDevice, BlockDeviceError};
-use crate::persistence::{check_version, format_version, Origin, Stored};
+use crate::persistence::{blocks_to_save, check_version, saved_blocks, Origin, Stored};
 use crate::ImageDevice;
-use crate::support::{self, StoredGroups};
+use crate::support::{self, PackedGroups, StoredGroups};
 use nucle_codec::base::DnaStrand;
 use nucle_durable::Unusable;
 use nucle_synth::profiles::HardwareProfile;
@@ -106,6 +106,9 @@ struct SynthesisArrayImage {
     backend: String,
     config: SynthesisArrayConfig,
     blocks: Vec<Option<StoredGroups>>,
+    /// In place of `blocks` since format version 2.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    packed_blocks: Vec<Option<PackedGroups>>,
 }
 
 impl SynthesisArrayBlockDevice {
@@ -197,11 +200,13 @@ impl SynthesisArrayBlockDevice {
 
 impl Stored for SynthesisArrayBlockDevice {
     fn to_json(&self) -> Result<String, String> {
-        serde_json::to_string_pretty(&SynthesisArrayImage {
-            format_version: format_version(&self.blocks),
+        let (format_version, blocks, packed_blocks) = blocks_to_save(&self.blocks);
+        serde_json::to_string(&SynthesisArrayImage {
+            format_version,
             backend: "synthesis-array".to_string(),
             config: self.config.clone(),
-            blocks: self.blocks.clone(),
+            blocks,
+            packed_blocks,
         })
         .map_err(|e| format!("failed to serialize block-device image: {e}"))
     }
@@ -210,16 +215,17 @@ impl Stored for SynthesisArrayBlockDevice {
         check_version(bytes)?;
         let image: SynthesisArrayImage =
             serde_json::from_slice(bytes).map_err(|e| format!("failed to parse device image: {e}"))?;
+        let blocks = saved_blocks(image.blocks, image.packed_blocks, image.config.coverage_depth)?;
         if image.backend != "synthesis-array" {
             return Err(Unusable::Damaged(format!("invalid synthesis-array image backend '{}'", image.backend)));
         }
-        if image.blocks.len() as u64 != image.config.capacity_blocks {
+        if blocks.len() as u64 != image.config.capacity_blocks {
             return Err(Unusable::Damaged(format!(
                 "invalid synthesis-array image: {} block slots for capacity {}",
-                image.blocks.len(), image.config.capacity_blocks
+                blocks.len(), image.config.capacity_blocks
             )));
         }
-        Ok(Self { config: image.config, blocks: image.blocks, origin: Origin::of(bytes) })
+        Ok(Self { config: image.config, blocks, origin: Origin::of(bytes) })
     }
 
     fn origin(&self) -> &Origin {

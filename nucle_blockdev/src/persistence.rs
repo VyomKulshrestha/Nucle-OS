@@ -7,7 +7,7 @@
 //! holds the image's lock from loading it to saving it, and [`save`] refuses
 //! to replace an image that has changed since it was loaded.
 
-use crate::support::StoredGroups;
+use crate::support::{PackedGroups, StoredGroups};
 use nucle_durable::{Current, Loaded, Problem, Unusable};
 use serde::Deserialize;
 use std::io::Read;
@@ -22,9 +22,30 @@ const TERNARY_BLOCKS: u32 = 1;
 /// for some other block. They refuse a version other than 1.
 const HEDGES_BLOCKS: u32 = 2;
 
-/// The lowest format version that says all there is to know about `blocks`.
-pub(crate) fn format_version(blocks: &[Option<StoredGroups>]) -> u32 {
-    if blocks.iter().flatten().any(StoredGroups::is_hedges) { HEDGES_BLOCKS } else { TERNARY_BLOCKS }
+/// The blocks of an image as version 1 has them, with every base on its own.
+type Blocks = Vec<Option<StoredGroups>>;
+/// And as version 2 has them.
+type PackedBlocks = Vec<Option<PackedGroups>>;
+
+/// The lowest format version that says all there is to know about `blocks`,
+/// and its `blocks` and `packed_blocks`. Version 2 has `blocks` too, empty:
+/// older releases parse the whole image before they look at its version, and
+/// could not say what is wrong with it otherwise.
+pub(crate) fn blocks_to_save(blocks: &[Option<StoredGroups>]) -> (u32, Blocks, PackedBlocks) {
+    if blocks.iter().flatten().any(StoredGroups::is_hedges) {
+        (HEDGES_BLOCKS, Vec::new(), blocks.iter().map(|block| block.as_ref().map(StoredGroups::pack)).collect())
+    } else {
+        (TERNARY_BLOCKS, blocks.to_vec(), Vec::new())
+    }
+}
+
+/// The blocks of an image, whichever way it has them, for a device that keeps
+/// `coverage_depth` copies of a strand.
+pub(crate) fn saved_blocks(blocks: Blocks, packed: PackedBlocks, coverage_depth: u32) -> Result<Blocks, String> {
+    if packed.is_empty() {
+        return Ok(blocks);
+    }
+    packed.into_iter().map(|block| block.map(|block| block.unpack(coverage_depth)).transpose()).collect()
 }
 
 /// The version of an image, refused if it is one this release cannot read.
@@ -72,7 +93,7 @@ impl Origin {
 
 /// A device that is kept in an image file.
 pub(crate) trait Stored: Sized {
-    /// The image as pretty-printed JSON.
+    /// The image as JSON.
     fn to_json(&self) -> Result<String, String>;
     /// The device in an image, checked against its own dimensions.
     fn from_json(bytes: &[u8]) -> Result<Self, Unusable>;
@@ -160,9 +181,14 @@ fn with_notice<D: Stored>(loaded: Loaded<D>) -> D {
     device
 }
 
+/// The image's bytes. The seal goes on a line of its own.
+fn sealed<D: Stored>(device: &D) -> Result<Vec<u8>, String> {
+    Ok(nucle_durable::seal(&device.to_json()?.replacen('{', "{\n", 1)))
+}
+
 /// Writes the image, on the word of the caller that it holds the lock.
 fn write<D: Stored>(device: &D, path: &Path, current: Current) -> Result<(), String> {
-    let bytes = nucle_durable::seal(&device.to_json()?);
+    let bytes = sealed(device)?;
     nucle_durable::save(path, &bytes, current).map_err(|e| format!("failed to write device image '{}': {e}", path.display()))?;
     device.origin().is_now(&bytes);
     Ok(())
@@ -204,7 +230,7 @@ pub(crate) fn create<D: Stored>(device: &D, path: &Path, replace: bool) -> Resul
         if !replace && (path.exists() || previous.exists()) {
             return Err(format!("image '{}' already exists", path.display()));
         }
-        let bytes = nucle_durable::seal(&device.to_json()?);
+        let bytes = sealed(device)?;
         nucle_durable::write_atomic(path, &bytes)
             .map_err(|e| format!("failed to write device image '{}': {e}", path.display()))?;
         for stale in [previous, nucle_durable::damaged_path(path)] {
@@ -279,8 +305,28 @@ mod tests {
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
     }
 
+    /// The blocks of an image with every base on its own, as images had them.
+    fn unpacked(image: &Value) -> Value {
+        let strands = |groups: &Value| -> Vec<Vec<Value>> {
+            let copies = |copies: &Value| {
+                let bases: Vec<String> = copies[1].as_str().unwrap().chars().map(String::from).collect();
+                vec![serde_json::json!({ "bases": bases }); copies[0].as_u64().unwrap() as usize]
+            };
+            groups.as_array().unwrap().iter().map(|group| group.as_array().unwrap().iter().flat_map(copies).collect()).collect()
+        };
+        let Some(blocks) = image["packed_blocks"].as_array() else { return image["blocks"].clone() };
+        let block = |block: &Value| {
+            let mut unpacked = block.clone();
+            unpacked["data_groups"] = strands(&block["data_groups"]).into();
+            unpacked["parity_groups"] = strands(&block["parity_groups"]).into();
+            unpacked
+        };
+        blocks.iter().map(|b| if b.is_null() { Value::Null } else { block(b) }).collect()
+    }
+
     /// The image as v0.1.98 saves it: with the fields it knows and no more.
     fn save_as_v0_1_98(path: &Path, mut image: Value) {
+        image["blocks"] = unpacked(&image);
         let known = |object: &mut Value, fields: &[&str]| object.as_object_mut().unwrap().retain(|key, _| fields.contains(&key.as_str()));
         known(&mut image, &["format_version", "backend", "config", "blocks", "write_generation", "read_counter"]);
         for block in image["blocks"].as_array_mut().unwrap().iter_mut().filter(|b| !b.is_null()) {
@@ -308,6 +354,80 @@ mod tests {
         nanopore.save(&path).unwrap();
         assert_eq!(json(&path)["format_version"], 2);
         assert_eq!(RewritableNanoporeBlockDevice::load(&path).unwrap().read_block(1).unwrap(), [8; 16]);
+    }
+
+    /// Every base used to take a line, 17 bytes or more, and every block read
+    /// of a nanopore image writes the whole of it.
+    #[test]
+    fn an_image_takes_little_more_than_its_bases() {
+        let path = scratch("size").join("disk.json");
+        let config = SynthesisArrayConfig { write_latency: std::time::Duration::ZERO, ..SynthesisArrayConfig::new(512, 2) };
+        let mut array = SynthesisArrayBlockDevice::new(config);
+        array.write_block(1, &[7; 512]).unwrap();
+        array.save(&path).unwrap();
+        // 41 strands of 152 bases or so, 5 copies of each, and 2 of parity.
+        let size = std::fs::metadata(&path).unwrap().len();
+        assert!(size < 43 * 5 * 160 + 2_000, "{size} bytes");
+        assert_eq!(SynthesisArrayBlockDevice::load(&path).unwrap().read_block(1).unwrap(), [7; 512]);
+
+        // The copies of a nanopore strand are alike as long as it is stored.
+        let config = RewritableNanoporeConfig { op_latency: std::time::Duration::ZERO, ..RewritableNanoporeConfig::new(512, 2) };
+        let mut nanopore = RewritableNanoporeBlockDevice::new(config);
+        nanopore.write_block(0, &[8; 512]).unwrap();
+        nanopore.save(&path).unwrap();
+        let size = std::fs::metadata(&path).unwrap().len();
+        assert!(size < 43 * 170 + 2_000, "{size} bytes");
+        let read = RewritableNanoporeBlockDevice::load(&path).unwrap();
+        assert_eq!(read.read_block(0).unwrap(), [8; 512]);
+        assert!(crate::ImageDevice::is_verified(&read, 0));
+    }
+
+    /// A number of copies is not taken on trust.
+    #[test]
+    fn more_copies_than_the_device_keeps_are_damage() {
+        let path = scratch("copies").join("disk.json");
+        let mut array = array(2);
+        array.write_block(0, &[7; 16]).unwrap();
+        array.save(&path).unwrap();
+        let mut image: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        image.as_object_mut().unwrap().remove("sha256");
+        image["packed_blocks"][0]["data_groups"][0][0][0] = (1u64 << 40).into();
+        let path = scratch("many_copies").join("disk.json");
+        std::fs::write(&path, image.to_string()).unwrap();
+        let error = SynthesisArrayBlockDevice::load(&path).err().unwrap();
+        assert!(error.contains("more copies than the device's"), "{error}");
+    }
+
+    /// What v0.1.98 reads an image into. It reads all of it before it looks
+    /// at the version, and has to get that far to say why it refuses.
+    #[test]
+    fn an_older_release_gets_as_far_as_the_version() {
+        #[derive(serde::Deserialize)]
+        #[allow(dead_code)]
+        struct V0198 {
+            format_version: u32,
+            backend: String,
+            config: SynthesisArrayConfig,
+            blocks: Vec<Option<Groups>>,
+        }
+        #[derive(serde::Deserialize)]
+        #[allow(dead_code)]
+        struct Groups {
+            data_groups: Vec<Vec<nucle_codec::base::DnaStrand>>,
+            parity_groups: Vec<Vec<nucle_codec::base::DnaStrand>>,
+            original_size: usize,
+        }
+        let path = scratch("reads_as").join("disk.json");
+        let mut array = array(2);
+        for version in [1, 2] {
+            array.save(&path).unwrap();
+            let image: V0198 = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(image.format_version, version);
+            assert_eq!(image.blocks.len(), if version == 1 { 2 } else { 0 });
+            if version == 1 {
+                array.write_block(0, &[7; 16]).unwrap();
+            }
+        }
     }
 
     /// Images that lost their blocks' layouts to such a save. The strands are

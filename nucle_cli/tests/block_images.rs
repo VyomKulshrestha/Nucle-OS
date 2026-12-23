@@ -107,8 +107,9 @@ fn a_damaged_image_costs_the_last_write_and_not_the_disk() {
         let good = fs::read(&image).unwrap();
         let good_previous = fs::read(&previous).unwrap();
         let mut one_base = good.clone();
-        let at = String::from_utf8(good.clone()).unwrap().rfind("\"A\"").unwrap();
-        one_base[at + 1] = b'C';
+        let is_base = |b: &u8| b"ACGT".contains(b);
+        let at = (0..good.len()).find(|&i| good[i..].iter().take(60).filter(|b| is_base(b)).count() == 60).unwrap() + 30;
+        one_base[at] = if good[at] == b'C' { b'A' } else { b'C' };
         let mut damages = vec![Some(vec![0; good.len()]), None];
         // Both backends are read by the same code; one goes through it all.
         if backend == "synthesis-array" {
@@ -156,12 +157,29 @@ fn an_image_without_a_checksum_still_opens() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A block with every base on its own, as version 1 of the format has them.
+fn unpacked(block: &serde_json::Value) -> serde_json::Value {
+    let mut block = block.clone();
+    for groups in block.as_object_mut().into_iter().flat_map(|b| b.iter_mut()).filter(|(key, _)| key.ends_with("_groups")).map(|(_, groups)| groups) {
+        for group in groups.as_array_mut().unwrap() {
+            let copies = group.as_array().unwrap().iter().flat_map(|copies| {
+                let bases: Vec<String> = copies[1].as_str().unwrap().chars().map(String::from).collect();
+                vec![serde_json::json!({ "bases": bases }); copies[0].as_u64().unwrap() as usize]
+            });
+            *group = copies.collect();
+        }
+    }
+    block
+}
+
 /// The image as v0.1.98 saves it after a `block write`: version 1, and
 /// without the fields it does not know.
 fn save_as_an_older_release(image: &Path) {
     let mut json: serde_json::Value = serde_json::from_slice(&fs::read(image).unwrap()).unwrap();
     json.as_object_mut().unwrap().remove("sha256");
     json["format_version"] = 1.into();
+    json["blocks"] = json["packed_blocks"].as_array().unwrap().iter().map(unpacked).collect();
+    json.as_object_mut().unwrap().remove("packed_blocks");
     for block in json["blocks"].as_array_mut().unwrap().iter_mut().filter_map(|b| b.as_object_mut()) {
         block.retain(|key, _| ["data_groups", "parity_groups", "original_size"].contains(&key.as_str()));
     }
@@ -212,8 +230,8 @@ fn every_read_of_a_nanopore_block_counts() {
     // A read that fails has been through the pore as well.
     let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&image).unwrap()).unwrap();
     json.as_object_mut().unwrap().remove("sha256");
-    json["blocks"][5]["data_groups"].as_array_mut().unwrap().iter_mut().for_each(|group| *group = serde_json::json!([]));
-    json["blocks"][5]["parity_groups"] = serde_json::json!([]);
+    json["packed_blocks"][5]["data_groups"].as_array_mut().unwrap().iter_mut().for_each(|group| *group = serde_json::json!([]));
+    json["packed_blocks"][5]["parity_groups"] = serde_json::json!([]);
     fs::write(&image, serde_json::to_vec_pretty(&json).unwrap()).unwrap();
     assert!(read(&dir, &image, 5).unwrap_err().contains("could not be read back"));
     assert_eq!(read_counter(&image), written + 4);

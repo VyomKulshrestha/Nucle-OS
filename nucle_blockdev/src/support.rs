@@ -107,6 +107,69 @@ impl StoredGroups {
     }
 }
 
+/// [`StoredGroups`] as a version 2 image has them: a strand is a string of its
+/// bases, and copies that are alike are written once, with their number. A
+/// base used to take a line of the image, and so did it in each of the copies
+/// of a nanopore strand, which are all alike.
+#[derive(Serialize, Deserialize)]
+pub struct PackedGroups {
+    data_groups: Vec<Vec<(usize, String)>>,
+    parity_groups: Vec<Vec<(usize, String)>>,
+    original_size: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    layout: Option<BlockLayout>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    checksum: Vec<u8>,
+}
+
+impl StoredGroups {
+    pub fn pack(&self) -> PackedGroups {
+        let pack = |groups: &[Vec<DnaStrand>]| -> Vec<Vec<(usize, String)>> {
+            let letters = |strand: &DnaStrand| strand.bases().iter().map(|base| base.to_char()).collect();
+            groups.iter().map(|group| group.chunk_by(|a, b| a == b).map(|alike| (alike.len(), letters(&alike[0]))).collect()).collect()
+        };
+        PackedGroups {
+            data_groups: pack(&self.data_groups),
+            parity_groups: pack(&self.parity_groups),
+            original_size: self.original_size,
+            layout: self.layout,
+            checksum: self.checksum.clone(),
+        }
+    }
+}
+
+impl PackedGroups {
+    /// The groups again. No strand has more than `most` copies, so that a
+    /// number that cannot be right is not taken for a request for memory.
+    pub fn unpack(self, most: u32) -> Result<StoredGroups, String> {
+        let most = most.max(1) as usize;
+        let unpack = |groups: Vec<Vec<(usize, String)>>| -> Result<Vec<Vec<DnaStrand>>, String> {
+            groups
+                .into_iter()
+                .map(|group| {
+                    let mut copies = Vec::new();
+                    for (count, bases) in group {
+                        let strand = if bases.is_empty() { Ok(DnaStrand::empty()) } else { DnaStrand::from_str(&bases) };
+                        let strand = strand.map_err(|e| format!("a strand of a block does not read: {e}"))?;
+                        if count > most - copies.len() {
+                            return Err(format!("a strand of a block has more copies than the device's {most}"));
+                        }
+                        copies.resize(copies.len() + count, strand);
+                    }
+                    Ok(copies)
+                })
+                .collect()
+        };
+        Ok(StoredGroups {
+            data_groups: unpack(self.data_groups)?,
+            parity_groups: unpack(self.parity_groups)?,
+            original_size: self.original_size,
+            layout: self.layout,
+            checksum: self.checksum,
+        })
+    }
+}
+
 fn checksum(data: &[u8]) -> Vec<u8> {
     Sha256::digest(data)[..4].to_vec()
 }
