@@ -32,6 +32,9 @@ CHUNK = 1 << 20
 # Leave this much of the disk free, whatever is asked for.
 KEEP_FREE = 15 * 10**9
 ATTEMPTS = 8
+# When ENA's server loses a file halfway it writes an error message into the
+# answer before it hangs up. So the end of a broken download is not trusted.
+DOUBTFUL = 1 << 16
 
 
 def load_manifest():
@@ -69,8 +72,11 @@ def download(entry, path):
     partial = path.with_name(path.name + ".part")
     for attempt in range(ATTEMPTS):
         have = partial.stat().st_size if partial.exists() else 0
-        if have >= entry["size"]:
+        if have == entry["size"]:
             break
+        if have:
+            have = max(0, have - DOUBTFUL)
+            os.truncate(partial, have)
         request = urllib.request.Request(entry["url"], headers={"User-Agent": "read-benchmark-fetch/1"})
         if have:
             request.add_header("Range", f"bytes={have}-")

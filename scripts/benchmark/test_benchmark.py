@@ -58,10 +58,11 @@ class Manifest(unittest.TestCase):
 
 
 class Download(Folder):
-    BODY = random.Random(1).randbytes(5000)
+    BODY = random.Random(1).randbytes(300_000)
 
     def serve(self):
-        """A server that breaks off the first answer halfway and honours ranges."""
+        """A server that honours ranges but breaks off its first answer, as
+        ENA's does: with an error message in the middle of the file."""
         asked = []
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -72,7 +73,7 @@ class Download(Folder):
                 body = Download.BODY[start:]
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                self.wfile.write(body[: 2000 if len(asked) == 1 else len(body)])
+                self.wfile.write(body if len(asked) > 1 else body[:200_000] + b"<Error>Premature end of message body</Error>")
 
             def log_message(self, *_):
                 pass
@@ -88,7 +89,7 @@ class Download(Folder):
         entry = {"name": "file", "url": url, "size": len(self.BODY), "md5": hashlib.md5(self.BODY).hexdigest()}
         fetch.fetch_and_check(entry, self.raw)
         self.assertEqual((self.raw / "file").read_bytes(), self.BODY)
-        self.assertEqual(asked, [None, "bytes=2000-"])
+        self.assertEqual(asked, [None, f"bytes={200_044 - fetch.DOUBTFUL}-"])
 
     def test_a_server_offering_another_size_is_refused(self):
         url, _ = self.serve()

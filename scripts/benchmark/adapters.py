@@ -333,9 +333,9 @@ MGCPLUS_ZIP = "DNA-MGC+ in vitro experiment data.zip"
 MGCPLUS_CODECS = ("MGC+(A,filtered)", "MGC+(A,unfiltered)", "MGC+(B,filtered)", "MGC+(B,unfiltered)", "DNAAeon", "Hedges")
 MGCPLUS_READS = {
     "illumina": ("Illumina", "Illumina"),
-    "nanopore_fast": ("Oxford Nanopore/dorado-fast", "nanopore, fast calls"),
-    "nanopore_hac": ("Oxford Nanopore/dorado-hac", "nanopore, high-accuracy calls"),
-    "nanopore_sup": ("Oxford Nanopore/dorado-sup", "nanopore, super-accurate calls"),
+    "nanopore_fast": ("Oxford Nanopore/dorado-fast", "PromethION R10.4.1, fast calls"),
+    "nanopore_hac": ("Oxford Nanopore/dorado-hac", "PromethION R10.4.1, high-accuracy calls"),
+    "nanopore_sup": ("Oxford Nanopore/dorado-sup", "PromethION R10.4.1, super-accurate calls"),
 }
 
 
