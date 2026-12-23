@@ -154,3 +154,59 @@ fn encrypting_a_pool_leaves_no_plain_copy_and_both_copies_can_be_opened() {
     assert_eq!(NucleOS::open(&dir, 10).unwrap().dna_read("last.txt").unwrap(), b"only in the last save");
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Leftovers in plain text, from saves that were interrupted and from a state
+/// that was damaged, when the pool is encrypted.
+#[test]
+fn encrypting_a_pool_clears_every_plain_leftover() {
+    for damaged in [false, true] {
+        let dir = two_saves("leftovers");
+        let state = dir.join(STATE_FILE_NAME);
+        let plain = fs::read(&state).unwrap();
+        for name in ["state.json.damaged", "state.json.tmp", "state.json.previous.tmp", "state.json.damaged.tmp"] {
+            fs::write(dir.join(name), &plain).unwrap();
+        }
+        if damaged {
+            // Its head is gone, and the names are all still there.
+            let mut bytes = plain.clone();
+            bytes[..200].fill(0);
+            fs::write(&state, bytes).unwrap();
+        }
+        NucleOS::open(&dir, 10).unwrap().enable_encryption(&dir, "a passphrase").unwrap();
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let leaks = fs::read(&path).unwrap().windows(8).any(|w| w == b"kept.txt");
+            assert!(!leaks || path.ends_with("audit.log"), "{} holds a file name", path.display());
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// The key was read from its copy in silence, and with that the pool had one
+/// file between it and being unreadable for good.
+#[test]
+fn a_missing_or_damaged_key_is_put_back_from_its_copy_and_said() {
+    let dir = two_saves("key");
+    NucleOS::open(&dir, 10).unwrap().enable_encryption(&dir, "a passphrase").unwrap();
+    let (key, copy) = (dir.join("key.json"), dir.join("key.json.previous"));
+    let good = fs::read(&key).unwrap();
+    for damage in [None, Some(vec![0; 40])] {
+        match &damage {
+            None => fs::remove_file(&key).unwrap(),
+            Some(bytes) => fs::write(&key, bytes).unwrap(),
+        }
+        assert!(NucleOS::open_encrypted(&dir, 10, "another").is_err());
+        assert!(fs::read(&key).ok() == damage, "restored for a wrong passphrase");
+        let mut os = NucleOS::open_encrypted(&dir, 10, "a passphrase").unwrap();
+        let notice = os.recovery_notice().expect("said nothing");
+        assert!(notice.contains("key.json") && notice.contains("put back"), "{notice}");
+        assert_eq!(os.dna_read("last.txt").unwrap(), b"only in the last save");
+        assert_eq!(fs::read(&key).unwrap(), good);
+        assert!(NucleOS::open_encrypted(&dir, 10, "a passphrase").unwrap().recovery_notice().is_none());
+    }
+    // And the other way round.
+    fs::remove_file(&copy).unwrap();
+    NucleOS::open_encrypted(&dir, 10, "a passphrase").unwrap();
+    assert_eq!(fs::read(&copy).unwrap(), good);
+    let _ = fs::remove_dir_all(&dir);
+}

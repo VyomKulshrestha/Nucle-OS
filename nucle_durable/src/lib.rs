@@ -39,6 +39,13 @@ pub fn damaged_path(path: &Path) -> PathBuf {
     beside(path, ".damaged")
 }
 
+/// What else [`save`] can leave beside a file: a damaged one that was moved,
+/// and what an interrupted save had written.
+pub fn leftovers(path: &Path) -> [PathBuf; 4] {
+    let (previous, damaged) = (previous_path(path), damaged_path(path));
+    [beside(path, ".tmp"), beside(&previous, ".tmp"), beside(&damaged, ".tmp"), damaged]
+}
+
 /// Flushes the directory `path` is in, so a rename in it is on the disk too.
 /// Windows has no such call for a directory; NTFS journals the rename, and
 /// the bytes it points at were flushed before it.

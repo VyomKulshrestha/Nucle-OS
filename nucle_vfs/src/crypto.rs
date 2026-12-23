@@ -30,7 +30,9 @@
 
 use chacha20poly1305::aead::{Aead, Generate, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
+use crate::syscall::{LOCK_FILE_NAME, STATE_FILE_NAME};
 use serde::{Deserialize, Serialize};
+use std::io::Read;
 use std::path::Path;
 
 const KEY_FILE_NAME: &str = "key.json";
@@ -54,9 +56,52 @@ struct KeyFile {
 /// True if `pool_dir` has been set up for encryption (`key.json` exists).
 /// A pool with no key file is a plain, unencrypted pool -- today's
 /// unchanged default behavior.
+///
+/// Where only the key's copy is left, the state tells. Releases up to v0.1.98
+/// do not know the copy, so one of them that decrypts a pool leaves it
+/// behind, and the state is plain text.
 pub fn is_encrypted(pool_dir: &Path) -> bool {
-    let path = pool_dir.join(KEY_FILE_NAME);
-    path.exists() || nucle_durable::previous_path(&path).exists()
+    let key = pool_dir.join(KEY_FILE_NAME);
+    let state = pool_dir.join(STATE_FILE_NAME);
+    let state = if state.exists() { state } else { nucle_durable::previous_path(&state) };
+    key.exists() || (nucle_durable::previous_path(&key).exists() && !head(&state).starts_with(STATE_START))
+}
+
+/// How a state that is not encrypted begins.
+const STATE_START: &[u8] = b"{\n  \"";
+
+/// The first 4 KB of a file; nothing if it cannot be read.
+fn head(path: &Path) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let _ = std::fs::File::open(path).map(|file| file.take(4096).read_to_end(&mut bytes));
+    bytes
+}
+
+/// Whether a file in an encrypted pool is there and holds something other
+/// than ciphertext, whole or damaged. Half the bytes of ciphertext are 128 or
+/// more; those of a state in JSON are ASCII, but for a few in file names.
+pub(crate) fn is_plain(path: &Path) -> bool {
+    let head = head(path);
+    !head.is_empty() && head.iter().filter(|&&b| b >= 128).count() * 4 < head.len()
+}
+
+/// Leaves nothing in plain text beside the state of a pool that was saved
+/// under `dek` as `saved`: a copy of the save before it is encrypted in its
+/// place, and what is left of damaged files and interrupted saves is removed.
+pub(crate) fn encrypt_what_is_beside(state: &Path, dek: &Dek, saved: &[u8]) -> Result<(), String> {
+    let previous = nucle_durable::previous_path(state);
+    let left = |path: &Path, e: std::io::Error| format!("'{}' still holds plain text and could not be cleared: {e}", path.display());
+    if is_plain(&previous) {
+        let bytes = std::fs::read(&previous).map_err(|e| left(&previous, e))?;
+        let bytes = if bytes.starts_with(STATE_START) { encrypt_bytes(dek, &bytes)? } else { saved.to_vec() };
+        nucle_durable::write_atomic(&previous, &bytes).map_err(|e| left(&previous, e))?;
+    }
+    for path in nucle_durable::leftovers(state) {
+        if is_plain(&path) {
+            std::fs::remove_file(&path).map_err(|e| left(&path, e))?;
+        }
+    }
+    Ok(())
 }
 
 fn derive_wrapping_key(passphrase: &str, salt: &[u8]) -> Result<Key, String> {
@@ -114,11 +159,21 @@ fn write_key_file(pool_dir: &Path, key_file: &KeyFile) -> Result<(), String> {
 /// this same generic error (an AEAD authentication failure) -- see this
 /// module's own doc comment for why that's deliberate, not an omission.
 pub fn unlock_key_file(pool_dir: &Path, passphrase: &str) -> Result<Dek, String> {
+    unlock(pool_dir, passphrase).map(|(dek, _)| dek)
+}
+
+/// [`unlock_key_file`], and what was wrong with `key.json` if the key came
+/// from its copy.
+pub(crate) fn unlock(pool_dir: &Path, passphrase: &str) -> Result<(Dek, Option<String>), String> {
     let path = pool_dir.join(KEY_FILE_NAME);
-    let key_file: KeyFile = nucle_durable::load(&path, |bytes| Ok(serde_json::from_slice(bytes).map_err(|e| format!("it does not parse as a key file: {e}"))?))
+    let loaded = nucle_durable::load(&path, |bytes| Ok(serde_json::from_slice(bytes).map_err(|e| format!("it does not parse as a key file: {e}"))?))
         .map_err(|e| format!("failed to read the pool's key: {e}"))?
-        .ok_or_else(|| format!("failed to read the pool's key: there is no '{}'", path.display()))?
-        .value;
+        .ok_or_else(|| format!("failed to read the pool's key: there is no '{}'", path.display()))?;
+    let key_file: KeyFile = loaded.value;
+    let problem = match loaded.problem {
+        Some(nucle_durable::Problem::Previous(why)) => Some(why),
+        _ => None,
+    };
 
     let wrapping_key = derive_wrapping_key(passphrase, &key_file.salt)?;
     let cipher = ChaCha20Poly1305::new(&wrapping_key);
@@ -128,8 +183,40 @@ pub fn unlock_key_file(pool_dir: &Path, passphrase: &str) -> Result<Dek, String>
         .decrypt(&nonce, key_file.wrapped_dek.as_ref())
         .map_err(|_| "failed to unlock pool: wrong passphrase, or a corrupted key file".to_string())?;
 
-    Dek::try_from(dek_vec.as_slice())
-        .map_err(|_| "failed to unlock pool: key file has an unexpected key length".to_string())
+    let dek = Dek::try_from(dek_vec.as_slice())
+        .map_err(|_| "failed to unlock pool: key file has an unexpected key length".to_string())?;
+    Ok((dek, problem))
+}
+
+/// Makes `key.json` and its copy the same file again, once the key has opened
+/// the pool: from the copy if `from_copy`, else the copy from it. An older
+/// release makes a key without a copy, or beside the copy of an earlier key.
+pub(crate) fn keep_two_keys(pool_dir: &Path, from_copy: bool) -> Result<(), String> {
+    let key = pool_dir.join(KEY_FILE_NAME);
+    let copy = nucle_durable::previous_path(&key);
+    let (good, other) = if from_copy { (copy, key) } else { (key, copy) };
+    let same = || std::fs::read(&good).is_ok_and(|bytes| std::fs::read(&other).is_ok_and(|there| there == bytes));
+    if same() {
+        return Ok(());
+    }
+    nucle_durable::locked(&pool_dir.join(LOCK_FILE_NAME), || {
+        // Another process may have decrypted the pool in the meantime.
+        if !is_encrypted(pool_dir) || same() {
+            return Ok(());
+        }
+        std::fs::read(&good)
+            .and_then(|bytes| nucle_durable::write_atomic(&other, &bytes))
+            .map_err(|e| format!("failed to write '{}': {e}", other.display()))
+    })
+}
+
+/// Removes the copy of the key of a pool that is saved in plain text and has
+/// no `key.json`.
+pub(crate) fn forget_the_copy(pool_dir: &Path) {
+    let key = pool_dir.join(KEY_FILE_NAME);
+    if !key.exists() {
+        let _ = std::fs::remove_file(nucle_durable::previous_path(&key));
+    }
 }
 
 /// Removes `pool_dir/key.json`, turning off encryption for this pool.

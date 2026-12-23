@@ -1897,11 +1897,9 @@ after the PC went down 20 seconds after a store, with no earlier copy.
   an error that names both files.
 
 So a crash costs at most the save that was under way, and damage found later
-the last save. A pool takes twice the disk space for it. Turning encryption on
-or off rewrites the previous copy as well, so that no plain text stays behind;
-the key, which never changes, is kept twice. `config.json`, the list of users
-who may confirm, is flushed but has no copy to go back to: an older list could
-let in a user since taken off it.
+the last save. A pool takes twice the disk space for it. `config.json`, the
+list of users who may confirm, is flushed but has no copy to go back to: an
+older list could let in a user since taken off it.
 
 ##### Lost saves
 
@@ -1916,6 +1914,23 @@ No version number is used twice, so that a process that still has a lost
 version open is refused when it saves. What numbers an older release used is
 not known, so the first save after a loss takes the time in seconds since 1970
 as its version, which no count of saves reaches.
+
+##### The key and its copy
+
+Turning encryption on or off rewrites the previous copy as well and removes
+damaged and unfinished files, so that no plain text stays behind; if one cannot
+be cleared, `encrypt-pool` fails and names it. The key never changes and is
+kept twice, as `key.json` and `key.json.previous`. A `key.json` that is missing
+or damaged is put back from the copy, with a warning, once the copy has opened
+the pool.
+
+Releases up to v0.1.98 know neither copy. When one of them decrypts a pool, the
+copy of the key stays behind; the pool counts as encrypted only if its state
+is, so it stays decrypted, and the next save removes the copy. When one of them
+encrypts a pool, `state.json.previous` stays behind in plain text. Opening the
+pool warns of it, and the next save encrypts it. If `state.json` is damaged
+before that, the plain copy is opened, with both warnings, since old data is
+better than none.
 
 Tests put every one of these files through zeros, a cut in the middle, zeros
 from the middle on, an empty file, one changed base and no file at all.

@@ -68,6 +68,17 @@ fn version(dir: &Path) -> u64 {
     state["version"].as_u64().unwrap()
 }
 
+/// No file in the pool but the log, which is plain text by design, has a
+/// stored file's name in it.
+fn assert_nothing_is_plain(dir: &Path, names: &[&str]) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let bytes = fs::read(&path).unwrap_or_default();
+        let leaks = names.iter().any(|name| bytes.windows(name.len()).any(|w| w == name.as_bytes()));
+        assert!(!leaks || path.ends_with("audit.log"), "{} is not encrypted", path.display());
+    }
+}
+
 /// The copy is from before `b`, and the older release saved `c` and `d`
 /// after it.
 #[test]
@@ -115,5 +126,75 @@ fn a_log_without_versions_is_compared_with_the_copy() {
     let os = open(&dir);
     let notice = os.recovery_notice().unwrap();
     assert!(notice.contains("at least: write 'b.txt'."), "{notice}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_pool_an_older_release_decrypted_stays_decrypted() {
+    let dir = scratch("decrypted");
+    store(&dir, "a.txt");
+    open(&dir).enable_encryption(&dir, PASSPHRASE).unwrap();
+    store(&dir, "b.txt");
+    by_an_older_release(&dir, |dir| open(dir).disable_encryption(dir).unwrap());
+
+    assert!(!is_encrypted(&dir), "the key's copy was left behind, and the state is plain");
+    assert_eq!(NucleOS::open(&dir, 10).unwrap().dna_list("").len(), 2);
+    // A passphrase that is still given changes nothing.
+    let mut os = NucleOS::open_encrypted(&dir, 10, PASSPHRASE).unwrap();
+    os.dna_write("c.txt", b"c", 0).unwrap();
+    os.persist(&dir).unwrap();
+    assert_eq!(NucleOS::open(&dir, 10).unwrap().dna_list("").len(), 3);
+    assert!(!dir.join("key.json.previous").exists(), "the key of nothing is kept");
+
+    // Before that save, the encrypted copy is still the one to go back to.
+    let dir = scratch("decrypted_damaged");
+    store(&dir, "a.txt");
+    open(&dir).enable_encryption(&dir, PASSPHRASE).unwrap();
+    by_an_older_release(&dir, |dir| open(dir).disable_encryption(dir).unwrap());
+    fs::write(dir.join(STATE_FILE_NAME), [0; 64]).unwrap();
+    assert!(NucleOS::open(&dir, 10).is_err());
+    assert_eq!(NucleOS::open_encrypted(&dir, 10, PASSPHRASE).unwrap().dna_list("").len(), 1);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_plain_copy_an_older_release_left_is_said_and_does_not_outlast_a_save() {
+    for damaged in [false, true] {
+        let dir = scratch("encrypted");
+        store(&dir, "a-file.txt");
+        store(&dir, "b-file.txt");
+        fs::copy(dir.join(STATE_FILE_NAME), dir.join("state.json.damaged")).unwrap();
+        by_an_older_release(&dir, |dir| open(dir).enable_encryption(dir, PASSPHRASE).unwrap());
+        if damaged {
+            cut_short(&dir.join(STATE_FILE_NAME));
+        }
+        let mut os = open(&dir);
+        let notice = os.recovery_notice().expect("said nothing");
+        assert!(notice.contains("state.json.previous") && notice.contains("not encrypted"), "{notice}");
+        // Old data is better than none.
+        assert_eq!(os.dna_list("").len(), if damaged { 1 } else { 2 });
+        os.dna_write("c-file.txt", b"c", 0).unwrap();
+        os.persist(&dir).unwrap();
+        assert_nothing_is_plain(&dir, &["a-file.txt", "b-file.txt", "c-file.txt"]);
+        assert!(open(&dir).recovery_notice().is_none());
+        // The copy can still be gone back to.
+        cut_short(&dir.join(STATE_FILE_NAME));
+        assert!(open(&dir).dna_read("a-file.txt").is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// Decrypted and encrypted again by the older release, so that the copy is
+/// of a key that opens nothing.
+#[test]
+fn a_copy_of_an_earlier_key_is_not_kept_for_the_key() {
+    let dir = scratch("two_keys");
+    store(&dir, "a.txt");
+    open(&dir).enable_encryption(&dir, PASSPHRASE).unwrap();
+    by_an_older_release(&dir, |dir| open(dir).disable_encryption(dir).unwrap());
+    by_an_older_release(&dir, |dir| open(dir).enable_encryption(dir, PASSPHRASE).unwrap());
+    assert_ne!(fs::read(dir.join("key.json")).unwrap(), fs::read(dir.join("key.json.previous")).unwrap());
+    open(&dir);
+    assert_eq!(fs::read(dir.join("key.json")).unwrap(), fs::read(dir.join("key.json.previous")).unwrap());
     let _ = fs::remove_dir_all(&dir);
 }

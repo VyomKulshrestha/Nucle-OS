@@ -194,7 +194,7 @@ pub const STATE_FILE_NAME: &str = "state.json";
 /// if rare, race in this project's own concurrency test before this lock
 /// was added). The lock doesn't replace the version check; it just makes
 /// check-then-write atomic with respect to any other process's persist().
-const LOCK_FILE_NAME: &str = ".lock";
+pub(crate) const LOCK_FILE_NAME: &str = ".lock";
 pub(crate) const MIN_PRIMER_CAPACITY: usize = 10;
 pub(crate) const PRIMER_LENGTH: usize = 20;
 pub(crate) const PRIMER_SEED: u64 = 42;
@@ -464,8 +464,33 @@ impl NucleOS {
         if !crate::crypto::is_encrypted(pool_dir) {
             return Self::open_impl(pool_dir, max_files, None);
         }
-        let dek = crate::crypto::unlock_key_file(pool_dir, passphrase)?;
-        Self::open_impl(pool_dir, max_files, Some(dek))
+        let (dek, problem) = crate::crypto::unlock(pool_dir, passphrase)?;
+        let mut os = Self::open_impl(pool_dir, max_files, Some(dek))?;
+        let state_opened = os.recovery_notice.is_none();
+        let state = pool_dir.join(STATE_FILE_NAME);
+        let plain: Vec<String> = [nucle_durable::previous_path(&state), nucle_durable::damaged_path(&state), state]
+            .iter()
+            .filter(|path| crate::crypto::is_plain(path))
+            .map(|path| format!("'{}'", path.display()))
+            .collect();
+        if !plain.is_empty() {
+            os.notice(format!("The pool is encrypted, and of its files these are not encrypted: {}. The next save sees to that.", plain.join(", ")));
+        }
+        // A copy that did not open the state itself may be of an earlier key.
+        let put_back = if state_opened { crate::crypto::keep_two_keys(pool_dir, problem.is_some()) } else { Err("it did not open the pool's state".into()) };
+        if let Some(why) = problem {
+            os.notice(match put_back {
+                Ok(()) => format!("{why}. It was put back from its copy."),
+                Err(e) => format!("{why}. The key was read from its copy, and the file was not put back: {e}."),
+            });
+        }
+        Ok(os)
+    }
+
+    /// Adds to what [`Self::recovery_notice`] says.
+    fn notice(&mut self, what: String) {
+        let before = self.recovery_notice.take().map_or_else(String::new, |notice| format!("{notice} "));
+        self.recovery_notice = Some(before + &what);
     }
 
     fn open_impl(pool_dir: &std::path::Path, max_files: usize, dek: Option<crate::crypto::Dek>) -> Result<Self, String> {
@@ -626,20 +651,27 @@ impl NucleOS {
             .map_err(|e| format!("failed to create pool directory '{}': {}", pool_dir.display(), e))
             .and_then(|()| nucle_durable::locked(&pool_dir.join(LOCK_FILE_NAME), || self.save_state(pool_dir, write_dek, previous)));
         match &saved {
-            Ok(version) => {
+            Ok((version, _)) => {
                 self.loaded_version = *version;
                 self.dek = write_dek.copied();
                 self.audit.iter_mut().for_each(|trail| trail.saved(*version));
             }
             Err(e) => self.audit.iter_mut().for_each(|trail| trail.not_saved(e)),
         }
-        saved.map(|_| ())
+        let (_, beside) = saved?;
+        match (previous, beside) {
+            // Whoever encrypts a pool counts on it.
+            (Previous::Rewrite, Err(e)) => Err(format!("the pool was saved, but {e}")),
+            // The pool is saved, and opening it says what is left in plain text.
+            _ => Ok(()),
+        }
     }
 
     /// The part of [`Self::persist_inner`] done under the pool's lock:
     /// checks that nobody else saved in the meantime, and writes. Returns
-    /// the version written.
-    fn save_state(&self, pool_dir: &std::path::Path, write_dek: Option<&crate::crypto::Dek>, previous: Previous) -> Result<u64, String> {
+    /// the version written, and whether the copies beside it are in the same
+    /// form, plain or encrypted.
+    fn save_state(&self, pool_dir: &std::path::Path, write_dek: Option<&crate::crypto::Dek>, previous: Previous) -> Result<(u64, Result<(), String>), String> {
         let existing = read_persisted_state(pool_dir, self.dek.as_ref())?;
         let mut current = nucle_durable::Current::Good;
         let mut new_version = self.loaded_version + 1;
@@ -684,11 +716,20 @@ impl NucleOS {
         let state_path = pool_dir.join(STATE_FILE_NAME);
         let failed = |e: std::io::Error| format!("failed to write pool state to '{}': {}", state_path.display(), e);
         nucle_durable::save(&state_path, &bytes, current).map_err(failed)?;
-        if previous == Previous::Rewrite {
-            nucle_durable::write_atomic(&nucle_durable::previous_path(&state_path), &bytes).map_err(failed)?;
-            let _ = std::fs::remove_file(nucle_durable::damaged_path(&state_path));
-        }
-        Ok(new_version)
+        let beside = match (previous, write_dek) {
+            (Previous::Keep, None) => {
+                crate::crypto::forget_the_copy(pool_dir);
+                Ok(())
+            }
+            (Previous::Keep, Some(dek)) => crate::crypto::encrypt_what_is_beside(&state_path, dek, &bytes),
+            (Previous::Rewrite, _) => nucle_durable::write_atomic(&nucle_durable::previous_path(&state_path), &bytes).map_err(failed).and_then(|()| {
+                nucle_durable::leftovers(&state_path).iter().try_for_each(|path| match std::fs::remove_file(path) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("'{}' could not be removed: {e}", path.display())),
+                    _ => Ok(()),
+                })
+            }),
+        };
+        Ok((new_version, beside))
     }
 
     // -----------------------------------------------------------------------
