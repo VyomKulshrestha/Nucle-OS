@@ -145,8 +145,18 @@ written if the vendor would refuse it:
 
 | Vendor | File | Oligo length | Pool size |
 |---|---|---|---|
-| Twist | `.fasta` or `.csv` (`Name,Sequence`) | 20-350 nt | 2,000 oligos and up; a smaller sheet is written with a note to ask Twist |
+| Twist | `.fasta` or `.csv` (`Name,Sequence`) | 20-350 nt | 2 oligos or more, no maximum [^twist-pool] |
 | IDT oPools | `.csv` (`Name,Sequence`), pasted into the Excel template IDT's page provides | 40-350 nt | 2-384 oligos at 50 pmol, 10-2,000 at 10 pmol, 100-20,000 at 1 pmol |
+
+[^twist-pool]: Twist's pages differ, all read on 24 December 2026. The
+    [product sheet](https://www.twistbioscience.com/content/dam/twistbioscience/resources/2026-01/DOC-001054%20ProductSheet_Oligo%20Pools-REV12%20singles.pdf)
+    (DOC-001054 REV 12, January 2026) says "Pool sizes have a minimum of 2
+    sequences with no maximum", and the table on the
+    [product page](https://www.twistbioscience.com/products/pooled-dna/oligo-pools)
+    "No limits on pool size". Only the
+    [amplification protocol](https://www.twistbioscience.com/content/dam/DOC_4060_Twist_Oligo_Pools_Amplification_Protocol_REV1_singles.pdf)
+    (DOC-4060 REV 1.0) says pools start at 2,000. The code follows the
+    product sheet: it is dated, and it is about ordering.
 
 Each oligo is also checked as it will be made, primers and flanks included,
 against the sequences the vendor says it has trouble with. Past one of
@@ -166,8 +176,8 @@ page, read on the vendor's own page on 24 December 2026:
 |---|---|---|
 | Twist, 20-350 nt | [Oligo pool FAQ](https://www.twistbioscience.com/faq/oligo-pools) | pools |
 | Twist, price tiers by length: 20-120, 121-150, 151-200, 201-250, 251-350 nt | Oligo pool FAQ | pools |
-| Twist, pools from 2,000 sequences, no maximum | [Oligo Pools Amplification Protocol](https://www.twistbioscience.com/content/dam/DOC_4060_Twist_Oligo_Pools_Amplification_Protocol_REV1_singles.pdf), DOC-4060 REV 1.0 | pools |
-| Twist, 35-65% GC, "to avoid bad uniformity and high dropout" | the same protocol, last page | pools |
+| Twist, pools of 2 sequences or more, no maximum | [Product sheet](https://www.twistbioscience.com/content/dam/twistbioscience/resources/2026-01/DOC-001054%20ProductSheet_Oligo%20Pools-REV12%20singles.pdf), DOC-001054 REV 12 [^twist-pool] | pools |
+| Twist, 35-65% GC, "to avoid bad uniformity and high dropout" | [Oligo Pools Amplification Protocol](https://www.twistbioscience.com/content/dam/DOC_4060_Twist_Oligo_Pools_Amplification_Protocol_REV1_singles.pdf), DOC-4060 REV 1.0, last page | pools |
 | Twist, no run of 14 or more | [Gene synthesis FAQ](https://www.twistbioscience.com/faq/gene-synthesis/are-there-any-sequence-limitationsdesign-guidelines-genes-which-i-should-follow) | genes |
 | IDT, 40-350 nt and the three scales | [oPools page](https://www.idtdna.com/pages/products/custom-dna-rna/dna-oligos/custom-dna-oligos/opools-oligo-pools) | pools |
 | IDT, 25-75% GC, no run of 10 or more A or T, or 6 or more G or C | [gBlocks FAQ](https://www.idtdna.com/pages/support/faqs/what-types-of-sequence-motifs-should-be-avoided-when-ordering-gblocks-gene-fragments-) | gene fragments |

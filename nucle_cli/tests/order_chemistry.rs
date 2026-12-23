@@ -85,12 +85,12 @@ fn an_oligo_that_folds_back_on_itself_is_named_but_ordered() {
     assert!(!sheet.contains("over-limits"));
 }
 
-/// Twist's protocol says pools start at 2,000 sequences.
+/// Twist's product sheet takes pools from 2 sequences, so a small sheet is an
+/// order like any other.
 #[test]
-fn a_small_twist_order_says_to_ask_twist() {
+fn a_small_order_is_not_questioned() {
     let dir = scratch("small");
-    let twist = order(&dir, "Hedges", b"a small file", &["--vendor", "twist", "--out", "order.fasta"]);
-    assert!(twist.status.success() && text(&twist.stderr).contains("2,000"), "{}", text(&twist.stderr));
-    let idt = order(&dir, "Hedges", b"a small file", &["--vendor", "idt", "--out", "order.csv"]);
-    assert!(idt.status.success() && !text(&idt.stderr).contains("2,000"), "{}", text(&idt.stderr));
+    let out = order(&dir, "Hedges", b"a small file", &["--vendor", "twist", "--out", "order.fasta"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stderr), "");
 }

@@ -173,7 +173,6 @@ pub fn review(oligos: &mut [Oligo], vendor: Vendor, allow_difficult: bool, notes
             named(&report.folding)
         ));
     }
-    notes.extend(vendor.pool_size_note(report.oligos));
     if report.beyond_practice > 0 {
         notes.push(format!(
             "{} of {} oligos have 5 or more of one base in a row or a GC content outside 40-60%, which published DNA-storage pools avoided; expect fewer reads of them",

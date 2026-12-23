@@ -37,10 +37,11 @@ pub enum SheetFormat {
 /// (read on 24 December 2026).
 pub const TWIST_LENGTH_TIERS: [(usize, usize); 5] = [(20, 120), (121, 150), (151, 200), (201, 250), (251, 350)];
 
-/// The fewest sequences a Twist oligo pool has, by its Oligo Pools
-/// Amplification Protocol (DOC-4060 REV 1.0, read on 24 December 2026),
-/// which gives no most.
-pub const TWIST_SMALLEST_POOL: usize = 2_000;
+/// The fewest sequences a Twist oligo pool has, by its product sheet
+/// (DOC-001054 REV 12, January 2026, read on 24 December 2026), which gives no
+/// most. Its older amplification protocol says 2,000: see
+/// docs/hardware-providers.md.
+pub const TWIST_SMALLEST_POOL: usize = 2;
 
 /// IDT oPools scales: amount per oligo, and the fewest and most oligos a
 /// pool at that scale may hold.
@@ -77,13 +78,6 @@ impl Vendor {
             Vendor::Twist => TWIST_LENGTH_TIERS.into_iter().find(|&(shortest, most)| (shortest..=most).contains(&longest)),
             Vendor::Idt => None,
         }
-    }
-
-    /// What to ask the vendor about a pool of `oligos`, where its size is one
-    /// the vendor's pages do not offer but may still take.
-    pub fn pool_size_note(self, oligos: usize) -> Option<String> {
-        (self == Vendor::Twist && oligos < TWIST_SMALLEST_POOL)
-            .then(|| format!("Twist's amplification protocol says its pools start at 2,000 sequences, and this sheet has {oligos}; ask Twist whether it takes the order, and at what price"))
     }
 
     /// The sheet format for an output path, by its extension, or why this
@@ -209,8 +203,8 @@ pub struct OrderCheck {
 }
 
 /// Checks `oligos` against `vendor`'s limits: oligo lengths, plain
-/// A/C/G/T sequences, unique names, for IDT a pool size some scale
-/// accepts, and the chemistry of each sequence.
+/// A/C/G/T sequences, unique names, a pool size the vendor makes (for IDT, in
+/// some scale), and the chemistry of each sequence.
 pub fn check(vendor: Vendor, oligos: &[Oligo]) -> OrderCheck {
     let (min, max) = vendor.length_range();
     let mut problems = Vec::new();
@@ -244,6 +238,9 @@ pub fn check(vendor: Vendor, oligos: &[Oligo]) -> OrderCheck {
     };
     if vendor == Vendor::Idt && idt_scales.is_empty() && !oligos.is_empty() {
         problems.push(format!("an IDT oPools pool holds 2 to 20,000 oligos; this order has {}", oligos.len()));
+    }
+    if vendor == Vendor::Twist && (1..TWIST_SMALLEST_POOL).contains(&oligos.len()) {
+        problems.push(format!("a Twist oligo pool holds {TWIST_SMALLEST_POOL} oligos or more; this order has {}", oligos.len()));
     }
     OrderCheck {
         oligos: oligos.len(),
@@ -430,7 +427,6 @@ mod tests {
         assert_eq!(check(Vendor::Idt, &pool(1_000)).idt_scales, vec!["10 pmol", "1 pmol"]);
         let one = check(Vendor::Idt, &pool(1));
         assert!(one.idt_scales.is_empty() && one.problems.iter().any(|p| p.contains("2 to 20,000")), "{:?}", one.problems);
-        assert!(check(Vendor::Twist, &pool(1)).problems.is_empty());
     }
 
     #[test]
@@ -576,10 +572,10 @@ mod tests {
     }
 
     #[test]
-    fn twist_says_its_pools_start_at_2000_sequences() {
-        assert!(Vendor::Twist.pool_size_note(23).unwrap().contains("2,000"));
-        assert_eq!(Vendor::Twist.pool_size_note(2_000), None);
-        assert_eq!(Vendor::Idt.pool_size_note(23), None, "IDT's scales cover it");
+    fn a_twist_pool_has_at_least_two_oligos() {
+        let pool = |n: usize| (0..n).map(|i| Oligo { name: format!("o{i}"), sequence: easy(i, 120) }).collect::<Vec<_>>();
+        assert_eq!(check(Vendor::Twist, &pool(1)).problems, ["a Twist oligo pool holds 2 oligos or more; this order has 1"]);
+        assert!(check(Vendor::Twist, &pool(2)).problems.is_empty());
     }
 
     #[test]
