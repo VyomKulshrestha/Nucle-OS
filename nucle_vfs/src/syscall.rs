@@ -28,7 +28,7 @@ use nucle_codec::yinyang::{YinYangCodec, YinYangConfig};
 use nucle_ecc::reed_solomon::{ReedSolomon, RsConfig};
 use nucle_ecc::consensus::build_consensus_with_length;
 use nucle_ecc::pipeline::{compute_error_distribution, consensus_then_rs_decode_with_retry, pack_bases, vote_groups, RecoveryManifest};
-use nucle_index::primer::PrimerLibrary;
+use nucle_index::primer::{PrimerLibrary, PrimerPair};
 use nucle_index::crispr_sim::{CrisprSimulator, CrisprConfig};
 use nucle_index::search::{SearchEngine, FileMeta, SearchResult};
 use nucle_synth::noise::{NoiseEngine, SimulationConfig};
@@ -85,6 +85,36 @@ impl CodecKind {
             _ => None,
         }
     }
+}
+
+/// Droplets a stored Fountain file can lose, whichever they are, and still
+/// decode from the rest without Reed-Solomon parity. The encoder checks the
+/// droplets it chose and adds more until this holds
+/// ([`FountainCodec::encode_accepted`]).
+pub const FOUNTAIN_LOSSES_SURVIVED: usize = 2;
+
+/// The data strands a file is written as, before `pair` tags them:
+/// at least `at_least` of them for Fountain, whose droplet count is open.
+///
+/// Fountain screens droplet cores itself. Pool storage also screens the
+/// final primer-tagged molecule, including both boundaries, because that is
+/// the sequence that would be sent to synthesis.
+fn encode_for_pool(
+    data: &[u8],
+    codec_kind: CodecKind,
+    fountain_config: Option<&FountainConfig>,
+    at_least: usize,
+    pair: &PrimerPair,
+) -> Result<StrandCollection, String> {
+    match fountain_config.filter(|_| codec_kind == CodecKind::Fountain) {
+        Some(config) => {
+            let validator = ConstraintValidator::new(config.constraint_config.clone());
+            FountainCodec::new(config.clone())
+                .encode_accepted(data, at_least, FOUNTAIN_LOSSES_SURVIVED, |strand| validator.is_valid(&pair.tag_strand(strand)))
+        }
+        None => codec_kind.to_boxed_with_fountain_config(None).encode(data),
+    }
+    .map_err(|e| format!("encoding failed: {}", e))
 }
 
 /// Optionally run strands through synthesis/sequencing noise, returning
@@ -789,10 +819,8 @@ impl NucleOS {
             return Err(format!("failure target must be between 0 and 1, got {}", max_failure));
         }
         let fountain_config = (codec_kind == CodecKind::Fountain).then(FountainConfig::default);
-        let encoded = codec_kind
-            .to_boxed_with_fountain_config(fountain_config)
-            .encode(data)
-            .map_err(|e| format!("encoding failed: {}", e))?;
+        let pair = self.primers.assign_next(0).ok_or("the pool has no primer pair to plan with")?;
+        let encoded = encode_for_pool(data, codec_kind, fountain_config.as_ref(), 0, pair)?;
         let strands = &encoded.strands;
         let outcomes = match self.primers.assign_next(0) {
             Some(pair) if self.simulate_noise && !strands.is_empty() => {
@@ -872,23 +900,18 @@ impl NucleOS {
         }
 
         let data = self.dna_read(filename)?;
-        let mut config = current
+        let config = current
             .manifest
             .as_ref()
             .and_then(|manifest| manifest.fountain_config.clone())
             .unwrap_or_default();
-        let segment_count = (data.len() + 4).div_ceil(config.segment_size);
-        let target_count = current.data_strand_count + additional_droplets;
-        // Keep ceil(k * overhead) equal to the requested integer despite
-        // floating-point boundary rounding.
-        config.overhead = (target_count as f64 - 0.25) / segment_count as f64;
 
         let result = self.dna_write_with_codec_config_impl(
             filename,
             &data,
             current.rs_parity_per_stripe,
             CodecKind::Fountain,
-            Some(config),
+            Some((config, current.data_strand_count + additional_droplets)),
         );
         let archive_id = result.as_ref().ok().map(|write| write.file_id.clone());
         let detail = result
@@ -926,7 +949,7 @@ impl NucleOS {
         data: &[u8],
         redundancy: usize,
         codec_kind: CodecKind,
-        fountain_config_override: Option<FountainConfig>,
+        extended_fountain: Option<(FountainConfig, usize)>,
     ) -> Result<WriteResult, String> {
         // A write to an existing filename is a new version, not a
         // rejected duplicate -- `Catalog::register` (below) archives
@@ -948,52 +971,12 @@ impl NucleOS {
             .clone();
 
         // ── Layer 1: Codec ── encode binary → DNA strands
-        let fountain_config = (codec_kind == CodecKind::Fountain)
-            .then(|| fountain_config_override.unwrap_or_default());
-        let codec = codec_kind.to_boxed_with_fountain_config(fountain_config.clone());
-        let encoded = if let Some(config) = fountain_config.as_ref() {
-            let fountain = FountainCodec::new(config.clone());
-            let validator = ConstraintValidator::new(config.constraint_config.clone());
-            let segment_count = (data.len() + 4).div_ceil(config.segment_size);
-            let target_count = ((segment_count as f64 * config.overhead).ceil() as usize)
-                .max(segment_count + 1);
-            let mut accepted = StrandCollection::new(data.len());
-            let mut next_seed = config.seed;
-
-            // Fountain screens droplet cores itself. Pool storage also screens
-            // the final primer-tagged molecule, including both boundaries,
-            // because those are the sequences that would actually be sent to
-            // synthesis rather than the unaddressed codec payload alone.
-            for _ in 0..config.max_screening_attempts {
-                let needed = target_count - accepted.strand_count();
-                let batch = fountain
-                    .encode_batch(data, next_seed, needed)
-                    .map_err(|e| format!("encoding failed: {}", e))?;
-                next_seed = batch.next_seed;
-                for strand in batch.strands.strands {
-                    if validator.is_valid(&primer_pair.tag_strand(&strand)) {
-                        accepted.push(strand);
-                        if accepted.strand_count() == target_count {
-                            break;
-                        }
-                    }
-                }
-                if accepted.strand_count() == target_count {
-                    break;
-                }
-            }
-            if accepted.strand_count() != target_count {
-                return Err(format!(
-                    "encoding failed: primer-aware Fountain screening produced {}/{} droplets",
-                    accepted.strand_count(), target_count
-                ));
-            }
-            accepted
-        } else {
-            codec
-                .encode(data)
-                .map_err(|e| format!("encoding failed: {}", e))?
+        let (fountain_config, at_least) = match extended_fountain {
+            Some((config, at_least)) => (Some(config), at_least),
+            None => ((codec_kind == CodecKind::Fountain).then(FountainConfig::default), 0),
         };
+        let codec = codec_kind.to_boxed_with_fountain_config(fountain_config.clone());
+        let encoded = encode_for_pool(data, codec_kind, fountain_config.as_ref(), at_least, &primer_pair)?;
 
         let data_strand_count = encoded.strands.len();
 
@@ -1906,6 +1889,24 @@ mod tests {
     use super::*;
 
     // ── Basic roundtrip ──
+    #[test]
+    fn a_stored_fountain_file_survives_any_two_lost_droplets_without_parity() {
+        for (k, size) in [1usize, 16, 40, 100].into_iter().enumerate() {
+            let data: Vec<u8> = (0..size).map(|i| (i * 89 + k) as u8).collect();
+            let mut os = NucleOS::new(10);
+            let written = os.dna_write_with_codec("f", &data, 0, CodecKind::Fountain).unwrap();
+            let ids = os.pool.get_file_strand_ids(&written.file_id);
+            for a in 0..ids.len() {
+                for b in a + 1..ids.len() {
+                    let whole = os.pool.clone();
+                    assert!(os.pool.remove_strand(ids[a]) && os.pool.remove_strand(ids[b]));
+                    assert_eq!(os.dna_read("f").as_ref(), Ok(&data), "{size} bytes without droplets {a} and {b}");
+                    os.pool = whole;
+                }
+            }
+        }
+    }
+
 
     #[test]
     fn test_write_read_no_ecc() {

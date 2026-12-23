@@ -78,9 +78,10 @@ All three grammar-level codecs execute through the VFS backend. A pool-level
 [`fountain_roundtrip.nsl`](examples/fountain_roundtrip.nsl) example exercises
 both paths, and its pipeline performs a real byte comparison after VFS
 readback. This intact-set roundtrip is narrower than an arbitrary-loss
-guarantee: outer Reed–Solomon has the hard
-`2*errors + erasures <= parity_count` bound, while any recovery beyond that
-bound depends on the surviving Fountain equations having full rank.
+guarantee: a stored Fountain file survives any two lost droplets, outer
+Reed–Solomon has the hard `2*errors + erasures <= parity_count` bound, and
+any recovery beyond both depends on the surviving Fountain equations having
+full rank.
 
 `if` and a `for` over a list are resolved entirely inside
 `typeck::check_and_desugar`, before any of that MIR/optimizer/backend
@@ -1035,6 +1036,10 @@ accepts any other measured kinetics.
   arbitrary binary input; the VFS also screens the final primer-tagged strand
 - Near-optimal density: ~1.57 bits/nucleotide
 - Peeling falls back to GF(2) Gaussian elimination for every full-rank subset
+- The encoder checks the equations of the droplets it chose and adds more
+  until the file decodes (`DnaCodec::encode`), or decodes with any two of
+  them lost (`encode_accepted`, which the VFS uses); see
+  [Fountain in the VFS](#parity-planning)
 - Each droplet's segments and whitening mask are rebuilt from its seed
   when a file is read, so the numbers a seed produces can never change.
   They come from `nucle_codec::stable_rng::StableRng`, a fixed copy of the
@@ -1320,20 +1325,70 @@ is full; budget exhaustion is an error, never a partial successful write.
 `encode_batch` exposes the continuation seed, and `dna_extend_fountain` /
 `nucle extend-fountain` re-encode a larger batch as the next immutable version.
 
+**A stored Fountain file survives any two lost droplets.** The overhead only
+sets how many droplets there are, and whether that many random equations
+determine the file is luck. At small sizes the luck is poor: a 16-byte file
+is 2 segments, and its 3 droplets were often three sums of the same one.
+`store` reported success and the file could not be read back, with nothing
+lost and no noise:
+
+| File size | Droplets before | Files lost before | Droplets now | Files lost now |
+|---:|---:|---:|---:|---:|
+| 16 B | 3 | 227 of 1,000 | 5.7 | 0 of 1,000 |
+| 32 B | 5 | 104 of 1,000 | 7.5 | 0 of 1,000 |
+| 100 B | 11 | 270 of 1,000 | 15.0 | 0 of 1,000 |
+| 300 B | 29 | 82 of 200 | 34.8 | 0 of 1,000 |
+| 500 B | 48 | 107 of 200 | 54.8 | 0 of 500 |
+| 1,000 B | 95 | 18 of 60 | 101.7 | 0 of 150 |
+| 2,000 B | 189 | 5 of 60 | 192.8 | 0 of 150 |
+| 5,000 B | 470 | 0 of 24 | 470.0 | 0 of 24 |
+
+Random files, stored with no parity and read straight back; droplet counts
+are averages.
+
+The encoder now checks the droplets it has. `nucle_codec::droplet_rank`
+splits them into a basis, one droplet per segment, and spares, each a sum of
+some basis droplets. The file decodes when the basis is complete; it decodes
+with any one droplet lost when every basis droplet has a spare leaning on
+it; and with any two lost when every one has two and no two basis droplets
+have the same ones. When the droplets the overhead asks for fall short, the
+encoder goes on through the seeds and takes only droplets that improve the
+set, until the VFS's promise of two losses holds
+(`FOUNTAIN_LOSSES_SURVIVED`). It holds exactly, for every pair, and needs no
+Reed-Solomon parity. Unit tests compare the check with removing every pair
+in turn. Losses beyond two are not promised but usually survived. Of 200
+files per size, each with that many random droplets removed, these came back:
+
+| File size | 1 or 2 lost | 3 lost | 4 lost | 5% lost | 10% lost |
+|---:|---:|---:|---:|---:|---:|
+| 16 B | 100% | 92% | 49% | | |
+| 100 B | 100% | 99.5% | 97.5% | | |
+| 300 B | 100% | 100% | 100% | 100% | 98.5% |
+| 500 B | 100% | 100% | 99.5% | 100% | 99.5% |
+| 1,000 B | 100% | 100% | 100% | 99.5% | 98.5% |
+
+The first droplets are still the ones the overhead asks for, in seed order.
+Each added one is a strand to synthesize, so the encoder holds out for those
+that mend at least half of what is left to mend. The margin costs a small
+file much and a large one little.
+
 Decode first tries belief-propagation peeling, then solves the same droplet
 equations over GF(2), removing the old “peeling happened to stall” failure for
 full-rank sets. Pre-whitening raw Fountain strands are attempted as a legacy
 fallback. Tests cover arbitrary binary screening, non-repeating continuation
 batches, legacy decode, deterministic droplet loss, final primer-tagged
 constraints, four arbitrary known VFS erasures recovered by RS, persisted
-configuration, CLI process restarts, extension, and migration history.
+configuration, CLI process restarts, extension, and migration history. The
+segment count comes from the file's size in the catalog. Without a size, each
+count the droplets could determine is tried, and one is accepted only if the
+file it gives has that many segments and every spare droplet agrees with it.
 
 The remaining boundary is physical, not hidden software debt: these checks are
 in-silico filters, not a wet-lab synthesis or sequencing result. A finite stored
-batch also cannot recover a rank-deficient survivor set. The hard demonstrated
-pool guarantee comes from outer Reed-Solomon when requested:
-`2*errors + erasures <= parity_count`; Fountain adds rank-dependent recovery
-beyond that bound rather than a promise against unlimited arbitrary loss.
+batch also cannot recover a rank-deficient survivor set. The hard guarantees
+are two lost droplets anywhere in the file, and outer Reed-Solomon when
+requested: `2*errors + erasures <= parity_count` per stripe. Beyond both,
+recovery depends on the rank of what survives.
 
 **Illumina worked first; Nanopore required several additional fixes before it also passed.** The historical investigation is retained here because each incorrect intermediate diagnosis produced a useful regression test. First diagnosis: `build_consensus` voted by raw position, which breaks under indels. Fixed by aligning each read to the reference before voting (Needleman-Wunsch). Second, bigger diagnosis: `nucle_index::primer::PrimerPair::{matches_forward, untag_strand}` matched primers by exact position, so a single indel landing inside a primer — routine at Nanopore's ~4%/base indel rate — made CRISPR retrieval drop the whole strand before it ever reached consensus; this, not the voting algorithm, was the dominant blocker. Fixed via bounded edit-distance boundary search (`nucle_index::primer::tests::test_untag_tolerates_*`).
 

@@ -29,5 +29,6 @@ pub mod fountain;
 pub mod yinyang;
 pub mod benchmark;
 pub mod bootstrap;
+mod droplet_rank;
 pub mod hedges;
 pub mod stable_rng;

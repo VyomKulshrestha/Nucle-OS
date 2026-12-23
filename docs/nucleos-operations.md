@@ -35,7 +35,9 @@ Peeling decode falls back to GF(2) elimination for any full-rank survivor set.
 Use `nucle extend-fountain report.bin --droplets 20` to materialize a larger
 batch. Extension is a new immutable version with freshly computed parity; the
 older physical representation stays readable. The software checks demonstrate
-constraint compliance, not successful physical synthesis. Recovery from a
+constraint compliance, not successful physical synthesis. A stored Fountain
+file decodes with any two of its droplets lost, parity or not: the encoder
+checks the droplets it chose and adds more until that holds. Recovery from a
 rank-deficient subset is impossible; the hard arbitrary known-erasure bound is
 provided by `-r/--redundancy` Reed-Solomon parity:
 `2*errors + erasures <= parity_count` after consensus. The default, 2 parity

@@ -33,6 +33,7 @@
 
 use crate::base::{DnaCodec, DnaError, DnaStrand, Nucleotide, StrandCollection};
 use crate::constraints::{ConstraintConfig, ConstraintValidator};
+use crate::droplet_rank::DropletSet;
 use crate::stable_rng::StableRng;
 use serde::{Serialize, Deserialize};
 
@@ -50,7 +51,8 @@ pub struct FountainConfig {
 
     /// Overhead factor: generate this many more droplets than the minimum.
     /// 1.0 = exact minimum (fragile), 1.5 = 50% extra (robust).
-    /// Erlich used ~1.07 overhead in ideal conditions.
+    /// Erlich used ~1.07 overhead in ideal conditions. The encoder adds
+    /// more where this many would not decode.
     pub overhead: f64,
 
     /// Maximum number of attempts to generate a valid droplet
@@ -203,8 +205,48 @@ pub struct FountainBatch {
     pub next_seed: u64,
 }
 
+/// One file's segments and the screen its droplets must pass.
+struct DropletSource {
+    segments: Vec<Vec<u8>>,
+    validator: Option<ConstraintValidator>,
+}
+
+impl DropletSource {
+    /// The segments droplet `seed` sums.
+    fn segments_of(&self, seed: u64) -> Vec<usize> {
+        segments_of(seed, self.segments.len())
+    }
+
+    /// The strand for droplet `seed`, if it passes the screen.
+    fn strand(&self, seed: u64, indices: Vec<usize>) -> Option<DnaStrand> {
+        let droplet = Droplet { seed, data: FountainCodec::xor_segments(&self.segments, &indices), segment_indices: indices };
+        let strand = FountainCodec::droplet_to_strand(&droplet);
+        self.validator.as_ref().is_none_or(|v| v.is_valid(&strand)).then_some(strand)
+    }
+}
+
+/// The segments, out of `num_segments`, that droplet `seed` sums.
+fn segments_of(seed: u64, num_segments: usize) -> Vec<usize> {
+    let mut rng = StableRng::seed_from_u64(seed);
+    let degree = sample_degree(&mut rng, num_segments);
+    select_segments(&mut rng, num_segments, degree)
+}
+
 impl FountainCodec {
     const WHITENING_KEY: u64 = 0xD1B5_4A32_D192_ED03;
+
+    /// The most lost droplets [`Self::encode_accepted`] can promise a file
+    /// survives.
+    pub const MOST_LOSSES: usize = DropletSet::MOST_LOSSES;
+
+    /// Files up to this many segments have a candidate's equation checked
+    /// before its strand is built and screened; above it the screen is the
+    /// cheaper of the two and goes first.
+    const EQUATION_FIRST_SEGMENTS: usize = 512;
+
+    /// How long the encoder looks for a droplet that mends much, as a
+    /// multiple of [`FountainConfig::max_screening_attempts`].
+    const PATIENCE: usize = 10;
 
     /// Create a new fountain codec with the given configuration.
     pub fn new(config: FountainConfig) -> Self {
@@ -396,15 +438,11 @@ impl FountainCodec {
             Self::whiten_payload(seed, &encoded_data)
         };
 
-        // Reconstruct the segment indices using the same PRNG
-        let mut rng = StableRng::seed_from_u64(seed);
-        let degree = sample_degree(&mut rng, num_segments);
-        let segment_indices = select_segments(&mut rng, num_segments, degree);
-
         Ok(Droplet {
             seed,
             data: data[..segment_size].to_vec(),
-            segment_indices,
+            // The same generator the encoder drew them from.
+            segment_indices: segments_of(seed, num_segments),
         })
     }
 
@@ -579,31 +617,77 @@ impl FountainCodec {
         Ok(all_data[4..data_end].to_vec())
     }
 
+    /// `data`, if it has the size the file was stored with. Droplets read
+    /// with the wrong layout can still solve, into nonsense whose first four
+    /// bytes make some other length.
+    fn of_size(data: Vec<u8>, original_size: usize) -> Result<Vec<u8>, DnaError> {
+        if data.len() == original_size {
+            return Ok(data);
+        }
+        Err(DnaError::DecodingError(format!("the droplets decode to {} bytes, not the file's {original_size}", data.len())))
+    }
+
+    /// Whether every droplet, the spare ones included, is the sum of
+    /// `data`'s segments its seed names.
+    fn agrees_with_every_droplet(&self, data: &[u8], strands: &StrandCollection, segment_size: usize, legacy_raw: bool) -> bool {
+        let Ok(source) = self.source(data) else { return false };
+        strands.strands.iter().all(|strand| {
+            Self::strand_to_droplet(strand, source.segments.len(), segment_size, legacy_raw)
+                .is_ok_and(|d| d.data == Self::xor_segments(&source.segments, &d.segment_indices))
+        })
+    }
+
+    fn source(&self, data: &[u8]) -> Result<DropletSource, DnaError> {
+        if data.is_empty() {
+            return Err(DnaError::EncodingError("empty input data".into()));
+        }
+        let length = u32::try_from(data.len()).map_err(|_| {
+            DnaError::EncodingError(format!(
+                "a fountain file carries its length in 32 bits, so it can be at most {} bytes; this one is {}. Split it into parts",
+                u32::MAX,
+                data.len()
+            ))
+        })?;
+        let mut payload = Vec::with_capacity(4 + data.len());
+        payload.extend_from_slice(&length.to_be_bytes());
+        payload.extend_from_slice(data);
+        Ok(DropletSource {
+            segments: Self::segment_data(&payload, self.config.segment_size),
+            validator: self.config.screen_constraints.then(|| ConstraintValidator::new(self.config.constraint_config.clone())),
+        })
+    }
+
+    /// Segments a file of `data_len` bytes is cut into, its 4-byte length
+    /// included.
+    pub fn segment_count(&self, data_len: usize) -> usize {
+        (data_len + 4).div_ceil(self.config.segment_size)
+    }
+
+    /// Droplets the configured overhead asks for, before
+    /// [`Self::encode_accepted`] adds any the file needs to decode.
+    pub fn base_droplets(&self, data_len: usize) -> usize {
+        let segments = self.segment_count(data_len);
+        ((segments as f64 * self.config.overhead).ceil() as usize).max(segments + 1)
+    }
+
     /// Generate an exact screened batch beginning at `start_seed`.
     ///
     /// Persist `next_seed` and pass it to a later call to extend the same
     /// rateless stream. Failure is atomic: this never reports a partial batch
-    /// as a successful encoding.
+    /// as a successful encoding. A batch is only part of a stream: whether
+    /// the file decodes from it is up to its equations, which this does not
+    /// check. [`Self::encode_accepted`] does.
     pub fn encode_batch(
         &self,
         data: &[u8],
         start_seed: u64,
         droplet_count: usize,
     ) -> Result<FountainBatch, DnaError> {
-        if data.is_empty() {
-            return Err(DnaError::EncodingError("empty input data".into()));
-        }
+        let source = self.source(data)?;
         if droplet_count == 0 {
             return Err(DnaError::EncodingError("droplet count must be positive".into()));
         }
 
-        let mut payload = Vec::with_capacity(4 + data.len());
-        payload.extend_from_slice(&(data.len() as u32).to_be_bytes());
-        payload.extend_from_slice(data);
-        let segments = Self::segment_data(&payload, self.config.segment_size);
-        let validator = self.config.screen_constraints.then(|| {
-            ConstraintValidator::new(self.config.constraint_config.clone())
-        });
         let mut strands = StrandCollection::new(data.len());
         let mut seed = start_seed;
         let max_attempts = droplet_count.saturating_mul(self.config.max_screening_attempts);
@@ -611,18 +695,9 @@ impl FountainCodec {
         for _ in 0..max_attempts {
             let droplet_seed = seed;
             seed = seed.wrapping_add(1);
-            let mut rng = StableRng::seed_from_u64(droplet_seed);
-            let degree = sample_degree(&mut rng, segments.len());
-            let indices = select_segments(&mut rng, segments.len(), degree);
-            let droplet = Droplet {
-                seed: droplet_seed,
-                data: Self::xor_segments(&segments, &indices),
-                segment_indices: indices,
-            };
-            let strand = Self::droplet_to_strand(&droplet);
-            if validator.as_ref().is_some_and(|item| !item.is_valid(&strand)) {
+            let Some(strand) = source.strand(droplet_seed, source.segments_of(droplet_seed)) else {
                 continue;
-            }
+            };
             strands.push(strand);
             if strands.strand_count() == droplet_count {
                 return Ok(FountainBatch { strands, next_seed: seed });
@@ -634,6 +709,121 @@ impl FountainCodec {
             strands.strand_count(), droplet_count, max_attempts
         )))
     }
+
+    /// Encode a file into at least `at_least` droplets that decode with any
+    /// `losses` of them missing (at most [`Self::MOST_LOSSES`]). `accept`
+    /// is a second screen: the VFS checks the primer-tagged molecule, which
+    /// this codec never sees.
+    ///
+    /// The first [`Self::base_droplets`] come in seed order, as many as the
+    /// overhead asks for. How many of those equations are independent is a
+    /// matter of luck, and for a small file the luck is poor: 3 droplets
+    /// over 2 segments are often three sums of the same one. So the encoder
+    /// checks the equations it has and goes on through the seeds, taking
+    /// only droplets that improve them, until the promise holds. It is
+    /// checked on the droplets chosen, so it is exact, not an average.
+    pub fn encode_accepted(
+        &self,
+        data: &[u8],
+        at_least: usize,
+        losses: usize,
+        mut accept: impl FnMut(&DnaStrand) -> bool,
+    ) -> Result<StrandCollection, DnaError> {
+        if losses > Self::MOST_LOSSES {
+            return Err(DnaError::EncodingError(format!(
+                "a fountain file can be made to survive any {} lost droplets, not any {losses}",
+                Self::MOST_LOSSES
+            )));
+        }
+        let source = self.source(data)?;
+        let base = self.base_droplets(data.len());
+        let segments = source.segments.len();
+        let mut equations = DropletSet::new(segments);
+        let mut strands = StrandCollection::new(data.len());
+        let mut seed = self.config.seed;
+        let mut next_seed = || {
+            let this = seed;
+            seed = seed.wrapping_add(1);
+            this
+        };
+        let exhausted = |what: String, attempts: usize| Err(DnaError::EncodingError(format!("{what} after {attempts} attempts")));
+
+        // Candidates the codec's own screen refuses in a row, and those
+        // `accept` refuses, are counted apart: a primer pair that few
+        // strands suit does not use up the attempts the screen needs.
+        let budget = base.saturating_mul(self.config.max_screening_attempts);
+        let (mut screened_out, mut refused) = (0, 0);
+        while strands.strand_count() < base {
+            if screened_out >= budget || refused >= budget {
+                return exhausted(format!("constraint screening produced only {}/{base} droplets", strands.strand_count()), budget);
+            }
+            let candidate = next_seed();
+            let indices = source.segments_of(candidate);
+            let Some(strand) = source.strand(candidate, indices.clone()) else {
+                screened_out += 1;
+                continue;
+            };
+            screened_out = 0;
+            if !accept(&strand) {
+                refused += 1;
+                continue;
+            }
+            equations.take(&indices);
+            strands.push(strand);
+        }
+
+        // From here on each droplet has a budget of its own, large enough
+        // for the one in many that covers a given segment, passes the
+        // screen and suits the primers.
+        let budget = self.config.max_screening_attempts.saturating_mul(1_000 + 10 * segments);
+        let equation_first = segments <= Self::EQUATION_FIRST_SEGMENTS;
+        let patience = self.config.max_screening_attempts.saturating_mul(Self::PATIENCE);
+        let mut attempts = 0;
+        // The most the next droplet could mend; none is left when the
+        // promise holds.
+        let mut wanted = equations.wanted(losses);
+        while wanted > 0 {
+            // Every droplet is a strand to synthesize, so hold out for one
+            // that mends half of that before taking any that helps.
+            let enough = if attempts < patience { wanted.div_ceil(2) } else { 1 };
+            if attempts == budget {
+                return exhausted(
+                    format!(
+                        "no droplet that lets the file survive {losses} losses was found (rank {} of {segments} segments)",
+                        equations.rank()
+                    ),
+                    budget,
+                );
+            }
+            attempts += 1;
+            let candidate = next_seed();
+            let indices = source.segments_of(candidate);
+            if equation_first && equations.help(losses, &indices) < enough {
+                continue;
+            }
+            let Some(strand) = source.strand(candidate, indices.clone()).filter(|s| accept(s)) else { continue };
+            if equation_first || equations.help(losses, &indices) >= enough {
+                equations.take(&indices);
+                strands.push(strand);
+                wanted = equations.wanted(losses);
+                attempts = 0;
+            }
+        }
+
+        let mut attempts = 0;
+        while strands.strand_count() < at_least {
+            if attempts == budget {
+                return exhausted(format!("constraint screening produced only {}/{at_least} droplets", strands.strand_count()), budget);
+            }
+            attempts += 1;
+            let candidate = next_seed();
+            if let Some(strand) = source.strand(candidate, source.segments_of(candidate)).filter(|s| accept(s)) {
+                strands.push(strand);
+                attempts = 0;
+            }
+        }
+        Ok(strands)
+    }
 }
 
 impl DnaCodec for FountainCodec {
@@ -642,32 +832,19 @@ impl DnaCodec for FountainCodec {
     }
 
     fn encode(&self, data: &[u8]) -> Result<StrandCollection, DnaError> {
-        if data.is_empty() {
-            return Err(DnaError::EncodingError("empty input data".into()));
-        }
-        let num_segments = (data.len() + 4).div_ceil(self.config.segment_size);
-        let num_droplets =
-            (num_segments as f64 * self.config.overhead).ceil() as usize;
-        let num_droplets = num_droplets.max(num_segments + 1); // Need at least k+1
-        Ok(self.encode_batch(data, self.config.seed, num_droplets)?.strands)
+        self.encode_accepted(data, 0, 0, |_| true)
     }
 
+    /// With the file's size known, as it is for every stored file, the
+    /// segment count follows from it. Without it (`original_size` 0) every
+    /// count the droplets could determine is tried, and one is accepted only
+    /// if the file it gives has that many segments and every spare droplet
+    /// agrees with it.
     fn decode(&self, strands: &StrandCollection) -> Result<Vec<u8>, DnaError> {
         if strands.strands.is_empty() {
             return Err(DnaError::DecodingError("no strands to decode".into()));
         }
 
-        // Reconstruct the expected number of segments from the data length
-        // We need to figure out num_segments. We know segment_size and that
-        // the first 4 bytes are the length header.
-        // We'll decode all strands first, then figure out segments.
-
-        // First, decode all strands to droplets.
-        // We need to guess num_segments. We can estimate from strand count
-        // and overhead, or better: try decoding with different estimates.
-
-        // Heuristic: use the first strand's payload size to determine segment_size,
-        // then estimate num_segments from the total data.
         let first_strand = &strands.strands[0];
         if first_strand.len() < 32 {
             return Err(DnaError::DecodingError(
@@ -678,78 +855,26 @@ impl DnaCodec for FountainCodec {
         let payload_bytes = payload_nt / 4;
         let segment_size = payload_bytes.min(self.config.segment_size);
 
+        // Droplets written before seeds and payloads were whitened are
+        // tried as they stand.
         if strands.original_size > 0 {
-            let num_segments = (strands.original_size + 4).div_ceil(self.config.segment_size);
-            for legacy_raw in [false, true] {
-                if let Ok(decoded) = self.decode_droplets(
-                    strands,
-                    num_segments,
-                    segment_size,
-                    legacy_raw,
-                ) {
-                    return Ok(decoded);
-                }
-            }
+            let num_segments = self.segment_count(strands.original_size);
+            let whitened = self.decode_droplets(strands, num_segments, segment_size, false);
+            return whitened.and_then(|data| Self::of_size(data, strands.original_size)).or_else(|e| {
+                self.decode_droplets(strands, num_segments, segment_size, true)
+                    .and_then(|data| Self::of_size(data, strands.original_size))
+                    .map_err(|_| e)
+            });
         }
 
-        // Try different num_segments values
-        // Start with estimate from strand count / overhead
-        let estimated_segments = if strands.original_size > 0 {
-            (strands.original_size + 4).div_ceil(self.config.segment_size)
-        } else {
-            (strands.strand_count() as f64 / self.config.overhead).ceil() as usize
-        };
-
-        // Try a range around the estimate
-        for num_seg_try in 1..=estimated_segments.max(strands.strand_count()) {
-            let mut droplets = Vec::new();
-            let mut decode_ok = true;
-
-            for strand in &strands.strands {
-                match Self::strand_to_droplet(strand, num_seg_try, segment_size, true) {
-                    Ok(d) => droplets.push(d),
-                    Err(_) => {
-                        decode_ok = false;
-                        break;
-                    }
+        for num_segments in 1..=strands.strand_count() {
+            for legacy_raw in [false, true] {
+                let Ok(data) = self.decode_droplets(strands, num_segments, segment_size, legacy_raw) else { continue };
+                if self.segment_count(data.len()) == num_segments
+                    && self.agrees_with_every_droplet(&data, strands, segment_size, legacy_raw)
+                {
+                    return Ok(data);
                 }
-            }
-
-            if !decode_ok {
-                continue;
-            }
-
-            // Try peeling decode
-            match Self::peeling_decode(&mut droplets, num_seg_try, segment_size) {
-                Ok(segments) => {
-                    // Reassemble the data
-                    let mut all_data: Vec<u8> = Vec::new();
-                    for seg in &segments {
-                        all_data.extend(seg);
-                    }
-
-                    // Extract original length from header
-                    if all_data.len() < 4 {
-                        continue;
-                    }
-
-                    let original_len = u32::from_be_bytes([
-                        all_data[0],
-                        all_data[1],
-                        all_data[2],
-                        all_data[3],
-                    ]) as usize;
-
-                    let data_start = 4;
-                    let data_end = data_start + original_len;
-
-                    if data_end > all_data.len() {
-                        continue;
-                    }
-
-                    return Ok(all_data[data_start..data_end].to_vec());
-                }
-                Err(_) => continue,
             }
         }
 
@@ -792,6 +917,132 @@ mod tests {
         let batch = codec.encode_batch(&data, 7, 40).unwrap();
         assert_eq!(batch.next_seed, 18_226);
         assert_eq!(strands_digest(&batch.strands.strands), 0xe644_45b6_e944_43c3);
+    }
+
+    fn random_bytes(size: usize, seed: u64) -> Vec<u8> {
+        let mut rng = StableRng::seed_from_u64(seed);
+        (0..size).map(|_| rng.gen_u8()).collect()
+    }
+
+    /// `count` droplets chosen at random out of `encoded` left out.
+    fn without_random(encoded: &StrandCollection, count: usize, rng: &mut StableRng) -> StrandCollection {
+        let mut left = encoded.clone();
+        for _ in 0..count {
+            left.strands.remove(rng.gen_range(0..left.strands.len()));
+        }
+        left
+    }
+
+    /// Before the encoder checked its equations, the 3 droplets over the 2
+    /// segments of a stored 16-byte file did not decode for 227 files in
+    /// 1,000, and the 11 of a 100-byte file for 270.
+    #[test]
+    fn a_clean_read_of_a_small_file_always_decodes() {
+        let codec = FountainCodec::default_codec();
+        for size in (1..=40).chain([99, 100, 101, 250, 300, 500, 1_000, 2_000]) {
+            for seed in 0..4 {
+                let data = random_bytes(size, 1_000 * size as u64 + seed);
+                let encoded = codec.encode(&data).unwrap();
+                assert_eq!(codec.decode(&encoded).as_ref(), Ok(&data), "{size} bytes, seed {seed}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_promised_droplets_can_be_lost() {
+        let patient = |config| FountainCodec::new(FountainConfig { max_screening_attempts: 10_000, ..config });
+        let default = FountainCodec::default_codec();
+        let dense = patient(FountainConfig::high_density());
+        let resilient = patient(FountainConfig::high_resilience());
+        for codec in [&default, &dense, &resilient] {
+            for size in [1, 12, 13, 16, 50, 100, 200] {
+                let data = random_bytes(size, size as u64);
+                let one = codec.encode_accepted(&data, 0, 1, |_| true).unwrap();
+                for a in 0..one.strands.len() {
+                    let mut left = one.clone();
+                    left.strands.remove(a);
+                    assert_eq!(codec.decode(&left).as_ref(), Ok(&data), "{size} bytes without droplet {a}");
+                }
+                let encoded = codec.encode_accepted(&data, 0, 2, |_| true).unwrap();
+                for a in 0..encoded.strands.len() {
+                    for b in a + 1..encoded.strands.len() {
+                        let mut left = encoded.clone();
+                        left.strands.remove(b);
+                        left.strands.remove(a);
+                        assert_eq!(codec.decode(&left).as_ref(), Ok(&data), "{size} bytes without droplets {a} and {b}");
+                    }
+                }
+            }
+        }
+        let mut rng = StableRng::seed_from_u64(3);
+        for size in [500, 1_000, 3_000] {
+            let data = random_bytes(size, size as u64);
+            let encoded = default.encode_accepted(&data, 0, 2, |_| true).unwrap();
+            for _ in 0..200 {
+                assert_eq!(default.decode(&without_random(&encoded, 2, &mut rng)).as_ref(), Ok(&data), "{size} bytes");
+            }
+        }
+        assert!(default.encode_accepted(b"x", 0, 3, |_| true).is_err());
+    }
+
+    /// Droplets are added after the ones the overhead asks for, which stay
+    /// the first screened droplets of the seed stream.
+    #[test]
+    fn added_droplets_follow_the_ones_the_overhead_asks_for() {
+        let codec = FountainCodec::default_codec();
+        for size in [1, 30, 100, 400] {
+            let data = random_bytes(size, size as u64);
+            let base = codec.base_droplets(size);
+            let batch = codec.encode_batch(&data, codec.config.seed, base).unwrap();
+            for losses in 0..=2 {
+                let encoded = codec.encode_accepted(&data, 0, losses, |_| true).unwrap();
+                assert_eq!(encoded.strands[..base], batch.strands.strands[..]);
+            }
+        }
+    }
+
+    #[test]
+    fn at_least_as_many_droplets_as_asked_for() {
+        let codec = FountainCodec::default_codec();
+        let data = random_bytes(60, 9);
+        let plain = codec.encode(&data).unwrap();
+        let more = codec.encode_accepted(&data, plain.strand_count() + 7, 0, |_| true).unwrap();
+        assert_eq!(more.strand_count(), plain.strand_count() + 7);
+        assert_eq!(more.strands[..plain.strand_count()], plain.strands[..]);
+        assert_eq!(codec.encode_accepted(&data, 1, 0, |_| true).unwrap(), plain);
+        assert_eq!(codec.decode(&more).unwrap(), data);
+    }
+
+    #[test]
+    fn an_accept_that_refuses_everything_is_an_error_not_a_short_file() {
+        let codec = FountainCodec::new(FountainConfig { max_screening_attempts: 50, ..FountainConfig::unscreened() });
+        let err = codec.encode_accepted(b"some data", 0, 0, |_| false).unwrap_err();
+        assert!(err.to_string().contains("only 0/2 droplets"), "{err}");
+    }
+
+    /// With the size unknown the segment count is found by trying them, and
+    /// a count that solves into something else is not taken for the file.
+    #[test]
+    fn the_file_decodes_without_its_size() {
+        let codec = FountainCodec::default_codec();
+        for size in [1, 13, 100, 400] {
+            let data = random_bytes(size, 70 + size as u64);
+            let mut encoded = codec.encode(&data).unwrap();
+            encoded.original_size = 0;
+            assert_eq!(codec.decode(&encoded).as_ref(), Ok(&data), "{size} bytes");
+        }
+    }
+
+    #[test]
+    fn too_few_droplets_are_an_error_not_other_bytes() {
+        let codec = FountainCodec::default_codec();
+        for size in 13..60 {
+            let data = random_bytes(size, 5 + size as u64);
+            let mut encoded = codec.encode(&data).unwrap();
+            encoded.strands.truncate(codec.segment_count(size) - 1);
+            let err = codec.decode(&encoded).unwrap_err().to_string();
+            assert!(err.contains("rank deficient"), "{size} bytes: {err}");
+        }
     }
 
     #[test]
