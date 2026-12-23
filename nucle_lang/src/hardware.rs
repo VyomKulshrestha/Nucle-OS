@@ -67,19 +67,18 @@ pub struct HardwareRequest {
 // than kept alongside `Provider` as a second, unrelated execution trait.
 
 /// The requests of the operations written at the top level of `program`,
-/// those of them a lab has to carry out ([`to_carry_out`]). A store's and a
-/// delete's target is the file's name in its pool, `<pool>/<file>`.
+/// those of them a lab has to carry out ([`to_carry_out`]). A file is named as
+/// its pool names it, `<pool>/<file>`.
 /// [`requests_of_program`] finds what is not written at the top level.
 pub fn collect_hardware_requests(program: &Program) -> Vec<HardwareRequest> {
     let ops = lower_program(program).ops;
     let steps: Vec<Option<Step>> = ops.iter().map(Step::of).collect();
     let needed = to_carry_out(&steps);
     ops.into_iter()
-        .zip(steps)
         .zip(needed)
         .filter(|(_, needed)| *needed)
-        .flat_map(|((op, step), _)| -> Vec<HardwareRequest> {
-            let mut requests = match op {
+        .flat_map(|(op, _)| -> Vec<HardwareRequest> {
+            match op {
                 MirOp::ProbabilisticBind {
                     name,
                     state,
@@ -128,54 +127,59 @@ pub fn collect_hardware_requests(program: &Program) -> Vec<HardwareRequest> {
                 }
                 MirOp::Store {
                     file,
+                    pool,
                     profile,
                     effect: Effect::Synthesis,
                     ..
-                } => vec![HardwareRequest {
-                    effect: Effect::Synthesis,
-                    target: file.clone(),
-                    profile: Some(profile.to_string()),
-                    confirmation: "hardware".into(),
-                    detail: RequestType::Synthesis {
-                        file_name: file,
-                        profile: profile.to_string(),
-                        strands: Vec::new(),
-                    },
-                }],
+                } => vec![synthesis_of(crate::pool_path(&pool, &file), profile.to_string())],
                 // A `pipeline { ..., verify roundtrip }` stage is a
                 // read-only QC check on top of the synthesis request before
                 // it -- again `Effect::Pure`, no `--confirm` needed.
-                MirOp::VerifyRoundtrip { file, .. } => vec![HardwareRequest {
-                    effect: Effect::Pure,
-                    target: file.clone(),
-                    profile: None,
-                    confirmation: String::new(),
-                    detail: RequestType::Qc {
-                        file_name: file,
-                        checks: vec!["roundtrip".to_string()],
-                    },
-                }],
+                MirOp::VerifyRoundtrip { file, pool } => {
+                    let file_name = crate::pool_path(&pool, &file);
+                    vec![HardwareRequest {
+                        effect: Effect::Pure,
+                        target: file_name.clone(),
+                        profile: None,
+                        confirmation: String::new(),
+                        detail: RequestType::Qc {
+                            file_name,
+                            checks: vec!["roundtrip".to_string()],
+                        },
+                    }]
+                }
                 MirOp::Delete {
                     file,
+                    pool,
                     effect: Effect::Destructive,
                     ..
-                } => vec![HardwareRequest {
-                    effect: Effect::Destructive,
-                    target: file.clone(),
-                    profile: None,
-                    confirmation: "physical_key".into(),
-                    detail: RequestType::Destructive {
-                        file_name: file,
-                    },
-                }],
+                } => vec![destruction_of(crate::pool_path(&pool, &file))],
                 _ => Vec::new(),
-            };
-            if let Some(step) = step {
-                requests.iter_mut().for_each(|request| request.target.clone_from(&step.file));
             }
-            requests
         })
         .collect()
+}
+
+/// `file` is the file's name in its pool, `<pool>/<file>`, here and in
+/// [`destruction_of`]. A request says it in its target and in its detail.
+fn synthesis_of(file: String, profile: String) -> HardwareRequest {
+    HardwareRequest {
+        effect: Effect::Synthesis,
+        target: file.clone(),
+        profile: Some(profile.clone()),
+        confirmation: "hardware".into(),
+        detail: RequestType::Synthesis { file_name: file, profile, strands: Vec::new() },
+    }
+}
+
+fn destruction_of(file: String) -> HardwareRequest {
+    HardwareRequest {
+        effect: Effect::Destructive,
+        target: file.clone(),
+        profile: None,
+        confirmation: "physical_key".into(),
+        detail: RequestType::Destructive { file_name: file },
+    }
 }
 
 /// A store or a delete, as far as what is left of a file depends on it.
@@ -195,7 +199,6 @@ impl Step {
         }
     }
 }
-
 
 /// Which of a program's stores and deletes a lab has to carry out, in the
 /// order they are written, to end with the files the program ends with,
@@ -287,28 +290,21 @@ pub fn requests_of_program(plan: &mut crate::codegen::CompiledPlan, base_dir: &s
         .collect();
     for (step, needed) in steps.iter().zip(to_carry_out(&steps)) {
         let Some(Step { deletes, file }) = step.as_ref().filter(|_| needed) else { continue };
-        let (pool_name, file_name) = file.split_once('/').unwrap_or(("", file));
-        let file_name = file_name.to_string();
         if *deletes {
-            requests.push(HardwareRequest { effect: Effect::Destructive, target: file.clone(), profile: None, confirmation: "physical_key".into(), detail: RequestType::Destructive { file_name } });
+            requests.push(destruction_of(file.clone()));
             continue;
         }
         // One that failed left nothing.
         if !os.catalog.contains_name(file) {
             continue;
         }
+        let pool_name = file.split_once('/').map(|(pool, _)| pool);
         let profile = plan.program.declarations.iter().find_map(|d| match d {
-            Declaration::Pool(pool) if pool.name == pool_name => Some(pool.profile.to_string()),
+            Declaration::Pool(pool) if Some(pool.name.as_str()) == pool_name => Some(pool.profile.to_string()),
             _ => None,
         });
         let profile = profile.ok_or_else(|| format!("'{file}' was stored into a pool the program does not declare"))?;
-        requests.push(HardwareRequest {
-            effect: Effect::Synthesis,
-            target: file.clone(),
-            profile: Some(profile.clone()),
-            confirmation: "hardware".into(),
-            detail: RequestType::Synthesis { file_name, profile, strands: Vec::new() },
-        });
+        requests.push(synthesis_of(file.clone(), profile));
     }
     batch.requests = requests;
     Ok(batch)
@@ -410,7 +406,7 @@ mod tests {
         assert_eq!(qc.confirmation, "");
         match &qc.detail {
             RequestType::Qc { file_name, checks } => {
-                assert_eq!(file_name, "data.bin");
+                assert_eq!((file_name.as_str(), qc.target.as_str()), ("archive/data.bin", "archive/data.bin"));
                 assert_eq!(checks, &["roundtrip".to_string()]);
             }
             _ => unreachable!(),

@@ -21,10 +21,15 @@ fn export(dir: &Path, files: &[&str], program: &str) -> Output {
     Command::new(env!("CARGO_BIN_EXE_nucle-cli")).args(["hardware", "export", "p.nsl", "--confirm", "-o", "batch.json"]).current_dir(dir).output().unwrap()
 }
 
-/// The batch as `<kind> <file>`, sorted.
+/// The batch as `<kind> <file>`, sorted. A request names its file twice, and
+/// both times in the same way.
 fn batch(dir: &Path) -> Vec<String> {
     let text = std::fs::read_to_string(dir.join("batch.json")).unwrap();
     let requests: serde_json::Value = serde_json::from_str(&text).unwrap();
+    for request in requests.as_array().unwrap() {
+        let detail = request["detail"].as_object().unwrap().values().next().unwrap();
+        assert_eq!(detail["file_name"], request["target"], "{request}");
+    }
     let mut batch: Vec<String> = requests.as_array().unwrap().iter().filter(|r| r["target"] != "archive header").map(|r| format!("{} {}", r["effect"].as_str().unwrap(), r["target"].as_str().unwrap())).collect();
     batch.sort();
     batch
@@ -104,11 +109,12 @@ fn sequencing_inside_a_function_is_not_left_out_silently() {
 fn a_request_names_the_pool_its_file_is_in() {
     let dir = scratch("pools");
     let pools = "pool hot: DnaPool { codec: Hedges, redundancy: 3x, profile: Twist }\n";
-    let program = "store \"a.txt\" into cold\nstore \"a.txt\" into hot\ndelete \"a.txt\" from hot confirm physical_key\n";
+    let program = "store \"a.txt\" into cold\nstore \"a.txt\" into hot\ndelete \"a.txt\" from hot confirm physical_key\n\
+                   pipeline checked { encode \"b.txt\" using Hedges, store into cold, verify roundtrip }\n";
     for program in [program.to_string(), program.replace("store \"a.txt\" into hot", "let r: Result<DnaFile, Str> = store \"a.txt\" into hot")] {
-        let out = export(&dir, &["a.txt"], &format!("{pools}{program}"));
+        let out = export(&dir, &["a.txt", "b.txt"], &format!("{pools}{program}"));
         assert!(out.status.success(), "{}", stderr(&out));
-        assert_eq!(batch(&dir), ["Destructive hot/a.txt", "Synthesis cold/a.txt"]);
+        assert_eq!(batch(&dir), ["Destructive hot/a.txt", "Pure cold/b.txt", "Synthesis cold/a.txt", "Synthesis cold/b.txt"]);
     }
 }
 

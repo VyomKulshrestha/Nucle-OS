@@ -43,8 +43,9 @@ function, a closure or a loop is run first, against pools in memory, because
 only a run shows what it does there; its files must then be readable, and an
 error in the run stops the export.
 
-A request names its file as `<pool>/<file>`. Done in order, the batch leaves a
-lab with the files the program ends with, whatever the lab held before:
+A request names its file as `<pool>/<file>`, in `target` and in
+`detail.file_name`. Done in order, the batch leaves a lab with the files the
+program ends with, whatever the lab held before:
 
 - A file the program leaves stored is synthesized once, where the program
   first stores it after its last delete of that name. So a copy is made before
