@@ -627,7 +627,7 @@ enum HardwareSubcommand {
     /// Twist (.fasta or .csv) or IDT (.csv to paste into its Excel
     /// template), checked against the vendor's limits. Orders nothing.
     Order {
-        /// NucleScript file whose top-level stores and pipelines to encode
+        /// NucleScript file to run; the files it leaves stored are ordered
         source: String,
         /// Vendor: twist or idt
         #[arg(long)]

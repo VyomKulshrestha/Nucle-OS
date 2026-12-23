@@ -84,14 +84,22 @@ nucle hardware order archive.nsl --vendor twist --out order.fasta
 nucle hardware order archive.nsl --vendor idt --out order.csv
 ```
 
-It encodes every top-level `store` and `pipeline` that writes for real
-(simulated stores are left out), exactly as `nucle run` would but with no
-noise, into a fresh pool, and writes one oligo per strand: the archive
-header's strands first (`header_0`, ...), then each file's data and parity
-strands with their primers (`archive_records.csv_d0`, `..._p0`). Because
-the header is included, `nucle bootstrap inspect order.fasta` gives back
-the file table from the sheet alone. Stores inside functions are not
-collected, the same as for `hardware export`.
+It runs the program as `nucle run` does, against pools in memory, and
+orders the files that are stored when the program ends: one stored by a
+statement, a `let`, a function, a closure, a loop or a pipeline alike. A
+file the program deletes is not ordered, nor is one it only simulates
+storing. Of a file stored more than once the last version is ordered, and
+the command says so. A program that stops with an error writes no sheet; a
+store that failed inside a `let` is named, since its file is not on the
+sheet. `decode reads` is left out of the run: the reads come after the
+order.
+
+The sheet has one oligo per strand: the archive header's strands first
+(`header_0`, ...), then each file's data and parity strands with their
+primers (`archive_records.csv_d0`, `..._p0`). Because the header is
+included, `nucle bootstrap inspect order.fasta` gives back the file table
+from the sheet alone. One program and the same files always give the same
+sheet.
 
 The sheet is checked against the limits each vendor publishes, and none is
 written if the vendor would refuse it:

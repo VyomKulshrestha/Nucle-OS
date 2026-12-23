@@ -109,7 +109,7 @@ As far as this survey found, the following are not in the work above:
     the strands it became.
 - **One program from file to order sheet and back from real reads.**
   - Storage operations run against the simulator.
-  - `nucle hardware order` turns a program's top-level stores into an
+  - `nucle hardware order` turns the files a program leaves stored into an
     oligo-pool order for Twist or IDT.
   - `decode reads` scores real sequencing reads from inside a program.
 
