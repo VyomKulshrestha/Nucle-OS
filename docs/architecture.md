@@ -2104,11 +2104,21 @@ constants. `ArchiveHeader::from_strands` scans every offset of every strand
 it is given, so header strands can be found among data strands, behind a
 primer, in any order and with damaged duplicates (the CRC rejects those).
 
+A tube filled by several orders holds a header for each. Every header strand
+says how many sector-one strands its header has, so headers that differ in
+that number can be told apart. A header for a tube that holds others is
+written with empty sector-one strands at its end until no other has as many
+(`ArchiveHeader::to_strands_of`), which `nucle hardware order --in-tube`
+does; on its own it reads the same in every release. `from_strands` lists
+the files of all the headers it can read. Two headers of the same size are
+an error: their strands used to be put together as they came, so the file
+table was a mixture of both.
+
 `NucleOS::archive_header()` builds the header from the catalog (default codec
 = the one most files use) and `strands_with_header()` returns it ahead of
 every stored strand. `nucle bootstrap export <out.fasta>` writes that FASTA;
-`nucle bootstrap inspect <reads>` recovers the file table from FASTA or one
-sequence per line, with no pool or `state.json`.
+`nucle bootstrap inspect <reads>` recovers the file table from FASTA, an
+order sheet's CSV or one sequence per line, with no pool or `state.json`.
 
 `nucle restore <reads> --out <dir>` goes on to the files themselves
 (`nucle_vfs::restore`). It reads the header from the reads, or from the

@@ -29,6 +29,12 @@
 //! it, so a reader can find header strands among data strands and reject
 //! damaged copies. A strand may carry other bases before the header (a
 //! primer, for instance); the decoder scans every offset.
+//!
+//! A tube filled in several rounds holds a header for each. Every strand
+//! of a header says how many sector-one strands it has, so headers that
+//! differ in that number can be told apart, and a header can be written
+//! with empty sector-one strands at its end to give it a number of its own
+//! ([`ArchiveHeader::to_strands_of`]).
 
 use crate::base::{DnaStrand, Nucleotide};
 use crate::fountain::FountainCodec;
@@ -36,6 +42,7 @@ use crate::hedges::{HedgesCodec, HedgesConfig};
 use crate::ternary::{TernaryCodec, TernaryConfig};
 use crate::yinyang::{YinYangCodec, YinYangConfig};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
 use thiserror::Error;
 
 const ORDER: [Nucleotide; 4] = [Nucleotide::A, Nucleotide::C, Nucleotide::G, Nucleotide::T];
@@ -197,16 +204,73 @@ pub enum BootstrapError {
     TooLarge(String),
     #[error("the header is in format version {0}, which this version of NucleOS does not know")]
     UnknownFormat(u8),
+    #[error("the strands of two archive headers are mixed, and nothing tells them apart: both have {0} sector-one strands")]
+    Mixed(usize),
+}
+
+/// The strands found for one number of sector-one strands: each distinct
+/// one, with how many copies of it there were.
+#[derive(Default)]
+struct HeaderStrands {
+    zero: HashMap<Vec<u8>, usize>,
+    ones: BTreeMap<usize, HashMap<Vec<u8>, usize>>,
+}
+
+impl HeaderStrands {
+    /// The strand the copies agree on. Damage fits the checksum once in
+    /// 65,536 times, so a stray copy stands alone among several good ones;
+    /// anything seen more often is a strand of another header.
+    fn agreed(copies: &HashMap<Vec<u8>, usize>) -> Option<&[u8]> {
+        let (best, most) = copies.iter().max_by_key(|(_, &n)| n)?;
+        let others = copies.iter().filter(|(bytes, _)| *bytes != best);
+        others.map(|(_, &n)| n).all(|n| n == 1 && *most > 2).then_some(best)
+    }
+
+    fn read(&self, expected: usize) -> Result<ArchiveHeader, BootstrapError> {
+        if self.zero.is_empty() {
+            return Err(BootstrapError::NoSectorZero);
+        }
+        let zero = Self::agreed(&self.zero).ok_or(BootstrapError::Mixed(expected))?;
+        let format = zero[2];
+        if format != NARROW && format != WIDE {
+            return Err(BootstrapError::UnknownFormat(format));
+        }
+        let found = self.ones.range(..expected).count();
+        if found < expected {
+            return Err(BootstrapError::IncompleteSectorOne { found, expected });
+        }
+        let mut table = Vec::new();
+        for copies in self.ones.range(..expected).map(|(_, copies)| copies) {
+            let strand = Self::agreed(copies).ok_or(BootstrapError::Mixed(expected))?;
+            let len = (strand[4] as usize).min(SECTOR_ONE_PAYLOAD);
+            table.extend_from_slice(&strand[5..5 + len]);
+        }
+        Ok(ArchiveHeader {
+            codec: zero[3],
+            strand_len: u16::from_le_bytes([zero[4], zero[5]]),
+            rs_parity: zero[6],
+            files: parse_file_table(&table, format)?,
+        })
+    }
 }
 
 impl ArchiveHeader {
     /// The header as DNA: one sector-zero strand followed by the
     /// sector-one strands.
     pub fn to_strands(&self) -> Result<Vec<DnaStrand>, BootstrapError> {
+        self.to_strands_of(1)
+    }
+
+    /// The header as DNA with at least `sector_one` sector-one strands: the
+    /// ones the file table does not need come last and are empty. For a tube
+    /// that holds other headers, which [`Self::from_strands`] tells apart by
+    /// how many sector-one strands each has.
+    pub fn to_strands_of(&self, sector_one: usize) -> Result<Vec<DnaStrand>, BootstrapError> {
         let fits = |n: u32| n <= u32::from(u16::MAX);
         let format = if self.files.iter().all(|f| fits(f.version) && fits(f.data_strands) && fits(f.parity_strands)) { NARROW } else { WIDE };
         let table = self.file_table(format)?;
-        let chunks: Vec<&[u8]> = if table.is_empty() { vec![&[][..]] } else { table.chunks(SECTOR_ONE_PAYLOAD).collect() };
+        let mut chunks: Vec<&[u8]> = table.chunks(SECTOR_ONE_PAYLOAD).collect();
+        chunks.resize(chunks.len().max(sector_one).max(1), &[]);
         if chunks.len() > u8::MAX as usize {
             return Err(BootstrapError::TooLarge(format!("{} sector-one strands (max 255)", chunks.len())));
         }
@@ -237,49 +301,67 @@ impl ArchiveHeader {
     /// Recover the header from any collection of strands or reads: data
     /// strands, duplicates, damaged copies and leading primer bases are all
     /// tolerated, as long as one intact copy of each header strand exists.
+    ///
+    /// Of several headers (see [`Self::every_from_strands`]) this gives the
+    /// files of all that can be read, and an error only if none can.
     pub fn from_strands(strands: &[DnaStrand]) -> Result<Self, BootstrapError> {
-        let mut zero: Option<Vec<u8>> = None;
-        let mut sector_one: Vec<Option<Vec<u8>>> = Vec::new();
-        for strand in strands {
-            let bases = strand.bases();
-            for offset in 0..bases.len() {
-                if zero.is_none() {
-                    if let Some(bytes) = decode_at(bases, offset, SECTOR_ZERO_BYTES, &SECTOR_ZERO_TAG) {
-                        zero = Some(bytes);
-                        break;
+        let mut whole: Option<Self> = None;
+        let mut problem = BootstrapError::NoSectorZero;
+        for header in Self::every_from_strands(strands) {
+            match (header, &mut whole) {
+                (Ok(header), None) => whole = Some(header),
+                (Ok(header), Some(whole)) => {
+                    whole.rs_parity = whole.rs_parity.max(header.rs_parity);
+                    for file in header.files {
+                        if !whole.files.contains(&file) {
+                            whole.files.push(file);
+                        }
                     }
                 }
-                if let Some(bytes) = decode_at(bases, offset, SECTOR_ONE_BYTES, &SECTOR_ONE_TAG) {
-                    let (index, total) = (bytes[2] as usize, bytes[3] as usize);
-                    if sector_one.len() < total {
-                        sector_one.resize(total, None);
-                    }
-                    if index < sector_one.len() && sector_one[index].is_none() {
-                        let len = (bytes[4] as usize).min(SECTOR_ONE_PAYLOAD);
-                        sector_one[index] = Some(bytes[5..5 + len].to_vec());
-                    }
-                    break;
-                }
+                (Err(why), _) => problem = why,
             }
         }
+        whole.ok_or(problem)
+    }
 
-        let zero = zero.ok_or(BootstrapError::NoSectorZero)?;
-        let format = zero[2];
-        if format != NARROW && format != WIDE {
-            return Err(BootstrapError::UnknownFormat(format));
+    /// Every archive header whose sector zero is among `strands`, or why it
+    /// cannot be read, by how many sector-one strands each has.
+    pub fn every_from_strands(strands: &[DnaStrand]) -> Vec<Result<Self, BootstrapError>> {
+        let found = Self::find_strands(strands);
+        found.iter().filter(|(_, header)| !header.zero.is_empty()).map(|(&total, header)| header.read(total)).collect()
+    }
+
+    /// How many sector-one strands each header among `strands` has, those
+    /// with strands missing included: the numbers another header in the same
+    /// tube must avoid.
+    pub fn sector_one_counts(strands: &[DnaStrand]) -> Vec<usize> {
+        Self::find_strands(strands).into_keys().collect()
+    }
+
+    /// The intact header strands among `strands`, by how many sector-one
+    /// strands their header has.
+    fn find_strands(strands: &[DnaStrand]) -> BTreeMap<usize, HeaderStrands> {
+        let mut found: BTreeMap<usize, HeaderStrands> = BTreeMap::new();
+        // A tag is always the first thing encoded, so it is always the same
+        // bases.
+        let sectors = [(SECTOR_ZERO_TAG, SECTOR_ZERO_BYTES), (SECTOR_ONE_TAG, SECTOR_ONE_BYTES)].map(|(tag, bytes)| (encode_bytes(&tag), tag, bytes));
+        for strand in strands {
+            let bases = strand.bases();
+            let header_at = |offset: usize| {
+                sectors.iter().find_map(|(start, tag, n_bytes)| {
+                    let here = bases[offset..].starts_with(start.bases());
+                    here.then(|| decode_at(bases, offset, *n_bytes, tag)).flatten()
+                })
+            };
+            let Some(bytes) = (0..bases.len()).find_map(header_at) else { continue };
+            if bytes.len() == SECTOR_ZERO_BYTES {
+                *found.entry(bytes[7] as usize).or_default().zero.entry(bytes).or_default() += 1;
+            } else {
+                let (index, total) = (bytes[2] as usize, bytes[3] as usize);
+                *found.entry(total).or_default().ones.entry(index).or_default().entry(bytes).or_default() += 1;
+            }
         }
-        let expected = zero[7] as usize;
-        let found = sector_one.iter().take(expected).filter(|s| s.is_some()).count();
-        if found < expected {
-            return Err(BootstrapError::IncompleteSectorOne { found, expected });
-        }
-        let table: Vec<u8> = sector_one.into_iter().take(expected).flatten().flatten().collect();
-        Ok(ArchiveHeader {
-            codec: zero[3],
-            strand_len: u16::from_le_bytes([zero[4], zero[5]]),
-            rs_parity: zero[6],
-            files: parse_file_table(&table, format)?,
-        })
+        found
     }
 
     fn file_table(&self, format: u8) -> Result<Vec<u8>, BootstrapError> {
@@ -507,6 +589,56 @@ mod tests {
             pool.push(DnaStrand::new(tagged));
         }
         assert_eq!(ArchiveHeader::from_strands(&pool).unwrap(), h);
+    }
+
+    /// Headers of three orders in one tube, two of them with file tables of
+    /// the same length.
+    #[test]
+    fn headers_of_different_sizes_are_told_apart() {
+        let one = |name: &str| {
+            let mut h = header();
+            h.files.truncate(1);
+            h.files[0].name = name.into();
+            h
+        };
+        let (monday, tuesday, wednesday) = (one("tube/run1.csv"), one("tube/run2.csv"), header());
+        let mut tube = monday.to_strands().unwrap();
+        let taken = ArchiveHeader::sector_one_counts(&tube);
+        assert_eq!(taken, [tube.len() - 1]);
+
+        let mut mixed = tube.clone();
+        mixed.extend(tuesday.to_strands().unwrap());
+        assert_eq!(ArchiveHeader::from_strands(&mixed), Err(BootstrapError::Mixed(taken[0])));
+
+        let longer = tuesday.to_strands_of(taken[0] + 1).unwrap();
+        assert_eq!(ArchiveHeader::from_strands(&longer).unwrap(), tuesday, "a longer header alone reads the same");
+        tube.extend(longer);
+        tube.extend(wednesday.to_strands_of(taken[0] + 2).unwrap());
+        tube.reverse();
+        let names: Vec<String> = ArchiveHeader::from_strands(&tube).unwrap().files.into_iter().map(|f| f.name).collect();
+        assert_eq!(names, ["tube/run1.csv", "tube/run2.csv", "vault/patient_records_2026.csv", "vault/genome.fasta"]);
+
+        // One of them short of a strand does not hide the others.
+        tube.remove(0);
+        let read = ArchiveHeader::every_from_strands(&tube);
+        assert_eq!((read.len(), read.iter().filter(|h| h.is_ok()).count()), (3, 2));
+        assert_eq!(ArchiveHeader::from_strands(&tube).unwrap().files.len(), 2);
+    }
+
+    /// A strand damaged so that its checksum fits by chance is outvoted.
+    #[test]
+    fn a_stray_strand_does_not_displace_good_copies() {
+        let h = header();
+        let strands = h.to_strands().unwrap();
+        let mut stray = decode_at(strands[1].bases(), 0, SECTOR_ONE_BYTES, &SECTOR_ONE_TAG).unwrap();
+        stray.truncate(SECTOR_ONE_BYTES - 2);
+        stray[9] ^= 0xFF;
+        push_crc(&mut stray);
+        let mut reads = vec![encode_bytes(&stray)];
+        for _ in 0..3 {
+            reads.extend(strands.iter().cloned());
+        }
+        assert_eq!(ArchiveHeader::from_strands(&reads).unwrap(), h);
     }
 
     #[test]

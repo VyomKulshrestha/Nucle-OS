@@ -125,6 +125,30 @@ reads with no pool directory (HEDGES pools). [`scripts/pilot`](../scripts/pilot/
 builds a whole pilot run on this: order sheets, a dry run on measured
 channels, and the program that scores the sequencer's reads.
 
+Each file on a sheet gets a primer pair of its own from a fixed library,
+and the command prints which (`P0000: GGACAG... and CGCCGG...`; `--json`
+lists them under `primers`). Every sheet starts with the library's first
+pair, so two sheets that go into one tube must be told about each other:
+
+```bash
+nucle hardware order monday.nsl --vendor twist --out monday.fasta
+nucle hardware order tuesday.nsl --vendor twist --in-tube monday.fasta --out tuesday.fasta
+nucle hardware order friday.nsl --vendor twist --in-tube monday.fasta --in-tube tuesday.fasta --out friday.fasta
+```
+
+`--in-tube` takes an earlier sheet (FASTA or CSV, flanked or not) or a pool
+directory (whose deleted files count too, since their strands may still be
+in the tube). The new files get the pairs after the ones in use, and the
+new archive header gets a number of strands no other header in the tube
+has, which is how `nucle bootstrap inspect` and `nucle restore` tell the
+headers of a mixture apart and list the files of all of them. A file name
+the tube already holds is refused. `--first-primer NUMBER` picks the first
+pair by hand, for a tube no sheet or directory describes; a pair that
+`--in-tube` shows to be taken is an error. The command also names strands,
+new or old, that hold the last 12 bases of a new file's primer outside its
+own site, and files `nucle restore` could not rebuild from reads of the
+mixture, which it tries before writing the sheet.
+
 Every sequence must be plain A/C/G/T and every name unique. For IDT the
 command lists the scales that take a pool of that size. The IDT figures are
 from its oPools entry page, and still matched it on 8 November 2026. The

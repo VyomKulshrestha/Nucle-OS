@@ -1,0 +1,170 @@
+//! Sheets for a tube that already holds DNA: the files of all of them must
+//! come back from the mixture.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const PAIR: &str = "ACGTCAGTGCATGACTGACT,TGCATCAGTCAGACTGCATG";
+
+fn nucle() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_nucle-cli"))
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("nucle_cli_tube_{}_{}", name, std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Orders `files` for the pool `tube` into `sheet`, with `more` arguments.
+fn order(dir: &Path, files: &[&str], sheet: &str, more: &[&str]) -> Output {
+    let mut program = "pool tube: DnaPool { codec: Hedges, redundancy: 3x, profile: Twist }\n".to_string();
+    for file in files {
+        std::fs::write(dir.join(file), content(file)).unwrap();
+        program.push_str(&format!("store \"{file}\" into tube\n"));
+    }
+    std::fs::write(dir.join("p.nsl"), program).unwrap();
+    let vendor = if sheet.ends_with(".csv") { "idt" } else { "twist" };
+    nucle().arg("--json").args(["hardware", "order", "p.nsl", "--vendor", vendor, "--out", sheet]).args(more).current_dir(dir).output().unwrap()
+}
+
+fn content(file: &str) -> String {
+    format!("{file}: sample,yield\n1,42\n2,43\n")
+}
+
+fn json(out: &Output) -> serde_json::Value {
+    assert!(out.status.success(), "{}{}", text(&out.stdout), text(&out.stderr));
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn read(path: PathBuf) -> String {
+    std::fs::read_to_string(path).unwrap()
+}
+
+/// The files `nucle restore` gives back from every strand of `sheets`,
+/// mixed.
+fn restored(dir: &Path, sheets: &[&str]) -> Vec<String> {
+    let mixture: String = sheets.iter().map(|s| read(dir.join(s))).collect();
+    std::fs::write(dir.join("mixture.fasta"), mixture).unwrap();
+    let out = json(&nucle().args(["--json", "restore", "mixture.fasta", "--out", "restored"]).current_dir(dir).output().unwrap());
+    let mut names: Vec<String> = Vec::new();
+    for file in out["files"].as_array().unwrap() {
+        let name = file["name"].as_str().unwrap();
+        assert_eq!(read(dir.join("restored").join(name)), content(name.rsplit_once('/').unwrap().1));
+        names.push(name.to_string());
+    }
+    names.sort();
+    names
+}
+
+/// Two orders for one tube used to start from the same primer pair, and
+/// their headers could not be told apart either.
+#[test]
+fn two_sheets_mixed_in_one_tube_both_come_back() {
+    let dir = scratch("two");
+    json(&order(&dir, &["run1.csv"], "monday.fasta", &[]));
+    let v = json(&order(&dir, &["run2.csv", "run3.csv"], "tuesday.fasta", &["--in-tube", "monday.fasta"]));
+    assert_eq!(v["primers"].as_array().unwrap().iter().map(|p| p["pair"].as_str().unwrap()).collect::<Vec<_>>(), ["P0001", "P0002"]);
+    json(&order(&dir, &["run4.csv"], "wednesday.fasta", &["--in-tube", "monday.fasta", "--in-tube", "tuesday.fasta"]));
+    assert_eq!(
+        restored(&dir, &["monday.fasta", "tuesday.fasta", "wednesday.fasta"]),
+        ["tube/run1.csv", "tube/run2.csv", "tube/run3.csv", "tube/run4.csv"]
+    );
+}
+
+#[test]
+fn a_flanked_sheet_and_a_csv_are_read_for_their_primers_too() {
+    let dir = scratch("formats");
+    json(&order(&dir, &["run1.csv"], "monday.fasta", &["--flank", PAIR]));
+    let v = json(&order(&dir, &["run2.csv"], "tuesday.csv", &["--in-tube", "monday.fasta", "--flank", PAIR]));
+    assert_eq!(v["primers"][0]["pair"], "P0001");
+    let v = json(&order(&dir, &["run3.csv"], "wednesday.fasta", &["--in-tube", "tuesday.csv", "--in-tube", "monday.fasta"]));
+    assert_eq!(v["primers"][0]["pair"], "P0002");
+}
+
+#[test]
+fn a_pool_directory_can_be_what_the_tube_holds() {
+    let dir = scratch("pool");
+    for file in ["old1.txt", "old2.txt"] {
+        std::fs::write(dir.join(file), file).unwrap();
+        assert!(nucle().args(["--pool-dir", "stock", "store", file]).current_dir(&dir).output().unwrap().status.success());
+    }
+    // A deleted file's strands may still be in the tube.
+    assert!(nucle().args(["--pool-dir", "stock", "delete", "old2.txt", "--confirm"]).current_dir(&dir).output().unwrap().status.success());
+    let v = json(&order(&dir, &["run1.csv"], "order.fasta", &["--in-tube", "stock"]));
+    assert_eq!(v["primers"][0]["pair"], "P0002");
+}
+
+#[test]
+fn a_primer_number_to_start_from_must_be_free() {
+    let dir = scratch("first");
+    json(&order(&dir, &["run1.csv", "run2.csv"], "monday.fasta", &[]));
+    let v = json(&order(&dir, &["run3.csv"], "ten.fasta", &["--first-primer", "10"]));
+    assert_eq!(v["primers"][0]["pair"], "P0010");
+    let taken = order(&dir, &["run3.csv"], "taken.fasta", &["--first-primer", "1", "--in-tube", "monday.fasta"]);
+    assert!(!taken.status.success());
+    assert!(text(&taken.stderr).contains("P0001") && text(&taken.stderr).contains("monday.fasta"), "{}", text(&taken.stderr));
+    assert!(!dir.join("taken.fasta").exists());
+}
+
+#[test]
+fn a_name_the_tube_already_holds_is_refused() {
+    let dir = scratch("name");
+    json(&order(&dir, &["run1.csv"], "monday.fasta", &[]));
+    let again = order(&dir, &["run1.csv"], "again.fasta", &["--in-tube", "monday.fasta"]);
+    assert!(!again.status.success());
+    assert!(text(&again.stderr).contains("already holds a file called 'tube/run1.csv'"), "{}", text(&again.stderr));
+    // Nor is the record of what is in the tube written over.
+    let over = order(&dir, &["run2.csv"], "monday.fasta", &["--in-tube", "monday.fasta"]);
+    assert!(!over.status.success());
+    assert!(read(dir.join("monday.fasta")).contains("run1.csv"));
+}
+
+/// The text output names the pair of each file, both primers written out.
+#[test]
+fn a_sheet_says_which_primers_it_uses() {
+    let dir = scratch("says");
+    let v = json(&order(&dir, &["run1.csv"], "order.fasta", &[]));
+    let primer = &v["primers"][0];
+    assert_eq!((primer["file"].as_str(), primer["pair"].as_str()), (Some("tube/run1.csv"), Some("P0000")));
+    let forward = primer["forward"].as_str().unwrap();
+    let strands = read(dir.join("order.fasta"));
+    assert!(strands.lines().any(|l| l.starts_with(forward)));
+    let out = nucle().args(["hardware", "order", "p.nsl", "--vendor", "twist", "--out", "again.fasta"]).current_dir(&dir).output().unwrap();
+    assert!(text(&out.stdout).contains(forward), "{}", text(&out.stdout));
+}
+
+/// What `nucle restore` cannot rebuild from reads is said before the money
+/// is spent.
+#[test]
+fn a_file_no_reads_can_rebuild_is_named() {
+    let dir = scratch("codec");
+    std::fs::write(dir.join("a.txt"), "ordered by the pool directory").unwrap();
+    std::fs::write(dir.join("b.txt"), "ordered by itself").unwrap();
+    std::fs::write(
+        dir.join("p.nsl"),
+        "pool y: DnaPool { codec: YinYang, redundancy: 3x, profile: Twist }\n\
+         pool h: DnaPool { codec: Hedges, redundancy: 3x, profile: Twist }\n\
+         store \"a.txt\" into y\nstore \"b.txt\" into h\n",
+    )
+    .unwrap();
+    let out = nucle().args(["hardware", "order", "p.nsl", "--vendor", "twist", "--out", "order.fasta"]).current_dir(&dir).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("cannot rebuild y/a.txt") && !text(&out.stderr).contains("h/b.txt"), "{}", text(&out.stderr));
+}
+
+/// An IDT sheet is a table, and says what it holds like any other.
+#[test]
+fn a_csv_sheet_can_be_inspected_and_restored() {
+    let dir = scratch("csv");
+    json(&order(&dir, &["run1.csv"], "order.csv", &[]));
+    let header = json(&nucle().args(["--json", "bootstrap", "inspect", "order.csv"]).current_dir(&dir).output().unwrap());
+    assert_eq!(header["files"][0]["name"], "tube/run1.csv");
+    json(&nucle().args(["--json", "restore", "order.csv", "--out", "restored"]).current_dir(&dir).output().unwrap());
+    assert_eq!(read(dir.join("restored").join("tube").join("run1.csv")), content("run1.csv"));
+}

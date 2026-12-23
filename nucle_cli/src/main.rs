@@ -11,6 +11,7 @@ mod reads_cli;
 mod restore_cli;
 mod shelf_life_cli;
 mod strand_file;
+mod tube;
 
 use clap::{Parser, Subcommand};
 use nucle_hardware::JobHandle;
@@ -639,6 +640,15 @@ enum HardwareSubcommand {
         /// (5' to 3'), so the whole pool amplifies with one PCR
         #[arg(long)]
         flank: Option<String>,
+        /// What the tube these strands go into already holds: an earlier
+        /// order sheet or a pool directory. Repeat it for each. The order
+        /// takes the primer pairs after the ones they use
+        #[arg(long, value_name = "SHEET|POOL")]
+        in_tube: Vec<String>,
+        /// Number of the first primer pair to use, when the tube holds files
+        /// no sheet or pool directory can name
+        #[arg(long, value_name = "NUMBER")]
+        first_primer: Option<usize>,
     },
     /// Poll vendor jobs previously submitted by `hardware export`.
     Status {
@@ -828,7 +838,7 @@ fn run() {
         Commands::Plan { source } => cmd_plan(&source),
         Commands::Packages => cmd_packages(),
         Commands::Package { action } => cmd_package(action, cli.json),
-        Commands::Hardware { subcommand } => cmd_hardware(subcommand, &pool_dir, cli.json),
+        Commands::Hardware { subcommand } => cmd_hardware(subcommand, &pool_dir, passphrase.as_deref(), cli.json),
         Commands::Doctor => cmd_doctor(cli.json),
         Commands::Agent { command } => cmd_agent(&command.join(" "), &pool_dir, passphrase.as_deref()),
         Commands::Tools => cmd_help(),
@@ -2754,10 +2764,12 @@ fn indexed_output_path(base: &str, index: usize) -> String {
     }
 }
 
-fn cmd_hardware(subcommand: HardwareSubcommand, pool_dir: &std::path::Path, json: bool) {
+fn cmd_hardware(subcommand: HardwareSubcommand, pool_dir: &std::path::Path, passphrase: Option<&str>, json: bool) {
     match subcommand {
         HardwareSubcommand::Capabilities { provider } => cmd_hardware_capabilities(provider.as_deref(), json),
-        HardwareSubcommand::Order { source, vendor, out, flank } => order_cli::cmd_order(&source, &vendor, &out, flank.as_deref(), json),
+        HardwareSubcommand::Order { source, vendor, out, flank, in_tube, first_primer } => {
+            order_cli::cmd_order(order_cli::OrderArgs { source, vendor, out, flank, in_tube, first_primer }, passphrase, json)
+        }
         HardwareSubcommand::Export {
             source,
             output,

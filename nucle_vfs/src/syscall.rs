@@ -424,6 +424,18 @@ impl NucleOS {
         self.dek.is_some()
     }
 
+    /// Primer pairs given out so far, counting those of deleted files and
+    /// superseded versions, whose strands may still be in the tube.
+    pub fn primers_used(&self) -> usize {
+        self.primers_used
+    }
+
+    /// Leaves the library's first `count` primer pairs alone, for files
+    /// that will share a tube with others written under those.
+    pub fn skip_primers(&mut self, count: usize) {
+        self.primers_used = self.primers_used.max(count);
+    }
+
     // -----------------------------------------------------------------------
     // open / persist — durable, cross-process state
     // -----------------------------------------------------------------------

@@ -341,8 +341,9 @@ pub fn evaluate_blind_fitted(clusters: &[ReadCluster]) -> (crate::cluster::Clust
 }
 
 /// Sequences from a FASTA file (`>` headers, sequences possibly wrapped
-/// over several lines), a FASTQ file (four-line `@` records) or plain text
-/// with one sequence per line. A sequence with anything but A/C/G/T (an
+/// over several lines), a FASTQ file (four-line `@` records), a table with
+/// a `Sequence` column (the CSV `nucle hardware order` writes) or plain
+/// text with one sequence per line. A sequence with anything but A/C/G/T (an
 /// `N` call, say) fails the parse, or with `skip_invalid` is counted and
 /// left out: the second value is how many were.
 pub fn parse_sequences(text: &str, skip_invalid: bool) -> Result<(Vec<DnaStrand>, usize), RealDataError> {
@@ -360,7 +361,14 @@ pub fn parse_sequences(text: &str, skip_invalid: bool) -> Result<(Vec<DnaStrand>
                 }
             }
         }
-        _ => raw.extend(lines.iter().map(|&(n, l)| (n, l.to_string()))),
+        _ => {
+            let column = |line: &str, i: usize| line.split(',').nth(i).unwrap_or_default().trim().trim_matches('"').to_string();
+            let titles = lines.first().map(|&(_, l)| l.to_ascii_lowercase()).unwrap_or_default();
+            match titles.split(',').position(|title| title.trim().trim_matches('"') == "sequence") {
+                Some(i) => raw.extend(lines[1..].iter().map(|&(n, l)| (n, column(l, i)))),
+                None => raw.extend(lines.iter().map(|&(n, l)| (n, l.to_string()))),
+            }
+        }
     }
     let mut sequences = Vec::with_capacity(raw.len());
     let mut skipped = 0;
@@ -474,6 +482,9 @@ mod tests {
         assert_eq!(parse_sequences(fastq, true).unwrap(), (vec![s("ACGTAC"), s("CCCC")], 1));
         assert!(matches!(parse_sequences(fastq, false), Err(RealDataError::BadBase { line: 6, .. })));
         assert_eq!(parse_sequences("ACGT\n\nGGCC\n", false).unwrap().0, vec![s("ACGT"), s("GGCC")]);
+        assert_eq!(parse_sequences("ACGT\n\nnot dna\nTTAA\n", true).unwrap(), (vec![s("ACGT"), s("TTAA")], 1));
+        assert_eq!(parse_sequences("Name,Sequence\nACGT,GGCC\nb,TTAA\n", false).unwrap(), (vec![s("GGCC"), s("TTAA")], 0));
+        assert_eq!(parse_sequences("\"Name\",\"Scale\",\"Sequence\"\na,x,\"GGCC\"\n", false).unwrap().0, vec![s("GGCC")]);
     }
 
     #[test]

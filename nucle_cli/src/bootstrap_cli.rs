@@ -3,6 +3,7 @@
 
 use nucle_codec::base::DnaStrand;
 use nucle_codec::bootstrap::{codec_name, ArchiveHeader};
+use nucle_ecc::realdata::parse_sequences;
 
 pub fn cmd_export(out: &str, pool_dir: &std::path::Path, passphrase: Option<&str>, json: bool) {
     let os = crate::open_pool(pool_dir, passphrase);
@@ -28,41 +29,16 @@ pub fn cmd_export(out: &str, pool_dir: &std::path::Path, passphrase: Option<&str
     }
 }
 
-/// Sequences from FASTA (`>` headers) or plain one-sequence-per-line text.
-/// Lines with anything other than A/C/G/T are skipped.
-fn read_sequences(text: &str) -> Vec<DnaStrand> {
-    let mut out = Vec::new();
-    let mut current = String::new();
-    let flush = |current: &mut String, out: &mut Vec<DnaStrand>| {
-        if let Ok(s) = DnaStrand::from_str(current.trim()) {
-            out.push(s);
-        }
-        current.clear();
-    };
-    let fasta = text.trim_start().starts_with('>');
-    for line in text.lines() {
-        let line = line.trim();
-        if fasta {
-            if line.starts_with('>') {
-                flush(&mut current, &mut out);
-            } else {
-                current.push_str(line);
-            }
-        } else if !line.is_empty() {
-            current.push_str(line);
-            flush(&mut current, &mut out);
-        }
-    }
-    flush(&mut current, &mut out);
-    out
-}
-
 pub fn cmd_inspect(file: &str, flank: Option<&str>, json: bool) {
     let text = std::fs::read_to_string(file).unwrap_or_else(|e| {
         eprintln!("Error reading '{file}': {e}");
         std::process::exit(1);
     });
-    let mut strands = read_sequences(&text);
+    // Lines with anything but A, C, G and T are left out.
+    let (mut strands, _) = parse_sequences(&text, true).unwrap_or_else(|e| {
+        eprintln!("Error parsing '{file}': {e}");
+        std::process::exit(1);
+    });
     if let Some(flank) = flank {
         let flanks = nucle_hardware::order_sheet::Flanks::parse(flank).unwrap_or_else(|e| {
             eprintln!("{e}");
@@ -77,11 +53,18 @@ pub fn cmd_inspect(file: &str, flank: Option<&str>, json: bool) {
             std::process::exit(1);
         }
     };
+    let headers = ArchiveHeader::every_from_strands(&strands);
+    for why in headers.iter().filter_map(|h| h.as_ref().err()) {
+        eprintln!("Note: another archive header among the strands cannot be read: {why}");
+    }
     if json {
         println!("{}", serde_json::to_string_pretty(&header).unwrap());
         return;
     }
     println!("Archive header recovered from {} strands", strands.len());
+    if headers.len() > 1 {
+        println!("  {} headers, one for each order in the tube; the files below are of all that can be read", headers.len());
+    }
     println!("  default codec:  {}", codec_name(header.codec));
     println!("  strand length:  {} nt", header.strand_len);
     println!("  RS parity:      {} strands per stripe", header.rs_parity);
@@ -103,20 +86,5 @@ pub fn cmd_inspect(file: &str, flank: Option<&str>, json: bool) {
         } else if let Some(note) = f.unusual() {
             println!("      written by an earlier release: {note}");
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::read_sequences;
-
-    #[test]
-    fn reads_fasta_and_plain_lists_and_skips_junk() {
-        let fasta = ">a\nACGT\nACGT\n>b note\nGGCC\n";
-        let s = read_sequences(fasta);
-        assert_eq!(s.len(), 2);
-        assert_eq!(s[0].to_string(), "ACGTACGT");
-        let plain = "ACGT\n\nnot dna\nTTAA\n";
-        assert_eq!(read_sequences(plain).len(), 2);
     }
 }

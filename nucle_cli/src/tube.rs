@@ -1,0 +1,146 @@
+//! What a tube already holds, as `nucle hardware order --in-tube` names it:
+//! earlier order sheets, and pool directories. An order whose strands join
+//! it needs primer pairs, file names and an archive header that none of
+//! them has.
+
+use nucle_codec::base::DnaStrand;
+use nucle_codec::bootstrap::ArchiveHeader;
+use nucle_ecc::realdata::parse_sequences;
+use nucle_index::primer::DEFAULT_PRIMER_LENGTH;
+use nucle_vfs::syscall::{NucleOS, STATE_FILE_NAME};
+use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
+
+/// Outer primers (`--flank`) are at most this long, so a file's own primer
+/// starts no further in.
+const LONGEST_FLANK: usize = 30;
+
+/// Primer pairs a sheet's strands are looked up among, and so the most an
+/// order may reach.
+pub const PAIRS_KNOWN: usize = 4_096;
+
+/// The part of them looked through first, which holds nearly every sheet.
+const PAIRS_USUAL: usize = 512;
+
+/// One sheet or pool directory in the tube.
+pub struct Part {
+    pub label: String,
+    /// Numbers in the primer library of the pairs its files are under.
+    pub pairs: BTreeSet<usize>,
+    /// Names of the files its archive header lists.
+    pub files: Vec<String>,
+    /// How many sector-one strands each of its archive headers has.
+    pub header_sizes: Vec<usize>,
+    /// Its strands without any outer primers, each with the number of its
+    /// pair.
+    pub strands: Vec<(Option<usize>, DnaStrand)>,
+    /// Strands under no pair of the library that are no header's either.
+    pub unknown: usize,
+}
+
+#[derive(Default)]
+pub struct Tube {
+    pub parts: Vec<Part>,
+}
+
+impl Tube {
+    pub fn read(paths: &[String], passphrase: Option<&str>) -> Result<Self, String> {
+        let parts = paths.iter().map(|path| if Path::new(path).is_dir() { read_pool(path, passphrase) } else { read_sheet(path) });
+        Ok(Self { parts: parts.collect::<Result<_, _>>()? })
+    }
+
+    /// The first primer pair after every one the tube holds.
+    pub fn first_free(&self) -> usize {
+        self.parts.iter().filter_map(|part| part.pairs.last()).max().map_or(0, |last| last + 1)
+    }
+
+    pub fn holder_of_pair(&self, pair: usize) -> Option<&str> {
+        self.parts.iter().find(|part| part.pairs.contains(&pair)).map(|part| part.label.as_str())
+    }
+
+    pub fn holder_of_file(&self, name: &str) -> Option<&str> {
+        self.parts.iter().find(|part| part.files.iter().any(|f| f == name)).map(|part| part.label.as_str())
+    }
+
+    pub fn has_header_of(&self, sector_one: usize) -> bool {
+        self.parts.iter().any(|part| part.header_sizes.contains(&sector_one))
+    }
+
+    /// Pairs two parts share: their files cannot be told apart any more,
+    /// whatever the new order does.
+    pub fn shared_pairs(&self) -> Vec<(usize, &str, &str)> {
+        let mut shared = Vec::new();
+        for (i, a) in self.parts.iter().enumerate() {
+            for b in &self.parts[i + 1..] {
+                shared.extend(a.pairs.intersection(&b.pairs).map(|&pair| (pair, a.label.as_str(), b.label.as_str())));
+            }
+        }
+        shared
+    }
+}
+
+fn read_pool(path: &str, passphrase: Option<&str>) -> Result<Part, String> {
+    if !Path::new(path).join(STATE_FILE_NAME).exists() {
+        return Err(format!("'{path}' is not a pool directory: it has no {STATE_FILE_NAME}"));
+    }
+    let os: NucleOS = crate::open_pool(Path::new(path), passphrase);
+    let strands = os.strands_with_header().map_err(|e| format!("the archive header of '{path}' cannot be written: {e}"))?;
+    let found = Sites::of_first(os.primers_used()).find_all(&strands);
+    Ok(Part {
+        label: path.to_string(),
+        pairs: (0..os.primers_used()).collect(),
+        files: os.catalog.list().into_iter().map(|f| f.filename.clone()).collect(),
+        header_sizes: ArchiveHeader::sector_one_counts(&strands),
+        strands: strands.into_iter().zip(found).map(|(strand, at)| (at.map(|(pair, _)| pair), strand)).collect(),
+        unknown: 0,
+    })
+}
+
+fn read_sheet(path: &str) -> Result<Part, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("Error reading '{path}': {e}"))?;
+    let (strands, _) = parse_sequences(&text, false).map_err(|e| format!("'{path}' is not an order sheet: {e}"))?;
+    if strands.is_empty() {
+        return Err(format!("'{path}' holds no strands"));
+    }
+    let is_header = |strand: &DnaStrand| !ArchiveHeader::sector_one_counts(std::slice::from_ref(strand)).is_empty();
+    let mut found = Sites::of_first(PAIRS_USUAL).find_all(&strands);
+    if strands.iter().zip(&found).any(|(strand, at)| at.is_none() && !is_header(strand)) {
+        found = Sites::of_first(PAIRS_KNOWN).find_all(&strands);
+    }
+    Ok(Part {
+        label: path.to_string(),
+        pairs: found.iter().flatten().map(|(pair, _)| *pair).collect(),
+        files: ArchiveHeader::every_from_strands(&strands).into_iter().flatten().flat_map(|h| h.files).map(|f| f.name).collect(),
+        header_sizes: ArchiveHeader::sector_one_counts(&strands),
+        unknown: strands.iter().zip(&found).filter(|(strand, at)| at.is_none() && !is_header(strand)).count(),
+        strands: strands.into_iter().zip(found).map(|(strand, at)| at.map_or((None, strand), |(pair, inside)| (Some(pair), inside))).collect(),
+    })
+}
+
+/// The library's primer sites as they are written on a strand.
+struct Sites {
+    /// The forward primer, to the pair's number and the reverse primer's
+    /// reverse complement.
+    by_forward: HashMap<String, (usize, String)>,
+}
+
+impl Sites {
+    fn of_first(pairs: usize) -> Self {
+        let by_forward = NucleOS::new(pairs).primers.primers.iter().enumerate().map(|(i, p)| (p.forward.to_string(), (i, p.reverse.reverse_complement().to_string()))).collect();
+        Self { by_forward }
+    }
+
+    fn find_all(&self, strands: &[DnaStrand]) -> Vec<Option<(usize, DnaStrand)>> {
+        strands.iter().map(|strand| self.find(&strand.to_string())).collect()
+    }
+
+    /// The pair `strand` was written under, and the strand from the one
+    /// site to the other: outer primers lie outside.
+    fn find(&self, strand: &str) -> Option<(usize, DnaStrand)> {
+        (0..=LONGEST_FLANK).find_map(|start| {
+            let (pair, end_site) = self.by_forward.get(strand.get(start..start + DEFAULT_PRIMER_LENGTH)?)?;
+            let end = strand.rfind(end_site.as_str())? + end_site.len();
+            (end + LONGEST_FLANK >= strand.len()).then(|| Some((*pair, DnaStrand::from_str(strand.get(start..end)?).ok()?))).flatten()
+        })
+    }
+}
