@@ -650,7 +650,7 @@ enum HardwareSubcommand {
         #[arg(long, value_name = "NUMBER")]
         first_primer: Option<usize>,
         /// Write the sheet although some oligos are past what the vendor
-        /// says it can make well (GC content, runs of one base, hairpins).
+        /// says it can make well (GC content, runs of one base).
         /// Those oligos are named `..._over-limits` on the sheet
         #[arg(long)]
         allow_difficult: bool,

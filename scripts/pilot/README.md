@@ -82,10 +82,12 @@ pool's share of a run, not a whole run.
 ## 4. What to ask for
 
 - **Synthesis:** a Twist oligo pool or IDT oPools pool of the 23 oligos on
-  the sheet, up to 232 nt. Ask for a quote. `nucle cost pilot.txt --codec
-  hedges -r 4` puts the payload at $0.58 at an assumed $0.00015 per
-  nucleotide; a pool this small is billed at the vendor's minimum, which is
-  far more.
+  the sheet, up to 232 nt. Twist's amplification protocol says its pools
+  start at 2,000 sequences (read on 24 December 2026), so ask Twist first
+  whether it takes 23; IDT's 50 pmol and 10 pmol scales do. Ask for a quote.
+  `nucle cost pilot.txt --codec hedges -r 4` puts the payload at $0.58 at an
+  assumed $0.00015 per nucleotide; a pool this small is billed at the
+  vendor's minimum, which is far more.
 - **Amplification and sequencing:** a core facility, with the primer pair
   from step 1. Reads must span the longest oligo, 232 nt: Illumina paired
   end with reads long enough to overlap and merge (2 x 150 overlaps by 68

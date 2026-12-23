@@ -33,7 +33,7 @@ fn strands_no_vendor_can_make_well_are_refused_by_name() {
         let out = order(&dir, "YinYang", &[0; 400], &["--vendor", vendor, "--out", sheet]);
         assert!(!out.status.success(), "{vendor} took it");
         let why = text(&out.stderr);
-        assert!(why.contains("cold_data.bin_d3") && why.contains("GC") && why.contains("pairs with itself"), "{why}");
+        assert!(why.contains("cold_data.bin_d3") && why.contains("% GC, outside"), "{why}");
         assert!(why.contains("--allow-difficult"), "{why}");
         assert!(!dir.join(sheet).exists());
     }
@@ -66,4 +66,31 @@ fn ordinary_files_pass_in_the_codecs_that_whiten_or_screen() {
             assert!(out.status.success(), "{codec}: {}", text(&out.stderr));
         }
     }
+}
+
+/// No vendor gives a number for hairpins, so the 20 bases looked for are our
+/// own figure: such oligos are named and ordered.
+#[test]
+fn an_oligo_that_folds_back_on_itself_is_named_but_ordered() {
+    let dir = scratch("hairpin");
+    // Yin-Yang writes these as GATCCGTAAGCTTGCACTGAGTCC, a loop, and the
+    // reverse complement.
+    let hairpin = [0x82, 0xE4, 0x68, 0x79, 0xCC, 0x9B, 0x73, 0x3C, 0xF3, 0x26, 0x79, 0x68, 0x4E, 0xC2];
+    let data: Vec<u8> = (0u8..6).flat_map(|i| [&[0x37, 0x5A, 0x91, i][..], &hairpin, &[0x6C, 0xA3, i, 0x5D]].concat()).collect();
+    let out = order(&dir, "YinYang", &data, &["--vendor", "twist", "--out", "order.fasta"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let said = text(&out.stderr);
+    assert!(said.contains("pair with themselves") && said.contains("cold_data.bin_d"), "{said}");
+    let sheet = std::fs::read_to_string(dir.join("order.fasta")).unwrap();
+    assert!(!sheet.contains("over-limits"));
+}
+
+/// Twist's protocol says pools start at 2,000 sequences.
+#[test]
+fn a_small_twist_order_says_to_ask_twist() {
+    let dir = scratch("small");
+    let twist = order(&dir, "Hedges", b"a small file", &["--vendor", "twist", "--out", "order.fasta"]);
+    assert!(twist.status.success() && text(&twist.stderr).contains("2,000"), "{}", text(&twist.stderr));
+    let idt = order(&dir, "Hedges", b"a small file", &["--vendor", "idt", "--out", "order.csv"]);
+    assert!(idt.status.success() && !text(&idt.stderr).contains("2,000"), "{}", text(&idt.stderr));
 }

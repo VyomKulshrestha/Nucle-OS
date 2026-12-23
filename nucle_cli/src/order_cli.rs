@@ -5,7 +5,7 @@
 
 use crate::tube::{Tube, PAIRS_KNOWN};
 use nucle_codec::base::DnaStrand;
-use nucle_hardware::order_sheet::{check, melting_celsius, oligo_name, render, Difficult, Flanks, Oligo, OrderCheck, Vendor, PRIMER_3P_SCREEN};
+use nucle_hardware::order_sheet::{check, melting_celsius, oligo_name, render, Difficult, Flanks, Oligo, OrderCheck, Vendor, HAIRPIN_ARM, PRIMER_3P_SCREEN};
 use nucle_index::primer::PrimerPair;
 use nucle_lang::{Declaration, Effect};
 use nucle_vfs::catalog::Catalog;
@@ -107,9 +107,18 @@ fn order(args: &OrderArgs, passphrase: Option<&str>) -> Result<Order, String> {
     if !report.copies.is_empty() {
         notes.push(format!(
             "{} have the same sequence as an oligo before them, as the parity of a file that fits in one strand does (hedges numbers its strands); a vendor may make them as one, and then nothing makes up for losing it",
-            report.copies.join(", ")
+            named(&report.copies)
         ));
     }
+    if !report.folding.is_empty() {
+        notes.push(format!(
+            "{} of {} oligos pair with themselves over {HAIRPIN_ARM} bases or more and may copy badly. That figure is NucleOS's own; both vendors name hairpins as a problem and give none: {}",
+            report.folding.len(),
+            report.oligos,
+            named(&report.folding)
+        ));
+    }
+    notes.extend(vendor.pool_size_note(report.oligos));
     if report.beyond_practice > 0 {
         notes.push(format!(
             "{} of {} oligos have 5 or more of one base in a row or a GC content outside 40-60%, which published DNA-storage pools avoided; expect fewer reads of them",
@@ -135,6 +144,11 @@ fn listed(difficult: &[Difficult]) -> String {
         lines.push(format!("  and {} more", difficult.len() - MOST_LISTED));
     }
     lines.join("\n")
+}
+
+fn named(oligos: &[String]) -> String {
+    let more = if oligos.len() > MOST_LISTED { format!(" and {} more", oligos.len() - MOST_LISTED) } else { String::new() };
+    format!("{}{more}", oligos[..oligos.len().min(MOST_LISTED)].join(", "))
 }
 
 fn same_file(a: &str, b: &str) -> bool {
@@ -193,6 +207,7 @@ impl Order {
                     })).collect::<Vec<_>>(),
                     "over_limits": report.difficult.iter().map(|d| serde_json::json!({ "oligo": format!("{}{OVER_LIMITS}", d.oligo), "reasons": d.reasons })).collect::<Vec<_>>(),
                     "copies": report.copies,
+                    "folding": report.folding,
                     "beyond_storage_practice": report.beyond_practice,
                     "notes": notes,
                     "oligos": report.oligos,

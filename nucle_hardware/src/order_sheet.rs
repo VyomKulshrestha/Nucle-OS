@@ -2,16 +2,17 @@
 //! vendor's ordering page accepts, checked against that vendor's published
 //! limits. Writing one orders nothing; a person uploads it.
 //!
-//! The limits are the ones the vendors publish: IDT's oPools entry page
-//! (Excel uploads only, 40-350 bases, 2-384 oligos at 50 pmol, 10-2,000 at
-//! 10 pmol, 100-20,000 at 1 pmol) and Twist's oligo-pool ordering
-//! requirements as university core facilities pass them on (a .txt, .csv
-//! or .fasta file with one oligo per line, 20-350 nt). IDT does not publish
+//! The limits are the ones the vendors publish for oligo pools, read on 24
+//! December 2026: IDT's oPools page (Excel uploads only, 40-350 bases, 2-384
+//! oligos at 50 pmol, 10-2,000 at 10 pmol, 100-20,000 at 1 pmol) and Twist's
+//! oligo pool FAQ (20-350 nt, and the length tiers it prices by). That
+//! Twist takes a .txt, .csv or .fasta file with one oligo per line is from
+//! university core facilities' ordering instructions. IDT does not publish
 //! its template's column names, so its sheet is a two-column CSV to paste
 //! into the template its page provides.
 //!
 //! What a sequence may look like is in [`Vendor::chemistry`], with the page
-//! each number is from.
+//! each number is from and the product it was written for.
 
 use std::collections::{HashMap, HashSet};
 
@@ -37,9 +38,15 @@ pub enum SheetFormat {
     Csv,
 }
 
-/// Twist's length tiers for oligo pools, shortest and longest oligo: its FAQ
-/// says a pool is priced by the number of oligos and by these.
-pub const TWIST_LENGTH_TIERS: [(usize, usize); 5] = [(20, 120), (121, 150), (151, 200), (201, 250), (251, 300)];
+/// Twist's length tiers for oligo pools, shortest and longest oligo: its
+/// oligo pool FAQ says a pool is priced by the number of oligos and by these
+/// (read on 24 December 2026).
+pub const TWIST_LENGTH_TIERS: [(usize, usize); 5] = [(20, 120), (121, 150), (151, 200), (201, 250), (251, 350)];
+
+/// The fewest sequences a Twist oligo pool has, by its Oligo Pools
+/// Amplification Protocol (DOC-4060 REV 1.0, read on 24 December 2026),
+/// which gives no most.
+pub const TWIST_SMALLEST_POOL: usize = 2_000;
 
 /// IDT oPools scales: amount per oligo, and the fewest and most oligos a
 /// pool at that scale may hold.
@@ -78,6 +85,13 @@ impl Vendor {
         }
     }
 
+    /// What to ask the vendor about a pool of `oligos`, where its size is one
+    /// the vendor's pages do not offer but may still take.
+    pub fn pool_size_note(self, oligos: usize) -> Option<String> {
+        (self == Vendor::Twist && oligos < TWIST_SMALLEST_POOL)
+            .then(|| format!("Twist's amplification protocol says its pools start at 2,000 sequences, and this sheet has {oligos}; ask Twist whether it takes the order, and at what price"))
+    }
+
     /// The sheet format for an output path, by its extension, or why this
     /// vendor cannot take it.
     pub fn format_for(self, path: &str) -> Result<SheetFormat, String> {
@@ -101,32 +115,24 @@ pub struct Chemistry {
     pub at_run: usize,
     /// Most times G or C may stand in a row.
     pub gc_run: usize,
-    /// Fewest bases that must not occur again as their own reverse
-    /// complement, where the oligo would fold back and pair with itself.
-    pub hairpin_arm: usize,
 }
 
 impl Vendor {
-    /// The limits the vendor publishes, as read on 24 December 2026. Neither
+    /// The limits the vendor publishes, read on 24 December 2026. Neither
     /// gives a full set for its oligo pools, so each number missing there is
     /// the one the vendor gives for its nearest product.
     ///
-    /// Twist: 35-65% GC is what its Oligo Pools Amplification Protocol
-    /// (DOC-4060) recommends "to avoid bad uniformity and high dropout". No
-    /// run of 14 or more is from the design guidelines for genes (its FAQ,
-    /// and technical note DOC-001081), as is no repeat of 20 bases or more.
-    ///
-    /// IDT: G/C runs of 6 or more are "difficult to manufacture" by the
-    /// warning its oligo order page gives for G; that limit for C too, 10
-    /// for A and T, and 25-75% GC are from its FAQ on gBlocks, the fragments
-    /// it assembles from oligos.
-    ///
-    /// Both name hairpins as a problem and give no number. The arm of 20 is
-    /// Twist's limit for a repeat, applied to an inverted one.
+    /// - Twist, 35-65% GC: for pools, "to avoid bad uniformity and high
+    ///   dropout" (Oligo Pools Amplification Protocol, DOC-4060 REV 1.0, last
+    ///   page).
+    /// - Twist, no run of 14 or more: for genes (gene synthesis FAQ).
+    /// - IDT, 25-75% GC, no run of 10 or more A or T, or of 6 or more G or C:
+    ///   for gene fragments (gBlocks FAQ). For single oligos IDT also warns
+    ///   that 6 or more G in a row are difficult to manufacture.
     pub fn chemistry(self) -> Chemistry {
         match self {
-            Vendor::Twist => Chemistry { gc_percent: (35.0, 65.0), at_run: 13, gc_run: 13, hairpin_arm: 20 },
-            Vendor::Idt => Chemistry { gc_percent: (25.0, 75.0), at_run: 9, gc_run: 5, hairpin_arm: 20 },
+            Vendor::Twist => Chemistry { gc_percent: (35.0, 65.0), at_run: 13, gc_run: 13 },
+            Vendor::Idt => Chemistry { gc_percent: (25.0, 75.0), at_run: 9, gc_run: 5 },
         }
     }
 
@@ -145,9 +151,6 @@ impl Vendor {
                 found.push(format!("{length} {base} in a row, more than {limit}"));
             }
         }
-        if let Some((a, b)) = hairpin(sequence, limits.hairpin_arm) {
-            found.push(format!("pairs with itself: the {} bases at {a} and at {b}", limits.hairpin_arm));
-        }
         found
     }
 }
@@ -160,6 +163,12 @@ impl Vendor {
 fn beyond_storage_practice(sequence: &str) -> bool {
     longest_run(sequence) > 4 || !(0.4..=0.6).contains(&gc_fraction(sequence))
 }
+
+/// Bases in a stretch that, met again as its own reverse complement, lets an
+/// oligo fold back and pair with itself strongly enough to be named. This is
+/// NucleOS's own figure. Twist and IDT both say hairpins and repeats can
+/// spoil an oligo, and neither gives a number.
+pub const HAIRPIN_ARM: usize = 20;
 
 /// Fewest bases between the arms of a hairpin: DNA cannot turn in fewer.
 const HAIRPIN_LOOP: usize = 3;
@@ -195,6 +204,9 @@ pub struct OrderCheck {
     /// Oligos with the sequence of one before them. In a pool they are one
     /// oligo in a larger amount.
     pub copies: Vec<String>,
+    /// Oligos with a stretch of [`HAIRPIN_ARM`] bases that pairs with
+    /// another.
+    pub folding: Vec<String>,
     /// The oligos past a limit of [`Vendor::chemistry`].
     pub difficult: Vec<Difficult>,
     /// Oligos within the vendor's limits or not that have a run of 5 or a GC
@@ -246,6 +258,7 @@ pub fn check(vendor: Vendor, oligos: &[Oligo]) -> OrderCheck {
         idt_scales,
         problems,
         copies,
+        folding: oligos.iter().filter(|o| hairpin(&o.sequence, HAIRPIN_ARM).is_some()).map(|o| o.name.clone()).collect(),
         difficult: oligos
             .iter()
             .map(|o| Difficult { oligo: o.name.clone(), reasons: vendor.difficulties(&o.sequence) })
@@ -474,18 +487,20 @@ mod tests {
             assert_eq!(why(vendor, run(base, allowed)), "", "{vendor:?} {base}");
             assert!(why(vendor, run(base, allowed + 1)).contains(&format!("{} {base} in a row", most + 1)), "{vendor:?} {base}");
         }
-        // Both: no arm of 20 bases that pairs with another.
+        // Our own figure: no arm of 20 bases that pairs with another.
         let hairpin = |arm: usize| {
             let start = easy(5, 80);
             // The base the arm would go on with is met by its own like.
             format!("{start}{}{}{}", easy(6, 39), &start[30 + arm..31 + arm], reverse_complement(&start[30..30 + arm]))
         };
+        let folds = |sequence: String| check(Vendor::Twist, &[Oligo { name: "x".into(), sequence }]).folding.len();
+        assert_eq!((folds(hairpin(19)), folds(hairpin(20))), (0, 1));
+        // A stretch that is its own reverse complement folds into arms half
+        // as long.
+        assert_eq!(folds(format!("{}{}{}", easy(8, 90), "AT".repeat(11), easy(9, 90))), 0);
+        // No vendor gives a number for it, so none is said to be exceeded.
         for vendor in [Vendor::Twist, Vendor::Idt] {
-            assert_eq!(why(vendor, hairpin(19)), "");
-            assert!(why(vendor, hairpin(20)).contains("pairs with itself"));
-            // A stretch that is its own reverse complement folds into arms
-            // half as long.
-            assert_eq!(why(vendor, format!("{}{}{}", easy(8, 90), "AT".repeat(11), easy(9, 90))), "");
+            assert_eq!(why(vendor, hairpin(20)), "");
         }
     }
 
@@ -567,10 +582,18 @@ mod tests {
     }
 
     #[test]
+    fn twist_says_its_pools_start_at_2000_sequences() {
+        assert!(Vendor::Twist.pool_size_note(23).unwrap().contains("2,000"));
+        assert_eq!(Vendor::Twist.pool_size_note(2_000), None);
+        assert_eq!(Vendor::Idt.pool_size_note(23), None, "IDT's scales cover it");
+    }
+
+    #[test]
     fn twist_prices_a_pool_by_its_longest_oligo() {
         assert_eq!(Vendor::Twist.length_tier(120), Some((20, 120)));
         assert_eq!(Vendor::Twist.length_tier(202), Some((201, 250)));
-        assert_eq!(Vendor::Twist.length_tier(320), None, "its FAQ gives no tier past 300");
+        assert_eq!(Vendor::Twist.length_tier(320), Some((251, 350)));
+        assert_eq!(Vendor::Twist.length_tier(351), None);
         assert_eq!(Vendor::Idt.length_tier(202), None);
     }
 
