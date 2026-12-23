@@ -694,6 +694,21 @@ fn everything_in_an_argument_for_a_void_parameter_is_checked() {
     assert!(codes.contains(&"E-ARG-TYPE-MISMATCH".to_string()), "{codes:?}");
 }
 
+/// A function in an `if` or a loop is not one of the program's: nothing can
+/// call it. Once the block was written out it was, and took the place of the
+/// function of its name without ever having been checked.
+#[test]
+fn a_function_in_a_block_does_not_replace_one_of_the_programs() {
+    for block in ["if 1 < 2", "for f in [\"a.txt\"]"] {
+        let program = |confirm: &str| format!("fn step() returns Void {{ }}\n{block} {{\n    fn step() returns Void {{\n        delete \"a.txt\" from archive{confirm}\n    }}\n}}\nlet t: Void = step()\n");
+        keeps_its_word(block, &program(" confirm physical_key"), "t", Effect::Pure, 0);
+        let codes = diagnostic_codes(&format!("{POOL}{}", program(" confirm physical_key")));
+        assert!(codes.contains(&"E-FUNCTION-NESTED".to_string()), "{codes:?}");
+        let codes = diagnostic_codes(&format!("{POOL}{}", program("")));
+        assert!(codes.contains(&"E-DELETE-UNCONFIRMED".to_string()), "{codes:?}");
+    }
+}
+
 /// A `let` in the body of a loop over a pool's files ends with the pass, and
 /// what the name meant outside comes back. The checker forgot it instead.
 #[test]

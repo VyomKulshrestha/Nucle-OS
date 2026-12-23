@@ -219,6 +219,9 @@ struct TypeChecker {
     /// Checking the body of a function or closure, where a `fn` can be
     /// written but never called.
     in_callable: bool,
+    /// Checking what is inside an `if` or a loop, where the same goes for a
+    /// `fn` in the program itself.
+    in_block: bool,
     /// The functions declared in the body being checked, to explain why a
     /// call to one is undeclared.
     nested_functions: HashSet<String>,
@@ -490,6 +493,12 @@ impl TypeChecker {
                 self.check_pipeline(pipeline);
                 vec![declaration.clone()]
             }
+            // One in an `if` or a loop is not one of the program's functions,
+            // and must not become one when the block is written out.
+            Declaration::Function(func) if self.functions_predeclared && self.in_block => {
+                self.check_function(func);
+                vec![]
+            }
             Declaration::Function(func) => vec![Declaration::Function(self.check_function(func))],
             Declaration::If(if_decl) => self.check_if(if_decl),
             Declaration::For(for_decl) => self.check_for(for_decl),
@@ -573,11 +582,13 @@ impl TypeChecker {
         let else_branch = if_decl.else_branch.as_deref().unwrap_or(&[]);
         let (branch, untaken): (&[Declaration], &[Declaration]) =
             if taken { (&if_decl.then_branch, else_branch) } else { (else_branch, &if_decl.then_branch) };
+        let around = std::mem::replace(&mut self.in_block, true);
         self.check_untaken_branch(untaken);
         let mut out = Vec::new();
         for decl in branch {
             out.extend(self.check_declaration_single(decl));
         }
+        self.in_block = around;
         out
     }
 
@@ -626,6 +637,7 @@ impl TypeChecker {
                 _ => None,
             })
             .collect();
+        let around = std::mem::replace(&mut self.in_block, true);
         let without_loop = self.scope.get(&for_decl.binding);
         let mut copies: Vec<LoopVar> = Vec::new();
         let mut spares: Vec<(Rc<Spare>, LetDecl)> = Vec::new();
@@ -680,6 +692,7 @@ impl TypeChecker {
             }
             self.scope.set(&for_decl.binding, without.clone());
         }
+        self.in_block = around;
         let spares = spares.into_iter().filter(|(spare, _)| spare.used.get()).map(|(_, binding)| Declaration::Let(binding));
         spares.chain(out).collect()
     }
@@ -784,6 +797,7 @@ impl TypeChecker {
             ));
         }
         let outside = self.clone();
+        self.in_block = true;
         self.hide_name(&for_decl.binding);
         self.bindings.insert(for_decl.binding.clone(), LetDecl {
             name: for_decl.binding.clone(),
@@ -2467,7 +2481,7 @@ impl TypeChecker {
                 let Some(func) = self.lookup_function(name) else {
                     if self.nested_functions.contains(name) {
                         self.report.error(span, "E-FUNCTION-UNDECLARED", format!(
-                            "function '{name}' is declared inside another function or closure, and only functions declared at the top level can be called"
+                            "function '{name}' is declared inside another function, a closure, an `if` or a loop, and only functions declared at the top level can be called"
                         ));
                         return None;
                     }
@@ -2933,7 +2947,13 @@ impl TypeChecker {
     }
 
     fn check_function(&mut self, func: &FunctionDecl) -> FunctionDecl {
-        if self.functions_predeclared {
+        if self.functions_predeclared && self.in_block {
+            self.report.warning(func.span, "E-FUNCTION-NESTED", format!(
+                "function '{}' is declared inside an `if` or a loop, where nothing can call it; declare it outside, or bind a closure with `let`",
+                func.name
+            ));
+            self.nested_functions.insert(func.name.clone());
+        } else if self.functions_predeclared {
             // A different span under this name is the duplicate already
             // diagnosed by `predeclare_functions`.
             if self.functions.get(&func.name).is_some_and(|decl| decl.span != func.span) {

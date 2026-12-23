@@ -75,7 +75,7 @@ Codes are grouped by which declaration/operation they check, matching
 | `E-CONSENSUS-INVALID-SOURCE` | error | `consensus_vote(source, ...)`'s `source` isn't a probabilistic pool binding (i.e. wasn't produced by `simulate`/`synthesize`/`sequence`). |
 | `E-CONSENSUS-NOOP-COVERAGE` | warning | `consensus_vote(..., coverage: 1x)` — voting across a single copy doesn't reduce the error budget at all. |
 | `E-CONSENSUS-INVALID-COVERAGE` | error | `consensus_vote`'s second argument isn't a coverage number. Only reachable by hand-constructing an AST that bypasses the parser's `consensus_vote(source, coverage: N)` grammar — see [`docs/stdlib.md`](stdlib.md). |
-| `E-FUNCTION-UNDECLARED` | error | A function call references a name with no matching `fn` declaration, or a typo'd built-in (`consensus_vote`/`protect` — see [`docs/stdlib.md`](stdlib.md)). Includes a "did you mean X?" suggestion against declared function names. Also reported for a call to a function declared inside another function or a closure, which does not exist when the program runs. |
+| `E-FUNCTION-UNDECLARED` | error | A function call references a name with no matching `fn` declaration, or a typo'd built-in (`consensus_vote`/`protect` — see [`docs/stdlib.md`](stdlib.md)). Includes a "did you mean X?" suggestion against declared function names. Also reported for a call to a function declared inside another function, a closure, or an `if` or a loop at top level, which does not exist when the program runs. |
 | `E-FUNCTION-ARITY` | error | A function call passes the wrong number of arguments. |
 | `E-ARG-TYPE-INVALID` | error | An argument bound to a `Pool<...>`-typed parameter doesn't infer to a pool type at all. |
 | `E-ARG-TYPE-MISMATCH` | error | An argument's inferred type doesn't match the parameter's declared type, including pool-state mismatches and a closure passed to a `Void` parameter. A `Void` parameter takes any other value, but everything in the argument is checked. |
@@ -88,7 +88,7 @@ Codes are grouped by which declaration/operation they check, matching
 | Code | Level | Meaning |
 |------|-------|---------|
 | `E-FUNCTION-DUPLICATE` | error | Two `fn` declarations share the same name. |
-| `E-FUNCTION-NESTED` | warning | A `fn` is declared inside another function or a closure, where nothing can call it. Declare it at the top level, or bind a closure with `let`. |
+| `E-FUNCTION-NESTED` | warning | A `fn` is declared inside another function or a closure, or in an `if` or a loop at top level, where nothing can call it. Its body is checked all the same. Declare it at the top level, or bind a closure with `let`. |
 | `E-PARAM-DUPLICATE` | error | A function declares the same parameter name twice. |
 | `E-RETURN-TYPE-MISMATCH` | error | A non-`Void` function's last value-producing `let` binding does not match its declared return type. Pool returns additionally validate their concrete state/error budget. NucleScript has no explicit `return`; the last value-producing binding is the implicit return value. |
 | `E-RETURN-TYPE-NOT-RESULT` | error | A function declared to return `Result<T, E>` doesn't end in a `let` binding that produces one at all (still-wrapped, or unwrapped via `?`), or its body doesn't end in a `let` binding. |
