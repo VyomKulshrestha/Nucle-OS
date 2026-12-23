@@ -71,6 +71,20 @@ effect, while every concrete operation in the component is still joined. A
 genuinely pure recursive component therefore remains `Pure`; a cycle that
 contains a delete still resolves to `Destructive` and requires confirmation.
 
+The same goes for an operation written inside an expression. A call's
+arguments run before the call, so its effect includes theirs, and each
+operation among them needs its confirmation as it would on a line of its
+own. So does one in an enum's or an `Ok`'s payload, under `?`, or in what a
+`match` looks at or gives:
+
+```nuclescript
+fn note(outcome: Result<Void, Str>) returns Void { }
+
+let noted: Void = note(delete "old_archive.bin" from archive confirm physical_key)
+```
+
+`noted` is `Destructive`, and without `confirm physical_key` it is rejected.
+
 See `docs/examples/failures/unconfirmed_function_delete.nsl` for a runnable
 version of this example, and `nucle_lang/tests/functions.rs` for the
 corresponding tests (`test_calling_destructive_function_requires_confirmation`,

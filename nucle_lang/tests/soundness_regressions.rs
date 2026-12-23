@@ -5,7 +5,8 @@ use nucle_lang::ast::*;
 use nucle_lang::effects::effect_summary;
 use nucle_lang::lexer::Lexer;
 use nucle_lang::parser::Parser;
-use nucle_lang::{check_source, compile, execute_program};
+use nucle_lang::typeck::DiagnosticLevel;
+use nucle_lang::{check_source, compile, execute_program, take_run_trace, ObservedEffect, RunTrace};
 use nucle_vfs::syscall::NucleOS;
 
 fn parse(src: &str) -> Program {
@@ -180,4 +181,165 @@ fn a_let_bound_closure_that_calls_its_argument_fits_no_ceiling() {
          let relay: Fn(Fn() -> Void) -> Void = {CALLS_ITS_ARGUMENT}\nlet ran: Void = only_sequencing(relay)\n"
     );
     assert!(diagnostic_codes(&src).contains(&"E-FN-EFFECT-ARG-MISMATCH".to_string()), "{:?}", diagnostic_codes(&src));
+}
+
+const PRELUDE: &str = "pool archive: DnaPool { codec: Ternary, redundancy: 3x, profile: Illumina }\n\
+     enum Held {\n    Keep(Result<Void, Str>),\n    Idle,\n}\n\
+     fn noop() returns Void { }\n\
+     fn note(r: Result<Void, Str>) returns Void { }\n\
+     fn pass(r: Result<Void, Str>) returns Result<Void, Str> {\n    let same: Result<Void, Str> = r\n}\n";
+
+/// Every place an expression can hold an operation whose result has a type
+/// that place takes, as the body of a function returning `Result<Void,
+/// Str>`; `OP` stands for the operation.
+const POSITIONS: [(&str, &str); 15] = [
+    ("a let", "let r: Result<Void, Str> = OP"),
+    ("a call's argument", "let t: Void = note(OP)"),
+    ("an argument to a call that is an argument", "let t: Void = note(pass(OP))"),
+    ("a closure call's argument", "let c: Fn(Result<Void, Str>) -> Void = fn(r: Result<Void, Str>) -> Void { }\n    let t: Void = c(OP)"),
+    ("an enum payload", "let h: Held = Held::Keep(OP)"),
+    ("an Ok payload", "let r: Result<Result<Void, Str>, Str> = Ok(OP)"),
+    ("the operand of ?", "let u: Void = (OP)?"),
+    ("a match scrutinee", "let v: Void = match OP {\n        Ok(done) => noop(),\n        Err(why) => noop(),\n    }"),
+    ("a match arm", "let r: Result<Void, Str> = match Held::Idle {\n        Keep(held) => held,\n        Idle => OP,\n    }"),
+    ("an argument in a match arm", "let v: Void = match Held::Idle {\n        Keep(held) => noop(),\n        Idle => note(OP),\n    }"),
+    ("a match that is an argument", "let v: Void = note(match Held::Keep(OP) {\n        Keep(held) => held,\n        Idle => OP,\n    })"),
+    ("the operand of ? in an argument", "let r: Result<Void, Str> = Ok((OP)?)"),
+    ("a closure's body", "let c: Fn() -> Void = fn() -> Void {\n        let t: Void = note(OP)\n    }\n    let v: Void = c()"),
+    ("a loop's body", "for f in files of archive {\n        let t: Void = note(OP)\n    }"),
+    ("a branch", "if 2 > 1 {\n        let t: Void = note(OP)\n    }"),
+];
+
+/// A program whose last declaration calls a function with `body`.
+fn in_position(body: &str, op: &str) -> String {
+    format!("{PRELUDE}fn work() returns Result<Void, Str> {{\n    {}\n    let last: Result<Void, Str> = Ok(noop())\n}}\nlet ran: Result<Void, Str> = work()\n", body.replace("OP", op))
+}
+
+fn count(codes: &[String], code: &str) -> usize {
+    codes.iter().filter(|c| *c == code).count()
+}
+
+/// Runs `src`, which can store `a.txt` and `b.txt`, and returns what it did.
+/// A run may stop early.
+fn run(src: &str) -> RunTrace {
+    let dir = std::env::temp_dir().join(format!("nsl_regressions_{}_{:?}", std::process::id(), std::thread::current().id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), "x").unwrap();
+    std::fs::write(dir.join("b.txt"), "y").unwrap();
+    let mut plan = compile(src).unwrap_or_else(|e| panic!("{e}\n{src}"));
+    let _ = execute_program(&mut NucleOS::new(10), &mut plan, &dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    take_run_trace()
+}
+
+fn deletes_when_run(src: &str) -> Vec<ObservedEffect> {
+    run(src).effects.into_iter().filter(|seen| seen.effect == Effect::Destructive).collect()
+}
+
+/// An operation is held to the same rules wherever it is written. Only
+/// `let`s and the parts of an expression whose type decides the `let`'s
+/// were looked at: `note(delete "a.txt" from archive)` checked clean, was
+/// reported Pure, and deleted.
+#[test]
+fn an_unconfirmed_delete_is_refused_in_every_position() {
+    for (place, body) in POSITIONS {
+        let src = in_position(body, "delete \"a.txt\" from archive");
+        let codes = diagnostic_codes(&src);
+        let written = src.matches("delete \"a.txt\"").count();
+        assert_eq!(count(&codes, "E-DELETE-UNCONFIRMED"), written, "in {place}: {codes:?}");
+    }
+}
+
+#[test]
+fn a_confirmed_delete_is_reported_in_every_position() {
+    for (place, body) in POSITIONS {
+        let src = in_position(body, "delete \"a.txt\" from archive confirm physical_key");
+        let codes = diagnostic_codes(&src);
+        assert!(codes.is_empty(), "in {place}: {codes:?}");
+        assert_eq!(effect_of(&src, "ran"), Effect::Destructive, "in {place}");
+        assert_eq!(effect_of(&src, "work"), Effect::Destructive, "in {place}");
+        let stored = src.replace("let ran:", "store \"a.txt\" into archive\nlet ran:");
+        assert!(!deletes_when_run(&stored).is_empty(), "in {place}: the delete never ran, so the case shows nothing");
+    }
+}
+
+#[test]
+fn a_delete_does_not_fit_confirm_hardware_in_any_position() {
+    for (place, body) in POSITIONS {
+        let op = "delete \"a.txt\" from archive confirm physical_key";
+        let src = format!(
+            "{}fn with_hardware(action: Fn() -> Void confirm hardware) returns Void {{\n    let done: Void = action()\n}}\n\
+             let held: Void = with_hardware(fn() -> Void {{\n    let inner: Result<Void, Str> = work()\n}})\n",
+            in_position(body, op)
+        );
+        assert_eq!(diagnostic_codes(&src), ["E-FN-EFFECT-ARG-MISMATCH"], "in {place}");
+    }
+}
+
+#[test]
+fn an_operation_names_a_declared_pool_in_every_position() {
+    for (place, body) in POSITIONS {
+        let src = in_position(body, "delete \"a.txt\" from nowhere confirm physical_key");
+        let written = src.matches("from nowhere").count();
+        assert_eq!(count(&diagnostic_codes(&src), "E-DELETE-POOL-UNDECLARED"), written, "in {place}");
+    }
+}
+
+/// The places that take no operation at all say so.
+#[test]
+fn an_operation_is_refused_where_its_result_has_no_place() {
+    let places = [
+        "let r: Result<Void, Str> = Err(OP)",
+        "let r: Result<Void, Str> = !(OP)",
+        "let r: Result<Void, Str> = (OP) == (OP)",
+        "let t: Void = note(!(OP))",
+        "if (OP) > 1 {\n        let t: Void = noop()\n    }",
+        "if !(OP) {\n        let t: Void = noop()\n    }",
+        "assert (OP) > 1",
+        "let t: Void = noop(OP)",
+    ];
+    for body in places {
+        let src = in_position(body, "delete \"a.txt\" from archive confirm physical_key");
+        assert!(check_source(&src).diagnostics.iter().any(|d| d.level == DiagnosticLevel::Error), "accepted: {body}");
+        assert_eq!(effect_of(&src, "work"), Effect::Destructive, "{body}");
+    }
+}
+
+/// The other operations as arguments: a store is Synthesis and its pool has
+/// to exist, a synthesis needs its confirmation.
+#[test]
+fn a_store_or_a_synthesis_as_an_argument_is_checked_and_reported() {
+    let keep = "fn keep(r: Result<DnaFile, Str>) returns Void { }\n";
+    let src = format!("{POOL}{keep}let t: Void = keep(store \"a.txt\" into archive)\n");
+    assert_eq!(effect_of(&src, "t"), Effect::Synthesis);
+    assert_eq!(diagnostic_codes(&src), ["E-STORE-SYNTHESIS-WITHOUT-SIMULATE"]);
+    let src = format!("{POOL}{keep}let t: Void = keep(store \"a.txt\" into nowhere)\n");
+    assert!(diagnostic_codes(&src).contains(&"E-STORE-POOL-UNDECLARED".to_string()));
+
+    let take = "fn take(p: Pool<Twist>) returns Void { }\n";
+    let src = format!("{POOL}{take}let t: Void = take(synthesise archive via Twist)\n");
+    assert_eq!(diagnostic_codes(&src), ["E-SYNTHESIS-UNCONFIRMED"]);
+    let src = format!("{POOL}{take}let t: Void = take(synthesise archive via Twist confirm hardware)\n");
+    assert_eq!(effect_of(&src, "t"), Effect::Synthesis);
+    assert!(diagnostic_codes(&src).is_empty());
+}
+
+/// A closure literal is checked where a closure belongs and refused
+/// everywhere else. A `Void` parameter took one without looking at it, and
+/// a call in the callee to a function with the parameter's name ran it; an
+/// enum variant carrying a `Str` dropped the binding without a word.
+#[test]
+fn a_closure_out_of_place_is_refused() {
+    let closure = "fn() -> Void {\n    delete \"a.txt\" from archive\n}";
+    let act = "fn act() returns Void { }\nfn eat(act: Void) returns Void {\n    let d: Void = act()\n}\n";
+    let named = format!("let wipe: Fn() -> Void = {}\n", closure.replace("from archive", "from archive confirm physical_key"));
+    for src in [
+        format!("{POOL}{act}let x: Void = eat({closure})\n"),
+        format!("{POOL}{act}{named}let x: Void = eat(wipe)\n"),
+        format!("{POOL}{act}fn make() returns Fn() -> Void {{\n    {named}}}\nlet x: Void = eat(make())\n"),
+    ] {
+        assert_eq!(count(&diagnostic_codes(&src), "E-ARG-TYPE-MISMATCH"), 1, "{:?}\n{src}", diagnostic_codes(&src));
+    }
+    let src = format!("{POOL}enum Job {{\n    Wipe(Str),\n}}\nlet j: Job = Job::Wipe({closure})\n");
+    assert_eq!(diagnostic_codes(&src), ["E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH"]);
 }

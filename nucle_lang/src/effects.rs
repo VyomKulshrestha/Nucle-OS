@@ -156,9 +156,15 @@ pub fn expr_effects(expr: &Expr, funcs: &FunctionTable, closures: &FunctionTable
         Expr::SimulatePool { .. } => EffectSet::default(),
         Expr::SynthesizePool { .. } => EffectSet::of(Effect::Synthesis),
         Expr::SequencePool { .. } => EffectSet::of(Effect::Sequencing),
-        Expr::FunctionCall { name, args, .. } => function_call_effects(name, funcs, closures, fn_param_effects, resolving)
-            .0
-            .union(closure_args_effect(name, args, funcs, closures, fn_param_effects, resolving)),
+        // A call evaluates its arguments first, so whatever they do counts,
+        // besides what the callee does and what it may run of the closures
+        // among them.
+        Expr::FunctionCall { name, args, .. } => {
+            let call = function_call_effects(name, funcs, closures, fn_param_effects, resolving)
+                .0
+                .union(closure_args_effect(name, args, funcs, closures, fn_param_effects, resolving));
+            args.iter().fold(call, |acc, arg| acc.union(expr_effects(arg, funcs, closures, fn_param_effects, resolving)))
+        }
         Expr::Variable(_) | Expr::StringLiteral(_) | Expr::Number(_) => EffectSet::default(),
         // Defining a closure is always inert -- nothing runs until it's
         // called. The call site (`Expr::FunctionCall` above) is where its
@@ -344,7 +350,10 @@ pub fn expr_has_required_confirmation(expr: &Expr, funcs: &FunctionTable, closur
     match expr {
         Expr::SimulatePool { .. } => true,
         Expr::SynthesizePool { confirmed, .. } | Expr::SequencePool { confirmed, .. } => *confirmed,
-        Expr::FunctionCall { name, .. } => function_call_effect(name, funcs, closures, fn_param_effects, resolving).1,
+        Expr::FunctionCall { name, args, .. } => {
+            function_call_effect(name, funcs, closures, fn_param_effects, resolving).1
+                && args.iter().all(|arg| expr_has_required_confirmation(arg, funcs, closures, fn_param_effects, resolving))
+        }
         Expr::Variable(_) | Expr::StringLiteral(_) | Expr::Number(_) => true,
         // Same reasoning as `expr_effect`'s `Closure` arm: defining one is
         // always inert.
@@ -628,14 +637,19 @@ pub fn decl_effect_info(decl: &Declaration, funcs: &FunctionTable, closures: &Fu
             confirmation_required: false,
             confirmed: true,
         },
-        Declaration::Operation(Operation::Assert(assert)) => DeclEffect {
-            name: assert.message.clone().unwrap_or_else(|| "assert".into()),
-            kind: "assert".into(),
-            effect: Effect::Pure,
-            effects: EffectSet::of(Effect::Pure),
-            confirmation_required: false,
-            confirmed: true,
-        },
+        // A condition holds no operation in a program that checks, and one
+        // that does not check should still say what is written in it.
+        Declaration::Operation(Operation::Assert(assert)) => {
+            let effects = expr_effects(&assert.condition, funcs, closures, fn_param_effects, resolving);
+            DeclEffect {
+                name: assert.message.clone().unwrap_or_else(|| "assert".into()),
+                kind: "assert".into(),
+                effect: effects.worst(),
+                effects,
+                confirmation_required: !effects.is_empty(),
+                confirmed: expr_has_required_confirmation(&assert.condition, funcs, closures, fn_param_effects, resolving),
+            }
+        }
         // A pipeline with a `store into` step writes for real
         // (`middle::lower_pipeline` never simulates one): the same
         // Synthesis, needing the same no confirmation, as a `store`.
@@ -707,15 +721,17 @@ pub fn decl_effect_info(decl: &Declaration, funcs: &FunctionTable, closures: &Fu
         // so this joins across every branch/the loop body conservatively --
         // a function's effect is the worst case over anything it might run.
         Declaration::If(if_decl) => {
+            let condition = expr_effects(&if_decl.condition, funcs, closures, fn_param_effects, resolving);
+            let condition_conf = expr_has_required_confirmation(&if_decl.condition, funcs, closures, fn_param_effects, resolving);
             let (then_effect, then_req, then_conf) = block_effect(&if_decl.then_branch, funcs, closures, fn_param_effects, resolving);
             let (else_effect, else_req, else_conf) = block_effect(if_decl.else_branch.as_deref().unwrap_or_default(), funcs, closures, fn_param_effects, resolving);
             DeclEffect {
                 name: "if".into(),
                 kind: "if".into(),
-                effect: then_effect.union(else_effect).worst(),
-                effects: then_effect.union(else_effect),
-                confirmation_required: then_req || else_req,
-                confirmed: then_conf && else_conf,
+                effect: condition.union(then_effect).union(else_effect).worst(),
+                effects: condition.union(then_effect).union(else_effect),
+                confirmation_required: !condition.is_empty() || then_req || else_req,
+                confirmed: condition_conf && then_conf && else_conf,
             }
         }
         Declaration::For(for_decl) => {

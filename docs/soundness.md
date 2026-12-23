@@ -48,7 +48,7 @@ enclosing blocks, and the ceilings of any annotated `Fn(...)` parameters.
 | `sequence ...` | {Sequencing} |
 | `pipeline` with a `store into` step | {Synthesis} |
 | a closure literal `fn(...) -> T { ... }` | ∅: defining one runs nothing |
-| `f(a₁, ..., aₙ)`, `f` a function or a closure in Γ | E(body of `f`) ∪ E(aᵢ) for each closure aᵢ passed to an unannotated `Fn` parameter |
+| `f(a₁, ..., aₙ)`, `f` a function or a closure in Γ | E(body of `f`) ∪ E(aᵢ) for every argument, ∪ what a call to aᵢ may do for each closure aᵢ passed to an unannotated `Fn` parameter |
 | `p()`, `p` a parameter typed `Fn(...) -> T confirm k` | allowed(`k`), below: {Synthesis, Sequencing} for `hardware` |
 | `p()`, `p` an unannotated `Fn` parameter | ∅; the call that passed the closure adds its effects (row above) |
 | `g()`, `g` a closure the analysis cannot trace: returned by a function, taken out of an enum, or bound to either through an unannotated `Fn` type | every effect |
@@ -82,6 +82,9 @@ every closure that can reach it was checked where it was bound.
 
 The rules live in `nucle_lang/src/effects.rs` (`expr_effects`,
 `block_effect`, `EffectSet`) and in `typeck::check_fn_effect_compatibility`.
+An operation inside an expression is checked as its statement form is, for
+its pool, its confirmation and its options, by `typeck::check_operations`,
+which matches every form of expression with no catch-all arm.
 
 ## The value rules
 
@@ -233,6 +236,24 @@ a ceiling may do inside one.
   `confirm sequencing`, so a function holding it there could hand it a
   delete. Both paths now count them. The comparison with the Lean rules
   found this one (below).
+
+Two more were ways round the checker that the generators could not reach,
+since they wrote every operation as a statement or as the whole of a
+`let`.
+
+- **An operation written as an argument was not looked at.** Given `fn
+  note(r: Result<Void, Str>)`, the program `let t: Void = note(delete
+  "a.txt" from archive)` checked clean without the confirmation, was
+  reported Pure, and deleted. A call's effects left its arguments' out, so
+  the same delete, or a call to a function that deletes, also passed any
+  ceiling, and a store into a pool nobody declared was found only when the
+  program ran. Every operation in an expression now counts, needs its
+  confirmation and is checked, wherever it is written.
+- **A closure could be passed where no closure belongs.** A `Void`
+  parameter took a closure literal, whose body nothing then checked, and a
+  call in the function to another one with the parameter's name ran it. An
+  enum variant carrying a `Str` took one too, and the binding was dropped
+  without a word. Both are errors now.
 
 Each is pinned in `soundness_regressions.rs` too, and those tests also
 fail on the code before the fixes.

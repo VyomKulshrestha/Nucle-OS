@@ -43,7 +43,7 @@ Codes are grouped by which declaration/operation they check, matching
 | `E-ENUM-VARIANT-DUPLICATE` | error | The same variant name appears twice in one `enum`'s body. |
 | `E-ENUM-CONSTRUCT-UNKNOWN-ENUM` | error | `EnumName::Variant(...)` where `EnumName` isn't a declared `enum`. |
 | `E-ENUM-CONSTRUCT-UNKNOWN-VARIANT` | error | `EnumName` is declared, but has no variant named `Variant`. |
-| `E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH` | error | The payload doesn't match the variant's own declaration — a payload given to a unit variant, no payload given to a payload-carrying variant, or a payload whose inferred type doesn't match the variant's declared payload type. |
+| `E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH` | error | The payload doesn't match the variant's own declaration — a payload given to a unit variant, no payload given to a payload-carrying variant, or a payload whose inferred type doesn't match the variant's declared payload type, a closure given to a variant that carries something else included. |
 
 **Fix:** rename the duplicate enum/variant, use a different name than `Result`, declare at least one variant, or match the constructor's payload (present/absent, and its type) to the variant's own declaration.
 
@@ -61,7 +61,7 @@ Codes are grouped by which declaration/operation they check, matching
 | Code | Level | Meaning |
 |------|-------|---------|
 | `E-BINDING-DUPLICATE` | error | Two bindings (or a binding and a pool) share the same name. |
-| `E-SYNTHESIS-UNCONFIRMED` | error | The binding's expression has a `Synthesis`/`Sequencing`/`Destructive` effect (directly, or transitively through a function call) but is missing `confirm hardware`. |
+| `E-SYNTHESIS-UNCONFIRMED` | error | The binding's expression has a `Synthesis`/`Sequencing`/`Destructive` effect (directly, in an argument or any other part of it, or transitively through a function call) but is missing `confirm hardware`. |
 | `E-BINDING-TYPE-MISMATCH` | error | A binding's annotation does not match the expression's value type. Pool bindings also validate state/error budget; `let x: T = <fallible>?` uses this code when the unwrapped type does not match `T`. |
 | `E-BINDING-ERROR-RATE-MISMATCH` | error | The binding's annotated error-rate percentage differs from the inferred rate by more than 0.01%. |
 | `E-BINDING-RESULT-TYPE-MISMATCH` | error | Either a `let x: Result<T, E> = ...` binding's annotation doesn't match what the expression actually produces, or the expression produces a `Result<T, E>` (a `store`/`delete` used in expression position, or a call to a `Result`-returning function) but the binding isn't annotated as `Result<...>` at all — usually a forgotten `?`. |
@@ -78,7 +78,7 @@ Codes are grouped by which declaration/operation they check, matching
 | `E-FUNCTION-UNDECLARED` | error | A function call references a name with no matching `fn` declaration, or a typo'd built-in (`consensus_vote`/`protect` — see [`docs/stdlib.md`](stdlib.md)). Includes a "did you mean X?" suggestion against declared function names. Also reported for a call to a function declared inside another function or a closure, which does not exist when the program runs. |
 | `E-FUNCTION-ARITY` | error | A function call passes the wrong number of arguments. |
 | `E-ARG-TYPE-INVALID` | error | An argument bound to a `Pool<...>`-typed parameter doesn't infer to a pool type at all. |
-| `E-ARG-TYPE-MISMATCH` | error | An argument's inferred type doesn't match the parameter's declared type, including pool-state mismatches. |
+| `E-ARG-TYPE-MISMATCH` | error | An argument's inferred type doesn't match the parameter's declared type, including pool-state mismatches and a closure passed to a `Void` parameter. |
 | `E-VARIABLE-UNDECLARED` | error | A bare variable reference doesn't resolve to any binding, pool, strand, or sequence in scope. Includes a "did you mean X?" suggestion. |
 
 **Fix:** declare the missing function/variable, match the call's argument count/types to the declaration, or fix the typo the suggestion points at.

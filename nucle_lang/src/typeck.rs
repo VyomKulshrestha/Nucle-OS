@@ -736,6 +736,7 @@ impl TypeChecker {
                 binding.name, effect
             ));
         }
+        self.check_operations(&binding.expr);
 
         // `let x: T = <fallible>?` -- the unwrap form. Checked before
         // anything else since `?`'s own validity (is the inner expression
@@ -1000,6 +1001,46 @@ impl TypeChecker {
         self.bindings.insert(binding.name.clone(), binding.clone());
     }
 
+    /// Checks every operation written anywhere in `expr` the way the
+    /// statement form of the same operation is checked: its pool is
+    /// declared, a `delete` is confirmed, a `store`'s options make sense.
+    /// Working out an expression's type does not visit every operation in
+    /// it (an argument's type can be known without looking inside it), so
+    /// this walk is separate and matches every form of expression, with no
+    /// catch-all arm: a new one does not compile until it says here where
+    /// its operations are.
+    fn check_operations(&mut self, expr: &Expr) {
+        match expr {
+            Expr::StoreExpr(op) => self.check_store(op),
+            Expr::DeleteExpr(op) => self.check_delete(op),
+            Expr::RetrieveExpr(op) => self.check_retrieve(op),
+            // `infer_expr` checks the pool each of these reads, and their
+            // confirmations are part of the binding's (`expr_has_required_confirmation`).
+            Expr::SimulatePool { .. } | Expr::SynthesizePool { .. } | Expr::SequencePool { .. } => {}
+            Expr::Variable(_) | Expr::StringLiteral(_) | Expr::Number(_) => {}
+            // A closure's body is a block of its own, which
+            // `check_closure_expr` checks declaration by declaration. Every
+            // place a closure literal can be written either does that or
+            // reports the literal as out of place.
+            Expr::Closure { .. } => {}
+            Expr::FunctionCall { name: _, args, explicit_type_args: _ } => args.iter().for_each(|arg| self.check_operations(arg)),
+            Expr::BinaryOp { op: _, left, right } => {
+                self.check_operations(left);
+                self.check_operations(right);
+            }
+            Expr::Not(inner) | Expr::Try(inner) | Expr::Ok(inner) | Expr::Err(inner) => self.check_operations(inner),
+            Expr::EnumConstruct { enum_name: _, variant: _, payload } => {
+                if let Some(inner) = payload {
+                    self.check_operations(inner);
+                }
+            }
+            Expr::Match { scrutinee, arms } => {
+                self.check_operations(scrutinee);
+                arms.iter().for_each(|arm| self.check_operations(&arm.body));
+            }
+        }
+    }
+
     /// Checks a `let` whose RHS is an ordinary value rather than a Pool,
     /// Result, closure literal, match, or enum construction. Returns true
     /// when this expression shape was fully handled (success or error).
@@ -1115,28 +1156,13 @@ impl TypeChecker {
     /// site by `check_try` instead of through this function).
     fn infer_result_expr(&mut self, expr: &Expr, span: Span) -> Option<(TypeExpr, TypeExpr)> {
         match expr {
-            // `check_store`/`check_delete`/`check_retrieve` are the SAME
-            // validation the statement form already runs (pool declared?
-            // confirmed? sane redundancy/coverage?) -- called here as a
-            // side effect so the expression-position surface form can't
-            // silently skip checks the statement form always runs, just
-            // because this function's job is normally type inference, not
-            // validation. `RetrieveExpr` still returns `None` (it's never
-            // Result-shaped -- see its doc comment in ast.rs), but its
-            // pool/query validation must still happen somewhere, and this
-            // is the one place every reachable occurrence passes through.
-            Expr::StoreExpr(op) => {
-                self.check_store(op);
-                Some((TypeExpr::DnaFile, TypeExpr::Str))
-            }
-            Expr::DeleteExpr(op) => {
-                self.check_delete(op);
-                Some((TypeExpr::Void, TypeExpr::Str))
-            }
-            Expr::RetrieveExpr(op) => {
-                self.check_retrieve(op);
-                None
-            }
+            // The operations themselves are checked by `check_operations`,
+            // which visits every one in the binding whether or not its type
+            // is asked for here. `RetrieveExpr` is never Result-shaped; see
+            // its doc comment in ast.rs.
+            Expr::StoreExpr(_) => Some((TypeExpr::DnaFile, TypeExpr::Str)),
+            Expr::DeleteExpr(_) => Some((TypeExpr::Void, TypeExpr::Str)),
+            Expr::RetrieveExpr(_) => None,
             // No external context available in this generic path -- see
             // `check_ok_expr`/`check_err_expr`'s own doc comments for
             // where context-aware callers (`check_let`, `check_match`,
@@ -1598,7 +1624,17 @@ impl TypeChecker {
                     ));
                     None
                 }
-                None => None, // infer_value_type already reported its own diagnostic
+                None => {
+                    // Its body was never looked at, so it cannot pass in
+                    // silence.
+                    if matches!(payload_expr, Expr::Closure { .. }) {
+                        self.report.error(span, "E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH", format!(
+                            "'{}::{}' expects a payload of type {}, got a closure",
+                            enum_name, variant, crate::docgen::render_type(expected_ty)
+                        ));
+                    }
+                    None
+                }
             },
         }
     }
@@ -1850,7 +1886,7 @@ impl TypeChecker {
                 TypeExpr::Fn(expected_params, expected_return, expected_effect) => {
                     self.check_fn_typed_arg(expected_params, expected_return, *expected_effect, arg, name, span);
                 }
-                TypeExpr::Void => {}
+                TypeExpr::Void => self.refuse_closure(arg, name, span),
                 _ => self.check_value_argument(expected, arg, name, span),
             }
         }
@@ -1944,6 +1980,26 @@ impl TypeChecker {
                 "argument for parameter '{}' expects {}, but got {}",
                 param_name, crate::docgen::render_type(expected), actual
             ));
+        }
+    }
+
+    /// Checks an argument for a `Void` parameter. What it takes is not held
+    /// to a type (the built-ins declare their loosely typed parameters
+    /// `Void`), but it cannot be a closure: nothing would check a literal's
+    /// body, and a call in the callee to a function with the parameter's
+    /// name would run the closure instead.
+    fn refuse_closure(&mut self, arg: &Expr, param_name: &str, span: Span) {
+        let is_closure = match arg {
+            Expr::Closure { .. } => true,
+            Expr::Variable(name) => self.closures.contains_key(name),
+            Expr::FunctionCall { name, .. } => {
+                let returns = self.closures.get(name).map(|(_, _, returns)| returns.clone()).or_else(|| self.lookup_function(name).map(|f| f.return_type));
+                matches!(returns, Some(TypeExpr::Fn(..)))
+            }
+            _ => false,
+        };
+        if is_closure {
+            self.report.error(span, "E-ARG-TYPE-MISMATCH", format!("argument for parameter '{}' expects Void, but got a closure", param_name));
         }
     }
 
@@ -2215,6 +2271,8 @@ impl TypeChecker {
                         self.check_fn_typed_arg(expected_params, expected_return, *expected_effect, arg, &param.name, span);
                     } else if param.ty != TypeExpr::Void {
                         self.check_value_argument(&param.ty, arg, &param.name, span);
+                    } else {
+                        self.refuse_closure(arg, &param.name, span);
                     }
                 }
 
