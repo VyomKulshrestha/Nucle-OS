@@ -302,7 +302,8 @@ for r in rows:
     assert r["design_length"] == "8"
     first.setdefault(r["cluster_id"], r["read_sequence"])
 folder = pathlib.Path(local(option["--results"])) / "session" / "t4"
-folder.mkdir(parents=True)
+(folder / ".internal").mkdir(parents=True)
+(folder / ".internal" / "pred.tsv").write_text("not this one")
 with open(folder / "pred.tsv", "w") as out:
     print("row_key", "cluster_id", "reconstructed_sequence", "status", sep="\\t", file=out)
     for c, s in reversed(first.items()):

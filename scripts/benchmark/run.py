@@ -47,7 +47,7 @@ def main():
     parser.add_argument("--threads", type=int, default=4, help="decoding threads (default: %(default)s)")
     parser.add_argument("--idle", action="store_true", help="nothing else is running, so the times are worth quoting")
     parser.add_argument("--caps", help="only these caps, such as all,5,10; other rows of an existing result stay")
-    parser.add_argument("--keep", action="store_true", help="keep the prepared copy")
+    parser.add_argument("--keep", action="store_true", help="keep the prepared copy, for decoders.py to use and delete")
     args = parser.parse_args()
     RESULTS.mkdir(exist_ok=True)
 

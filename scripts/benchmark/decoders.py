@@ -93,7 +93,8 @@ def acor(program, reads, length, folder):
     # The seed only orders the reads of a cluster; 32 hex digits are what it takes.
     command = [*program, "run", "--data", linux(data), "--no-aim", "--threads", str(THREADS), "--seeds", f"{2021:032x}", "--results", linux(results)]
     subprocess.run(command, stdout=subprocess.DEVNULL, check=True, env=ENVIRONMENT, **POLITE)
-    (predictions,) = results.rglob("pred.tsv")
+    # The runner keeps a copy of its own under .internal.
+    (predictions,) = (p for p in results.rglob("pred.tsv") if ".internal" not in p.parts)
     answers = [""] * strands
     rows = (line.split("\t") for line in adapters.lines(predictions))
     header = next(rows)
@@ -160,7 +161,10 @@ def main():
         result = RESULTS / f"{dataset}.{pool}.json"
         if not result.exists():
             sys.exit(f"score our own decoders on {dataset}/{pool} first: run.py {dataset}/{pool}")
-        folder, _ = adapters.prepare(dataset, pool, args.data)
+        folder = args.data / dataset / "prepared" / pool
+        # dataset.json is written last, so with it the rest is there too.
+        if not (folder / "dataset.json").exists():
+            adapters.prepare(dataset, pool, args.data)
         lengths = {len(line) for line in adapters.lines(folder / "Centers.txt")}
         if len(lengths) != 1:
             sys.exit(f"{dataset}/{pool} has strands of several lengths; these programs take one")
