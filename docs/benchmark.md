@@ -155,6 +155,9 @@ zero for strands that do not overlap.
 | DNAformer, MinION R9.4.1 | 110,000 | 24 | 2,354,584 | 21.4 | 4.40% | 0.42% |
 | DNAformer, Illumina | 110,000 | 56 | 3,183,840 | 29.0 | 0.12% | 0.42% |
 | ERP173549, high fidelity, 1000 copies per strand | 11,293 | 84 | 704,242 | 62.8 | 0.17% | 9.25% |
+| ERP173549, high fidelity, 25 copies per strand | 11,293 | 122 | 1,411,232 | 126.3 | 0.32% | 9.25% |
+| ERP173549, high fidelity, 10 copies per strand | 11,293 | 360 | 1,381,953 | 126.4 | 0.29% | 9.25% |
+| ERP173549, high fidelity, 5 copies per strand | 11,293 | 657 | 1,335,075 | 125.5 | 0.25% | 9.25% |
 | ERP173549, high fidelity, 2 copies per strand | 11,293 | 1,481 | 1,038,156 | 105.8 | 0.21% | 9.25% |
 | ERP173549, low fidelity, 1000 copies per strand | 11,293 | 69 | 1,062,691 | 94.7 | 1.68% | 9.25% |
 | ERP173549, low fidelity, 5 copies per strand | 11,293 | 1,457 | 1,017,671 | 103.5 | 2.19% | 9.25% |
@@ -251,6 +254,9 @@ Recovered exactly, % of the strands with a read; all run here, best in bold.
 | DNAformer, MinION R9.4.1 | 14.72 | 18.75 | 57.70 | 86.14 | 96.84 | 98.14 | 98.23 |
 | DNAformer, Illumina | 89.49 | 91.22 | 99.91 | 99.99 | 99.99 | 99.99 | 99.99 |
 | ERP173549, high fidelity, 1000 copies per strand | 89.62 | 91.69 | 99.22 | 99.63 | 99.73 | 99.73 | 99.74 |
+| ERP173549, high fidelity, 25 copies per strand | 86.05 | 86.45 | 97.62 | 98.73 | 99.29 | 99.40 | 99.43 |
+| ERP173549, high fidelity, 10 copies per strand | 83.58 | 83.98 | 95.17 | 97.33 | 98.19 | 98.56 | 98.71 |
+| ERP173549, high fidelity, 5 copies per strand | 83.99 | 84.40 | 93.75 | 95.53 | 96.75 | 97.04 | 97.34 |
 | ERP173549, high fidelity, 2 copies per strand | 85.99 | 86.34 | 93.21 | 94.35 | 95.29 | 95.83 | 96.12 |
 | ERP173549, low fidelity, 1000 copies per strand | 17.78 | 26.10 | 86.72 | 95.01 | 96.60 | 96.92 | 96.95 |
 | ERP173549, low fidelity, 5 copies per strand | 14.31 | 17.98 | 55.16 | 66.70 | 74.06 | 78.40 | 80.25 |
@@ -263,6 +269,9 @@ Recovered exactly, % of the strands with a read; all run here, best in bold.
 | DNAformer, MinION R9.4.1 | 14.72 | 18.75 | 57.69 | 86.12 | 96.82 | 98.12 | 98.21 |
 | DNAformer, Illumina | 89.45 | 91.17 | 99.86 | 99.94 | 99.94 | 99.94 | 99.94 |
 | ERP173549, high fidelity, 1000 copies per strand | 88.95 | 91.00 | 98.49 | 98.89 | 98.99 | 98.99 | 99.00 |
+| ERP173549, high fidelity, 25 copies per strand | 85.12 | 85.51 | 96.56 | 97.66 | 98.22 | 98.33 | 98.35 |
+| ERP173549, high fidelity, 10 copies per strand | 80.92 | 81.30 | 92.14 | 94.23 | 95.06 | 95.42 | 95.56 |
+| ERP173549, high fidelity, 5 copies per strand | 79.10 | 79.49 | 88.29 | 89.98 | 91.12 | 91.39 | 91.68 |
 | ERP173549, high fidelity, 2 copies per strand | 74.71 | 75.02 | 80.99 | 81.98 | 82.79 | 83.26 | 83.51 |
 | ERP173549, low fidelity, 1000 copies per strand | 17.67 | 25.94 | 86.19 | 94.43 | 96.01 | 96.33 | 96.36 |
 | ERP173549, low fidelity, 5 copies per strand | 12.47 | 15.66 | 48.05 | 58.10 | 64.51 | 68.28 | 69.89 |
@@ -275,6 +284,9 @@ Recovered exactly, % of the strands with a read; all run here, best in bold.
 | DNAformer, MinION R9.4.1 | 4.302 | 4.072 | 1.100 | 0.353 | 0.156 | 0.126 | 0.121 |
 | DNAformer, Illumina | 0.126 | 0.097 | 0.001 | 0.000 | 0.000 | 0.000 | 0.000 |
 | ERP173549, high fidelity, 1000 copies per strand | 0.296 | 0.121 | 0.019 | 0.008 | 0.008 | 0.007 | 0.007 |
+| ERP173549, high fidelity, 25 copies per strand | 0.452 | 0.330 | 0.089 | 0.051 | 0.030 | 0.028 | 0.028 |
+| ERP173549, high fidelity, 10 copies per strand | 0.458 | 0.332 | 0.127 | 0.075 | 0.056 | 0.050 | 0.048 |
+| ERP173549, high fidelity, 5 copies per strand | 0.373 | 0.319 | 0.141 | 0.116 | 0.090 | 0.083 | 0.079 |
 | ERP173549, high fidelity, 2 copies per strand | 0.365 | 0.313 | 0.172 | 0.150 | 0.134 | 0.127 | 0.124 |
 | ERP173549, low fidelity, 1000 copies per strand | 2.057 | 1.373 | 0.311 | 0.159 | 0.120 | 0.110 | 0.110 |
 | ERP173549, low fidelity, 5 copies per strand | 2.960 | 2.319 | 1.365 | 1.091 | 0.959 | 0.882 | 0.855 |
@@ -287,12 +299,15 @@ Recovered exactly, % of the strands with a read; all run here, best in bold.
 | DNAformer, MinION R9.4.1 | 14.72 | 13.22 | 27.48 | 59.53 | 84.15 | 92.31 | 93.00 |
 | DNAformer, Illumina | 89.49 | 89.89 | 99.62 | 99.95 | 99.99 | 99.99 | 99.99 |
 | ERP173549, high fidelity, 1000 copies per strand | 89.62 | 90.37 | 98.82 | 99.42 | 99.67 | 99.69 | 99.70 |
+| ERP173549, high fidelity, 25 copies per strand | 86.05 | 85.27 | 95.83 | 97.02 | 98.08 | 98.30 | 98.36 |
+| ERP173549, high fidelity, 10 copies per strand | 83.58 | 82.85 | 93.88 | 95.74 | 97.05 | 97.47 | 97.75 |
+| ERP173549, high fidelity, 5 copies per strand | 83.99 | 83.51 | 92.59 | 94.04 | 95.59 | 95.94 | 96.49 |
 | ERP173549, high fidelity, 2 copies per strand | 85.99 | 85.82 | 92.41 | 93.18 | 94.30 | 94.86 | 95.15 |
 | ERP173549, low fidelity, 1000 copies per strand | 17.78 | 21.42 | 78.53 | 92.39 | 94.98 | 95.41 | 95.45 |
 | ERP173549, low fidelity, 5 copies per strand | 14.31 | 15.44 | 47.85 | 58.14 | 68.29 | 73.13 | 76.06 |
 
 ### Decoding time, thread-seconds per 1,000 strands read (vote + length-aware polish)
 
-To be re-measured on an idle machine (`run.py --idle`): Clustered Nanopore Reads, MinION; DNAformer, MinION R9.4.1; DNAformer, Illumina; ERP173549, high fidelity, 1000 copies per strand; ERP173549, high fidelity, 2 copies per strand; ERP173549, low fidelity, 1000 copies per strand; ERP173549, low fidelity, 5 copies per strand.
+To be re-measured on an idle machine (`run.py --idle`): Clustered Nanopore Reads, MinION; DNAformer, MinION R9.4.1; DNAformer, Illumina; ERP173549, high fidelity, 1000 copies per strand; ERP173549, high fidelity, 25 copies per strand; ERP173549, high fidelity, 10 copies per strand; ERP173549, high fidelity, 5 copies per strand; ERP173549, high fidelity, 2 copies per strand; ERP173549, low fidelity, 1000 copies per strand; ERP173549, low fidelity, 5 copies per strand.
 
 <!-- end of tables -->
