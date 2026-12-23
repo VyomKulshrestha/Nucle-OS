@@ -13,7 +13,8 @@
 //! higher-order functions with and without effect ceilings, closures
 //! returned from functions and passed on under other names, generic
 //! functions over a pool's profile, recursion, `Result` functions with `?`
-//! and `match`, enums (one of which carries a closure), a function imported
+//! and `match`, enums (one of which carries a closure, and several of one
+//! name in different bodies), a function imported
 //! from a package, `test` blocks, loops over literal lists and over the
 //! files a pool holds, branches, pipelines and `retain`
 //! requirements, with an occasional missing confirmation or wrong ceiling
@@ -912,6 +913,89 @@ impl Gen {
         out
     }
 
+    /// A program with several enums called `L`, each in the body of a
+    /// function that makes, passes on or takes apart a value, their payloads
+    /// under different ceilings. The type `L` in a signature is tied to none
+    /// of them, so a value of one goes where another is declared.
+    fn enums_program(&mut self) -> String {
+        let mut out = String::from(
+            "pool p0: DnaPool { codec: Ternary, redundancy: 2x, profile: Illumina }\npool p1: DnaPool { codec: Ternary, redundancy: 2x, profile: Twist }\n\
+             store \"f0.txt\" into p0\nstore \"f1.txt\" into p1\n\
+             enum Held {\n    Removed(Result<Void, Str>),\n    Stored(Result<DnaFile, Str>),\n}\n\
+             fn quiet() returns Void { }\n\
+             fn note(r: Void) returns Void { }\n\
+             fn drop_result(r: Result<Void, Str>) returns Void { }\n\
+             fn file_result(r: Result<DnaFile, Str>) returns Void { }\n\
+             fn pass_drop_result(r: Result<Void, Str>) returns Result<Void, Str> {\n    let same: Result<Void, Str> = r\n}\n\
+             fn pass_file_result(r: Result<DnaFile, Str>) returns Result<DnaFile, Str> {\n    let same: Result<DnaFile, Str> = r\n}\n\
+             fn held(action: Fn() -> Void confirm hardware) returns Void {\n    let done: Void = action()\n}\n\
+             fn keyed(action: Fn() -> Void confirm physical_key) returns Void {\n    let done: Void = action()\n}\n\
+             fn free(action: Fn() -> Void) returns Void {\n    let done: Void = action()\n}\n",
+        );
+        let payload = |gen: &mut Self| match gen.rng.gen_range(0..3) {
+            0 => Ceiling::None,
+            1 => Ceiling::Hardware,
+            _ => Ceiling::PhysicalKey,
+        };
+        let declared = |ceiling: Ceiling| format!("enum L {{ Run(Fn() -> Void{}), Skip }}\n", ceiling.suffix());
+        let taken = |gen: &mut Self, value: &str| {
+            let (step, v) = (gen.hiding_name("step"), gen.name("done"));
+            let call = match gen.rng.gen_range(0..12) {
+                0..=5 => format!("{step}()"),
+                6..=9 => format!("free({step})"),
+                10 => format!("held({step})"),
+                _ => format!("keyed({step})"),
+            };
+            format!("let {v}: Void = match {value} {{\n        Run({step}) => {call},\n        Skip => quiet(),\n    }}\n")
+        };
+        let mut makers = Vec::new();
+        for _ in 0..1 + self.rng.gen_range(0..3) {
+            let (name, ceiling) = (self.name("makes"), payload(self));
+            let closure = self.closure_literal(ceiling, "    ", &mut BodyEffects::default());
+            out.push_str(&format!("fn {name}() returns L {{\n    {}    let made: L = L::Run({closure})\n}}\n", declared(ceiling)));
+            makers.push(name);
+        }
+        // The program's own `L`, which the functions without one mean.
+        let own = self.chance(0.5);
+        if own {
+            let ceiling = payload(self);
+            out.push_str(&declared(ceiling));
+        }
+        let mut passes = Vec::new();
+        for _ in 0..self.rng.gen_range(0..3) {
+            let name = self.name("passes");
+            let local = if own { String::new() } else { format!("    {}", declared(payload(self))) };
+            out.push_str(&format!("fn {name}(j: L) returns L {{\n{local}    let same: L = j\n}}\n"));
+            passes.push(name);
+        }
+        let mut users = Vec::new();
+        for _ in 0..1 + self.rng.gen_range(0..2) {
+            let (name, body) = (self.name("uses"), taken(self, "j"));
+            let local = if own { String::new() } else { format!("    {}", declared(payload(self))) };
+            if self.chance(0.7) {
+                out.push_str(&format!("fn {name}(j: L) returns Void {{\n{local}    {body}}}\n"));
+            } else {
+                out.push_str(&format!("let {name}: Fn(L) -> Void = fn(j: L) -> Void {{\n{local}    {body}}}\n"));
+            }
+            users.push(name);
+        }
+        for _ in 0..1 + self.rng.gen_range(0..3) {
+            let mut value = format!("{}()", self.pick(&makers.clone()));
+            if !passes.is_empty() && self.chance(0.5) {
+                value = format!("{}({value})", self.pick(&passes.clone()));
+            }
+            if own && self.chance(0.4) {
+                let j = self.name("job");
+                let body = taken(self, &j);
+                out.push_str(&format!("let {j}: L = {value}\n{body}"));
+            } else {
+                let (user, v) = (self.pick(&users.clone()).to_string(), self.name("done"));
+                out.push_str(&format!("let {v}: Void = {user}({value})\n"));
+            }
+        }
+        out
+    }
+
     fn program(&mut self) -> String {
         let mut out = String::from(
             "import { archive_with_guarantee, medical_archive, illumina_recovery } from \"nuclescript/presets\"\n\
@@ -1017,7 +1101,11 @@ fn generated_programs_keep_their_promises() {
     let (mut accepted, mut deletes, mut stores, mut over, mut ran) = (0, 0, 0, 0, 0);
     let mut violations = Vec::new();
     for seed in 0..programs {
-        let source = if seed % 5 == 4 { Gen::new(seed).loops_program() } else { Gen::new(seed).program() };
+        let source = match seed % 5 {
+            4 => Gen::new(seed).loops_program(),
+            3 => Gen::new(seed).enums_program(),
+            _ => Gen::new(seed).program(),
+        };
         let Some(outcome) = run_monitored(&source, &dir, &spare) else { continue };
         accepted += 1;
         deletes += outcome.trace.effects.iter().filter(|e| e.effect == Effect::Destructive).count();

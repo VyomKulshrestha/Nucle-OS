@@ -8,8 +8,9 @@
 //! execution path) and `sim_backend.rs` (its narrating counterpart)
 //! consume this -- every other pipeline stage is unaffected.
 
-use crate::ast::{Declaration, FnEffectAnnotation, FnParam, TypeExpr};
+use crate::ast::{Declaration, EnumDecl, FnEffectAnnotation, FnParam, TypeExpr};
 use crate::names::Names;
+use std::rc::Rc;
 
 /// What a [`Value::Closure`] holds.
 #[derive(Debug, Clone, PartialEq)]
@@ -86,6 +87,11 @@ pub enum Value {
         variant: String,
         payload: Option<Box<Value>>,
     },
+    /// What an enum's name means in the body that declares it. No name of a
+    /// program is bound to one: it is kept in the scope under a name of its
+    /// own (`names::of_enum`), so a constructor finds the declaration in
+    /// sight when another body has one of the same name.
+    Enum(Rc<EnumDecl>),
 }
 
 impl Value {
@@ -103,7 +109,7 @@ impl Value {
             (TypeExpr::Fn(params, _, _), Value::Closure(closure)) => params.len() == closure.params.len(),
             (TypeExpr::Enum(name), Value::EnumInstance { enum_name, .. }) => name == enum_name,
             (TypeExpr::Result(..) | TypeExpr::Fn(..) | TypeExpr::Enum(_), _) => false,
-            (_, Value::Result(_) | Value::Closure(_) | Value::EnumInstance { .. }) => false,
+            (_, Value::Result(_) | Value::Closure(_) | Value::EnumInstance { .. } | Value::Enum(_)) => false,
             (TypeExpr::Void, value) => matches!(value, Value::Unit | Value::Deleted { .. }),
             (TypeExpr::Str, value) => matches!(value, Value::Str(_)),
             // A file is named by a string until it is stored; `protect`

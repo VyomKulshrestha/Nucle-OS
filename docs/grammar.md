@@ -775,6 +775,12 @@ let plan: RecoveryPlan = RecoveryPlan::Fallback
   built, and the arm that takes it out (`Run(step) => step()`) can call it
   or pass it on. With no ceiling on the payload type, the closure counts as
   doing anything once it is out of the enum.
+- **An enum belongs to the body that declares it**, or to the program if it
+  is at the top level. Declare one that a signature names at the top level.
+  A function whose own `enum L` is in its body can still take or return an
+  `L`, but if another body has a different `enum L`, a value of one can turn
+  up where the other is meant. A `match` on it is an `E-ENUM-NAME-CLASH`
+  warning, and what it carries has only the ceilings they share.
 - **At most one payload per variant** (`Variant` or `Variant(Type)`,
   never a tuple of several) -- mirroring `Ok(T)`/`Err(E)`'s own existing
   shape. Tuple/struct variants don't exist.
@@ -801,7 +807,7 @@ let plan: RecoveryPlan = RecoveryPlan::Fallback
   **matching** layer (below) — construction and runtime storage for
   `Result` and a user `enum` stay genuinely distinct.
 
-See [docs/errors.md](errors.md) for `E-ENUM-DUPLICATE`/
+See [docs/errors.md](errors.md) for `E-ENUM-DUPLICATE`/`E-ENUM-NAME-CLASH`/
 `E-ENUM-RESERVED-NAME`/`E-ENUM-EMPTY`/`E-ENUM-VARIANT-DUPLICATE`/
 `E-ENUM-CONSTRUCT-UNKNOWN-ENUM`/`E-ENUM-CONSTRUCT-UNKNOWN-VARIANT`/
 `E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH`.

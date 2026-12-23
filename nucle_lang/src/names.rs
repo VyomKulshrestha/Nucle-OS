@@ -229,6 +229,12 @@ pub(crate) fn with_first_names(message: &str) -> String {
     parts.fold(first, |message, part| message + part.trim_start_matches(|c: char| c.is_ascii_digit()))
 }
 
+/// The name an enum's declaration is kept under in a scope. No program can
+/// write it.
+pub(crate) fn of_enum(name: &str) -> String {
+    format!("enum {name}")
+}
+
 /// The scope a function's body starts in, given what the call passes.
 pub(crate) fn in_function<V>(params: &[FnParam], passed: impl IntoIterator<Item = V>) -> Names<V> {
     params.iter().map(|param| &param.name).zip(passed).collect()

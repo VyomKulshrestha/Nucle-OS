@@ -63,6 +63,14 @@ function of that name, whatever the binding's type promises. So:
   with a ceiling has to be one the walk can name the effects of, and the
   ceilings inside its type have to be the ones the slot's type has;
   otherwise the program is refused.
+- An enum is its declaration and not its name. Two bodies may each declare
+  an `enum L`, and a type `L` means the one in sight where it is written; in
+  a signature, that may be none. Since the type rules compare names, a value
+  of one `L` can still reach a `match` where the other is in sight. The walk
+  follows values by their declarations, and where one of another may arrive,
+  what a pattern takes out has only the ceilings that every `L` gives it:
+  with none on one of them, a call through it has every effect. If it is a
+  closure in one and not in another, it may not be passed on at all.
 - What a scope starts with, what a pattern or a pass of a loop adds to it,
   and what a call through a name reaches are written once, in
   `nucle_lang/src/names.rs`. The interpreter, the effect walk and
@@ -145,7 +153,7 @@ Only some types have runtime values; the rest exist only while checking.
 | `File`, `DnaFile` | a file name, or a stored file |
 | `Pool<...>` | a declared pool, or nothing for a pool that exists only at compile time |
 | `Fn(T₁, ..., Tₙ) -> T` | a closure taking `n` arguments |
-| `enum E` | an instance of `E` |
+| `enum E` | an instance of an enum called `E` (see the end of this page for two of one name) |
 | `Strand`, `Sequence`, `Recovery` | compile time only |
 
 `store` has type `Result<DnaFile, Str>`, `delete` `Result<Void, Str>`. `?`
@@ -166,8 +174,9 @@ declared `returns Void` returns nothing, whatever its last binding holds.
   is not the one a `Pool<Profile>` names, and whenever `?` or `match` meets
   a value it should not;
 - a fault whenever an operation runs inside a closure call whose ceiling it
-  exceeds. A closure takes on the ceiling of every slot it is bound into,
-  and the interpreter keeps the ceilings of the closure calls in progress.
+  exceeds. A closure takes on the ceiling of every slot it is bound into (for
+  an enum's payload, the slot of the declaration in sight), and the
+  interpreter keeps the ceilings of the closure calls in progress.
 
 `nucle_lang/tests/soundness.rs` runs programs and checks each trace against
 the promises: no unconfirmed delete ran, no declaration exceeded its
@@ -207,6 +216,9 @@ reported effect, and no fault was recorded. It runs two sets of programs:
     are called what the items of the loops around them are, with a call to
     one of them at the bottom in a closure that may be under a ceiling. One
     program in five holds nothing else, so that nothing else gets it refused;
+  - several enums called `L`, each declared in the body of a function that
+    makes a value, passes one on or takes one apart, with different ceilings
+    on what they carry. One program in five holds nothing else;
   - `test` blocks that call things, run the way `nucle test` runs them, with
     the same names bound again further down;
   - names used again: a closure bound by `let`, a parameter, a pattern or
@@ -220,10 +232,10 @@ reported effect, and no fault was recorded. It runs two sets of programs:
   inside a closure of their own. Of the 300, 150 were accepted; they ran
   1,579 stores and 209 deletes.
 
-A longer run of 5,000 programs (`NSL_SOUNDNESS_PROGRAMS=5000`) on 23
-December 2026 accepted 2,489, ran 26,362 stores and 3,544 deletes, and broke
-no promise. The reports are also close to exact: of the 25,671 top-level
-declarations that ran an operation, 239 were reported with a worse effect
+A longer run of 5,000 programs (`NSL_SOUNDNESS_PROGRAMS=5000`) on 24
+December 2026 accepted 2,601, ran 21,876 stores and 3,227 deletes, and broke
+no promise. The reports are also close to exact: of the 21,644 top-level
+declarations that ran an operation, 708 were reported with a worse effect
 than they performed. The rules allow that: a closure the analysis cannot
 trace may do anything, every arm counts whether it runs or not, and a run
 that stops early never reaches its later operations.
@@ -393,6 +405,14 @@ found these:
   name that anything in the body takes. A generic function's body had a
   milder case: checked again for a call's profiles, it read the caller's
   names for its own, which could add or lose a warning.
+- **Two enums of one name were taken for one.** Two functions can each
+  declare an `enum L`, and a value made in one can be passed to the other,
+  since both signatures say `L`. The walk read what a pattern takes out from
+  the `L` in sight of the `match`. If that one says `Run(Fn() -> Void confirm
+  hardware)` and the value's own says `Run(Fn() -> Void)`, a closure that
+  deletes passed for one held to `confirm hardware`. The monitor had the same
+  fault the other way round: it held a closure to the ceiling in the
+  program's enum of that name, whichever one it was made with.
 
 A ceiling also used to be passed over in silence if the checker could not
 resolve the closure under it. No program was found to get there. What the
@@ -412,7 +432,10 @@ not do what was reported. The monitor found 74 of 1,000 that broke a promise,
 39 of them by running something `nucle explain` did not report and 9 by
 running it past a ceiling, and 751 of 20,000 came out differently against the
 Lean rules. With all of it fixed but the last, and loops nested in the
-programs, the counts were 78 of 28,080, 22 of 1,000 and 30 of 20,000.
+programs, the counts were 78 of 28,080, 22 of 1,000 and 30 of 20,000. Before
+the fix for enums, 1,231 of the 17,136 programs with two enums that
+`name_rules.rs` writes ran a delete that was not reported or ran an operation
+past a ceiling, and the monitor reported 43 of its 1,000.
 
 Each is pinned in `soundness_regressions.rs` too, and those tests also
 fail on the code before the fixes.
@@ -632,18 +655,18 @@ binding that was meant. It also gives it the program with the names as
 written, and there the Lean rules may be the stricter, never the more
 lenient.
 
-A run of 100,000 on 23 December 2026 found no disagreement. It accepted
-49,587; 79,648 of the programs reuse a name, 44,563 write an operation in
+A run of 100,000 on 24 December 2026 found no disagreement. It accepted
+49,121; 79,644 of the programs reuse a name, 44,572 write an operation in
 place and 86,574 have an `if` or a loop over a list. The Lean rules are
 stricter than the Rust checker in two cases, which the test counts. Both
 checkers are sound there, and the Rust one is the more exact:
 
 - With the names as written, a closure that runs an outer parameter whose
-  name an inner parameter hides counts as doing anything (above): 45 of the
+  name an inner parameter hides counts as doing anything (above): 50 of the
   100,000.
 - A plain value taken out by `?` or a pattern counts as a closure no one has
   seen, even when it is passed to a parameter whose type is a `Str` or a
-  `DnaFile`: 9 of the 221 programs that pass such a value on.
+  `DnaFile`: 12 of the 226 programs that pass such a value on.
 
 Against the Rust checker as it was at v0.1.85, before the first two closure
 fixes above, the generator as it was then gave 3 disagreements in 20,000,
@@ -707,6 +730,18 @@ that use them, found three more:
   see into), closures that take a pool, generic closures (`fn<P>(...)`),
   a second name for a pool or a `Result`, and `Strand`, `Sequence` and
   `File` values.
+- **The core has one enum of each name.** They are declared once, for the
+  whole program, and carry plain values, so the rule above for two enums
+  that share a name, and the one that believes the ceiling on a closure an
+  enum carries, are not in the Lean rules and rest on testing: the monitor's
+  programs, and `nucle_lang/tests/name_rules.rs`, which writes every
+  combination of two payload types, 21 ways for a value to get from one body
+  to the other and up to 16 uses of what it carries.
+- **Two enums of one name are the exception to value shapes.** A value may
+  then be of a variant that no arm of a `match` takes, which stops the run,
+  or carry something of another type than the enum in sight says. NucleScript
+  1.0 accepted such programs, so the checker warns (`E-ENUM-NAME-CLASH`) and
+  does not refuse them. The other three promises hold for them.
 - **The generator leaves pool expressions out** (`consensus_vote`,
   `synthesise`, `sequence`): they never run, existing only while
   checking, so the monitor has nothing to watch. Their rules are covered

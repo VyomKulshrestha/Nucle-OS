@@ -1028,6 +1028,57 @@ fn an_if_uses_the_rate_a_parameter_declares() {
     }
 }
 
+/// Two functions that each declare an `enum L` in the body: the one makes a
+/// value, whose closure deletes, and the other takes it apart.
+fn two_enums(made: &str, here: &str, usage: &str) -> String {
+    format!(
+        "{POOL}{WIPE}fn makes() returns L {{\n    enum L {{ Run({made}), Skip }}\n    let j: L = L::Run(fn() -> Void {{ delete \"a.txt\" from archive confirm physical_key }})\n}}\n\
+         fn uses(j: L) returns Void {{\n    enum L {{ Run({here}), Skip }}\n    let t: Void = match j {{\n        Run(g) => {usage},\n        Skip => apply(fn() -> Void {{ }}),\n    }}\n}}\n\
+         let t: Void = uses(makes())\n"
+    )
+}
+
+/// An enum is its declaration, not its name. The payload's ceiling was read
+/// from the enum in sight of the `match`, which the closure had never been
+/// held to, so a delete ran under `confirm hardware` and `confirm sequencing`.
+#[test]
+fn a_payload_has_the_ceiling_of_the_enum_it_was_made_with() {
+    for ceiling in ["hardware", "sequencing"] {
+        let here = format!("Fn() -> Void confirm {ceiling}");
+        // Under a ceiling, a closure from who knows which `L` does not pass.
+        assert!(diagnostic_codes(&two_enums("Fn() -> Void", &here, "run(g)")).contains(&"E-FN-EFFECT-ARG-MISMATCH".to_string()));
+        // Without one it runs, for what it is.
+        for usage in ["g()", "apply(g)"] {
+            let src = two_enums("Fn() -> Void", &here, usage);
+            let found = check_source(&src);
+            assert!(found.ok && found.diagnostics.iter().any(|d| d.code == "E-ENUM-NAME-CLASH"), "{:?}", found.diagnostics);
+            assert_eq!(effect_of(&src, "t"), Effect::Destructive, "{src}");
+            let trace = run(&src);
+            assert_eq!((trace.effects.iter().filter(|seen| seen.effect == Effect::Destructive).count(), trace.faults), (1, vec![]), "{src}");
+        }
+    }
+    // Two that are alike, or one the program declares, are what they were.
+    let alike = two_enums("Fn() -> Void confirm physical_key", "Fn() -> Void confirm physical_key", "g()");
+    let shared = "enum L { Run(Fn() -> Void confirm physical_key), Skip }\n".to_string() + &two_enums("L", "L", "g()").replace("    enum L { Run(L), Skip }\n", "");
+    for src in [alike, shared] {
+        let found = check_source(&src);
+        assert!(found.ok && found.diagnostics.iter().all(|d| d.code != "E-ENUM-NAME-CLASH"), "{:?}\n{src}", found.diagnostics);
+        assert_eq!(effect_of(&src, "t"), Effect::Destructive);
+    }
+}
+
+/// ...and a payload that is a closure in one of them and a string in the
+/// other cannot be passed on as either.
+#[test]
+fn a_payload_that_may_be_a_closure_is_not_passed_on_as_a_string() {
+    let says = "fn says(s: Str) returns Void {\n    let x: Void = s()\n}\nfn s() returns Void { }\nfn g() returns Void { }\n";
+    let src = says.to_string() + &two_enums("Fn() -> Void", "Str", "says(g)");
+    assert!(diagnostic_codes(&src).contains(&"E-FN-EFFECT-ARG-MISMATCH".to_string()));
+    let src = says.to_string() + &two_enums("Fn() -> Void", "Str", "g()");
+    assert!(check_source(&src).ok);
+    assert_eq!(effect_of(&src, "t"), Effect::Destructive);
+}
+
 /// Nothing can call a function declared in a block or a body, so what is
 /// wrong with one stops nothing: it is a warning, as in a branch an `if` does
 /// not take. In the first program here 1.0 never looked at the inner `tidy`.

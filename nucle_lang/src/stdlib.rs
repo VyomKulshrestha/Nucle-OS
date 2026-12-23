@@ -102,7 +102,7 @@ mod tests {
         use crate::effects::{ProgramEffects, Scope};
         use crate::ast::Expr;
 
-        let effects = ProgramEffects::new(&builtin_functions(), []);
+        let effects = ProgramEffects::new(&builtin_functions(), &[]);
         let call = Expr::FunctionCall {
             name: "consensus_vote".to_string(),
             args: vec![Expr::Variable("noisy".to_string()), Expr::Number(10.0)],

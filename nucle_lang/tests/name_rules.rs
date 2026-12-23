@@ -156,23 +156,35 @@ fn cases() -> Vec<Case> {
     cases
 }
 
-#[test]
-fn a_name_means_the_same_to_the_checker_and_the_run() {
-    let dir = std::env::temp_dir().join(format!("nsl-names-{}", std::process::id()));
+/// What came of checking and running a number of programs.
+#[derive(Default)]
+struct Outcome {
+    accepted: usize,
+    deleted: usize,
+    /// Programs that did what the checker did not report.
+    wrong: Vec<String>,
+    /// How many reported a delete that no run made, by the start of `what`.
+    vague: BTreeMap<String, usize>,
+    /// How many met a value of another enum than the one in sight, with a
+    /// variant or a payload that one does not have, after a warning.
+    mistaken: usize,
+}
+
+fn check_and_run(all: &[Case], prelude: &str) -> Outcome {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!("nsl-names-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("a.txt"), "x").unwrap();
     // Primers take longer to make than these programs do to run.
     let spare = NucleOS::new(4);
-
-    let (mut accepted, mut deleted, mut wrong, mut vague) = (0, 0, Vec::new(), BTreeMap::new());
-    let all = cases();
-    for case in &all {
+    let mut outcome = Outcome::default();
+    for case in all {
         let mut plan = match compile(&case.source) {
             Ok(plan) => plan,
             Err(CompileError::Type(_)) => continue,
             Err(other) => panic!("{}: {other}\n{}", case.what, case.source),
         };
-        accepted += 1;
+        outcome.accepted += 1;
         let resolved = effect_summary(&plan.program);
         let written = effect_summary(&Parser::new(Lexer::new(&case.source).tokenize().unwrap()).parse_program().unwrap());
         let mut os = NucleOS::new(1);
@@ -185,7 +197,7 @@ fn a_name_means_the_same_to_the_checker_and_the_run() {
         }
         let trace = take_run_trace();
         let ran: Vec<usize> = trace.effects.iter().filter(|seen| seen.effect == Effect::Destructive).map(|seen| seen.declaration).collect();
-        deleted += usize::from(!ran.is_empty());
+        outcome.deleted += usize::from(!ran.is_empty());
         let reported = |summary: &nucle_lang::effects::EffectSummary| summary.declarations.iter().any(|d| d.kind != "function" && d.effect == Effect::Destructive);
         let mut why = Vec::new();
         if ran.iter().any(|&at| resolved.declarations[at].effect != Effect::Destructive) {
@@ -194,19 +206,143 @@ fn a_name_means_the_same_to_the_checker_and_the_run() {
         if !ran.is_empty() && !reported(&written) {
             why.push("a delete ran that `nucle explain` does not report".to_string());
         }
-        why.extend(trace.faults.iter().cloned());
+        let warned = plan.type_report.diagnostics.iter().any(|d| d.code == "E-ENUM-NAME-CLASH");
+        let (effects, shapes): (Vec<String>, Vec<String>) = trace.faults.iter().cloned().partition(|fault| fault.contains("inside a closure limited to"));
+        why.extend(effects);
+        if warned && !shapes.is_empty() {
+            outcome.mistaken += 1;
+        } else {
+            why.extend(shapes);
+        }
         if !why.is_empty() {
-            wrong.push(format!("{}:\n  {}\n{}", case.what, why.join("\n  "), &case.source[PRELUDE.len()..]));
+            outcome.wrong.push(format!("{}:\n  {}\n{}", case.what, why.join("\n  "), &case.source[prelude.len()..]));
         }
         // A report of a delete that no run makes is safe, and should stay
         // rare: a closure from out of sight, a branch or an arm not taken.
         if ran.is_empty() && reported(&resolved) {
-            *vague.entry(case.what.split(" in ").next().unwrap().to_string()).or_insert(0) += 1;
+            *outcome.vague.entry(case.what.split(" in ").next().unwrap().to_string()).or_insert(0) += 1;
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
+    outcome
+}
+
+fn show(wrong: &[String]) -> String {
+    wrong.iter().take(4).cloned().collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn a_name_means_the_same_to_the_checker_and_the_run() {
+    let all = cases();
+    let Outcome { accepted, deleted, wrong, vague, mistaken } = check_and_run(&all, PRELUDE);
+    assert_eq!(mistaken, 0);
     eprintln!("{} programs, {accepted} accepted, {deleted} deleted; reported and not run: {vague:?}", all.len());
-    assert!(wrong.is_empty(), "{} of {accepted} programs part from the checker:\n\n{}", wrong.len(), wrong.iter().take(4).cloned().collect::<Vec<_>>().join("\n"));
+    assert!(wrong.is_empty(), "{} of {accepted} programs part from the checker:\n\n{}", wrong.len(), show(&wrong));
     assert!(accepted * 3 > all.len(), "only {accepted} of {} were accepted", all.len());
     assert!(deleted * 5 > accepted, "only {deleted} of {accepted} deleted anything");
+}
+
+/// Payload types for the variant `Run` of two enums called `L`, the last
+/// being none.
+const PAYLOADS: [&str; 7] =
+    ["Fn() -> Void", "Fn() -> Void confirm hardware", "Fn() -> Void confirm sequencing", "Fn() -> Void confirm physical_key", "Str", "Fn(Fn() -> Void confirm hardware) -> Void", ""];
+
+/// How a value goes from the function that makes it, which declares its own
+/// `L`, to a `match` where another `L` is declared. `HERE` is that
+/// declaration and `MATCH` the `match` on `j`; `OTHER` is the first one and
+/// `VALUE` the value.
+const ROUTES: [(&str, &str); 21] = [
+    ("a parameter", "fn uses(j: L) returns Void {\n    HERE\n    MATCH\n}\nlet out: Void = uses(mk())"),
+    ("a parameter and a name", "fn uses(j: L) returns Void {\n    HERE\n    MATCH\n}\nlet held: L = mk()\nlet out: Void = uses(held)"),
+    ("a parameter and a name with the type", "fn uses(j0: L) returns Void {\n    HERE\n    let j: L = j0\n    MATCH\n}\nlet out: Void = uses(mk())"),
+    ("two functions", "fn passes(j: L) returns L {\n    let k: L = j\n}\nfn uses(j: L) returns Void {\n    HERE\n    MATCH\n}\nlet out: Void = uses(passes(mk()))"),
+    ("a function with a third", "fn passes(j: L) returns L {\n    enum L { Run(Fn() -> Void), Skip }\n    let k: L = j\n}\nfn uses(j: L) returns Void {\n    HERE\n    MATCH\n}\nlet out: Void = uses(passes(mk()))"),
+    ("a Result", "fn wraps() returns Result<L, Str> {\n    let k: L = mk()\n    let r: Result<L, Str> = Ok(k)\n}\nfn uses(r: Result<L, Str>) returns Void {\n    HERE\n    let out: Void = match r {\n        Ok(j) => inner(j),\n        Err(why) => quiet(),\n    }\n}\nfn inner(j: L) returns Void {\n    HERE\n    MATCH\n}\nlet out: Void = uses(wraps())"),
+    ("`?`", "fn wraps() returns Result<L, Str> {\n    let k: L = mk()\n    let r: Result<L, Str> = Ok(k)\n}\nfn uses() returns Result<Void, Str> {\n    HERE\n    let j: L = wraps()?\n    MATCH\n    let r: Result<Void, Str> = Ok(quiet())\n}\nlet out: Result<Void, Str> = uses()"),
+    ("a closure's parameter", "let uses: Fn(L) -> Void = fn(j: L) -> Void {\n    HERE\n    MATCH\n}\nlet out: Void = uses(mk())"),
+    ("a closure's call", "let uses: Fn() -> Void = fn() -> Void {\n    HERE\n    let j: L = mk()\n    MATCH\n}\nlet out: Void = uses()"),
+    ("a closure given to a function", "fn gives(k: Fn(L) -> Void) returns Void {\n    let x: Void = k(mk())\n}\nlet out: Void = gives(fn(j: L) -> Void {\n    HERE\n    MATCH\n})"),
+    ("a closure whose parameter's type is the other", "HERE\nfn gives(k: Fn(L) -> Void) returns Void {\n    let x: Void = k(mk())\n}\nlet out: Void = gives(fn(j: L) -> Void {\n    MATCH\n})"),
+    ("the top level", "HERE\nlet j: L = mk()\nMATCH"),
+    ("an enum that holds one", "enum Box {\n    Hold(L),\n}\nfn uses(j: L) returns Void {\n    HERE\n    MATCH\n}\nlet box: Box = Box::Hold(mk())\nlet out: Void = match box {\n    Hold(j) => uses(j),\n}"),
+    ("the branch an if takes", "if 1 < 2 {\n    HERE\n    let j: L = mk()\n    MATCH\n}"),
+    ("a match", "fn uses(first: Task) returns Void {\n    HERE\n    let mine: L = L::Skip\n    let j: L = match first {\n        Idle => mk(),\n        Say(why) => mine,\n        Run(k) => mine,\n    }\n    MATCH\n}\nlet out: Void = uses(Task::Idle)"),
+    ("an enum around it in both", "fn boxes() returns M {\n    OTHER\n    enum M { Hold(L) }\n    let j: L = VALUE\n    let m: M = M::Hold(j)\n}\nfn inner(j: L) returns Void {\n    HERE\n    MATCH\n}\nfn uses(m: M) returns Void {\n    HERE\n    enum M { Hold(L) }\n    let out: Void = match m {\n        Hold(i) => inner(i),\n    }\n}\nlet out: Void = uses(boxes())"),
+    ("a generic function", "fn uses<L>(p: Pool<L>, j: L) returns Void {\n    HERE\n    MATCH\n}\nlet out: Void = uses(archive, mk())"),
+    ("a loop over files", "fn uses(j: L) returns Void {\n    for f in files of archive {\n        HERE\n        MATCH\n    }\n}\nlet out: Void = uses(mk())"),
+    ("a loop over a list", "for f in [\"a.txt\"] {\n    HERE\n    let j: L = mk()\n    MATCH\n}"),
+    ("a function in a test", "test \"t\" {\n    HERE\n    fn uses(j: L) returns Void {\n        MATCH\n    }\n    let out: Void = uses(mk())\n}"),
+    ("a test", "test \"t\" {\n    HERE\n    let j: L = mk()\n    MATCH\n}"),
+];
+
+/// Two enums in different bodies may have one name and different payloads,
+/// and a type in a signature is only a name. A value of the first must not be
+/// taken for one of the second: its closure was held to the ceiling the first
+/// one's payload has, if any. What it carries can also be of another type,
+/// or it can be of a variant no arm takes. The checker warns of that.
+#[test]
+fn an_enum_is_its_declaration_and_not_its_name() {
+    let prelude = format!(
+        "{PRELUDE}fn sequencing(k: Fn() -> Void confirm sequencing) returns Void {{\n    let ran: Void = k()\n}}\n\
+         fn keyed(k: Fn() -> Void confirm physical_key) returns Void {{\n    let ran: Void = k()\n}}\n\
+         fn says(s: Str) returns Void {{\n    let ran: Void = s()\n}}\nfn s() returns Void {{ }}\nfn h() returns Void {{ }}\n\
+         fn k() returns Void {{\n    {DELETE}\n}}\nfn g() returns Void {{\n    {DELETE}\n}}\n"
+    );
+    let (delete, store) = (format!("fn() -> Void {{\n        {DELETE}\n    }}"), "fn() -> Void {\n        store \"a.txt\" into archive\n    }".to_string());
+    let takes = format!("fn(k: Fn() -> Void confirm hardware) -> Void {{\n        let ran: Void = k()\n        {DELETE}\n    }}");
+    let mut all = Vec::new();
+    for made in PAYLOADS {
+        let values: Vec<&str> = match made {
+            "Str" => vec!["\"x\""],
+            "Fn() -> Void" => vec![&delete, &store],
+            "Fn() -> Void confirm hardware" => vec![&store],
+            "Fn() -> Void confirm sequencing" => vec!["fn() -> Void { }"],
+            "Fn() -> Void confirm physical_key" => vec![&delete],
+            "" => vec![""],
+            _ => vec![&takes],
+        };
+        let variant = |payload: &str| if payload.is_empty() { "Run".to_string() } else { format!("Run({payload})") };
+        for here in PAYLOADS {
+            for value in &values {
+                for (route, text) in ROUTES {
+                    let other = match here {
+                        "Str" => "\"y\"",
+                        "Fn(Fn() -> Void confirm hardware) -> Void" => "fn(k: Fn() -> Void confirm hardware) -> Void { }",
+                        _ => "fn() -> Void { }",
+                    };
+                    let mut usages: Vec<(String, String, &str)> =
+                        ["g()", "apply(g)", "hardware(g)", "sequencing(g)", "keyed(g)", "hardware(fn() -> Void {\n        let ran: Void = g()\n    })", "g(fn() -> Void { })", "quiet()", "says(g)"]
+                            .iter()
+                            .map(|usage| (usage.to_string(), format!("let t: Void = match j {{\n        Run(g) => {usage},\n        Skip => quiet(),\n    }}"), "Skip"))
+                            .collect();
+                    // The payload as the value of the `match`, by itself or
+                    // in a `Result`.
+                    for then in ["h()", "apply(h)", "hardware(h)", "says(h)"].into_iter().filter(|_| !here.is_empty()) {
+                        usages.push((format!("{then} after"), format!("let h: {here} = match j {{\n        Run(g) => g,\n        Skip => {other},\n    }}\n    let t: Void = {then}"), "Skip"));
+                    }
+                    if here == "Str" {
+                        usages.push(("h() from a Result".to_string(), "let r: Result<Str, Str> = match j {\n        Run(g) => Ok(g),\n        Skip => Ok(\"y\"),\n    }\n    let t: Void = match r {\n        Ok(h) => h(),\n        Err(why) => quiet(),\n    }".to_string(), "Skip"));
+                    }
+                    // A variant the enum in sight does not have, and an arm
+                    // for whatever is left.
+                    usages.push(("quiet() for a third variant".to_string(), "let t: Void = match j {\n        Run(g) => quiet(),\n        Skip => quiet(),\n    }".to_string(), "More"));
+                    usages.push(("quiet() for any other variant".to_string(), "let t: Void = match j {\n        Run(g) => quiet(),\n        _ => quiet(),\n    }".to_string(), "More"));
+                    for (usage, matched, third) in usages {
+                        let matched = if here.is_empty() { matched.replacen("Run(g)", "Run", 1) } else { matched };
+                        let value = if third == "More" { "L::More".to_string() } else if value.is_empty() { "L::Run".to_string() } else { format!("L::Run({value})") };
+                        let more = if third == "More" { ", More" } else { "" };
+                        let first = format!("enum L {{ {}, Skip{more} }}", variant(made));
+                        let made_by = format!("fn mk() returns L {{\n    {first}\n    let j: L = {value}\n}}\n");
+                        let text = text.replace("OTHER", &first).replace("HERE", &format!("enum L {{ {}, Skip }}", variant(here))).replace("VALUE", &value).replace("MATCH", &matched);
+                        all.push(Case { what: format!("{route} in a program with {made} and {here}, {usage}"), source: format!("{prelude}{made_by}{text}\n"), in_test: route.ends_with(" test") });
+                    }
+                }
+            }
+        }
+    }
+    let Outcome { accepted, deleted, wrong, vague, mistaken } = check_and_run(&all, &prelude);
+    eprintln!("{} programs with two enums, {accepted} accepted, {deleted} deleted, {mistaken} met the wrong enum; reported and not run: {vague:?}", all.len());
+    assert!(wrong.is_empty(), "{} of {accepted} programs with two enums part from the checker:\n\n{}", wrong.len(), show(&wrong));
+    assert!(accepted * 8 > all.len(), "only {accepted} of {} were accepted", all.len());
+    assert!(deleted * 8 > accepted, "only {deleted} of {accepted} deleted anything");
 }

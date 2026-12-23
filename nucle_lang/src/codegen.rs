@@ -27,6 +27,7 @@ use nucle_synth::profiles::HardwareProfile;
 use nucle_vfs::syscall::{CodecKind, NucleOS, PoolStatus};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 #[derive(Debug, Clone)]
 pub struct CompiledPlan {
@@ -88,10 +89,13 @@ thread_local! {
     static CURRENT_DECLARATION: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The ceilings of every closure call in progress, outermost first.
     static CEILINGS: std::cell::RefCell<Vec<FnEffectAnnotation>> = const { std::cell::RefCell::new(Vec::new()) };
-    /// Each enum variant's declared payload type, keyed by
-    /// `Enum::Variant`, so a closure stored in an enum takes on the
-    /// ceiling the payload type names.
-    static ENUM_PAYLOADS: std::cell::RefCell<HashMap<String, TypeExpr>> = std::cell::RefCell::new(HashMap::new());
+    /// The enums the program declares at its top level. One a body declares
+    /// is in that body's scope (`Value::Enum`), and hides any other of its
+    /// name.
+    static ENUMS: std::cell::RefCell<HashMap<String, Rc<EnumDecl>>> = std::cell::RefCell::new(HashMap::new());
+    /// The functions and the enums of the `test` block being run: its
+    /// functions see its enums, and the program's do not.
+    static TEST: std::cell::RefCell<(HashSet<String>, Vec<Rc<EnumDecl>>)> = std::cell::RefCell::new((HashSet::new(), Vec::new()));
     /// Every `<pool>/<name>` this run has stored a file under or deleted:
     /// see `Source::find_in`.
     static NAMES_USED: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
@@ -126,6 +130,17 @@ fn bound_into(value: Value, ty: &TypeExpr) -> Value {
         (Value::Unit, TypeExpr::Pool(_)) => Value::SimulatedPool,
         (value, _) => value,
     }
+}
+
+/// The type of what `variant` carries, by the declaration of `enum_name` in
+/// sight where the constructor is written, so a closure stored in an enum
+/// takes on the ceiling that declaration names.
+fn payload_type(enum_name: &str, variant: &str, env: &Names<Value>) -> Option<TypeExpr> {
+    let declared = match env.get(&names::of_enum(enum_name)) {
+        Some(Value::Enum(decl)) => Some(decl.clone()),
+        _ => ENUMS.with(|e| e.borrow().get(enum_name).cloned()),
+    };
+    declared?.variants.iter().find(|v| v.name == variant)?.payload.clone()
 }
 
 fn fault(message: String) {
@@ -181,19 +196,13 @@ fn run(os: &mut NucleOS, program: &Program, test: Option<usize>, base_dir: &Path
     RUN_TRACE.with(|t| *t.borrow_mut() = RunTrace::default());
     CEILINGS.with(|c| c.borrow_mut().clear());
     NAMES_USED.with(|n| n.borrow_mut().clear());
-    ENUM_PAYLOADS.with(|e| {
-        let mut payloads = e.borrow_mut();
-        payloads.clear();
-        for decl in declared() {
-            if let Declaration::Enum(enum_decl) = decl {
-                for variant in &enum_decl.variants {
-                    if let Some(ty) = &variant.payload {
-                        payloads.insert(format!("{}::{}", enum_decl.name, variant.name), ty.clone());
-                    }
-                }
-            }
-        }
-    });
+    let enums = |of: &[Declaration]| -> Vec<Rc<EnumDecl>> {
+        of.iter().filter_map(|decl| if let Declaration::Enum(decl) = decl { Some(Rc::new(decl.clone())) } else { None }).collect()
+    };
+    ENUMS.with(|e| *e.borrow_mut() = enums(&program.declarations).into_iter().map(|decl| (decl.name.clone(), decl)).collect());
+    let of_test = test.map_or(&[][..], |(_, test)| &test.body);
+    let own = of_test.iter().filter_map(|decl| if let Declaration::Function(func) = decl { Some(func.name.clone()) } else { None }).collect();
+    TEST.with(|t| *t.borrow_mut() = (own, enums(of_test)));
     let mut funcs = function_table(program);
     funcs.extend(declared().filter_map(|decl| if let Declaration::Function(func) = decl { Some((func.name.clone(), func.clone())) } else { None }));
     let pools: HashMap<String, PoolDecl> = declared()
@@ -287,8 +296,7 @@ fn eval_expr(
         Expr::EnumConstruct { enum_name, variant, payload } => match payload {
             Some(inner) => match eval_expr(inner, env, funcs, pools, os, base_dir, steps, calling) {
                 EvalOutcome::Value(v) => {
-                    let payload_ty = ENUM_PAYLOADS.with(|e| e.borrow().get(&format!("{enum_name}::{variant}")).cloned());
-                    let v = match payload_ty {
+                    let v = match payload_type(enum_name, variant, env) {
                         Some(ty) => bound_into(v, &ty),
                         None => v,
                     };
@@ -464,13 +472,11 @@ fn run_match_arm(
         .find(|a| a.variant.as_deref() == Some(variant))
         .or_else(|| arms.iter().find(|a| a.variant.is_none()));
     let Some(arm) = arm else {
-        // Unreachable post-typecheck (`check_match`'s exhaustiveness
-        // check guarantees a matching arm or wildcard exists) -- a
-        // runtime error string rather than a panic, matching this
-        // codebase's existing "defensive, not a panic" convention for
-        // post-typecheck invariants.
+        // The checker holds the arms to the enum in sight, so this is a
+        // value of another enum of that name, which it warned of
+        // (`E-ENUM-NAME-CLASH`).
         fault(format!("`match` has no arm for variant '{}'", variant));
-        return EvalOutcome::Err(format!("internal error: no match arm for variant '{}' reached execution", variant));
+        return EvalOutcome::Err(format!("no arm of the `match` takes '{variant}': the value is of another enum with the same name, which has that variant"));
     };
     eval_expr(&arm.body, &names::in_arm(env, arm, payload), funcs, pools, os, base_dir, steps, calling)
 }
@@ -847,6 +853,12 @@ fn call_user_function(
         bound_into(arg, &param.ty)
     });
     let mut env = names::in_function(&func.params, passed);
+    TEST.with(|t| {
+        let (functions, enums) = &*t.borrow();
+        if functions.contains(&func.name) {
+            env.extend(enums.iter().map(|decl| (names::of_enum(&decl.name), Value::Enum(decl.clone()))));
+        }
+    });
     let outcome = exec_function_body(&func.body, &mut env, funcs, pools, os, base_dir, steps, calling);
 
     // A `?` inside this function's own body resolves entirely within
@@ -993,6 +1005,9 @@ fn exec_declaration(
             fault("an `if` or a `for` over a list was still in the program when it ran".to_string());
             return Err("internal error: an unresolved `if` or `for` reached execution".to_string());
         }
+        Declaration::Enum(decl) => {
+            env.insert(names::of_enum(&decl.name), Value::Enum(Rc::new(decl.clone())));
+        }
         // An `assert` is evaluated during type-checking (see
         // `typeck::TypeChecker::check_assert`). The rest declare something,
         // and declaring it does nothing; a `test` runs under `nucle test`.
@@ -1002,7 +1017,6 @@ fn exec_declaration(
         | Declaration::Strand(_)
         | Declaration::Sequence(_)
         | Declaration::Function(_)
-        | Declaration::Enum(_)
         | Declaration::Test(_) => {}
     }
     Ok(None)
