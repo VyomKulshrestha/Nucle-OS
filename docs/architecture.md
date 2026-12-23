@@ -2022,8 +2022,9 @@ after the PC went down 20 seconds after a store, with no earlier copy.
   checked against its hash when it is read. If nothing can be read, opening is
   an error that names both files.
 
-So a crash costs at most the save that was under way, and damage found later
-the last save. A pool takes twice the disk space for it. `config.json`, the
+So a crash costs at most the save that was under way. Damage found later costs
+the last save, and more if a release up to v0.1.98 made the last ones (see
+below). A pool takes twice the disk space for it. `config.json`, the
 list of users who may confirm, is flushed but has no copy to go back to: an
 older list could let in a user since taken off it.
 
@@ -2031,10 +2032,16 @@ older list could let in a user since taken off it.
 
 When a pool is opened from the previous copy, the warning lists what the audit
 log has after the save that copy is of, and says "at least": the log can lack
-an entry. The place in the log counts, not only the version an entry was saved
-in, because releases up to v0.1.98 save `state.json` without renewing the copy
-and log changes without their version. After such a release has used the pool,
-the copy can be several saves old, and all of them are listed.
+an entry. Releases up to v0.1.98 save `state.json` without renewing the copy
+and log changes without the version they were saved in. After such a release has
+used the pool, the copy can be several saves old, and all of them are listed.
+It can also have made the very save the copy is of, so an entry of its own is
+listed only if the copy does not show the change.
+
+If neither `state.json` nor its copy is there and the audit log has changes in
+it, the pool is not a new one: every command says that its state is gone and
+exits with 1. It used to open as an empty pool. To start one in the same
+directory, move `audit.log` out of it first.
 
 No version number is used twice, so that a process that still has a lost
 version open is refused when it saves. What numbers an older release used is

@@ -107,6 +107,32 @@ fn what_an_older_release_saved_is_among_what_is_lost() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// The older release made the save the copy is of, so what it logged after
+/// this release's last entry is there. It was named as lost all the same.
+#[test]
+fn what_an_older_release_saved_in_the_copy_is_not_lost() {
+    let dir = scratch("in_the_copy");
+    store(&dir, "a.txt");
+    store(&dir, "gone.txt");
+    store(&dir, "old.txt");
+    by_an_older_release(&dir, |dir| store(dir, "b.txt"));
+    by_an_older_release(&dir, |dir| {
+        let mut os = open(dir);
+        os.dna_delete("gone.txt").unwrap();
+        os.dna_rename("old.txt", "new.txt").unwrap();
+        os.persist(dir).unwrap();
+    });
+    store(&dir, "c.txt");
+    cut_short(&dir.join(STATE_FILE_NAME));
+    let os = open(&dir);
+    let mut names: Vec<String> = os.dna_list("").into_iter().map(|f| f.filename).collect();
+    names.sort();
+    assert_eq!(names, ["a.txt", "b.txt", "new.txt"]);
+    let notice = os.recovery_notice().unwrap();
+    assert!(notice.contains("at least: write 'c.txt'."), "{notice}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Nothing in the log was logged with its version. What the copy holds is
 /// not lost, and the rest is.
 #[test]

@@ -18,7 +18,9 @@ state and warns, naming the changes that are lost; store those files again. An
 older release that saves the pool does not renew that copy, so then more than
 one save can be lost. The damaged file is kept as `state.json.damaged`. To start a pool
 over, delete the pool directory: deleting `state.json` alone brings the
-previous state back.
+previous state back. With both copies gone, `list` and every other command says
+that the pool's state is gone and exits with 1; to start an empty pool in the
+same directory, move its `audit.log` away.
 
 ```bash
 nucle --pool-dir ./archive store report.bin -r 4 --codec ternary

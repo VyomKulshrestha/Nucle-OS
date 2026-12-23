@@ -210,3 +210,30 @@ fn a_missing_or_damaged_key_is_put_back_from_its_copy_and_said() {
     assert_eq!(fs::read(&copy).unwrap(), good);
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Both copies of the state deleted. The pool used to open as a new one, and
+/// a listing said there were no files.
+#[test]
+fn a_pool_whose_state_is_gone_is_not_an_empty_pool() {
+    let dir = two_saves("gone");
+    let state = dir.join(STATE_FILE_NAME);
+    fs::remove_file(&state).unwrap();
+    fs::remove_file(nucle_durable::previous_path(&state)).unwrap();
+    let err = NucleOS::open(&dir, 10).err().expect("opened");
+    for said in ["state is gone", "state.json", "2 changes", "write 'last.txt'"] {
+        assert!(err.contains(said), "{said}: {err}");
+    }
+    assert!(!state.exists());
+    // Once the log is out of the way it is a new pool.
+    fs::rename(dir.join("audit.log"), dir.join("old.log")).unwrap();
+    assert_eq!(NucleOS::open(&dir, 10).unwrap().dna_list("").len(), 0);
+
+    // A store that failed, or was never saved, leaves a log and no state.
+    let dir = scratch("never_saved");
+    let mut os = NucleOS::open(&dir, 10).unwrap();
+    os.dna_read("nothing").unwrap_err();
+    os.dna_write("a.txt", b"a", 0).unwrap();
+    drop(os);
+    assert_eq!(NucleOS::open(&dir, 10).unwrap().dna_list("").len(), 0);
+    let _ = fs::remove_dir_all(&dir);
+}

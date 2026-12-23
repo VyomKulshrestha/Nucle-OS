@@ -59,6 +59,12 @@ impl AuditEvent {
             saved_as: None,
         }
     }
+
+    /// Whether it says that the pool was changed. Releases up to v0.1.98 log
+    /// that before saving, so for one of theirs it may not have come to it.
+    pub fn is_change(&self) -> bool {
+        self.success && self.operation != "read"
+    }
 }
 
 /// One open pool's entries on their way to its log.
@@ -168,27 +174,29 @@ fn ends_mid_line(file: &mut std::fs::File) -> std::io::Result<bool> {
     Ok(last != *b"\n")
 }
 
-/// The changes `events` has from after the pool was saved as `version`,
-/// oldest first: what is gone when that is all there is left.
+/// The changes `events` has that are not in the pool as it was saved as
+/// `version`, oldest first: what is gone when that is all there is left.
 ///
-/// Releases up to v0.1.98 log a change without the version it was saved in,
-/// so the place in the log is what counts: after the last entry of that
-/// version or an earlier one, or else from the first entry of a later one.
-/// A log with neither is compared with what the pool `holds`: a write that is
-/// not there, and that no later delete explains, is gone.
-pub fn changes_after<'a>(events: &'a [AuditEvent], version: u64, holds: impl Fn(&AuditEvent) -> bool) -> Vec<&'a AuditEvent> {
-    let since = events
-        .iter()
-        .rposition(|e| e.saved_as.is_some_and(|v| v <= version))
-        .map(|last| last + 1)
-        .or_else(|| events.iter().position(|e| e.saved_as.is_some_and(|v| v > version)));
-    let changes = |events: &'a [AuditEvent]| events.iter().filter(|e| e.success && e.operation != "read");
-    if let Some(since) = since {
-        return changes(&events[since..]).collect();
-    }
-    let deleted_later = |i: usize| events[i..].iter().any(|e| e.success && e.operation == "delete" && e.filename == events[i].filename);
+/// An entry with the version it was saved in settles itself. Releases up to
+/// v0.1.98 log changes without one, so for those the place in the log counts,
+/// and what the pool `shows`. One before the last entry of this version or an
+/// earlier one is in the pool. One after it can be as well, because an older
+/// release may have made the very save this is. So it is gone only if the
+/// pool does not show it, and no later delete explains that.
+pub fn changes_after(events: &[AuditEvent], version: u64, shows: impl Fn(&AuditEvent) -> bool) -> Vec<&AuditEvent> {
+    let since = events.iter().rposition(|e| e.saved_as.is_some_and(|v| v <= version)).map_or(0, |last| last + 1);
+    let events = &events[since..];
+    // A write that a later delete undid.
+    let undone = |i: usize| {
+        let deletes = |e: &AuditEvent| e.is_change() && e.operation == "delete" && e.filename == events[i].filename;
+        events[i].operation == "write" && events[i..].iter().any(deletes)
+    };
     (0..events.len())
-        .filter(|&i| events[i].success && events[i].operation == "write" && !holds(&events[i]) && !deleted_later(i))
+        .filter(|&i| events[i].is_change())
+        .filter(|&i| match events[i].saved_as {
+            Some(saved_as) => saved_as > version,
+            None => !shows(&events[i]) && !undone(i),
+        })
         .map(|i| &events[i])
         .collect()
 }

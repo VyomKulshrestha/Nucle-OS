@@ -280,11 +280,16 @@ fn recovery_message(pool_dir: &std::path::Path, problem: &nucle_durable::Problem
         }
     };
     let events = crate::audit::read_events(pool_dir).unwrap_or_default();
-    let holds = |event: &crate::audit::AuditEvent| {
-        let versions = state.catalog.get_by_name(&event.filename).into_iter().chain(state.catalog.history(&event.filename));
-        versions.into_iter().any(|file| file.manifest.as_ref().map(|m| &m.archive_id) == event.archive_id.as_ref())
+    // A delete or a rename leaves nothing under the name; a write leaves the
+    // file with its archive ID.
+    let shows = |event: &crate::audit::AuditEvent| {
+        let mut versions = state.catalog.get_by_name(&event.filename).into_iter().chain(state.catalog.history(&event.filename));
+        match event.operation.as_str() {
+            "delete" | "rename" => versions.next().is_none(),
+            _ => versions.any(|file| file.manifest.as_ref().map(|m| &m.archive_id) == event.archive_id.as_ref()),
+        }
     };
-    let lost: Vec<String> = crate::audit::changes_after(&events, state.version, holds)
+    let lost: Vec<String> = crate::audit::changes_after(&events, state.version, shows)
         .into_iter()
         .map(|e| format!("{} '{}'", e.operation, e.filename))
         .collect();
@@ -299,6 +304,24 @@ fn recovery_message(pool_dir: &std::path::Path, problem: &nucle_durable::Problem
         state.catalog.len(),
         nucle_durable::damaged_path(std::path::Path::new(STATE_FILE_NAME)).display()
     )
+}
+
+/// What to say about a directory with no pool state in it that is not a new
+/// pool either: its audit log has changes that were made.
+fn state_is_gone(pool_dir: &std::path::Path) -> Option<String> {
+    let events = crate::audit::read_events(pool_dir).unwrap_or_default();
+    let changes: Vec<_> = events.iter().filter(|e| e.is_change()).collect();
+    let last = changes.last()?;
+    let state = pool_dir.join(STATE_FILE_NAME);
+    Some(format!(
+        "its state is gone: '{}' and '{}' are both missing, and its audit log has {} changes, the last of them {} '{}'. Put the files back from \
+         a backup. To start an empty pool here, move 'audit.log' out of the directory first",
+        state.display(),
+        nucle_durable::previous_path(&state).display(),
+        changes.len(),
+        last.operation,
+        last.filename
+    ))
 }
 
 /// A version for the first save after some were lost, above any they had. An
@@ -555,6 +578,9 @@ impl NucleOS {
             loaded = under_lock(pool_dir, lock_held, || read_persisted_state(pool_dir, dek.as_ref())).unwrap_or(loaded);
         }
         let Some(loaded) = loaded else {
+            if let Some(gone) = state_is_gone(pool_dir) {
+                return Err(gone);
+            }
             let mut os = Self::new(max_files);
             os.audit = Some(crate::audit::Trail::new(pool_dir));
             os.dek = dek;
