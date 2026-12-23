@@ -126,6 +126,30 @@ fn a_program_within_the_limit_goes_through_everything() {
     });
 }
 
+/// The number of nested calls is limited, but not what each of them adds to
+/// the stack: an expression as deep as the parser takes, for every call.
+#[test]
+fn endless_recursion_from_deep_inside_an_expression_is_an_ordinary_error() {
+    let deep = |open: &str, inner: &str, close: &str, n: usize| format!("{}{inner}{}", open.repeat(n), close.repeat(n));
+    let arms = |inner: &str, n: usize| deep("match m { One(a) => quiet(), Two => ", inner, " }", n);
+    for body in [
+        // One arm was enough in a build without optimisations.
+        format!("let t: Void = {}", arms("again(m)", 1)),
+        format!("let t: Void = {}", arms("again(m)", 120)),
+        format!("let t: Void = {}", deep("note(", "again(m)", ")", 120)),
+        format!("let t: Void = {}", arms("run(fn() -> Void { let u: Void = again(m) })", 60)),
+        format!("let k: Fn(M) -> Void = fn(m: M) -> Void {{ let u: Void = {} }}\n    let t: Void = k(m)", arms("k(m)", 110)),
+        deep("for f in files of archive { ", "let t: Void = again(m)", " }", 120),
+    ] {
+        let source = format!("{PRELUDE}store \"Cargo.toml\" into archive\nfn again(m: M) returns Void {{\n    {body}\n}}\nlet t: Void = again(M::Two)\n");
+        let mut plan = compile(&source).unwrap_or_else(|e| panic!("{e}\n{source}"));
+        let why = execute_program(&mut NucleOS::new(1), &mut plan, std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap_err();
+        assert!(why.contains("exceeded the maximum call depth of 64"), "{why}\n{source}");
+        // What it did up to there is on record.
+        assert_eq!(nucle_lang::take_run_trace().effects.len(), 1);
+    }
+}
+
 /// More bytes than a number holds are as many as it holds, which is more than
 /// any file has. It ended a debug build, and wrapped around in another.
 #[test]

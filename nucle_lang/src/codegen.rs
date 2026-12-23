@@ -197,7 +197,26 @@ pub fn execute_test(os: &mut NucleOS, program: &Program, at: usize, base_dir: &P
     run(os, program, Some(at), base_dir)
 }
 
+/// The stack of the thread a program runs on. [`MAX_CALL_DEPTH`] bounds the
+/// calls in progress, but each may be made from inside an expression as deep
+/// as the parser takes (`parser::MAX_NESTING`), so there has to be room for
+/// the two together, which the caller's thread need not have. It is address
+/// space: only what a run reaches is ever used.
+const RUN_STACK: usize = if cfg!(target_pointer_width = "64") { 256 << 20 } else { 64 << 20 };
+
 fn run(os: &mut NucleOS, program: &Program, test: Option<usize>, base_dir: &Path) -> Result<Vec<String>, String> {
+    let (result, trace) = std::thread::scope(|scope| {
+        let run = move || (run_on_this_thread(os, program, test, base_dir), take_run_trace());
+        match std::thread::Builder::new().name("nucle run".to_string()).stack_size(RUN_STACK).spawn_scoped(scope, run) {
+            Ok(running) => running.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            Err(why) => (Err(format!("could not start a thread to run the program on: {why}")), RunTrace::default()),
+        }
+    });
+    RUN_TRACE.with(|t| *t.borrow_mut() = trace);
+    result
+}
+
+fn run_on_this_thread(os: &mut NucleOS, program: &Program, test: Option<usize>, base_dir: &Path) -> Result<Vec<String>, String> {
     let test = test.and_then(|at| match program.declarations.get(at) {
         Some(Declaration::Test(test)) => Some((at, test)),
         _ => None,
