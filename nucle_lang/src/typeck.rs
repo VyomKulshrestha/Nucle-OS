@@ -562,6 +562,7 @@ impl TypeChecker {
 
     /// Checks each declaration in the scope the ones before it leave, and
     /// returns them resolved.
+    #[inline(never)]
     fn check_block(&mut self, block: Vec<Declaration>) -> Vec<Declaration> {
         block.into_iter().flat_map(|declaration| self.check_declaration(declaration)).collect()
     }
@@ -592,7 +593,24 @@ impl TypeChecker {
     /// control flow inside a function body is resolved too.
     fn check_declaration(&mut self, mut declaration: Declaration) -> Vec<Declaration> {
         self.write_out_declaration(&mut declaration);
-        match &mut declaration {
+        match declaration {
+            Declaration::Function(func) => vec![self.check_function(func)],
+            Declaration::If(if_decl) => self.check_if(if_decl),
+            Declaration::For(for_decl) => self.check_for(for_decl),
+            Declaration::Test(test) => vec![Declaration::Test(self.check_test(test))],
+            mut declaration => {
+                self.check_simple_declaration(&mut declaration);
+                vec![declaration]
+            }
+        }
+    }
+
+    /// Checks a declaration without a block of its own. Apart from
+    /// `check_declaration`, which is on the stack once for each block around
+    /// it, to keep that one's frame small.
+    #[inline(never)]
+    fn check_simple_declaration(&mut self, declaration: &mut Declaration) {
+        match declaration {
             Declaration::Import(import) => self.check_import(import),
             Declaration::Pool(pool) => self.check_pool(pool),
             Declaration::Strand(strand) => self.check_strand(strand),
@@ -625,14 +643,8 @@ impl TypeChecker {
             }
             Declaration::Pipeline(pipeline) => self.check_pipeline(pipeline),
             Declaration::Enum(enum_decl) => self.check_enum(enum_decl),
+            // `check_declaration` has these.
             Declaration::Function(_) | Declaration::If(_) | Declaration::For(_) | Declaration::Test(_) => {}
-        }
-        match declaration {
-            Declaration::Function(func) => vec![self.check_function(func)],
-            Declaration::If(if_decl) => self.check_if(if_decl),
-            Declaration::For(for_decl) => self.check_for(for_decl),
-            Declaration::Test(test) => vec![Declaration::Test(self.check_test(test))],
-            declaration => vec![declaration],
         }
     }
 
@@ -871,6 +883,7 @@ impl TypeChecker {
     /// simulated. `codegen::execute_test` runs it with the same names. Each
     /// test gets its own copy, so one test's local `let`s are never visible
     /// to another.
+    #[inline(never)]
     fn check_test(&mut self, test: TestDecl) -> TestDecl {
         let mut body_checker = TypeChecker {
             instances: Instances::default(),
@@ -894,6 +907,7 @@ impl TypeChecker {
     /// raise is reported as an `E-IF-UNTAKEN-BRANCH` warning. NucleScript
     /// 1.x promises no new errors on programs 1.0 accepted, so a mistake
     /// in a branch that does not run is a warning until 2.0.
+    #[inline(never)]
     fn check_if(&mut self, if_decl: IfDecl) -> Vec<Declaration> {
         let Some(taken) = self.eval_condition(&if_decl.condition, if_decl.span, "if") else {
             return Vec::new();
@@ -915,6 +929,7 @@ impl TypeChecker {
     /// `E-IF-UNTAKEN-BRANCH` warnings: 1.x adds no new errors to programs
     /// 1.0 accepted, and the branch does not run. What its operations do is
     /// looked at later, so it stays in the program until then.
+    #[inline(never)]
     fn check_untaken_branch(&mut self, branch: Vec<Declaration>) -> Vec<Declaration> {
         let mut shadow = TypeChecker { report: TypeReport::default(), ..self.clone() };
         shadow.instances.untaken += 1;
@@ -940,6 +955,7 @@ impl TypeChecker {
     /// iteration's `let` replaces the last one's when it is reached, and
     /// not before, since that is when it does as the copies run. The last
     /// iteration's bindings stay visible after the loop.
+    #[inline(never)]
     fn check_for(&mut self, for_decl: ForDecl) -> Vec<Declaration> {
         if for_decl.files_of.is_some() {
             return self.check_files_loop(for_decl);
@@ -1027,6 +1043,7 @@ impl TypeChecker {
     /// `f` a `File`, and the loop is kept for the interpreter. Its effects
     /// are its body's, whether it runs zero times or many. Names the body
     /// binds, and the loop variable, end with the loop.
+    #[inline(never)]
     fn check_files_loop(&mut self, for_decl: ForDecl) -> Vec<Declaration> {
         let pool = for_decl.files_of.as_deref().unwrap_or_default();
         if !self.pools.contains_key(pool) && !self.pool_bindings.contains_key(pool) {
@@ -3019,6 +3036,7 @@ impl TypeChecker {
     /// Checks a function's body and returns the function resolved. One that
     /// nothing can call must not become one of the program's when the block
     /// it is in is written out, so it is left to be looked at and dropped.
+    #[inline(never)]
     fn check_function(&mut self, func: FunctionDecl) -> Declaration {
         if !self.cannot_be_called() {
             return Declaration::Function(self.check_function_body(func));

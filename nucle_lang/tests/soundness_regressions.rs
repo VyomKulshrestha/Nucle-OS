@@ -968,26 +968,31 @@ fn a_let_in_a_block_of_a_loop_can_be_bound_every_time_round() {
 /// copied, and walked for its effects, once for every closure around it.
 #[test]
 fn nested_closures_are_checked_in_a_step_each() {
-    let nested = |depth: usize| {
-        let mut body = "retrieve from archive\n".to_string();
-        for i in 0..depth {
-            body = format!("if 1 < 2 {{\nlet c{i}: Fn() -> Void = fn() -> Void {{\n{body}}}\nlet r{i}: Void = c{i}()\n}}\n");
+    let nested = |depth: usize, times: usize| {
+        let mut source = POOL.to_string();
+        for n in 0..times {
+            let mut body = "retrieve from archive\n".to_string();
+            for i in 0..depth {
+                body = format!("if 1 < 2 {{\nlet c{n}_{i}: Fn() -> Void = fn() -> Void {{\n{body}}}\nlet r{n}_{i}: Void = c{n}_{i}()\n}}\n");
+            }
+            source += &body;
         }
-        let program = parse(&format!("{POOL}{body}"));
+        let program = parse(&source);
         let start = std::time::Instant::now();
         assert!(nucle_lang::typeck::check_program(&program).diagnostics.is_empty());
         assert!(effect_summary(&program).declarations.iter().all(|d| d.effect == Effect::Pure));
         start.elapsed()
     };
     std::thread::Builder::new()
-        .stack_size(512 << 20)
+        .stack_size(64 << 20)
         .spawn(move || {
-            nested(10);
-            // Four times the depth took sixty times as long. The best of
-            // three, since the machine may be busy.
-            let best = |depth: usize| (0..3).map(|_| nested(depth)).min().unwrap();
-            let (one, four) = (best(150), best(600));
-            assert!(four < one * 11, "{one:?} for 150 closures and {four:?} for 600");
+            nested(10, 1);
+            // The same 800 closures, 40 deep (as deep as the parser takes
+            // them) or 4. A step for each closure around one would make ten
+            // times as many. The best of three, since the machine may be busy.
+            let best = |depth: usize, times: usize| (0..3).map(|_| nested(depth, times)).min().unwrap();
+            let (flat, deep) = (best(4, 200), best(40, 20));
+            assert!(deep < flat * 4, "{flat:?} for 800 closures 4 deep and {deep:?} for as many 40 deep");
         })
         .unwrap()
         .join()

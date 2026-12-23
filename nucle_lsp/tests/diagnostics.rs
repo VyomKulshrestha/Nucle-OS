@@ -118,6 +118,36 @@ async fn publishes_diagnostics_matching_nucle_check_for_a_broken_program() {
     assert_eq!(diagnostic["range"]["start"]["character"], json!(expected_col));
 }
 
+/// A document nested without end, or a short one whose `match`es look at each
+/// other's results, must cost the reader no more than a red line: it ended the
+/// server, or kept it busy for good.
+#[tokio::test]
+async fn survives_a_document_nested_too_deep() {
+    let mut client = start_server();
+    write_message(&mut client, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "capabilities": {} } })).await;
+    read_message_matching(&mut client, |v| v.get("id") == Some(&json!(1))).await;
+    write_message(&mut client, json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} })).await;
+
+    let matches = format!("enum M {{ One(M), Two }}\nlet t: M = {}M::Two{}", "match ".repeat(60), " { One(a) => a, Two => M::Two }".repeat(60));
+    for (n, text, codes) in [
+        (1, format!("let t: Void = {}", "(".repeat(60_000)), json!(["E-PARSE-ERROR"])),
+        (2, "if 1 < 2 {".repeat(60_000), json!(["E-PARSE-ERROR"])),
+        (3, matches, json!([])),
+        (4, "enum M { Two }\nlet t: M = M::Two\n".to_string(), json!([])),
+    ] {
+        let uri = format!("file:///deep{n}.nsl");
+        write_message(
+            &mut client,
+            json!({ "jsonrpc": "2.0", "method": "textDocument/didOpen", "params": { "textDocument": { "uri": uri, "languageId": "nuclescript", "version": 1, "text": text } } }),
+        )
+        .await;
+        let publish =
+            read_message_matching(&mut client, |v| v.get("method") == Some(&json!("textDocument/publishDiagnostics")) && v["params"]["uri"] == json!(uri)).await;
+        let found: Vec<&Value> = publish["params"]["diagnostics"].as_array().unwrap().iter().map(|d| &d["code"]).collect();
+        assert_eq!(json!(found), codes, "{uri}");
+    }
+}
+
 #[tokio::test]
 async fn publishes_no_diagnostics_for_a_valid_program() {
     let mut client = start_server();

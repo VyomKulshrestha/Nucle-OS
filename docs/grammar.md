@@ -282,6 +282,15 @@ YearsLiteral        ::= [0-9]+ ( '.' [0-9]+ )? 'y'
 
 ---
 
+### Limits
+
+Expressions, the declarations in a block and types can be nested up to 128
+deep in one another, whichever of them it is: a parenthesis, an argument, an
+arm of a `match`, a statement in an `if` and a type inside `Fn(...)` or
+`Result<...>` each go one deeper. The operators of a chain (`a && b && c`,
+`x??`) nest nothing, but add to a height that ends at 256. Past either,
+`E-PARSE-ERROR` says so.
+
 ## Storage codecs and pipeline execution
 
 `Ternary`, `Fountain`, `YinYang`, and `Hedges` are all executable VFS codecs.

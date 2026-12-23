@@ -4,9 +4,29 @@ use crate::ast::*;
 use crate::lexer::{Token, TokenKind};
 use std::fmt;
 
+/// How deep expressions, blocks and types may be nested in one another.
+///
+/// Every pass over a program calls itself once or more for each level, so
+/// without a limit a deep enough program overflows the stack, which ends the
+/// process: the compiler's, or a language server's. The limit leaves each of
+/// them room in the smallest stack they get, 1 MB in a browser. The functions
+/// here that are marked `#[inline(never)]` are kept apart for the same reason:
+/// inlined, each would add its variables to every level.
+pub const MAX_NESTING: usize = 128;
+
+/// The same with the operators of a chain, `a && b && c` or `x??`, counted
+/// too. It nests nothing, but its tree is higher with each one.
+pub const MAX_HEIGHT: usize = 256;
+
 pub struct Parser {
     tokens: Vec<Token>,
     index: usize,
+    /// How many expressions, blocks' declarations and types the parser is
+    /// inside of.
+    depth: usize,
+    /// The height of the tallest one finished in the innermost of them, for
+    /// [`MAX_HEIGHT`].
+    tallest: usize,
     /// The enclosing function's type parameter names, active only while
     /// parsing that one function's params/return type/body (set in
     /// `parse_function_decl` right after `<...>`, cleared when it
@@ -19,7 +39,7 @@ pub struct Parser {
 
 impl Parser {
     pub fn new(tokens: Vec<Token>) -> Self {
-        Self { tokens, index: 0, type_params_in_scope: Vec::new() }
+        Self { tokens, index: 0, depth: 0, tallest: 0, type_params_in_scope: Vec::new() }
     }
 
     pub fn parse_program(&mut self) -> Result<Program, ParseError> {
@@ -33,7 +53,44 @@ impl Parser {
         Ok(Program { declarations })
     }
 
+    /// Steps into an expression, a declaration or a type. What it gives back
+    /// is for [`Parser::leave`].
+    fn enter(&mut self) -> Result<usize, ParseError> {
+        if self.depth >= MAX_NESTING {
+            return Err(self.too_deep());
+        }
+        self.depth += 1;
+        Ok(std::mem::take(&mut self.tallest))
+    }
+
+    fn leave(&mut self, tallest_before: usize) {
+        self.depth -= 1;
+        self.tallest = tallest_before.max(self.tallest + 1);
+    }
+
+    /// Puts one more operator around what has been parsed of a chain.
+    fn link(&mut self) -> Result<(), ParseError> {
+        self.tallest += 1;
+        if self.depth + self.tallest > MAX_HEIGHT {
+            return Err(self.error_here(format!("there are more than {MAX_HEIGHT} operators and levels of nesting on top of each other here; split this up")));
+        }
+        Ok(())
+    }
+
+    #[cold]
+    fn too_deep(&self) -> ParseError {
+        self.error_here(format!("this is nested more than {MAX_NESTING} deep; give a part of it a name with `let`, or put it in a function"))
+    }
+
     fn parse_declaration(&mut self) -> Result<Declaration, ParseError> {
+        let around = self.enter()?;
+        let declaration = self.parse_declaration_here();
+        self.leave(around);
+        declaration
+    }
+
+    #[inline(never)]
+    fn parse_declaration_here(&mut self) -> Result<Declaration, ParseError> {
         // `///` doc comments immediately preceding a declaration attach to
         // it (see `ast::PoolDecl::doc`'s doc comment) -- only `pool`/
         // `strand`/`seq`/`fn`/`pipeline` have somewhere to put one. Every
@@ -124,6 +181,7 @@ impl Parser {
     }
 
     /// `assert` Expr (`,` StringLiteral)?
+    #[inline(never)]
     fn parse_assert(&mut self) -> Result<AssertOp, ParseError> {
         let start = self.start_span();
         self.expect_ident_text("assert")?;
@@ -133,6 +191,7 @@ impl Parser {
     }
 
     /// `test` StringLiteral `{` <declaration>* `}`
+    #[inline(never)]
     fn parse_test(&mut self) -> Result<TestDecl, ParseError> {
         let start = self.start_span();
         self.expect_ident_text("test")?;
@@ -144,6 +203,7 @@ impl Parser {
     }
 
     /// `if` <expr> `{` <declaration>* `}` (`else` `{` <declaration>* `}`)?
+    #[inline(never)]
     fn parse_if(&mut self) -> Result<IfDecl, ParseError> {
         let start = self.start_span();
         self.expect_ident_text("if")?;
@@ -166,6 +226,7 @@ impl Parser {
     }
 
     /// `for` Identifier `in` `[` (Identifier | StringLiteral) (',' ...)* `]` `{` <declaration>* `}`
+    #[inline(never)]
     fn parse_for(&mut self) -> Result<ForDecl, ParseError> {
         let start = self.start_span();
         self.expect_ident_text("for")?;
@@ -233,6 +294,7 @@ impl Parser {
         Ok(values)
     }
 
+    #[inline(never)]
     fn parse_function_decl(&mut self, doc: Option<String>) -> Result<FunctionDecl, ParseError> {
         let start = self.start_span();
         self.expect_ident_text("fn")?;
@@ -272,6 +334,7 @@ impl Parser {
         result
     }
 
+    #[inline(never)]
     fn parse_function_decl_rest(
         &mut self,
         start: (usize, usize),
@@ -327,6 +390,7 @@ impl Parser {
         })
     }
 
+    #[inline(never)]
     fn parse_import(&mut self) -> Result<ImportDecl, ParseError> {
         let start = self.start_span();
         self.expect_ident_text("import")?;
@@ -351,6 +415,7 @@ impl Parser {
         Ok(ImportDecl { source, items, span: self.span_since(start) })
     }
 
+    #[inline(never)]
     fn parse_pool(&mut self, doc: Option<String>) -> Result<PoolDecl, ParseError> {
         let start = self.start_span();
         self.expect_ident_text("pool")?;
@@ -403,6 +468,7 @@ impl Parser {
         })
     }
 
+    #[inline(never)]
     fn parse_strand(&mut self, doc: Option<String>) -> Result<StrandDecl, ParseError> {
         let start = self.start_span();
         self.expect_ident_text("strand")?;
@@ -418,6 +484,7 @@ impl Parser {
     /// Each variant is a bare name (unit) or a name followed by exactly
     /// one parenthesized payload type -- see `ast::EnumVariant`'s own doc
     /// comment for why never more than one.
+    #[inline(never)]
     fn parse_enum_decl(&mut self, doc: Option<String>) -> Result<EnumDecl, ParseError> {
         let start = self.start_span();
         self.expect_ident_text("enum")?;
@@ -444,6 +511,7 @@ impl Parser {
         Ok(EnumDecl { name, variants, span: self.span_since(start), doc })
     }
 
+    #[inline(never)]
     fn parse_sequence_decl(&mut self, doc: Option<String>) -> Result<SequenceDecl, ParseError> {
         let start = self.start_span();
         self.expect_ident_text("seq")?;
@@ -455,6 +523,7 @@ impl Parser {
         Ok(SequenceDecl { name, sequence, span: self.span_since(start), doc })
     }
 
+    #[inline(never)]
     fn parse_let_decl(&mut self, doc: Option<String>) -> Result<Declaration, ParseError> {
         let start = self.start_span();
         self.expect_ident_text("let")?;
@@ -483,6 +552,14 @@ impl Parser {
     }
 
     fn parse_type_expr(&mut self) -> Result<TypeExpr, ParseError> {
+        let around = self.enter()?;
+        let ty = self.parse_type_here();
+        self.leave(around);
+        ty
+    }
+
+    #[inline(never)]
+    fn parse_type_here(&mut self) -> Result<TypeExpr, ParseError> {
         if self.check_ident("Pool") {
             self.advance();
             self.expect(TokenKind::Lt, "'<' after Pool")?;
@@ -598,58 +675,70 @@ impl Parser {
     /// binding's inferred error rate (see `typeck::resolve_numeric`), and
     /// nothing yet needs to combine those beyond comparing them.
     fn parse_expr(&mut self) -> Result<Expr, ParseError> {
-        self.parse_or_expr()
+        let around = self.enter()?;
+        let expr = self.parse_or_expr();
+        self.leave(around);
+        expr
     }
 
+    /// `||` over `&&`, in one function: a level of nesting costs the stack a
+    /// frame for each function on the way to the next.
+    #[inline(never)]
     fn parse_or_expr(&mut self) -> Result<Expr, ParseError> {
-        let mut left = self.parse_and_expr()?;
-        while self.check(TokenKind::OrOr) {
+        let mut any: Option<Box<Expr>> = None;
+        loop {
+            let mut all = self.parse_not_expr()?;
+            while self.check(TokenKind::AndAnd) {
+                self.advance();
+                let right = self.parse_not_expr()?;
+                self.link()?;
+                all = Expr::BinaryOp { op: BinOp::And, left: Box::new(all), right: Box::new(right) };
+            }
+            if let Some(left) = any {
+                self.link()?;
+                all = Expr::BinaryOp { op: BinOp::Or, left, right: Box::new(all) };
+            }
+            if !self.check(TokenKind::OrOr) {
+                return Ok(all);
+            }
             self.advance();
-            let right = self.parse_and_expr()?;
-            left = Expr::BinaryOp { op: BinOp::Or, left: Box::new(left), right: Box::new(right) };
+            any = Some(Box::new(all));
         }
-        Ok(left)
     }
 
-    fn parse_and_expr(&mut self) -> Result<Expr, ParseError> {
-        let mut left = self.parse_not_expr()?;
-        while self.check(TokenKind::AndAnd) {
-            self.advance();
-            let right = self.parse_not_expr()?;
-            left = Expr::BinaryOp { op: BinOp::And, left: Box::new(left), right: Box::new(right) };
-        }
-        Ok(left)
-    }
-
+    /// Any number of `!`s, and what they stand before: a comparison, or an
+    /// expression that is none.
+    #[inline(never)]
     fn parse_not_expr(&mut self) -> Result<Expr, ParseError> {
-        if self.check(TokenKind::Bang) {
+        let mut nots = 0;
+        while self.check(TokenKind::Bang) {
             self.advance();
-            let inner = self.parse_not_expr()?;
-            return Ok(Expr::Not(Box::new(inner)));
+            nots += 1;
         }
-        self.parse_comparison_expr()
+        let mut expr = self.parse_postfix_expr()?;
+        if let Some(op) = self.comparison() {
+            self.advance();
+            let right = self.parse_postfix_expr()?;
+            expr = Expr::BinaryOp { op, left: Box::new(expr), right: Box::new(right) };
+        }
+        for _ in 0..nots {
+            self.link()?;
+            expr = Expr::Not(Box::new(expr));
+        }
+        Ok(expr)
     }
 
-    fn parse_comparison_expr(&mut self) -> Result<Expr, ParseError> {
-        let left = self.parse_postfix_expr()?;
-        let op = if self.check(TokenKind::EqEq) {
-            BinOp::Eq
-        } else if self.check(TokenKind::NotEq) {
-            BinOp::Ne
-        } else if self.check(TokenKind::Le) {
-            BinOp::Le
-        } else if self.check(TokenKind::Ge) {
-            BinOp::Ge
-        } else if self.check(TokenKind::Lt) {
-            BinOp::Lt
-        } else if self.check(TokenKind::Gt) {
-            BinOp::Gt
-        } else {
-            return Ok(left);
-        };
-        self.advance();
-        let right = self.parse_postfix_expr()?;
-        Ok(Expr::BinaryOp { op, left: Box::new(left), right: Box::new(right) })
+    /// The comparison operator that comes next, if one does.
+    fn comparison(&self) -> Option<BinOp> {
+        match self.peek().kind {
+            TokenKind::EqEq => Some(BinOp::Eq),
+            TokenKind::NotEq => Some(BinOp::Ne),
+            TokenKind::Le => Some(BinOp::Le),
+            TokenKind::Ge => Some(BinOp::Ge),
+            TokenKind::Lt => Some(BinOp::Lt),
+            TokenKind::Gt => Some(BinOp::Gt),
+            _ => None,
+        }
     }
 
     /// A primary expression followed by zero or more postfix `?`
@@ -664,17 +753,20 @@ impl Parser {
         let mut expr = self.parse_primary_expr()?;
         while self.check(TokenKind::Question) {
             self.advance();
+            self.link()?;
             expr = Expr::Try(Box::new(expr));
         }
         Ok(expr)
     }
 
+    /// Picks the form by what comes next. Each has a function of its own, to
+    /// keep this one's frame small: it is on the stack once per level.
+    #[inline(never)]
     fn parse_primary_expr(&mut self) -> Result<Expr, ParseError> {
+        let next = |offset: usize| self.tokens.get(self.index + offset).map(|t| &t.kind);
         if self.check(TokenKind::LParen) {
             self.advance();
-            let inner = self.parse_expr()?;
-            self.expect(TokenKind::RParen, "')' to close parenthesized expression")?;
-            return Ok(inner);
+            return self.parse_expr_then_close("')' to close parenthesized expression");
         }
         // `store`/`simulate store ... into ...`/`retrieve from ...`/
         // `delete ... from ...` in *expression* position (e.g. the
@@ -687,12 +779,46 @@ impl Parser {
         // same `simulate` keyword: `simulate store` is unambiguously a
         // store, `simulate <anything-else>` is unambiguously SimulatePool.
         if self.check_ident("store") || (self.check_ident("simulate") && self.check_ident_ahead(1, "store")) {
-            Ok(Expr::StoreExpr(self.parse_store()?))
+            self.parse_store().map(Expr::StoreExpr)
         } else if self.check_ident("retrieve") {
-            Ok(Expr::RetrieveExpr(self.parse_retrieve()?))
+            self.parse_retrieve().map(Expr::RetrieveExpr)
         } else if self.check_ident("delete") {
-            Ok(Expr::DeleteExpr(self.parse_delete()?))
-        } else if self.check_ident("simulate") {
+            self.parse_delete().map(Expr::DeleteExpr)
+        } else if ["simulate", "synthesise", "synthesize", "sequence", "consensus_vote", "protect"].iter().any(|word| self.check_ident(word)) {
+            self.parse_pool_expr()
+        } else if self.check_ident("match") {
+            self.parse_match_expr()
+        } else if self.check_ident("fn") {
+            self.parse_closure_expr()
+        } else if self.check_ident("Ok") && next(1) == Some(&TokenKind::LParen) {
+            self.advance(); // `Ok`
+            self.advance(); // `(`
+            self.parse_expr_then_close("')' after Ok(...)").map(|inner| Expr::Ok(Box::new(inner)))
+        } else if self.check_ident("Err") && next(1) == Some(&TokenKind::LParen) {
+            self.advance(); // `Err`
+            self.advance(); // `(`
+            self.parse_expr_then_close("')' after Err(...)").map(|inner| Expr::Err(Box::new(inner)))
+        } else if matches!((next(0), next(1), next(2)), (Some(TokenKind::Ident(_)), Some(TokenKind::ColonColon), Some(TokenKind::Ident(_)))) {
+            self.parse_enum_construct()
+        } else if matches!((next(0), next(1)), (Some(TokenKind::Ident(_)), Some(TokenKind::LParen | TokenKind::ColonColon))) {
+            self.parse_call()
+        } else {
+            self.parse_name_or_literal()
+        }
+    }
+
+    #[inline(never)]
+    fn parse_expr_then_close(&mut self, what: &str) -> Result<Expr, ParseError> {
+        let inner = self.parse_expr()?;
+        self.expect(TokenKind::RParen, what)?;
+        Ok(inner)
+    }
+
+    /// What `simulate`, `synthesise`, `sequence`, `consensus_vote` and
+    /// `protect` start.
+    #[inline(never)]
+    fn parse_pool_expr(&mut self) -> Result<Expr, ParseError> {
+        if self.check_ident("simulate") {
             self.advance();
             let pool = self.expect_ident_any("pool name")?;
             self.expect_ident_text("under")?;
@@ -739,7 +865,7 @@ impl Parser {
                 args: vec![Expr::Variable(source), Expr::Number(coverage as f64)],
                 explicit_type_args: Vec::new(),
             })
-        } else if self.check_ident("protect") {
+        } else {
             // Sugar over a call to the `protect` stdlib function -- see
             // the `consensus_vote` case above for why this desugars to
             // `Expr::FunctionCall` rather than its own AST node.
@@ -752,89 +878,75 @@ impl Parser {
                 args: vec![Expr::Variable(data), Expr::Variable(guarantee)],
                 explicit_type_args: Vec::new(),
             })
-        } else if self.check_ident("match") {
-            self.parse_match_expr()
-        } else if self.check_ident("fn") {
-            self.parse_closure_expr()
-        } else if self.check_ident("Ok") && self.tokens.get(self.index + 1).map(|t| &t.kind) == Some(&TokenKind::LParen) {
-            self.advance(); // `Ok`
-            self.advance(); // `(`
-            let inner = self.parse_expr()?;
-            self.expect(TokenKind::RParen, "')' after Ok(...)")?;
-            Ok(Expr::Ok(Box::new(inner)))
-        } else if self.check_ident("Err") && self.tokens.get(self.index + 1).map(|t| &t.kind) == Some(&TokenKind::LParen) {
-            self.advance(); // `Err`
-            self.advance(); // `(`
-            let inner = self.parse_expr()?;
-            self.expect(TokenKind::RParen, "')' after Err(...)")?;
-            Ok(Expr::Err(Box::new(inner)))
-        } else if matches!(self.peek().kind, TokenKind::Ident(_))
-            && matches!(self.tokens.get(self.index + 1).map(|t| &t.kind), Some(TokenKind::ColonColon))
-            && matches!(self.tokens.get(self.index + 2).map(|t| &t.kind), Some(TokenKind::Ident(_)))
-        {
-            // `EnumName::Variant(payload)` / `EnumName::Variant` -- reuses
-            // the `::` token added for turbofish. Unambiguous by
-            // one token of lookahead: turbofish is always `::` followed by
-            // `<`, a variant reference is always `::` followed by an
-            // identifier (see `Expr::EnumConstruct`'s doc comment).
-            let enum_name = self.expect_ident_any("enum name")?;
-            self.expect(TokenKind::ColonColon, "'::' after enum name")?;
-            let variant = self.expect_ident_any("variant name")?;
-            let payload = if self.check(TokenKind::LParen) {
-                self.advance();
-                let inner = self.parse_expr()?;
-                self.expect(TokenKind::RParen, "')' after enum variant payload")?;
-                Some(Box::new(inner))
-            } else {
-                None
-            };
-            Ok(Expr::EnumConstruct { enum_name, variant, payload })
-        } else if let TokenKind::Ident(name) = &self.peek().kind {
-            let name = name.clone();
-            let next_is_call = matches!(
-                self.tokens.get(self.index + 1).map(|t| &t.kind),
-                Some(TokenKind::LParen) | Some(TokenKind::ColonColon)
-            );
-            if next_is_call {
-                self.advance(); // consume ident
-                // `name::<Illumina, Nanopore>(...)` -- explicit type
-                // arguments, only needed when a generic function's type
-                // parameter can't be inferred from any argument. Reuses
-                // `Profile::parse` directly (a type argument is always a
-                // concrete profile -- the only thing a `PoolState::Var`
-                // can ever be unified against).
-                let mut explicit_type_args = Vec::new();
-                if self.check(TokenKind::ColonColon) {
-                    self.advance();
-                    self.expect(TokenKind::Lt, "'<' after '::'")?;
-                    loop {
-                        let profile_name = self.expect_ident_any("explicit type argument")?;
-                        let profile = Profile::parse(&profile_name)
-                            .ok_or_else(|| self.error_previous(format!("unknown profile '{}'", profile_name)))?;
-                        explicit_type_args.push(profile);
-                        if !self.consume_comma() {
-                            break;
-                        }
-                    }
-                    self.expect(TokenKind::Gt, "'>' after explicit type arguments")?;
-                }
-                self.expect(TokenKind::LParen, "'(' after function name")?;
-                let mut args = Vec::new();
-                while !self.check(TokenKind::RParen) {
-                    args.push(self.parse_expr()?);
-                    if !self.consume_comma() && !self.check(TokenKind::RParen) {
-                        return Err(self.error_here("expected ',' or ')' in argument list"));
-                    }
-                }
-                self.expect(TokenKind::RParen, "')' after function arguments")?;
-                Ok(Expr::FunctionCall { name, args, explicit_type_args })
-            } else {
-                self.advance(); // consume ident
-                Ok(Expr::Variable(name))
+        }
+    }
+
+    /// `EnumName::Variant(payload)` / `EnumName::Variant` -- reuses the `::`
+    /// token added for turbofish. Unambiguous by one token of lookahead:
+    /// turbofish is always `::` followed by `<`, a variant reference is
+    /// always `::` followed by an identifier (see `Expr::EnumConstruct`'s
+    /// doc comment).
+    #[inline(never)]
+    fn parse_enum_construct(&mut self) -> Result<Expr, ParseError> {
+        let enum_name = self.expect_ident_any("enum name")?;
+        self.expect(TokenKind::ColonColon, "'::' after enum name")?;
+        let variant = self.expect_ident_any("variant name")?;
+        let payload = if self.check(TokenKind::LParen) {
+            self.advance();
+            Some(Box::new(self.parse_expr_then_close("')' after enum variant payload")?))
+        } else {
+            None
+        };
+        Ok(Expr::EnumConstruct { enum_name, variant, payload })
+    }
+
+    #[inline(never)]
+    fn parse_call(&mut self) -> Result<Expr, ParseError> {
+        let name = self.expect_ident_any("function name")?;
+        let explicit_type_args = if self.check(TokenKind::ColonColon) { self.parse_explicit_type_args()? } else { Vec::new() };
+        self.expect(TokenKind::LParen, "'(' after function name")?;
+        let mut args = Vec::new();
+        while !self.check(TokenKind::RParen) {
+            args.push(self.parse_expr()?);
+            if !self.consume_comma() && !self.check(TokenKind::RParen) {
+                return Err(self.error_here("expected ',' or ')' in argument list"));
             }
+        }
+        self.expect(TokenKind::RParen, "')' after function arguments")?;
+        Ok(Expr::FunctionCall { name, args, explicit_type_args })
+    }
+
+    /// `name::<Illumina, Nanopore>(...)` -- explicit type arguments, only
+    /// needed when a generic function's type parameter can't be inferred
+    /// from any argument. Reuses `Profile::parse` directly (a type argument
+    /// is always a concrete profile -- the only thing a `PoolState::Var` can
+    /// ever be unified against).
+    #[inline(never)]
+    fn parse_explicit_type_args(&mut self) -> Result<Vec<Profile>, ParseError> {
+        self.advance();
+        self.expect(TokenKind::Lt, "'<' after '::'")?;
+        let mut explicit_type_args = Vec::new();
+        loop {
+            let profile_name = self.expect_ident_any("explicit type argument")?;
+            let profile =
+                Profile::parse(&profile_name).ok_or_else(|| self.error_previous(format!("unknown profile '{}'", profile_name)))?;
+            explicit_type_args.push(profile);
+            if !self.consume_comma() {
+                break;
+            }
+        }
+        self.expect(TokenKind::Gt, "'>' after explicit type arguments")?;
+        Ok(explicit_type_args)
+    }
+
+    #[inline(never)]
+    fn parse_name_or_literal(&mut self) -> Result<Expr, ParseError> {
+        if let TokenKind::Ident(name) = &self.peek().kind {
+            let name = name.clone();
+            self.advance();
+            Ok(Expr::Variable(name))
         } else if self.check(TokenKind::String(String::new())) {
-            let val = self.expect_string("string literal")?;
-            Ok(Expr::StringLiteral(val))
+            self.expect_string("string literal").map(Expr::StringLiteral)
         } else if self.check(TokenKind::Number(String::new())) {
             let raw = self.expect_number("number literal")?;
             let value = raw.parse::<f64>().map_err(|_| self.error_previous(format!("invalid number literal '{}'", raw)))?;
@@ -850,6 +962,7 @@ impl Parser {
     /// exhaustiveness/duplicate-variant/wildcard-position against the
     /// scrutinee's own declared variant list (built-in Result, or a user
     /// `enum`). See `Expr::Match`'s doc comment in ast.rs.
+    #[inline(never)]
     fn parse_match_expr(&mut self) -> Result<Expr, ParseError> {
         self.advance(); // `match`
         let scrutinee = self.parse_expr()?;
@@ -870,6 +983,7 @@ impl Parser {
     /// <expr>` (payload variant). `_` is an ordinary identifier at the
     /// lexer level (`is_ident_start` accepts `_`), so it's recognized here
     /// by value rather than needing its own token kind.
+    #[inline(never)]
     fn parse_match_arm(&mut self) -> Result<MatchArm, ParseError> {
         let start = self.start_span();
         let name = self.expect_ident_any("match arm variant name or '_'")?;
@@ -896,6 +1010,7 @@ impl Parser {
     /// doesn't have), so a small amount of duplication here is the
     /// additive-over-invasive-refactor tradeoff this project already
     /// prefers elsewhere.
+    #[inline(never)]
     fn parse_closure_expr(&mut self) -> Result<Expr, ParseError> {
         let start = self.start_span();
         self.advance(); // `fn`
@@ -934,6 +1049,7 @@ impl Parser {
         result
     }
 
+    #[inline(never)]
     fn parse_closure_expr_rest(&mut self, start: (usize, usize), type_params: Vec<String>) -> Result<Expr, ParseError> {
         self.expect(TokenKind::LParen, "'(' after 'fn'")?;
         let mut params = Vec::new();
@@ -990,6 +1106,7 @@ impl Parser {
         Ok(true)
     }
 
+    #[inline(never)]
     fn parse_store(&mut self) -> Result<StoreOp, ParseError> {
         let start = self.start_span();
         let simulate = if self.check_ident("simulate") {
@@ -1048,6 +1165,7 @@ impl Parser {
 
     /// `decode` `reads` StringLiteral `against` StringLiteral
     /// (`{` (`blind` | `limit` `:` Number | `expect` `recovery` `>` Percent),* `}`)?
+    #[inline(never)]
     fn parse_decode(&mut self) -> Result<DecodeReadsOp, ParseError> {
         let start = self.start_span();
         self.expect_ident_text("decode")?;
@@ -1086,6 +1204,7 @@ impl Parser {
         Ok(DecodeReadsOp { reads, references, blind, limit, expect_recovery_gt, span: self.span_since(start) })
     }
 
+    #[inline(never)]
     fn parse_retrieve(&mut self) -> Result<RetrieveOp, ParseError> {
         let start = self.start_span();
         self.expect_ident_text("retrieve")?;
@@ -1104,6 +1223,7 @@ impl Parser {
         Ok(RetrieveOp { pool, query, span: self.span_since(start) })
     }
 
+    #[inline(never)]
     fn parse_delete(&mut self) -> Result<DeleteOp, ParseError> {
         let start = self.start_span();
         self.expect_ident_text("delete")?;
@@ -1142,12 +1262,14 @@ impl Parser {
             TokenKind::Number(raw) => {
                 if raw.contains('-') {
                     Ok(QueryValue::Date(raw))
-                } else if raw.to_ascii_lowercase().ends_with("mb") {
-                    let n = raw[..raw.len() - 2].parse::<u64>().map_err(|_| self.error_previous("invalid MB size literal"))?;
-                    Ok(QueryValue::SizeBytes(n * 1024 * 1024))
-                } else if raw.to_ascii_lowercase().ends_with("kb") {
-                    let n = raw[..raw.len() - 2].parse::<u64>().map_err(|_| self.error_previous("invalid KB size literal"))?;
-                    Ok(QueryValue::SizeBytes(n * 1024))
+                } else if let Some((digits, unit)) = [("mb", 1024 * 1024), ("kb", 1024)]
+                    .iter()
+                    .find(|(suffix, _)| raw.to_ascii_lowercase().ends_with(suffix))
+                    .map(|(suffix, unit)| (&raw[..raw.len() - suffix.len()], unit))
+                {
+                    let n = digits.parse::<u64>().map_err(|_| self.error_previous(format!("invalid size '{raw}'")))?;
+                    // No file is as large as the largest number either.
+                    Ok(QueryValue::SizeBytes(n.saturating_mul(*unit)))
                 } else {
                     Ok(QueryValue::Number(raw.parse::<f64>().map_err(|_| self.error_previous("invalid number literal"))?))
                 }
@@ -1156,6 +1278,7 @@ impl Parser {
         }
     }
 
+    #[inline(never)]
     fn parse_pipeline(&mut self, doc: Option<String>) -> Result<PipelineDecl, ParseError> {
         let start = self.start_span();
         self.expect_ident_text("pipeline")?;
