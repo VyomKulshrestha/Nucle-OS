@@ -44,6 +44,8 @@
 //! are caller-supplied with an illustrative (not verified) default.
 
 use crate::device::{BlockDevice, BlockDeviceError};
+use crate::persistence::{origin_at, Origin, Stored};
+use crate::ImageDevice;
 use crate::support::{self, StoredGroups};
 use nucle_synth::profiles::HardwareProfile;
 use serde::{Deserialize, Serialize};
@@ -103,12 +105,16 @@ pub struct RewritableNanoporeBlockDevice {
     /// because `read_block` takes `&self`, matching the real trait's
     /// signature (a device driver's read path doesn't need `&mut self`).
     read_counter: std::sync::atomic::AtomicU64,
+    origin: Origin,
 }
 
 #[derive(Serialize, Deserialize)]
 struct RewritableNanoporeImage {
     format_version: u32,
     backend: String,
+    /// How many times the image has been saved. Not in the oldest images.
+    #[serde(default)]
+    saves: u64,
     config: RewritableNanoporeConfig,
     blocks: Vec<Option<StoredGroups>>,
     write_generation: Vec<u64>,
@@ -123,28 +129,52 @@ impl RewritableNanoporeBlockDevice {
             blocks: vec![None; capacity_blocks as usize],
             write_generation: vec![0; capacity_blocks as usize],
             read_counter: std::sync::atomic::AtomicU64::new(0),
+            origin: Origin::default(),
         }
     }
 
-    /// Atomically persists the complete simulated medium, including the
-    /// counters used to keep later read-noise draws and rewrites distinct.
+    /// Saves the complete simulated medium, including the counters used to
+    /// keep later read-noise draws and rewrites distinct. When this returns, a later
+    /// process can open the same image, after a power cut too. Refuses if another process
+    /// has saved the image since this device was loaded from it;
+    /// [`crate::update_image`] does the whole change under the image's lock.
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        crate::persistence::save_json(
-            path,
-            &RewritableNanoporeImage {
-                format_version: IMAGE_FORMAT_VERSION,
-                backend: "rewritable-nanopore".to_string(),
-                config: self.config.clone(),
-                blocks: self.blocks.clone(),
-                write_generation: self.write_generation.clone(),
-                read_counter: self.read_counter.load(std::sync::atomic::Ordering::Relaxed),
-            },
-        )
+        crate::persistence::save(self, path)
     }
 
-    /// Loads and validates a previously saved rewritable-nanopore image.
+    /// Loads a saved rewritable-nanopore image, or the copy from the write before
+    /// it if that one is missing or damaged (see
+    /// [`ImageDevice::recovery_notice`]), and checks its format and
+    /// dimensions before accepting it.
     pub fn load(path: &Path) -> Result<Self, String> {
-        let image: RewritableNanoporeImage = crate::persistence::load_json(path)?;
+        crate::persistence::load(path)
+    }
+
+    fn validate_lba(&self, lba: u64) -> Result<(), BlockDeviceError> {
+        if lba >= self.config.capacity_blocks {
+            return Err(BlockDeviceError::OutOfRange { lba, capacity_blocks: self.config.capacity_blocks });
+        }
+        Ok(())
+    }
+}
+
+impl Stored for RewritableNanoporeBlockDevice {
+    fn to_json(&self, saves: u64) -> Result<String, String> {
+        serde_json::to_string_pretty(&RewritableNanoporeImage {
+            format_version: IMAGE_FORMAT_VERSION,
+            backend: "rewritable-nanopore".to_string(),
+            saves,
+            config: self.config.clone(),
+            blocks: self.blocks.clone(),
+            write_generation: self.write_generation.clone(),
+            read_counter: self.read_counter.load(std::sync::atomic::Ordering::Relaxed),
+        })
+        .map_err(|e| format!("failed to serialize block-device image: {e}"))
+    }
+
+    fn from_json(bytes: &[u8]) -> Result<Self, String> {
+        let image: RewritableNanoporeImage =
+            serde_json::from_slice(bytes).map_err(|e| format!("failed to parse device image: {e}"))?;
         if image.format_version != IMAGE_FORMAT_VERSION {
             return Err(format!(
                 "unsupported rewritable-nanopore image version {} (expected {})",
@@ -166,14 +196,26 @@ impl RewritableNanoporeBlockDevice {
             blocks: image.blocks,
             write_generation: image.write_generation,
             read_counter: std::sync::atomic::AtomicU64::new(image.read_counter),
+            origin: origin_at(image.saves),
         })
     }
 
-    fn validate_lba(&self, lba: u64) -> Result<(), BlockDeviceError> {
-        if lba >= self.config.capacity_blocks {
-            return Err(BlockDeviceError::OutOfRange { lba, capacity_blocks: self.config.capacity_blocks });
-        }
-        Ok(())
+    fn origin(&self) -> &Origin {
+        &self.origin
+    }
+
+    fn origin_mut(&mut self) -> &mut Origin {
+        &mut self.origin
+    }
+}
+
+impl ImageDevice for RewritableNanoporeBlockDevice {
+    fn recovery_notice(&self) -> Option<&str> {
+        self.origin.recovery_notice()
+    }
+
+    fn create(&self, path: &Path, replace: bool) -> Result<(), String> {
+        crate::persistence::create(self, path, replace)
     }
 }
 

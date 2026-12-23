@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 nucle_codec = { path = "../nucle_codec" }
+nucle_durable = { path = "../nucle_durable" }
 nucle_synth = { path = "../nucle_synth" }
 nucle_ecc = { path = "../nucle_ecc" }
 nucle_index = { path = "../nucle_index" }

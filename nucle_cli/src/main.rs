@@ -1617,8 +1617,14 @@ fn block_failure(message: impl std::fmt::Display) -> ! {
 }
 
 fn cmd_block(action: BlockAction, json: bool) {
-    use nucle_blockdev::{BlockDevice, RewritableNanoporeBlockDevice, RewritableNanoporeConfig};
+    use nucle_blockdev::{ImageDevice, RewritableNanoporeBlockDevice, RewritableNanoporeConfig};
     use nucle_blockdev::{SynthesisArrayBlockDevice, SynthesisArrayConfig};
+
+    let warn = |device: &dyn ImageDevice| {
+        if let Some(notice) = device.recovery_notice() {
+            eprintln!("Warning: {}", notice);
+        }
+    };
 
     match action {
         BlockAction::Create {
@@ -1633,14 +1639,11 @@ fn cmd_block(action: BlockAction, json: bool) {
             force,
         } => {
             let path = std::path::Path::new(&image);
-            if path.exists() && !force {
-                block_failure(format!("image '{}' already exists; use --force to replace it", path.display()));
-            }
             if block_size == 0 || capacity_blocks == 0 {
                 block_failure("block-size and capacity-blocks must both be greater than zero");
             }
 
-            match backend.as_str() {
+            let device: Box<dyn ImageDevice> = match backend.as_str() {
                 "synthesis-array" => {
                     let mut config = SynthesisArrayConfig::new(block_size, capacity_blocks);
                     if let Some(parity) = parity { config.parity_strands_per_block = parity; }
@@ -1650,7 +1653,7 @@ fn cmd_block(action: BlockAction, json: bool) {
                         if parallelism == 0 { block_failure("array-parallelism must be greater than zero"); }
                         config.array_parallelism = parallelism;
                     }
-                    SynthesisArrayBlockDevice::new(config).save(path).unwrap_or_else(|e| block_failure(e));
+                    Box::new(SynthesisArrayBlockDevice::new(config))
                 }
                 "rewritable-nanopore" => {
                     if array_parallelism.is_some() {
@@ -1660,13 +1663,17 @@ fn cmd_block(action: BlockAction, json: bool) {
                     if let Some(parity) = parity { config.parity_strands_per_block = parity; }
                     if let Some(coverage) = coverage { config.coverage_depth = coverage.max(1); }
                     if let Some(ms) = latency_ms { config.op_latency = std::time::Duration::from_millis(ms); }
-                    RewritableNanoporeBlockDevice::new(config).save(path).unwrap_or_else(|e| block_failure(e));
+                    Box::new(RewritableNanoporeBlockDevice::new(config))
                 }
                 other => block_failure(format!(
                     "unknown backend '{}'; expected synthesis-array or rewritable-nanopore",
                     other
                 )),
-            }
+            };
+            device.create(path, force).unwrap_or_else(|e| {
+                let hint = if e.contains("already exists") { "; use --force to replace it" } else { "" };
+                block_failure(format!("{e}{hint}"))
+            });
 
             if json {
                 println!("{}", serde_json::json!({
@@ -1686,17 +1693,10 @@ fn cmd_block(action: BlockAction, json: bool) {
         BlockAction::Info { image } => {
             let path = std::path::Path::new(&image);
             let backend = nucle_blockdev::image_backend(path).unwrap_or_else(|e| block_failure(e));
-            let (block_size, capacity_blocks, rewritable, written_blocks) = match backend {
-                "synthesis-array" => {
-                    let device = SynthesisArrayBlockDevice::load(path).unwrap_or_else(|e| block_failure(e));
-                    (device.block_size(), device.capacity_blocks(), device.is_rewritable(), device.written_blocks())
-                }
-                "rewritable-nanopore" => {
-                    let device = RewritableNanoporeBlockDevice::load(path).unwrap_or_else(|e| block_failure(e));
-                    (device.block_size(), device.capacity_blocks(), device.is_rewritable(), device.written_blocks())
-                }
-                _ => unreachable!("image_backend only returns supported backends"),
-            };
+            let device = nucle_blockdev::open_image(path).unwrap_or_else(|e| block_failure(e));
+            warn(device.as_ref());
+            let (block_size, capacity_blocks, rewritable, written_blocks) =
+                (device.block_size(), device.capacity_blocks(), device.is_rewritable(), device.written_blocks());
             if json {
                 println!("{}", serde_json::to_string_pretty(&serde_json::json!({
                     "image": image,
@@ -1719,20 +1719,11 @@ fn cmd_block(action: BlockAction, json: bool) {
         BlockAction::Write { image, lba, file } => {
             let path = std::path::Path::new(&image);
             let data = fs::read(&file).unwrap_or_else(|e| block_failure(format!("failed to read '{}': {e}", file)));
-            let backend = nucle_blockdev::image_backend(path).unwrap_or_else(|e| block_failure(e));
-            match backend {
-                "synthesis-array" => {
-                    let mut device = SynthesisArrayBlockDevice::load(path).unwrap_or_else(|e| block_failure(e));
-                    device.write_block(lba, &data).unwrap_or_else(|e| block_failure(e));
-                    device.save(path).unwrap_or_else(|e| block_failure(e));
-                }
-                "rewritable-nanopore" => {
-                    let mut device = RewritableNanoporeBlockDevice::load(path).unwrap_or_else(|e| block_failure(e));
-                    device.write_block(lba, &data).unwrap_or_else(|e| block_failure(e));
-                    device.save(path).unwrap_or_else(|e| block_failure(e));
-                }
-                _ => unreachable!("image_backend only returns supported backends"),
-            }
+            nucle_blockdev::update_image(path, |device| {
+                warn(device);
+                device.write_block(lba, &data).map_err(|e| e.to_string())
+            })
+            .unwrap_or_else(|e| block_failure(e));
             if json {
                 println!("{}", serde_json::json!({"status": "written", "image": image, "lba": lba, "bytes": data.len()}));
             } else {
@@ -1741,19 +1732,10 @@ fn cmd_block(action: BlockAction, json: bool) {
         }
         BlockAction::Read { image, lba, output } => {
             let path = std::path::Path::new(&image);
-            let backend = nucle_blockdev::image_backend(path).unwrap_or_else(|e| block_failure(e));
-            let data = match backend {
-                "synthesis-array" => SynthesisArrayBlockDevice::load(path)
-                    .unwrap_or_else(|e| block_failure(e))
-                    .read_block(lba)
-                    .unwrap_or_else(|e| block_failure(e)),
-                "rewritable-nanopore" => RewritableNanoporeBlockDevice::load(path)
-                    .unwrap_or_else(|e| block_failure(e))
-                    .read_block(lba)
-                    .unwrap_or_else(|e| block_failure(e)),
-                _ => unreachable!("image_backend only returns supported backends"),
-            };
-            fs::write(&output, &data)
+            let device = nucle_blockdev::open_image(path).unwrap_or_else(|e| block_failure(e));
+            warn(device.as_ref());
+            let data = device.read_block(lba).unwrap_or_else(|e| block_failure(e));
+            nucle_durable::write_atomic(output.as_ref(), &data)
                 .unwrap_or_else(|e| block_failure(format!("failed to write '{}': {e}", output)));
             if json {
                 println!("{}", serde_json::json!({"status": "read", "image": image, "lba": lba, "bytes": data.len(), "output": output}));

@@ -61,8 +61,41 @@ pub use device::{BlockDevice, BlockDeviceError};
 pub use rewritable_nanopore::{RewritableNanoporeBlockDevice, RewritableNanoporeConfig};
 pub use synthesis_array::{SynthesisArrayBlockDevice, SynthesisArrayConfig};
 
-/// Reads only a persisted image's small header and returns its backend
-/// identifier without decoding the full simulated medium.
-pub fn image_backend(path: &std::path::Path) -> Result<&'static str, String> {
+use std::path::Path;
+
+/// A block device kept in an image file.
+pub trait ImageDevice: BlockDevice {
+    /// What was wrong with the image, if this device was read from the copy
+    /// of the write before it. Show it to whoever owns the image: the last
+    /// block written may be gone.
+    fn recovery_notice(&self) -> Option<&str>;
+
+    /// Starts a new image at `path`. With `replace`, an image already there
+    /// is replaced and its copies are removed; without, it is an error, even
+    /// when another process made it a moment ago.
+    fn create(&self, path: &Path, replace: bool) -> Result<(), String>;
+}
+
+/// The backend of a saved image, `synthesis-array` or `rewritable-nanopore`.
+pub fn image_backend(path: &Path) -> Result<&'static str, String> {
     persistence::backend(path)
+}
+
+/// Opens a saved image of either backend to read from.
+pub fn open_image(path: &Path) -> Result<Box<dyn ImageDevice>, String> {
+    Ok(match image_backend(path)? {
+        "synthesis-array" => Box::new(SynthesisArrayBlockDevice::load(path)?),
+        _ => Box::new(RewritableNanoporeBlockDevice::load(path)?),
+    })
+}
+
+/// Changes a saved image of either backend. The image is locked from being
+/// read until it has been saved, so processes that write to one image take
+/// turns and none undoes another's block. If `change` fails, the image stays
+/// as it was.
+pub fn update_image<T>(path: &Path, change: impl FnOnce(&mut dyn ImageDevice) -> Result<T, String>) -> Result<T, String> {
+    match image_backend(path)? {
+        "synthesis-array" => persistence::update(path, |device: &mut SynthesisArrayBlockDevice| change(device)),
+        _ => persistence::update(path, |device: &mut RewritableNanoporeBlockDevice| change(device)),
+    }
 }

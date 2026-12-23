@@ -37,6 +37,8 @@
 //! illustrative (not verified) default.
 
 use crate::device::{BlockDevice, BlockDeviceError};
+use crate::persistence::{origin_at, Origin, Stored};
+use crate::ImageDevice;
 use crate::support::{self, StoredGroups};
 use nucle_synth::profiles::HardwareProfile;
 use serde::{Deserialize, Serialize};
@@ -87,12 +89,16 @@ impl SynthesisArrayConfig {
 pub struct SynthesisArrayBlockDevice {
     config: SynthesisArrayConfig,
     blocks: Vec<Option<StoredGroups>>,
+    origin: Origin,
 }
 
 #[derive(Serialize, Deserialize)]
 struct SynthesisArrayImage {
     format_version: u32,
     backend: String,
+    /// How many times the image has been saved. Not in the oldest images.
+    #[serde(default)]
+    saves: u64,
     config: SynthesisArrayConfig,
     blocks: Vec<Option<StoredGroups>>,
 }
@@ -100,44 +106,24 @@ struct SynthesisArrayImage {
 impl SynthesisArrayBlockDevice {
     pub fn new(config: SynthesisArrayConfig) -> Self {
         let capacity_blocks = config.capacity_blocks;
-        Self { config, blocks: vec![None; capacity_blocks as usize] }
+        Self { config, blocks: vec![None; capacity_blocks as usize], origin: Origin::default() }
     }
 
-    /// Atomically persists the complete simulated medium. A successful
-    /// return means a later process can reopen the same write-once image
-    /// without losing either its blocks or its AlreadyWritten invariant.
+    /// Saves the complete simulated medium. When this returns, a later
+    /// process can open the same image, after a power cut too, without losing
+    /// its blocks or which of them are written. Refuses if another process
+    /// has saved the image since this device was loaded from it;
+    /// [`crate::update_image`] does the whole change under the image's lock.
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        crate::persistence::save_json(
-            path,
-            &SynthesisArrayImage {
-                format_version: IMAGE_FORMAT_VERSION,
-                backend: "synthesis-array".to_string(),
-                config: self.config.clone(),
-                blocks: self.blocks.clone(),
-            },
-        )
+        crate::persistence::save(self, path)
     }
 
-    /// Loads a previously saved synthesis-array image and validates its
-    /// format and address-space dimensions before accepting it.
+    /// Loads a saved synthesis-array image, or the copy from the write before
+    /// it if that one is missing or damaged (see
+    /// [`ImageDevice::recovery_notice`]), and checks its format and
+    /// dimensions before accepting it.
     pub fn load(path: &Path) -> Result<Self, String> {
-        let image: SynthesisArrayImage = crate::persistence::load_json(path)?;
-        if image.format_version != IMAGE_FORMAT_VERSION {
-            return Err(format!(
-                "unsupported synthesis-array image version {} (expected {})",
-                image.format_version, IMAGE_FORMAT_VERSION
-            ));
-        }
-        if image.backend != "synthesis-array" {
-            return Err(format!("invalid synthesis-array image backend '{}'", image.backend));
-        }
-        if image.blocks.len() as u64 != image.config.capacity_blocks {
-            return Err(format!(
-                "invalid synthesis-array image: {} block slots for capacity {}",
-                image.blocks.len(), image.config.capacity_blocks
-            ));
-        }
-        Ok(Self { config: image.config, blocks: image.blocks })
+        crate::persistence::load(path)
     }
 
     /// Writes several blocks, modeling the array's real parallelism: the
@@ -196,6 +182,58 @@ impl SynthesisArrayBlockDevice {
             return Err(BlockDeviceError::OutOfRange { lba, capacity_blocks: self.config.capacity_blocks });
         }
         Ok(())
+    }
+}
+
+impl Stored for SynthesisArrayBlockDevice {
+    fn to_json(&self, saves: u64) -> Result<String, String> {
+        serde_json::to_string_pretty(&SynthesisArrayImage {
+            format_version: IMAGE_FORMAT_VERSION,
+            backend: "synthesis-array".to_string(),
+            saves,
+            config: self.config.clone(),
+            blocks: self.blocks.clone(),
+        })
+        .map_err(|e| format!("failed to serialize block-device image: {e}"))
+    }
+
+    fn from_json(bytes: &[u8]) -> Result<Self, String> {
+        let image: SynthesisArrayImage =
+            serde_json::from_slice(bytes).map_err(|e| format!("failed to parse device image: {e}"))?;
+        if image.format_version != IMAGE_FORMAT_VERSION {
+            return Err(format!(
+                "unsupported synthesis-array image version {} (expected {})",
+                image.format_version, IMAGE_FORMAT_VERSION
+            ));
+        }
+        if image.backend != "synthesis-array" {
+            return Err(format!("invalid synthesis-array image backend '{}'", image.backend));
+        }
+        if image.blocks.len() as u64 != image.config.capacity_blocks {
+            return Err(format!(
+                "invalid synthesis-array image: {} block slots for capacity {}",
+                image.blocks.len(), image.config.capacity_blocks
+            ));
+        }
+        Ok(Self { config: image.config, blocks: image.blocks, origin: origin_at(image.saves) })
+    }
+
+    fn origin(&self) -> &Origin {
+        &self.origin
+    }
+
+    fn origin_mut(&mut self) -> &mut Origin {
+        &mut self.origin
+    }
+}
+
+impl ImageDevice for SynthesisArrayBlockDevice {
+    fn recovery_notice(&self) -> Option<&str> {
+        self.origin.recovery_notice()
+    }
+
+    fn create(&self, path: &Path, replace: bool) -> Result<(), String> {
+        crate::persistence::create(self, path, replace)
     }
 }
 

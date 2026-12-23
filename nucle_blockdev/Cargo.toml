@@ -8,6 +8,7 @@ description = "A block-device abstraction over simulated DNA/molecular storage b
 
 [dependencies]
 nucle_codec = { path = "../nucle_codec" }
+nucle_durable = { path = "../nucle_durable" }
 nucle_ecc = { path = "../nucle_ecc" }
 nucle_synth = { path = "../nucle_synth" }
 thiserror = { workspace = true }
