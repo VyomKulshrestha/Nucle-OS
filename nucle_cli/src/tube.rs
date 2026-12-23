@@ -31,6 +31,8 @@ pub struct Part {
     pub files: Vec<String>,
     /// How many sector-one strands each of its archive headers has.
     pub header_sizes: Vec<usize>,
+    /// Why an archive header that belongs to its files cannot be read.
+    pub unread_header: Option<String>,
     /// Its strands without any outer primers, each with the number of its
     /// pair.
     pub strands: Vec<(Option<usize>, DnaStrand)>,
@@ -46,7 +48,17 @@ pub struct Tube {
 impl Tube {
     pub fn read(paths: &[String], passphrase: Option<&str>) -> Result<Self, String> {
         let parts = paths.iter().map(|path| if Path::new(path).is_dir() { read_pool(path, passphrase) } else { read_sheet(path) });
-        Ok(Self { parts: parts.collect::<Result<_, _>>()? })
+        let tube = Self { parts: parts.collect::<Result<_, _>>()? };
+        // Without its header, nothing says what size the next one must not
+        // have, and two of one size cannot be read apart.
+        match tube.parts.iter().find_map(|part| Some((&part.label, part.unread_header.as_ref()?))) {
+            Some((label, why)) => Err(format!(
+                "{label} holds files under primer pairs, but not an archive header that can be read ({why}), so a new header could not be kept apart from the one in the tube. \
+                 Give the whole sheet as it was ordered, header_ strands included. If the tube holds no such header, leave this out and pass --first-primer {}",
+                tube.first_free()
+            )),
+            None => Ok(tube),
+        }
     }
 
     /// The first primer pair after every one the tube holds.
@@ -91,6 +103,7 @@ fn read_pool(path: &str, passphrase: Option<&str>) -> Result<Part, String> {
         pairs: (0..os.primers_used()).collect(),
         files: os.catalog.list().into_iter().map(|f| f.filename.clone()).collect(),
         header_sizes: ArchiveHeader::sector_one_counts(&strands),
+        unread_header: None,
         strands: strands.into_iter().zip(found).map(|(strand, at)| (at.map(|(pair, _)| pair), strand)).collect(),
         unknown: 0,
     })
@@ -107,11 +120,21 @@ fn read_sheet(path: &str) -> Result<Part, String> {
     if strands.iter().zip(&found).any(|(strand, at)| at.is_none() && !is_header(strand)) {
         found = Sites::of_first(PAIRS_KNOWN).find_all(&strands);
     }
+    let pairs: BTreeSet<usize> = found.iter().flatten().map(|(pair, _)| *pair).collect();
+    let header_sizes = ArchiveHeader::sector_one_counts(&strands);
+    let headers = ArchiveHeader::every_from_strands(&strands);
+    let unread_header = match headers.iter().find_map(|h| h.as_ref().err()) {
+        Some(why) => Some(why.to_string()),
+        // Sector-one strands whose sector zero is missing, or none at all.
+        None if headers.len() < header_sizes.len() || (headers.is_empty() && !pairs.is_empty()) => Some("no intact sector-zero strand".to_string()),
+        None => None,
+    };
     Ok(Part {
         label: path.to_string(),
-        pairs: found.iter().flatten().map(|(pair, _)| *pair).collect(),
-        files: ArchiveHeader::every_from_strands(&strands).into_iter().flatten().flat_map(|h| h.files).map(|f| f.name).collect(),
-        header_sizes: ArchiveHeader::sector_one_counts(&strands),
+        pairs,
+        files: headers.into_iter().flatten().flat_map(|h| h.files).map(|f| f.name).collect(),
+        header_sizes,
+        unread_header,
         unknown: strands.iter().zip(&found).filter(|(strand, at)| at.is_none() && !is_header(strand)).count(),
         strands: strands.into_iter().zip(found).map(|(strand, at)| at.map_or((None, strand), |(pair, inside)| (Some(pair), inside))).collect(),
     })

@@ -91,11 +91,12 @@ fn order(args: &OrderArgs, passphrase: Option<&str>) -> Result<Order, String> {
     if !report.difficult.is_empty() {
         if !args.allow_difficult {
             return Err(format!(
-                "{} of {} oligos are past {}'s limits; no sheet written:\n{}\nA pool with `codec: Hedges` avoids them, whatever the file holds. To order these all the same, pass --allow-difficult.",
+                "{} of {} oligos are past {}'s limits; no sheet written:\n{}\n{} To order these all the same, pass --allow-difficult.",
                 report.difficult.len(),
                 report.oligos,
                 vendor.name(),
-                listed(&report.difficult)
+                listed(&report.difficult),
+                how_to_avoid(&report.difficult)
             ));
         }
         notes.push(format!("{} of {} oligos are past {}'s limits and are named {OVER_LIMITS} on the sheet:\n{}", report.difficult.len(), report.oligos, vendor.name(), listed(&report.difficult)));
@@ -129,6 +130,22 @@ fn order(args: &OrderArgs, passphrase: Option<&str>) -> Result<Order, String> {
         return Err(format!("Error writing '{}': {e}", args.out));
     }
     Ok(Order { vendor, flanks, files: ordered, notes, report })
+}
+
+/// The archive header's strands are named this and their number.
+const HEADER_NAME: &str = "header_";
+
+/// What to change so that none of `difficult` is needed.
+fn how_to_avoid(difficult: &[Difficult]) -> String {
+    let is_header = |d: &Difficult| d.oligo.strip_prefix(HEADER_NAME).is_some_and(|number| number.bytes().all(|b| b.is_ascii_digit()));
+    let mut advice = Vec::new();
+    if !difficult.iter().all(is_header) {
+        advice.push("A pool with `codec: Hedges` avoids them in a file's strands, whatever the file holds.");
+    }
+    if difficult.iter().any(is_header) {
+        advice.push("The header's strands spell out the files' names and sizes, whatever the codec: another file name changes them.");
+    }
+    advice.join(" ")
 }
 
 /// Ends the name of an oligo ordered past its vendor's limits, so the sheet
@@ -173,6 +190,14 @@ fn first_primer(asked: Option<usize>, files: usize, tube: &Tube, notes: &mut Vec
     }
     for (pair, a, b) in tube.shared_pairs() {
         notes.push(format!("{a} and {b} both use primer pair P{pair:04}: no PCR can tell those two files apart"));
+    }
+    for part in tube.parts.iter().filter(|part| part.pairs.len() > part.files.len()) {
+        notes.push(format!(
+            "{} holds strands under {} primer pairs, and its header lists {} files: the others are older versions, or from an order whose header is missing. In that case name that order's whole sheet too",
+            part.label,
+            part.pairs.len(),
+            part.files.len()
+        ));
     }
     for part in tube.parts.iter().filter(|part| part.unknown > 0) {
         notes.push(format!("{} strands of {} are under no primer pair of this library, so nothing is known of a clash with them", part.unknown, part.label));
@@ -367,7 +392,7 @@ fn strands_of(files: &[StoredFile], first: usize, tube: &Tube, fine: &dyn Fn(&Dn
     }
     let header = header_strands(&os, tube, fine)?;
     let mut sheet = Sheet {
-        oligos: header.iter().enumerate().map(|(i, s)| Oligo { name: format!("header_{i}"), sequence: s.to_string() }).collect(),
+        oligos: header.iter().enumerate().map(|(i, s)| Oligo { name: format!("{HEADER_NAME}{i}"), sequence: s.to_string() }).collect(),
         strands: header.into_iter().map(|s| (None, s)).collect(),
         files: Vec::new(),
     };
@@ -504,6 +529,14 @@ mod tests {
         assert_eq!(share_primers(&[file("hot/a.txt", 0), file("cold/a.txt", 1)]), None);
         let clash = share_primers(&[file("hot/a.txt", 2), file("hot/b.txt", 1), file("cold/a.txt", 2)]).unwrap();
         assert!(clash.contains("hot/a.txt and cold/a.txt") && clash.contains("P0002"), "{clash}");
+    }
+
+    #[test]
+    fn a_strand_past_a_limit_is_blamed_on_what_wrote_it() {
+        let past = |names: &[&str]| how_to_avoid(&names.iter().map(|name| Difficult { oligo: name.to_string(), reasons: Vec::new() }).collect::<Vec<_>>());
+        assert!(past(&["header_0", "header_2"]).contains("file name") && !past(&["header_0"]).contains("Hedges"));
+        assert!(past(&["cold_a.txt_p4", "header_x.txt_d0"]).contains("Hedges") && !past(&["header_x.txt_d0"]).contains("file name"));
+        assert!(past(&["cold_a.txt_p4", "header_1"]).contains("Hedges") && past(&["cold_a.txt_p4", "header_1"]).contains("file name"));
     }
 
     /// The header is written in the first size that suits the vendor and no

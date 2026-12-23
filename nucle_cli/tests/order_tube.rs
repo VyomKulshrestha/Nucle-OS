@@ -206,3 +206,32 @@ fn every_codec_reads_back_from_its_sheet() {
         }
     }
 }
+
+/// The strands of `sheet` without the ones `leave_out` picks by name.
+fn without(sheet: &str, leave_out: impl Fn(&str) -> bool) -> String {
+    let lines: Vec<&str> = sheet.lines().collect();
+    lines.chunks(2).filter(|oligo| !leave_out(&oligo[0][1..])).map(|oligo| format!("{}\n{}\n", oligo[0], oligo[1])).collect()
+}
+
+/// A sheet whose header rows were cut says which primers are taken and not
+/// how its header is written, so the next header could not be kept apart.
+#[test]
+fn a_sheet_without_its_header_is_refused_as_what_a_tube_holds() {
+    let dir = scratch("headerless");
+    json(&order(&dir, &["run1.csv", "run2.csv"], "monday.fasta", &[]));
+    let monday = read(dir.join("monday.fasta"));
+    for (cut, names) in [("all.fasta", vec!["header_"]), ("one.fasta", vec!["header_1"])] {
+        std::fs::write(dir.join(cut), without(&monday, |name| names.iter().any(|n| name.starts_with(n)))).unwrap();
+        let out = order(&dir, &["run3.csv"], "tuesday.fasta", &["--in-tube", cut]);
+        assert!(!out.status.success(), "{cut}");
+        let why = text(&out.stderr);
+        assert!(why.contains(cut) && why.contains("archive header") && why.contains("--first-primer 2"), "{why}");
+        assert!(!dir.join("tuesday.fasta").exists());
+    }
+    // One whole sheet does not hide another without a header beside it.
+    json(&order(&dir, &["run3.csv"], "tuesday.fasta", &["--in-tube", "monday.fasta"]));
+    let both = monday + &without(&read(dir.join("tuesday.fasta")), |name| name.starts_with("header_"));
+    std::fs::write(dir.join("both.fasta"), both).unwrap();
+    let v = json(&order(&dir, &["run4.csv"], "wednesday.fasta", &["--in-tube", "both.fasta"]));
+    assert!(v["notes"].to_string().contains("3 primer pairs") && v["notes"].to_string().contains("2 files"), "{}", v["notes"]);
+}

@@ -221,7 +221,9 @@ in the tube). The new files get the pairs after the ones in use, and the
 new archive header gets a number of strands no other header in the tube
 has, which is how `nucle bootstrap inspect` and `nucle restore` tell the
 headers of a mixture apart and list the files of all of them. A file name
-the tube already holds is refused. `--first-primer NUMBER` picks the first
+the tube already holds is refused, and so is a sheet whose header strands
+are missing, since the new header could then be written like the one in the
+tube and neither be read. `--first-primer NUMBER` picks the first
 pair by hand, for a tube no sheet or directory describes; a pair that
 `--in-tube` shows to be taken is an error. The command also names strands,
 new or old, that hold the last 12 bases of a new file's primer outside its
