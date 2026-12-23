@@ -64,7 +64,31 @@ cargo run --release -p nucle_ecc --example read_benchmark -- <folder> --out scor
 
 | Name | Contents | Source | Licence | May be redistributed |
 |---|---|---|---|---|
-| `cnr` | 10,000 strands of 110 nt, MinION | [microsoft/clustered-nanopore-reads-dataset](https://github.com/microsoft/clustered-nanopore-reads-dataset) | MIT | yes |
+| `cnr` | 10,000 strands of 110 nt, MinION. Srinivasavaradhan et al., ISIT 2021 | [microsoft/clustered-nanopore-reads-dataset](https://github.com/microsoft/clustered-nanopore-reads-dataset) | MIT | yes |
+| `dnaformer` | 110,000 strands of 140 nt, MinION R9.4.1 (two flow cells) and Illumina. Bar-Lev et al., *Nature Machine Intelligence* 2025 | [Zenodo 17473983](https://zenodo.org/records/17473983) | CC-BY-4.0 | yes |
+| `erp173549` | 11,293 strands of 129 nt from six codecs, high- and low-fidelity synthesis, diluted to five nominal copy numbers each, Illumina. Gimpel et al., *Nature Communications* 2026 | [ENA PRJEB90546](https://www.ebi.ac.uk/ena/browser/view/PRJEB90546); strands from [fml-ethz/dt4dds-benchmark_notebooks](https://github.com/fml-ethz/dt4dds-benchmark_notebooks) | strands GPL-3.0; reads carry no licence | no |
+| `mgcplus` | 11,787 strands of 130 nt from three codecs in six settings, HEDGES and DNA-Aeon among them; Illumina and PromethION R10.4.1, called three ways. Khabbaz et al., arXiv 2603.14527 | [Zenodo 18848901](https://zenodo.org/records/18848901) | CC-BY-4.0 | yes |
+| `lcrc` | 11,745 strands of 160 nt between primers, two syntheses, MinION and Illumina, one pool aged. Zhang et al., *Science Advances* 2026 | [SRA PRJNA1276869](https://www.ebi.ac.uk/ena/browser/view/PRJNA1276869); strands from [dna-storage-lab/DNAStorage_LCRC](https://github.com/dna-storage-lab/DNAStorage_LCRC) | strands MIT; reads carry no licence | strands yes, reads not stated |
+| `ageing` | four pools of 12,000 to 12,472 strands of 102 to 117 nt, not aged (two libraries) and aged for 2, 4 and 7 days, Illumina. Gimpel et al., *Nature Communications* 2023 | [ENA PRJEB65931](https://www.ebi.ac.uk/ena/browser/view/PRJEB65931), runs ERR12033803 to ERR12033822; strands from [fml-ethz/dt4dds_notebooks](https://github.com/fml-ethz/dt4dds_notebooks) | strands carry no licence; reads carry none | no |
+
+Reads in ENA and SRA are open to everyone under the archives' policy, but no
+licence comes with them, so this project does not pass them on. Only read 1
+of `erp173549` and `ageing` is fetched; it covers the whole strand.
+
+### How reads get their strand
+
+For `cnr` and `dnaformer` the publishers did it. DNAformer's rule matters
+for its score: a read counts only if its first 12 bases equal a strand's
+index exactly. By its supplement that keeps 2,354,584 of 7,407,030 nanopore
+reads, so the reads scored here are the better third, and none has an error
+in its first 12 bases.
+
+For the other four we do it, in `adapters.py`: each read, cut out of its
+primers or adapter without looking at the references, goes to the strand
+that most of its 12-mers come from, provided enough do (20 for the Illumina
+read-1 sets, 10 where primers were found) and no other strand has as many.
+This uses the reference strands, so it is easier than what a real decode
+has to do. The results record how many reads were left out, and why.
 
 ### Clustered Nanopore Reads: the strands overlap
 
@@ -104,11 +128,12 @@ zero for strands that do not overlap.
 | Pool | Strands | Missing | Reads assigned | Reads per strand read | Raw error | 16-mers shared between strands |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Clustered Nanopore Reads, MinION | 10,000 | 16 | 269,709 | 27.0 | 5.77% | 100.00% |
+| DNAformer, MinION R9.4.1 | 110,000 | 24 | 2,354,584 | 21.4 | 4.40% | 0.42% |
 
 ### Against published figures
 
 | Dataset | Decoder | Figure | Recovered, % of strands read | Errors left, % of bases |
-| --- | ---: | ---: | ---: | ---: |
+| --- | --- | --- | ---: | ---: |
 | Microsoft CNR | CPL | published | 95.01 | 0.138 |
 | Microsoft CNR | BBS | published | 94.77 | 0.153 |
 | Microsoft CNR | ACOR | published | 94.33 | 0.170 |
@@ -117,33 +142,45 @@ zero for strands that do not overlap.
 | Microsoft CNR | **NucleOS, vote** | run here | 82.14 | 0.341 |
 | Microsoft CNR | BMALA | published | 78.00 | 0.636 |
 | Microsoft CNR | VS | published | 8.65 | 7.197 |
+| DNAFormer nanopore | BBS | published | 98.75 | 0.126 |
+| DNAFormer nanopore | ACOR | published | 98.75 | 0.140 |
+| DNAFormer nanopore | CPL | published | 98.44 | 0.128 |
+| DNAFormer nanopore | **NucleOS, vote + length-aware polish** | run here | 98.23 | 0.121 |
+| DNAFormer nanopore | MUSCLE | published | 96.27 | 0.162 |
+| DNAFormer nanopore | BMALA | published | 93.74 | 0.226 |
+| DNAFormer nanopore | **NucleOS, vote** | run here | 93.00 | 0.363 |
+| DNAFormer nanopore | VS | published | 73.90 | 1.284 |
 
 ### Recovered exactly, % of the strands with a read (vote + length-aware polish)
 
 | Pool | 1 | 2 | 3 | 5 | 10 | 20 | all |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Clustered Nanopore Reads, MinION | 1.95 | 3.83 | 31.93 | 71.43 | 90.65 | 93.73 | 94.10 |
+| DNAformer, MinION R9.4.1 | 14.72 | 18.75 | 57.70 | 86.14 | 96.84 | 98.14 | 98.23 |
 
 ### Recovered exactly, % of all strands designed (vote + length-aware polish)
 
 | Pool | 1 | 2 | 3 | 5 | 10 | 20 | all |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Clustered Nanopore Reads, MinION | 1.95 | 3.82 | 31.88 | 71.32 | 90.50 | 93.58 | 93.95 |
+| DNAformer, MinION R9.4.1 | 14.72 | 18.75 | 57.69 | 86.12 | 96.82 | 98.12 | 98.21 |
 
 ### Errors left, % of bases (vote + length-aware polish)
 
 | Pool | 1 | 2 | 3 | 5 | 10 | 20 | all |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Clustered Nanopore Reads, MinION | 5.818 | 5.338 | 1.760 | 0.553 | 0.182 | 0.133 | 0.127 |
+| DNAformer, MinION R9.4.1 | 4.302 | 4.072 | 1.100 | 0.353 | 0.156 | 0.126 | 0.121 |
 
 ### Recovered exactly, % of the strands with a read (vote alone)
 
 | Pool | 1 | 2 | 3 | 5 | 10 | 20 | all |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Clustered Nanopore Reads, MinION | 1.95 | 1.70 | 6.17 | 31.48 | 67.97 | 81.02 | 82.14 |
+| DNAformer, MinION R9.4.1 | 14.72 | 13.22 | 27.48 | 59.53 | 84.15 | 92.31 | 93.00 |
 
 ### Decoding time, thread-seconds per 1,000 strands read (vote + length-aware polish)
 
-To be re-measured on an idle machine (`run.py --idle`): Clustered Nanopore Reads, MinION.
+To be re-measured on an idle machine (`run.py --idle`): Clustered Nanopore Reads, MinION; DNAformer, MinION R9.4.1.
 
 <!-- end of tables -->

@@ -56,8 +56,9 @@ def rows():
             yield key, label or parts[0]["dataset"]["title"], merge(parts)
 
 
-def table(header, body):
-    align = ["---"] + ["---:"] * (len(header) - 1)
+def table(header, body, words=1):
+    """Markdown, with the first `words` columns set left and the rest right."""
+    align = ["---"] * words + ["---:"] * (len(header) - words)
     return "\n".join("| " + " | ".join(line) + " |" for line in [header, align, *body])
 
 
@@ -92,7 +93,7 @@ def tables():
         lines += [(m["exact"], 100 * (1 - m["accuracy"]), name, "published") for name, m in entry["methods"].items()]
         for exact, residual, name, origin in sorted(lines, reverse=True):
             body.append([entry["name"], name, origin, f"{100 * exact:.2f}", f"{residual:.3f}"])
-    out += ["### Against published figures", table(["Dataset", "Decoder", "Figure", "Recovered, % of strands read", "Errors left, % of bases"], body)]
+    out += ["### Against published figures", table(["Dataset", "Decoder", "Figure", "Recovered, % of strands read", "Errors left, % of bases"], body, words=3)]
 
     out += [
         "### Recovered exactly, % of the strands with a read (vote + length-aware polish)",

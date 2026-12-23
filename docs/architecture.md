@@ -1943,7 +1943,8 @@ also scores consensus against real reads: the Clustered Nanopore Reads dataset
 (Srinivasavaradhan, Gopi, Pfister and Yekhanin, ISIT 2021), 10,000
 Twist-synthesized 110 nt strands with 269,709 Oxford Nanopore MinION reads.
 `nucle_ecc/examples/real_reads.rs` runs the full set; a 50-cluster sample under
-`nucle_ecc/tests/fixtures/cnr/` runs in CI.
+`nucle_ecc/tests/fixtures/cnr/` runs in CI. [benchmark.md](benchmark.md) scores
+all 10,000 clusters, and five more public datasets, next to published figures.
 
 On the first 2,000 clusters (5.77% raw per-base error), the partial-order vote
 alone recovers 84.3% of strands exactly, leaving 0.213% per-base error. The
