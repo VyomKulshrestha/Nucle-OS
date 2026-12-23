@@ -114,33 +114,48 @@ pub enum Current {
     Damaged,
 }
 
-/// Like [`write_atomic`], keeping the file it replaces. At no point is there
-/// no good file: the previous copy is in place before the new one takes the
-/// current one's name.
+/// Like [`write_atomic`], keeping the file it replaces. The current file and
+/// the previous copy stay what they are until the new one has taken the
+/// current one's name, and only then does the old one become the previous
+/// copy: a save that fails has changed nothing.
 pub fn save(path: &Path, bytes: &[u8], current: Current) -> io::Result<()> {
+    let kept = match current {
+        Current::Good => previous_path(path),
+        Current::Damaged => damaged_path(path),
+    };
+    let aside = beside(&kept, ".tmp");
     let tmp = write_beside(path, bytes)?;
-    if path.exists() {
-        match current {
-            Current::Good => {
-                // A second name for the same file costs nothing and leaves
-                // the current one in place. Where there are no hard links
-                // the file is moved, and for an instant only the previous
-                // copy is there.
-                let link = beside(path, ".previous.tmp");
-                let _ = fs::remove_file(&link);
-                let kept = fs::hard_link(path, &link).and_then(|()| fs::rename(&link, previous_path(path)));
-                let _ = fs::remove_file(&link);
-                if kept.is_err() {
-                    fs::rename(path, previous_path(path))?;
-                }
-            }
-            Current::Damaged => fs::rename(path, damaged_path(path))?,
-        }
-        sync_directory_of(path);
+    let replaced = set_aside(path, &aside).and_then(|()| fs::rename(&tmp, path));
+    if let Err(e) = replaced {
+        let _ = fs::remove_file(&tmp);
+        let _ = fs::remove_file(&aside);
+        return Err(e);
     }
-    fs::rename(&tmp, path)?;
+    // The new file is saved. If its predecessor cannot be put in place, the
+    // copy that was there is an older one, and that is no reason to say the
+    // save failed.
+    if aside.exists() && fs::rename(&aside, &kept).is_err() {
+        let _ = fs::remove_file(&aside);
+    }
     sync_directory_of(path);
     Ok(())
+}
+
+/// Gives `path`, if there is one, the second name `aside`. Where there are no
+/// hard links it is copied.
+fn set_aside(path: &Path, aside: &Path) -> io::Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    match fs::remove_file(aside) {
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    if fs::hard_link(path, aside).is_ok() {
+        return Ok(());
+    }
+    fs::copy(path, aside)?;
+    OpenOptions::new().write(true).open(aside)?.sync_all()
 }
 
 const SEAL_START: &str = "{\n  \"sha256\": \"";
@@ -409,6 +424,26 @@ mod tests {
         save(&path, &seal(TWO), Current::Good).unwrap();
         assert!(load(&path, text).unwrap().unwrap().value.contains("\"n\": 2"));
         assert_eq!(fs::read(previous_path(&path)).unwrap(), seal(ONE));
+    }
+
+    /// Another program holds the current file open, so nothing can take its
+    /// name. The older copy has to be there after that too.
+    #[cfg(windows)]
+    #[test]
+    fn a_save_that_fails_at_the_last_step_changes_nothing() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let path = scratch("held").join("state.json");
+        save(&path, &seal(ONE), Current::Good).unwrap();
+        save(&path, &seal(TWO), Current::Good).unwrap();
+        const FILE_SHARE_READ: u32 = 1;
+        for current in [Current::Good, Current::Damaged] {
+            let held = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&path).unwrap();
+            assert!(save(&path, &seal("{\n  \"n\": 3\n}"), current).is_err());
+            drop(held);
+            assert_eq!(fs::read(previous_path(&path)).unwrap(), seal(ONE), "{current:?}");
+            assert_eq!(fs::read(&path).unwrap(), seal(TWO), "{current:?}");
+            assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 2, "{current:?}: nothing else is left");
+        }
     }
 
     #[test]

@@ -1885,15 +1885,16 @@ after the PC went down 20 seconds after a store, with no earlier copy.
   SHA-256 of the rest of the document in a `sha256` field. Older releases
   skip the field, and a file without one, written by them, still opens.
 - **The last good copy.** A save keeps the file it replaces as
-  `<name>.previous`. When the current file is missing or fails its checksum,
-  the previous one is opened, with a warning on standard error that says what
-  is wrong with the file and, from the audit log, which stores, renames and
-  deletes went with it. The next save moves the damaged file to
-  `<name>.damaged` and leaves the good copy where it is. With no good copy, a
-  file that fails its checksum and still parses is opened with a warning:
-  parity can mend the bases of a strand, and every file in a pool is checked
-  against its hash when it is read. If nothing can be read, opening is an
-  error that names both files.
+  `<name>.previous`, and renews that copy only once the new file has the
+  current one's name, so a save that fails has changed nothing. When the
+  current file is missing or fails its checksum, the previous one is opened,
+  with a warning on standard error that says what is wrong with the file and
+  what went with it. The next save moves the
+  damaged file to `<name>.damaged` and leaves the good copy where it is. With
+  no good copy, a file that fails its checksum and still parses is opened with
+  a warning: parity can mend the bases of a strand, and every file in a pool is
+  checked against its hash when it is read. If nothing can be read, opening is
+  an error that names both files.
 
 So a crash costs at most the save that was under way, and damage found later
 the last save. A pool takes twice the disk space for it. Turning encryption on
