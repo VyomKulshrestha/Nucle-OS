@@ -2054,7 +2054,7 @@ mod tests {
                 os.pool.add_strand(entry);
             }
             let err = os.dna_read("f").unwrap_err();
-            let expected = if parity == 0 { "no parity left to retry with" } else { "every retry there is" };
+            let expected = if parity == 0 { "no parity to correct it with" } else { "every retry there is" };
             assert!(err.contains(expected), "{err}");
         }
     }

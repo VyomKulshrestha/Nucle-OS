@@ -14,13 +14,16 @@
 //! ## Capabilities
 //!
 //! With `t` parity strands per block, decoding is combined error and
-//! erasure decoding with Gao's algorithm (see `decode_stripe`):
-//! - Can correct up to `t/2` corrupted-but-present strands, blindly --
-//!   the caller never has to say which ones are wrong
+//! erasure decoding (see `decode_stripe`):
 //! - Can recover up to `t` erased (known-missing) strands
+//! - Can correct up to `t/2` errors at each byte position, blindly -- the
+//!   caller never has to say which strands are wrong
 //! - The two combine: `2 * errors + erasures <= t`
+//! - Can correct up to `t - erasures - 1` strands that are wrong throughout,
+//!   because the same ones are then wrong at every position
 
 use nucle_codec::base::DnaError;
+use nucle_codec::stable_rng::StableRng;
 use thiserror::Error;
 
 /// Errors specific to Reed-Solomon encoding/decoding.
@@ -396,39 +399,107 @@ impl ReedSolomon {
     /// Decode one stripe using combined error-and-erasure Reed-Solomon
     /// decoding: strands marked `None` are known erasures at their true
     /// codeword position; strands that are `Some` but silently wrong are
-    /// corrected blindly (their position is never known in advance) as
-    /// long as `2*errors + erasures <= parity_count` -- this is what lets a
-    /// strand whose consensus vote landed on a confident-but-wrong answer
-    /// get fixed automatically, without a caller having to guess which
-    /// strand that was.
+    /// corrected blindly (their position is never known in advance) -- this
+    /// is what lets a strand whose consensus vote landed on a
+    /// confident-but-wrong answer get fixed automatically, without a caller
+    /// having to guess which strand that was.
     ///
-    /// The syndromes of the strands that arrived come first: sums that are
-    /// zero wherever those strands agree with each other. Undamaged strands
-    /// need nothing more, and only the byte positions with a nonzero
-    /// syndrome go through [`find_errors`].
-    fn decode_stripe(
-        &self,
-        received: &[Option<Vec<u8>>],
-        parity: &[Option<Vec<u8>>],
-    ) -> Result<Vec<Vec<u8>>, RsError> {
+    /// Every byte position is corrected on its own first, as long as
+    /// `2*errors + erasures <= parity_count` there. If one is past that, the
+    /// strands that are wrong at many positions are looked for at all of
+    /// them together ([`wrong_strands`]) and taken for erasures: that finds
+    /// up to `parity_count - erasures - 1` of them, near twice as many.
+    fn decode_stripe(&self, received: &[Option<Vec<u8>>], parity: &[Option<Vec<u8>>]) -> Result<Vec<Vec<u8>>, RsError> {
+        let word = Word::new(received, parity, self.config.parity_count)?;
+        let failure = match word.correct() {
+            Ok(corrected) => return Ok(corrected.strands),
+            Err(e) => e,
+        };
+        let damaged = word.damaged_positions();
         let k = received.len();
-        let n = self.config.parity_count;
+        for wrong in wrong_strands(&word.syndromes, &word.points, &damaged) {
+            let (mut received, mut parity) = (received.to_vec(), parity.to_vec());
+            for &point in &wrong {
+                let i = usize::from(point);
+                *if i < k { &mut received[i] } else { &mut parity[i - k] } = None;
+            }
+            let Ok(word) = Word::new(&received, &parity, self.config.parity_count) else { continue };
+            // What the word says beyond what it took to find the strands
+            // must be more than chance would have it.
+            match word.correct() {
+                Ok(corrected) if corrected.spare_at(&damaged) >= wrong.len() + TRUSTED_SPARE => return Ok(corrected.strands),
+                _ => {}
+            }
+        }
+        Err(failure)
+    }
 
-        let mut points: Vec<u8> = Vec::with_capacity(k + n);
-        let mut strands: Vec<&Vec<u8>> = Vec::with_capacity(k + n);
+    /// One stripe with every byte position corrected on its own, or `None` if
+    /// one of them is past correction. For a caller that tries which strands
+    /// to leave out.
+    pub(crate) fn correct_stripe(&self, received: &[Option<Vec<u8>>], parity: &[Option<Vec<u8>>]) -> Option<Corrected> {
+        Word::new(received, parity, self.config.parity_count).ok()?.correct().ok()
+    }
+}
+
+/// Unused syndromes that make a correction trusted: a wrong one would pass by
+/// chance once in 256 to this power.
+pub(crate) const TRUSTED_SPARE: usize = 4;
+
+/// A stripe that was corrected.
+pub(crate) struct Corrected {
+    /// The data strands.
+    pub strands: Vec<Vec<u8>>,
+    /// For each byte position, the syndromes that were not needed to find
+    /// its errors, and that agree with them.
+    spare: Vec<usize>,
+}
+
+impl Corrected {
+    /// How many syndromes speak for this correction and could have spoken
+    /// against it, at these positions.
+    fn spare_at(&self, positions: &[usize]) -> usize {
+        positions.iter().map(|&pos| self.spare[pos]).sum()
+    }
+
+    /// [`Self::spare_at`] every position.
+    pub fn spare(&self) -> usize {
+        self.spare.iter().sum()
+    }
+}
+
+/// The strands of a stripe that arrived, and what they say about each other.
+///
+/// The syndromes are sums that are zero wherever those strands agree.
+/// Undamaged strands need nothing more, and only the byte positions with a
+/// nonzero syndrome go through [`find_errors`].
+struct Word<'a> {
+    received: &'a [Option<Vec<u8>>],
+    parity_count: usize,
+    points: Vec<u8>,
+    gaps: Vec<u8>,
+    rows: Vec<Vec<u8>>,
+    /// By syndrome, then by position.
+    syndromes: Vec<Vec<u8>>,
+}
+
+impl<'a> Word<'a> {
+    fn new(received: &'a [Option<Vec<u8>>], parity: &[Option<Vec<u8>>], parity_count: usize) -> Result<Self, RsError> {
+        let k = received.len();
+        let mut points: Vec<u8> = Vec::with_capacity(k + parity_count);
+        let mut strands: Vec<&Vec<u8>> = Vec::with_capacity(k + parity_count);
         for (x, strand) in received.iter().chain(parity).enumerate() {
             if let Some(strand) = strand {
                 points.push(x as u8);
                 strands.push(strand);
             }
         }
-        let erasures = k + n - strands.len();
         if strands.len() < k {
-            return Err(RsError::TooManyErrors { errors: erasures, parity: n });
+            return Err(RsError::TooManyErrors { errors: k + parity_count - strands.len(), parity: parity_count });
         }
 
         let strand_len = strands.iter().map(|s| s.len()).max().unwrap_or(0);
-        let mut rows: Vec<Vec<u8>> = strands
+        let rows: Vec<Vec<u8>> = strands
             .iter()
             .map(|&s| {
                 let mut row = s.clone();
@@ -437,9 +508,8 @@ impl ReedSolomon {
             })
             .collect();
 
-        let checks = rows.len() - k;
         let gaps = GF256::inverse_gaps(&points);
-        let mut syndromes = vec![vec![0u8; strand_len]; checks];
+        let mut syndromes = vec![vec![0u8; strand_len]; rows.len() - k];
         for ((&x, &gap), row) in points.iter().zip(&gaps).zip(&rows) {
             let mut factor = gap;
             for syndrome in &mut syndromes {
@@ -447,24 +517,37 @@ impl ReedSolomon {
                 factor = GF256::mul(factor, x);
             }
         }
-        for pos in 0..strand_len {
-            if syndromes.iter().all(|s| s[pos] == 0) {
-                continue;
-            }
-            let here: Vec<u8> = syndromes.iter().map(|s| s[pos]).collect();
-            let errors = find_errors(&here, &points)
-                .ok_or(RsError::TooManyErrors { errors: erasures.max(checks / 2 + 1), parity: n })?;
+        Ok(Self { received, parity_count, points, gaps, rows, syndromes })
+    }
+
+    fn damaged_positions(&self) -> Vec<usize> {
+        let len = self.rows.first().map_or(0, Vec::len);
+        (0..len).filter(|&pos| self.syndromes.iter().any(|s| s[pos] != 0)).collect()
+    }
+
+    /// Every position corrected on its own.
+    fn correct(&self) -> Result<Corrected, RsError> {
+        let k = self.received.len();
+        let checks = self.syndromes.len();
+        let mut rows = self.rows.clone();
+        let mut spare = vec![checks; rows.first().map_or(0, Vec::len)];
+        for pos in self.damaged_positions() {
+            let here: Vec<u8> = self.syndromes.iter().map(|s| s[pos]).collect();
+            let erasures = k + self.parity_count - rows.len();
+            let errors = find_errors(&here, &self.points)
+                .ok_or(RsError::TooManyErrors { errors: erasures.max(checks / 2 + 1), parity: self.parity_count })?;
+            spare[pos] -= 2 * errors.len();
             for (i, value) in errors {
-                rows[i][pos] ^= GF256::div(value, gaps[i]);
+                rows[i][pos] ^= GF256::div(value, self.gaps[i]);
             }
         }
 
         // Any k strands give the missing ones.
-        let missing: Vec<u8> = (0..k).filter(|&i| received[i].is_none()).map(|i| i as u8).collect();
-        let restored: Vec<Vec<u8>> = GF256::interpolation_weights(&points[..k], &missing)
+        let missing: Vec<u8> = (0..k).filter(|&i| self.received[i].is_none()).map(|i| i as u8).collect();
+        let restored: Vec<Vec<u8>> = GF256::interpolation_weights(&self.points[..k], &missing)
             .iter()
             .map(|weights| {
-                let mut strand = vec![0u8; strand_len];
+                let mut strand = vec![0u8; spare.len()];
                 for (&weight, row) in weights.iter().zip(&rows) {
                     GF256::add_scaled(&mut strand, weight, row);
                 }
@@ -473,8 +556,92 @@ impl ReedSolomon {
             .collect();
 
         let (mut present, mut restored) = (rows.into_iter(), restored.into_iter());
-        Ok(received.iter().filter_map(|s| if s.is_some() { present.next() } else { restored.next() }).collect())
+        let strands = self.received.iter().filter_map(|s| if s.is_some() { present.next() } else { restored.next() }).collect();
+        Ok(Corrected { strands, spare })
     }
+}
+
+/// Sets of strands that can be wrong at the damaged positions, the smallest
+/// first, by their points.
+///
+/// A strand that got a wrong vote, or another strand's reads, is wrong at
+/// most of its positions, and so the same few strands are wrong at every
+/// position of the stripe. One polynomial whose roots are their points then
+/// makes a recurrence of the syndromes of every position: with `count` wrong
+/// strands and `n` syndromes a position gives `n - count` equations for its
+/// `count` coefficients, and a few positions together have enough up to
+/// `count = n - 1`. This is the decoding of interleaved Reed-Solomon codes
+/// (Bleichenbacher, Kiayias and Yung 2003; Schmidt, Sidorenko and Bossert
+/// 2009). Correcting a position on its own takes two syndromes for each wrong
+/// strand, one to find it and one for its value.
+///
+/// Other strands can be wrong here and there as well, and a position where
+/// one is fits no such polynomial. So after all the positions together, small
+/// samples of them are tried, for up to `MOST_SAMPLED` strands.
+fn wrong_strands<'a>(syndromes: &'a [Vec<u8>], points: &'a [u8], damaged: &'a [usize]) -> impl Iterator<Item = Vec<u8>> + 'a {
+    const SAMPLES: usize = 32;
+    /// A sample costs the cube of the number of strands. At parity 200 a
+    /// stripe past correction would take ten seconds without a limit.
+    const MOST_SAMPLED: usize = 32;
+    let mut rng = StableRng::seed_from_u64(damaged.len() as u64);
+    let together = (1..syndromes.len()).filter_map(move |count| shared_errors(syndromes, points, damaged, count));
+    let sampled = (1..syndromes.len()).take(MOST_SAMPLED).flat_map(move |count| {
+        let size = (count + TRUSTED_SPARE).div_ceil(syndromes.len() - count);
+        let samples = if size < damaged.len() { SAMPLES } else { 0 };
+        let sets: Vec<Vec<u8>> = (0..samples)
+            .filter_map(|_| {
+                let mut positions = damaged.to_vec();
+                for i in 0..size {
+                    positions.swap(i, rng.gen_range(i..damaged.len()));
+                }
+                shared_errors(syndromes, points, &positions[..size], count)
+            })
+            .collect();
+        sets
+    });
+    together.chain(sampled)
+}
+
+/// The one set of `count` strands whose errors explain the syndromes at all
+/// of `positions`, if there is one.
+fn shared_errors(syndromes: &[Vec<u8>], points: &[u8], positions: &[usize], count: usize) -> Option<Vec<u8>> {
+    // For p_0 + p_1 x + ... + x^count with the wrong points as its roots, the
+    // sum of p_j * S_(s+j) is zero for every s. Each such equation, less what
+    // the ones before it say, gives one more coefficient, nothing, or a
+    // contradiction. (pivot, equation with a 1 there)
+    let mut equations: Vec<(usize, Vec<u8>)> = Vec::with_capacity(count);
+    for &pos in positions {
+        for s in 0..syndromes.len() - count {
+            let mut equation: Vec<u8> = syndromes[s..=s + count].iter().map(|syndrome| syndrome[pos]).collect();
+            for (pivot, known) in &equations {
+                let factor = equation[*pivot];
+                GF256::add_scaled(&mut equation, factor, known);
+            }
+            match equation[..count].iter().position(|&c| c != 0) {
+                Some(pivot) => {
+                    let inverse = GF256::inv(equation[pivot]);
+                    equation.iter_mut().for_each(|c| *c = GF256::mul(*c, inverse));
+                    for (_, known) in &mut equations {
+                        let factor = known[pivot];
+                        GF256::add_scaled(known, factor, &equation);
+                    }
+                    equations.push((pivot, equation));
+                }
+                None if equation[count] != 0 => return None,
+                None => {}
+            }
+        }
+    }
+    if equations.len() < count {
+        return None;
+    }
+    let mut polynomial = vec![1u8; count + 1];
+    for (pivot, equation) in &equations {
+        polynomial[*pivot] = equation[count];
+    }
+    let at = |x: u8| polynomial.iter().rev().fold(0, |sum, &c| GF256::mul(sum, x) ^ c);
+    let wrong: Vec<u8> = points.iter().copied().filter(|&x| at(x) == 0).collect();
+    (wrong.len() == count).then_some(wrong)
 }
 
 /// The wrong symbols of a word, from its syndromes `S_s = sum of e_i *
@@ -873,5 +1040,71 @@ mod tests {
         let config = RsConfig::new(6);
         assert_eq!(config.max_erasures(), 6);
         assert_eq!(config.max_errors(), 3);
+    }
+
+    /// A stripe of `k` random strands of `len` symbols, with its parity.
+    fn stripe(rng: &mut StableRng, k: usize, len: usize, parity: usize) -> Vec<Option<Vec<u8>>> {
+        let data: Vec<Vec<u8>> = (0..k).map(|_| (0..len).map(|_| rng.gen_u8()).collect()).collect();
+        let parity = ReedSolomon::new(RsConfig::new(parity)).encode_block(&data).unwrap();
+        data.into_iter().chain(parity).map(Some).collect()
+    }
+
+    /// Makes `count` of the strands other ones, and says which.
+    fn replace_strands(rng: &mut StableRng, word: &mut [Option<Vec<u8>>], count: usize) -> Vec<usize> {
+        let mut wrong: Vec<usize> = Vec::new();
+        while wrong.len() < count {
+            let i = rng.gen_range(0..word.len());
+            if !wrong.contains(&i) {
+                let len = word[i].as_ref().unwrap().len();
+                word[i] = Some((0..len).map(|_| rng.gen_u8()).collect());
+                wrong.push(i);
+            }
+        }
+        wrong
+    }
+
+    /// A strand that is another one is wrong at every position. Position by
+    /// position half as many of them as there is parity can be corrected;
+    /// together they give themselves away up to one less than the parity.
+    #[test]
+    fn strands_that_are_wrong_throughout_are_found_from_all_positions_together() {
+        let mut rng = StableRng::seed_from_u64(25);
+        for (k, len, parity) in [(248, 41, 8), (60, 41, 8), (30, 38, 16), (100, 20, 4), (10, 41, 3)] {
+            let rs = ReedSolomon::new(RsConfig::new(parity));
+            for wrong in 0..=parity + 1 {
+                let word = stripe(&mut rng, k, len, parity);
+                let mut damaged = word.clone();
+                replace_strands(&mut rng, &mut damaged, wrong);
+                let right: Vec<Vec<u8>> = word[..k].iter().flatten().cloned().collect();
+                let got = rs.decode_block(&damaged[..k], &damaged[k..]).ok();
+                let expected = (wrong < parity).then_some(right);
+                assert!(got == expected, "{wrong} wrong of {k}, parity {parity}: {}", got.is_some());
+            }
+        }
+    }
+
+    /// Lost strands use up a parity strand each, and the others are still
+    /// found, with wrong symbols here and there in still others.
+    #[test]
+    fn wrong_strands_are_found_beside_lost_ones_and_stray_errors() {
+        let mut rng = StableRng::seed_from_u64(26);
+        let (k, len, parity) = (248, 41, 8);
+        let rs = ReedSolomon::new(RsConfig::new(parity));
+        for _ in 0..40 {
+            let word = stripe(&mut rng, k, len, parity);
+            let mut damaged = word.clone();
+            let wrong = replace_strands(&mut rng, &mut damaged, 4);
+            let lost = (0..).map(|_| rng.gen_range(0..k)).find(|i| !wrong.contains(i)).unwrap();
+            damaged[lost] = None;
+            // At most one to a position: the 3 syndromes the 4 wrong and the
+            // lost one leave correct that and no more.
+            for at in (0..len).step_by(3) {
+                if let Some(strand) = damaged[rng.gen_range(0..k)].as_mut() {
+                    strand[at] ^= rng.gen_range(1..256) as u8;
+                }
+            }
+            let right: Vec<Vec<u8>> = word[..k].iter().flatten().cloned().collect();
+            assert!(rs.decode_block(&damaged[..k], &damaged[k..]).ok() == Some(right));
+        }
     }
 }

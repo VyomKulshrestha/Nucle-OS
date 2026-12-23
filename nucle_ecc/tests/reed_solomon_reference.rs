@@ -299,13 +299,15 @@ fn parity_over_a_short_last_strand_is_unchanged() {
     assert_eq!(ReedSolomon::new(RsConfig::new(5)).encode_block(&data).unwrap(), reference::encode(&data, 5));
 }
 
-/// Random damage from none to well past what the parity can correct,
-/// erasures included: the same words decode, to the same data, and the same
-/// fail. NUCLE_RS_CASES sets how many words a longer run tries.
+/// Random damage from none to well past what the parity can correct at each
+/// position, erasures included: what the earlier decoder decodes comes out
+/// the same. What it refuses is refused or, with the positions taken
+/// together, decoded to what was written. NUCLE_RS_CASES sets how many words
+/// a longer run tries.
 #[test]
 fn the_same_words_decode_to_the_same_data() {
     let mut rng = StableRng::seed_from_u64(3);
-    let (mut decoded, mut refused) = (0, 0);
+    let (mut decoded, mut more, mut refused) = (0, 0, 0);
     let cases = std::env::var("NUCLE_RS_CASES").ok().and_then(|n| n.parse().ok()).unwrap_or(400);
     let mut shapes: Vec<(usize, usize)> = (0..cases).map(|_| (rng.gen_range(1..30), rng.gen_range(1..17))).collect();
     shapes.extend([(240, 16), (255, 1), (254, 2), (250, 6), (3, 253)]);
@@ -327,12 +329,18 @@ fn the_same_words_decode_to_the_same_data() {
         }
         let (received, stored_parity) = word.split_at(k);
         let got = rs.decode_block(received, stored_parity).ok();
-        assert_eq!(got, reference::decode(received, stored_parity), "{k} data strands, {parity} parity strands");
-        match got {
-            Some(_) => decoded += 1,
-            None => refused += 1,
+        match (got, reference::decode(received, stored_parity)) {
+            (got, Some(before)) => {
+                assert_eq!(got, Some(before), "{k} data strands, {parity} parity strands");
+                decoded += 1;
+            }
+            (Some(got), None) => {
+                assert_eq!(got, data, "{k} data strands, {parity} parity strands");
+                more += 1;
+            }
+            (None, None) => refused += 1,
         }
     }
-    println!("{decoded} decoded, {refused} refused, all as before");
+    println!("{decoded} decoded as before, {more} that were refused, {refused} refused");
     assert!(decoded > shapes_tried / 4 && refused > shapes_tried / 20, "{decoded} decoded, {refused} refused");
 }

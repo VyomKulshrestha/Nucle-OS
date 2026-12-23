@@ -1347,6 +1347,48 @@ three parities, and reads 6 to 70 times faster. A unit test puts two wrong
 strands at the very end of the codeword at parities 4 to 64, with and
 without erasures; the old decoder failed 7 of those 9 cases.
 
+**A wrong strand is wrong all along.** Correcting each byte position on its
+own takes two parity strands for a wrong strand, one to find it and one for its
+value, so parity 8 corrects four. But a strand that got a wrong vote or another
+strand's reads is wrong at most of its positions, and so the same few strands
+are wrong at every position of the stripe. Taken together the positions show
+which ones: a polynomial whose roots are the wrong strands makes a recurrence
+of every position's syndromes, and a few positions have enough equations for
+its coefficients. This is the decoding of interleaved Reed-Solomon codes
+(Bleichenbacher, Kiayias and Yung 2003; Schmidt, Sidorenko and Bossert 2009).
+The strands it finds are then restored like lost ones, for one parity strand
+each, so parity 8 corrects seven, or in general one less than the parity left
+over from lost strands. `wrong_strands` looks at all damaged positions first
+and then at small samples of them, since here and there another strand can be
+wrong too, and takes a result only if at least four bytes of parity beyond
+those it needed agree with it. It runs only for a stripe that failed position by
+position.
+
+With strands of one stripe replaced by random bases, 20 files each read back:
+
+| Codec | File | Parity | Wrong strands | Files right |
+|---|---:|---:|---:|---:|
+| ternary, Yin-Yang, Fountain | 1 KB | 4 | 2, 3 | 20 of 20 each |
+| ternary, Yin-Yang, Fountain | 20 KB | 8 | 4, 5, 6, 7 | 20 of 20 each |
+| ternary, Yin-Yang | 20 KB | 16 | 8 to 15 | 20 of 20 each |
+| any of these | | n | n, n + 1 | 1 of 320, a Fountain file |
+
+Before, none of 20 ternary files of 1 KB at parity 4 came back with 3 wrong
+strands. Through simulated sequencing, 100 files of 4,000 bytes at each
+coverage, the same ones before and after:
+
+| Channel | Codec | Parity | Right before | Right now |
+|---|---|---:|---:|---:|
+| Nanopore, 6 reads per strand | ternary | 8 | 80 | 92 |
+| Nanopore, 6 reads per strand | Yin-Yang | 8 | 50 | 68 |
+| Nanopore, 6 reads per strand | ternary, Yin-Yang | 16 | 100, 98 | 100, 100 |
+| Illumina, 2 reads per strand | ternary | 8 | 57 | 60 |
+| Illumina, 2 reads per strand | Yin-Yang | 8 | 83 | 87 |
+
+At 4 Nanopore reads and at 1 Illumina read none came back either way, and at 8
+and 3 all did. `nucle_vfs/tests/wrong_strands.rs` measures both tables again.
+HEDGES strands carry a CRC, so a wrong one already counted as lost.
+
 That decoder interpolated the whole stripe at every byte position, damaged
 or not, and the encoder redid a Lagrange interpolation for every parity
 byte, all with bitwise field multiplication. Both now work on whole strands
@@ -1420,16 +1462,26 @@ the consensus codecs it asks for more parity than this decoder needs.
 
 ### How far a failed read goes
 
-When a decoded file does not match its hash, `retry_decode_within` marks one
-more strand as lost and decodes again, for every strand and as many rounds as
-the parity has room for. Each retry decodes the whole file. For 1 KB of
-ternary at 16 parity strands that is 1,416 retries in under a second; for
-100 KB, 136,584 of 11 ms each, which is 25 minutes, and for 1 MB two days. So
-the search ends at `RETRY_WORK`, counted in symbols added to syndromes plus
+A stripe can still be past correction: with strands wrong at different places,
+or as many of them wrong as there is parity. `retry_decode_within` then marks
+one more of its strands as lost and decodes the stripe again, for every strand
+and as many rounds as the parity has room for, starting with the strands whose
+reads agreed least. That is at most a few thousand decodes of one stripe, a
+second or two. A result that enough of the parity agrees with settles the
+stripe; one that uses all of the parity can only be told by the hash of the
+whole file, which works when it is the last stripe left.
+
+The retries used to go through the strands of the whole file and decode all of
+it each time. At 200 KB, parity 8 and one failed stripe that was 66,092
+retries, of which a minute was enough for 4,469, nearly all of them with
+strands from stripes that were fine. There were none at all if the file had
+lost as many strands as one stripe has parity.
+
+The search ends at `RETRY_WORK`, counted in symbols added to syndromes plus
 what decoding and hashing the file takes, and not in time, so that what can be
-read does not depend on the machine. The 1 KB file keeps every retry and the
-100 KB file gets some 3,600. However large a file is, it gets `MIN_RETRIES`,
-the 8 least certain strands. The error says how many were made of how many.
+read does not depend on the machine. It is about a minute on one core, enough
+for dozens of failed stripes; `MIN_RETRIES` are made whatever they cost. The
+error says how many stripes failed and how many retries were made of how many.
 
 ### Parity planning
 
