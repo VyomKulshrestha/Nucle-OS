@@ -9,13 +9,16 @@
 //!   the variable is `genome`, stores the file called `genmoe`. Programs
 //!   written for 1.0 name files that way on purpose, so it still does, with
 //!   an `E-FILE-NAME-UNDECLARED` warning that quoting the name removes.
-//! - **A store into a pool that holds no files.** A pool that `simulate`,
-//!   `synthesise`, `sequence` or `consensus_vote` gives back has the type
-//!   of a real one, and exists only while checking. Storing into one is an
-//!   `E-STORE-POOL-SIMULATED` error, and so is passing one to a function or
-//!   closure that is certain to store into it. "Certain" leaves out the
-//!   arms of a `match` and loops over a pool's files, which may never run;
-//!   those fail when they do.
+//! - **A store into or a delete from a pool that holds no files.** A pool
+//!   that `simulate`, `synthesise`, `sequence` or `consensus_vote` gives back
+//!   has the type of a real one, and exists only while checking. One declared
+//!   in the body of a function or a closure does not exist when the program
+//!   runs either, which only makes the program's own. Storing into one is an
+//!   `E-STORE-POOL-SIMULATED` error and deleting from one an
+//!   `E-DELETE-POOL-SIMULATED` error, and so is passing one to a function or
+//!   closure that is certain to do it. "Certain" leaves out the arms of a
+//!   `match` and loops over a pool's files, which may never run; those fail
+//!   when they do.
 
 use crate::ast::*;
 use crate::names::{self, Callee, Names};
@@ -50,13 +53,14 @@ pub fn check(program: &Program, report: &mut TypeReport) {
     for finding in walk.findings {
         match finding {
             Finding::NoSuchFile { span, message } => report.warning(span, "E-FILE-NAME-UNDECLARED", message),
-            Finding::HoldsNoFiles { span, message, uncalled } => {
-                let error = Diagnostic { level: DiagnosticLevel::Error, code: "E-STORE-POOL-SIMULATED".to_string(), message, span };
+            Finding::HoldsNoFiles { span, code, message, uncalled } => {
+                let error = Diagnostic { level: DiagnosticLevel::Error, code: code.to_string(), message, span };
                 report.diagnostics.extend(match uncalled {
                     Some(name) => in_uncalled_function(error, &name),
                     None => Some(error),
                 });
             }
+            Finding::PoolInABody { span, message } => report.warning(span, "E-POOL-NESTED", message),
         }
     }
 }
@@ -71,6 +75,8 @@ enum PoolKind {
     Declared,
     /// Exists only while checking.
     Simulated,
+    /// Declared in the body of a function or a closure.
+    InABody,
     /// Simulated, and handed to the function being followed by its caller,
     /// who is the one to tell.
     Passed,
@@ -80,7 +86,15 @@ enum PoolKind {
 
 impl PoolKind {
     fn holds_no_files(self) -> bool {
-        matches!(self, PoolKind::Simulated | PoolKind::Passed)
+        matches!(self, PoolKind::Simulated | PoolKind::InABody | PoolKind::Passed)
+    }
+
+    /// Why it holds no files, after "is".
+    fn why(self) -> &'static str {
+        match self {
+            PoolKind::InABody => "declared inside a function or a closure, where it does not exist when the program runs",
+            _ => "a simulated, synthesized, sequenced or recovered pool, which holds no files",
+        }
     }
 }
 
@@ -116,15 +130,22 @@ type Scope<'p> = Names<Held<'p>>;
 enum Finding {
     NoSuchFile { span: Span, message: String },
     /// ...in the function `uncalled`, if it is in one nothing can call.
-    HoldsNoFiles { span: Span, message: String, uncalled: Option<String> },
+    HoldsNoFiles { span: Span, code: &'static str, message: String, uncalled: Option<String> },
+    PoolInABody { span: Span, message: String },
 }
 
 /// What a call does with the pools passed to it.
 #[derive(Clone, Copy)]
 struct Followed {
     returns: PoolKind,
-    /// It stores into one that holds no files.
+    uses: Uses,
+}
+
+/// What code is certain to do with a pool passed to it that holds no files.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Uses {
     stores: bool,
+    deletes: bool,
 }
 
 struct Walk<'p> {
@@ -137,7 +158,7 @@ struct Walk<'p> {
     findings: Vec<Finding>,
     /// Set while following a call into a body: only what the call's own
     /// pools lead to is of interest, since the body was walked by itself.
-    following: Option<bool>,
+    following: Option<Uses>,
     /// The code at hand may never run.
     uncertain: bool,
     /// Calls already followed, by callee and the pools passed.
@@ -161,6 +182,16 @@ impl<'p> Walk<'p> {
         let mut last = Held::Unknown;
         for decl in body {
             match decl {
+                Declaration::Pool(pool) if self.in_body => {
+                    scope.insert(&pool.name, Held::Pool(PoolKind::InABody));
+                    self.find(Finding::PoolInABody {
+                        span: pool.span,
+                        message: format!(
+                            "pool '{}' is declared inside a function or a closure, where nothing can be stored in it: only the pools a program declares at its top level exist when it runs; declare it there, and pass it if need be",
+                            pool.name
+                        ),
+                    });
+                }
                 Declaration::Pool(pool) => {
                     self.pools.insert(pool.name.clone());
                 }
@@ -176,11 +207,11 @@ impl<'p> Walk<'p> {
                     scope.insert(&binding.name, last.clone());
                 }
                 Declaration::Operation(Operation::Store(op)) => self.store(op, scope),
-                Declaration::Operation(Operation::Delete(op)) => self.file(&op.file, op.span, scope),
+                Declaration::Operation(Operation::Delete(op)) => self.delete(op, scope),
                 Declaration::Pipeline(pipeline) => {
                     for step in &pipeline.steps {
                         if let PipelineStep::Store { pool } = step {
-                            self.target(pool, pipeline.span, scope);
+                            self.target(pool, false, pipeline.span, scope);
                         }
                     }
                 }
@@ -298,7 +329,7 @@ impl<'p> Walk<'p> {
                 Held::Unknown
             }
             Expr::DeleteExpr(op) => {
-                self.file(&op.file, op.span, scope);
+                self.delete(op, scope);
                 Held::Unknown
             }
             Expr::RetrieveExpr(_) | Expr::Number(_) => Held::Unknown,
@@ -335,9 +366,13 @@ impl<'p> Walk<'p> {
         }
         let followed = self.follow(key, body, inner, &kinds);
         let from_caller = kinds.contains(&Some(PoolKind::Passed));
-        if followed.stores && !self.uncertain {
+        if followed.uses != Uses::default() && !self.uncertain {
             match &mut self.following {
-                Some(stores) => *stores |= from_caller,
+                Some(uses) if from_caller => {
+                    uses.stores |= followed.uses.stores;
+                    uses.deletes |= followed.uses.deletes;
+                }
+                Some(_) => {}
                 None => {
                     let simulated: Vec<String> = args
                         .iter()
@@ -345,11 +380,15 @@ impl<'p> Walk<'p> {
                         .filter(|(_, kind)| kind.is_some_and(PoolKind::holds_no_files))
                         .map(|(arg, _)| if let Expr::Variable(name) = arg { format!("'{name}'") } else { "a pool made on the spot".to_string() })
                         .collect();
+                    let kind = kinds.iter().flatten().find(|kind| kind.holds_no_files()).copied().unwrap_or(PoolKind::Simulated);
+                    let (code, does) = if followed.uses.stores { ("E-STORE-POOL-SIMULATED", "stores into") } else { ("E-DELETE-POOL-SIMULATED", "deletes from") };
                     self.find(Finding::HoldsNoFiles {
                         span,
+                        code,
                         message: format!(
-                            "'{name}' stores into the pool it is given, and this call gives it {}, which is simulated, synthesized, sequenced or recovered and holds no files; pass a declared pool",
-                            simulated.join(" and ")
+                            "'{name}' {does} the pool it is given, and this call gives it {}, which is {}; pass a declared pool",
+                            simulated.join(" and "),
+                            kind.why()
                         ),
                         uncalled: self.uncalled.map(str::to_string),
                     });
@@ -365,7 +404,7 @@ impl<'p> Walk<'p> {
 
     /// Follows a call into `body`, whose scope holds the pools it is passed.
     fn follow(&mut self, callee: String, body: &'p [Declaration], mut scope: Scope<'p>, kinds: &[Option<PoolKind>]) -> Followed {
-        const NOTHING: Followed = Followed { returns: PoolKind::Unknown, stores: false };
+        const NOTHING: Followed = Followed { returns: PoolKind::Unknown, uses: Uses { stores: false, deletes: false } };
         let key = (callee, kinds.to_vec());
         if let Some(known) = self.followed.known(&key) {
             return known;
@@ -376,11 +415,11 @@ impl<'p> Walk<'p> {
         }
         let Some(entered) = self.followed.enter(body) else { return NOTHING };
         self.within.insert(key.clone());
-        let outer = (self.following.replace(false), std::mem::take(&mut self.uncertain), std::mem::replace(&mut self.inside, true));
+        let outer = (self.following.replace(Uses::default()), std::mem::take(&mut self.uncertain), std::mem::replace(&mut self.inside, true));
         let last = self.block(body, &mut scope);
-        let stores = self.following == Some(true);
+        let uses = self.following.unwrap_or_default();
         (self.following, self.uncertain, self.inside) = outer;
-        let followed = Followed { returns: if let Held::Pool(kind) = last { kind } else { PoolKind::Unknown }, stores };
+        let followed = Followed { returns: if let Held::Pool(kind) = last { kind } else { PoolKind::Unknown }, uses };
         self.within.remove(&key);
         self.followed.leave(key, followed, entered);
         followed
@@ -388,15 +427,29 @@ impl<'p> Walk<'p> {
 
     fn store(&mut self, op: &StoreOp, scope: &Scope<'p>) {
         self.file(&op.file, op.span, scope);
-        self.target(&op.pool, op.span, scope);
+        self.target(&op.pool, false, op.span, scope);
     }
 
-    fn target(&mut self, pool: &str, span: Span, scope: &Scope<'p>) {
+    fn delete(&mut self, op: &DeleteOp, scope: &Scope<'p>) {
+        self.file(&op.file, op.span, scope);
+        self.target(&op.pool, true, op.span, scope);
+    }
+
+    /// The pool a store goes into, or a delete takes from.
+    fn target(&mut self, pool: &str, deletes: bool, span: Span, scope: &Scope<'p>) {
         match (scope.get(pool), &mut self.following) {
-            (Some(Held::Pool(PoolKind::Passed)), Some(stores)) if !self.uncertain => *stores = true,
-            (Some(Held::Pool(PoolKind::Simulated)), None) => self.find(Finding::HoldsNoFiles {
+            (Some(Held::Pool(PoolKind::Passed)), Some(uses)) if !self.uncertain => {
+                uses.stores |= !deletes;
+                uses.deletes |= deletes;
+            }
+            (Some(Held::Pool(kind @ (PoolKind::Simulated | PoolKind::InABody))), None) => self.find(Finding::HoldsNoFiles {
                 span,
-                message: format!("store target '{pool}' is a simulated, synthesized, sequenced or recovered pool, which holds no files; store into a declared pool"),
+                code: if deletes { "E-DELETE-POOL-SIMULATED" } else { "E-STORE-POOL-SIMULATED" },
+                message: if deletes {
+                    format!("'{pool}', which this deletes from, is {}; delete from a declared pool", kind.why())
+                } else {
+                    format!("store target '{pool}' is {}; store into a declared pool", kind.why())
+                },
                 uncalled: self.uncalled.map(str::to_string),
             }),
             _ => {}

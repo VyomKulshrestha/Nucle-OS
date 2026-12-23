@@ -1024,7 +1024,10 @@ recovery profile along; top-level run-time values such as a stored
 Only a declared pool holds files. A pool that `simulate`, `synthesise`,
 `sequence` or `consensus_vote` gives back exists only while checking, so
 storing into one, or passing one to a function that stores into the
-parameter, is `E-STORE-POOL-SIMULATED`.
+parameter, is `E-STORE-POOL-SIMULATED`, and deleting from one is
+`E-DELETE-POOL-SIMULATED`. A pool declared in the body of a function or a
+closure does not exist when the program runs either. It can be simulated
+there, with an `E-POOL-NESTED` warning, and nothing else.
 
 Functions are declared at the top level, or in a `test` block for that test.
 One declared inside a function or a closure, or in an `if` or a loop at top

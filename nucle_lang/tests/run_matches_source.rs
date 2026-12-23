@@ -511,6 +511,33 @@ fn calling_a_function_declared_inside_another_is_rejected() {
     assert_eq!(errors("test \"t\" {\n  fn inner() returns Void { store \"a.txt\" into hot }\n  let x: Void = inner()\n}\n"), Vec::<String>::new());
 }
 
+/// A delete from a pool that exists only while checking never finds its file.
+#[test]
+fn a_delete_from_a_simulated_pool_is_rejected() {
+    let wipe = "fn wipe(t: Pool<Illumina>) returns Void { delete \"a.txt\" from t confirm physical_key }\n";
+    for body in [
+        "delete \"a.txt\" from noisy confirm physical_key\n".to_string(),
+        "let r: Result<Void, Str> = delete \"a.txt\" from noisy confirm physical_key\n".to_string(),
+        "let recovered: Pool<Recovered> = consensus_vote(noisy, coverage: 10x)\ndelete \"a.txt\" from recovered confirm physical_key\n".to_string(),
+        "fn f() returns Void { delete \"a.txt\" from noisy confirm physical_key }\n".to_string(),
+        format!("{wipe}let x: Void = wipe(noisy)\n"),
+        format!("{wipe}fn relay(t: Pool<Illumina>) returns Void {{ let x: Void = wipe(t) }}\nlet x: Void = relay(noisy)\n"),
+        "let c: Fn(Pool<Illumina>) -> Void = fn(t: Pool<Illumina>) -> Void { delete \"a.txt\" from t confirm physical_key }\nlet x: Void = c(noisy)\n".to_string(),
+    ] {
+        assert_eq!(errors(&body), ["E-DELETE-POOL-SIMULATED"], "{body}");
+    }
+    // From a declared one, and from an arm that may not run.
+    for body in [
+        format!("{wipe}store \"a.txt\" into hot\nlet x: Void = wipe(hot)\n"),
+        "enum E { A, B }\nfn f(e: E, t: Pool<Illumina>) returns Void { let r: Result<Void, Str> = match e { A => delete \"a.txt\" from t confirm physical_key, B => Err(\"no\") } }\nlet x: Void = f(E::B, noisy)\n".to_string(),
+    ] {
+        assert_eq!(errors(&body), Vec::<String>::new(), "{body}");
+    }
+    // Both are said of a function that does both.
+    let both = "fn turn(t: Pool<Illumina>) returns Void { store \"a.txt\" into t delete \"a.txt\" from t confirm physical_key }\nlet x: Void = turn(noisy)\n";
+    assert_eq!(errors(both), ["E-STORE-POOL-SIMULATED"]);
+}
+
 /// A pool is followed through functions, but not down any number of them: a long
 /// enough chain ended the compiler. What is found does not hang on which end of
 /// the chain is looked at first.
@@ -532,6 +559,38 @@ fn a_pool_is_followed_through_functions_only_so_far() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+/// Only the program's own pools exist when it runs. One declared in a body
+/// passed the check, and every store into it failed.
+#[test]
+fn a_pool_declared_in_a_function_holds_no_files() {
+    let pool = "pool inner: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }";
+    // It can be simulated, as in 1.0, with a warning.
+    let simulated = format!("fn f() returns Void {{\n  {pool}\n  let n: Pool<Illumina> = simulate inner under Illumina\n  assert n < 0.4\n}}\nlet x: Void = f()\n");
+    assert_eq!(errors(&simulated), Vec::<String>::new());
+    assert_eq!(warnings(&simulated).iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), ["E-POOL-NESTED"]);
+    let put = "fn put(t: Pool<Illumina>) returns Void { store \"a.txt\" into t }\n";
+    for (inside, code) in [
+        ("store \"a.txt\" into inner", "E-STORE-POOL-SIMULATED"),
+        ("let x: Void = put(inner)", "E-STORE-POOL-SIMULATED"),
+        ("let again: Pool<Illumina> = inner\n  store \"a.txt\" into again", "E-STORE-POOL-SIMULATED"),
+        ("delete \"a.txt\" from inner confirm physical_key", "E-DELETE-POOL-SIMULATED"),
+        ("pipeline p { encode \"a.txt\" using Ternary, protect with redundancy 4x, store into inner }", "E-STORE-POOL-SIMULATED"),
+    ] {
+        for body in [format!("{put}fn f() returns Void {{\n  {pool}\n  {inside}\n}}\n"), format!("{put}let c: Fn() -> Void = fn() -> Void {{\n  {pool}\n  {inside}\n}}\n")] {
+            assert_eq!(errors(&body), [code], "{body}");
+            let says = diagnostics(&body, DiagnosticLevel::Error).remove(0).1;
+            assert!(says.contains("declared inside a function or a closure"), "{says}");
+        }
+    }
+    // One in an `if`, a loop or a `test` is the program's.
+    for body in [
+        format!("if 1 < 2 {{\n  {pool}\n}}\nstore \"a.txt\" into inner\n"),
+        format!("test \"t\" {{\n  {pool}\n  store \"a.txt\" into inner\n}}\n"),
+    ] {
+        assert_eq!((errors(&body), warnings(&body)), (vec![], vec![]), "{body}");
+    }
 }
 
 #[test]
