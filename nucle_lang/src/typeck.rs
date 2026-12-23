@@ -219,6 +219,13 @@ struct TypeChecker {
     /// `check_instantiation` checks it concretely: a `let` annotation
     /// naming a type parameter means that profile there.
     type_substitution: HashMap<String, PoolState>,
+    /// The body of each closure literal in the `let` being checked, with
+    /// its `if`s and list `for`s resolved, so the program that runs holds
+    /// these and not what the source had. Keyed by the address of the
+    /// literal's own body, which identifies it for as long as the `let` is
+    /// borrowed: its span does not, since every declaration spliced in by
+    /// an `import` has the import's.
+    resolved_closures: HashMap<usize, Vec<Declaration>>,
     report: TypeReport,
 }
 
@@ -314,8 +321,10 @@ impl TypeChecker {
                 vec![declaration.clone()]
             }
             Declaration::Let(binding) => {
+                self.resolved_closures.clear();
                 self.check_let(binding);
-                vec![declaration.clone()]
+                let expr = with_resolved_closures(&binding.expr, &self.resolved_closures);
+                vec![Declaration::Let(LetDecl { expr, ..binding.clone() })]
             }
             Declaration::Operation(Operation::Store(store)) => {
                 self.check_store(store);
@@ -1723,6 +1732,9 @@ impl TypeChecker {
         for decl in body {
             desugared_body.extend(closure_checker.check_declaration_single(decl));
         }
+        if !body.is_empty() {
+            self.resolved_closures.insert(body.as_ptr() as usize, desugared_body.clone());
+        }
 
         self.report.diagnostics.extend(closure_checker.report.diagnostics);
 
@@ -3089,6 +3101,50 @@ fn substitute_expr(expr: &Expr, binding: &str, value: &str, literal: bool) -> Ex
             variant: variant.clone(),
             payload: payload.as_ref().map(|inner| Box::new(substitute_expr(inner, binding, value, literal))),
         },
+    }
+}
+
+/// `expr` with each closure literal's body replaced by the one `resolved`
+/// has for it (see `TypeChecker::resolved_closures`). A closure inside one
+/// of those bodies was replaced when that body's own `let` was checked.
+fn with_resolved_closures(expr: &Expr, resolved: &HashMap<usize, Vec<Declaration>>) -> Expr {
+    let within = |inner: &Expr| Box::new(with_resolved_closures(inner, resolved));
+    match expr {
+        Expr::Closure { type_params, params, return_type, body, span } => Expr::Closure {
+            type_params: type_params.clone(),
+            params: params.clone(),
+            return_type: return_type.clone(),
+            body: resolved.get(&(body.as_ptr() as usize)).unwrap_or(body).clone(),
+            span: *span,
+        },
+        Expr::FunctionCall { name, args, explicit_type_args } => Expr::FunctionCall {
+            name: name.clone(),
+            args: args.iter().map(|arg| with_resolved_closures(arg, resolved)).collect(),
+            explicit_type_args: explicit_type_args.clone(),
+        },
+        Expr::BinaryOp { op, left, right } => Expr::BinaryOp { op: *op, left: within(left), right: within(right) },
+        Expr::Not(inner) => Expr::Not(within(inner)),
+        Expr::Try(inner) => Expr::Try(within(inner)),
+        Expr::Ok(inner) => Expr::Ok(within(inner)),
+        Expr::Err(inner) => Expr::Err(within(inner)),
+        Expr::Match { scrutinee, arms } => Expr::Match {
+            scrutinee: within(scrutinee),
+            arms: arms.iter().map(|arm| MatchArm { body: within(&arm.body), ..arm.clone() }).collect(),
+        },
+        Expr::EnumConstruct { enum_name, variant, payload } => Expr::EnumConstruct {
+            enum_name: enum_name.clone(),
+            variant: variant.clone(),
+            payload: payload.as_deref().map(within),
+        },
+        Expr::SimulatePool { .. }
+        | Expr::SynthesizePool { .. }
+        | Expr::SequencePool { .. }
+        | Expr::Variable(_)
+        | Expr::StringLiteral(_)
+        | Expr::Number(_)
+        | Expr::StoreExpr(_)
+        | Expr::RetrieveExpr(_)
+        | Expr::DeleteExpr(_) => expr.clone(),
     }
 }
 

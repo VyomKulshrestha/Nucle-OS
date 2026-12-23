@@ -93,7 +93,9 @@ execution model was "compile a static plan, then run it," with no runtime
 branch or loop anywhere in a compiled program. `for f in files of pool` is
 the exception: the checker keeps it, and `codegen::run_files_loop` walks
 the pool's files when the program reaches it, running the body like a
-function body once per file.
+function body once per file. A closure's body is resolved like any other,
+when the `let` holding the literal is checked, and the literal in the
+returned `Program` carries the resolved body.
 `check_and_desugar` evaluates each `if` condition once and keeps only the
 taken branch (closer to `#[cfg(...)]` than a real conditional; the untaken
 branch is checked on a copy of the checker and its errors become

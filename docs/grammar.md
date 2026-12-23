@@ -451,7 +451,8 @@ for target in [archive] {
       }
   }
   ```
-- `if` and a list `for` are resolved away during type checking;
+- `if` and a list `for` are resolved away during type checking, in the
+  bodies of functions, closures and tests as well as at top level;
   `codegen`/the simulation backend only see a runtime `for` over a pool's
   files.
 
