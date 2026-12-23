@@ -1067,16 +1067,77 @@ fn a_payload_has_the_ceiling_of_the_enum_it_was_made_with() {
     }
 }
 
-/// ...and a payload that is a closure in one of them and a string in the
-/// other cannot be passed on as either.
+/// Which closures a closure takes is part of its type too, so where that
+/// depends on the enum, it cannot be passed on.
 #[test]
-fn a_payload_that_may_be_a_closure_is_not_passed_on_as_a_string() {
-    let says = "fn says(s: Str) returns Void {\n    let x: Void = s()\n}\nfn s() returns Void { }\nfn g() returns Void { }\n";
-    let src = says.to_string() + &two_enums("Fn() -> Void", "Str", "says(g)");
-    assert!(diagnostic_codes(&src).contains(&"E-FN-EFFECT-ARG-MISMATCH".to_string()));
-    let src = says.to_string() + &two_enums("Fn() -> Void", "Str", "g()");
-    assert!(check_source(&src).ok);
-    assert_eq!(effect_of(&src, "t"), Effect::Destructive);
+fn a_payload_that_takes_closures_is_not_passed_on_under_another_ceiling() {
+    let gives = "fn gives(k: Fn(Fn() -> Void confirm physical_key) -> Void) returns Void {\n    let x: Void = k(fn() -> Void { let y: Void = wipe() })\n}\n";
+    let takes = |ceiling: &str| format!("Fn(Fn() -> Void confirm {ceiling}) -> Void");
+    let closure = "fn(k: Fn() -> Void confirm hardware) -> Void { let x: Void = k() }";
+    let src = two_enums(&takes("hardware"), &takes("physical_key"), "gives(g)")
+        .replace("fn() -> Void { delete \"a.txt\" from archive confirm physical_key }", closure)
+        .replace("let t: Void = uses(makes())", &format!("{gives}let t: Void = uses(makes())"));
+    let found = check_source(&src).diagnostics;
+    let refused = found.iter().any(|d| d.code == "E-FN-EFFECT-ARG-MISMATCH" && d.message.contains("several enums called 'L'"));
+    assert!(refused, "{found:?}\n{src}");
+}
+
+/// What is wrong with a value of the other enum beyond its ceilings shows
+/// only when the program runs. A run took no arm, or the arm with a closure
+/// where the checker had seen a string, and went on. It stops there now, also
+/// in a function that returns a `Result`, whose caller could catch an `Err`.
+#[test]
+fn a_run_stops_at_a_value_of_another_enum_that_no_arm_fits() {
+    let program = |made: &str, value: &str, arms: &str| {
+        format!(
+            "{POOL}store \"a.txt\" into archive\nfn quiet() returns Void {{ }}\nfn says(s: Str) returns Void {{ }}\n\
+             fn makes() returns L {{\n    enum L {{ {made} }}\n    let j: L = {value}\n}}\n\
+             fn uses(j: L) returns Result<DnaFile, Str> {{\n    enum L {{ Run(Str), Skip }}\n    let t: Void = match j {{\n{arms}\n    }}\n    let r: Result<DnaFile, Str> = store \"b.txt\" into archive\n}}\n\
+             let t: Void = match uses(makes()) {{\n    Ok(file) => quiet(),\n    Err(why) => quiet(),\n}}\n\
+             store \"b.txt\" into archive\n"
+        )
+    };
+    let both = "        Run(g) => says(g),\n        Skip => quiet(),";
+    let stops = [
+        ("Run(Str), Skip, More", "L::More", both, "it has a variant 'More', which this `match` has no arm for"),
+        ("Run(Fn() -> Void), Skip", "L::Run(fn() -> Void { })", both, "its variant 'Run' carries a Fn() -> Void, and the one this `match` has an arm for carries a Str"),
+        ("Run(Fn() -> Void), Skip", "L::Run(fn() -> Void { })", "        Run(g) => says(g),\n        _ => quiet(),", "has an arm for carries a Str"),
+        ("Run(Fn() -> Void), Skip", "L::Run(fn() -> Void { })", "        Run => quiet(),\n        Skip => quiet(),", "has an arm for carries a Str"),
+        ("Run, Skip", "L::Run", both, "its variant 'Run' carries nothing"),
+    ];
+    for (made, value, arms, says) in stops {
+        let src = program(made, value, arms);
+        let mut plan = compile(&src).unwrap();
+        assert!(plan.type_report.diagnostics.iter().any(|d| d.code == "E-ENUM-NAME-CLASH"), "{src}");
+        let dir = std::env::temp_dir().join(format!("nsl_wrong_enum_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for file in ["a.txt", "b.txt"] {
+            std::fs::write(dir.join(file), "x").unwrap();
+        }
+        let error = execute_program(&mut NucleOS::new(1), &mut plan, &dir).unwrap_err();
+        let trace = take_run_trace();
+        let _ = std::fs::remove_dir_all(&dir);
+        let line = |text: &str| src.lines().position(|line| line.trim() == text).unwrap() + 1;
+        for part in [
+            format!("the enum 'L' declared on line {}", line("enum L { Run(Str), Skip }")),
+            format!("another enum 'L', the one declared on line {}", line(&format!("enum L {{ {made} }}"))),
+            says.to_string(),
+        ] {
+            assert!(error.contains(&part), "{part:?} is not in {error:?}\n{src}");
+        }
+        // Only the store before it ran.
+        assert_eq!((trace.effects.len(), trace.faults, trace.wrong_enum.is_some()), (1, vec![], true), "{src}");
+    }
+    // An arm for whatever is left takes a variant it has never heard of, and
+    // the variants the two have in common are what they were.
+    for (made, value, arms) in [
+        ("Run(Str), Skip, More", "L::More", "        Run(g) => says(g),\n        _ => quiet(),"),
+        ("Run(Str), Skip, More", "L::Run(\"x\")", both),
+        ("Run(Fn() -> Void), Skip", "L::Skip", both),
+    ] {
+        let trace = run(&program(made, value, arms));
+        assert_eq!((trace.effects.len(), trace.faults, trace.wrong_enum), (3, vec![], None));
+    }
 }
 
 /// Nothing can call a function declared in a block or a body, so what is

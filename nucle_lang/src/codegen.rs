@@ -21,7 +21,7 @@ use crate::middle::{lower_pipeline, redundancy_written, MirOp};
 use crate::names::{self, Callee, Held, Names};
 use crate::stored_name::{pool_path, stored_name};
 use crate::typeck::TypeReport;
-use crate::value::{Closure, EvalOutcome, Value};
+use crate::value::{same_kind, Closure, EvalOutcome, Failure, Value};
 use nucle_synth::noise::SimulationConfig;
 use nucle_synth::profiles::HardwareProfile;
 use nucle_vfs::syscall::{CodecKind, NucleOS, PoolStatus};
@@ -66,6 +66,10 @@ pub struct RunTrace {
     /// `match` with no arm for its value, a value of the wrong shape bound
     /// to an annotated name, passed as an argument or returned.
     pub faults: Vec<String>,
+    /// Why and at which line the run stopped at a `match` on a value of
+    /// another enum with the name of the one in sight, if it did. The checker
+    /// must have warned of it (`E-ENUM-NAME-CLASH`).
+    pub wrong_enum: Option<(usize, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -132,15 +136,18 @@ fn bound_into(value: Value, ty: &TypeExpr) -> Value {
     }
 }
 
-/// The type of what `variant` carries, by the declaration of `enum_name` in
-/// sight where the constructor is written, so a closure stored in an enum
-/// takes on the ceiling that declaration names.
-fn payload_type(enum_name: &str, variant: &str, env: &Names<Value>) -> Option<TypeExpr> {
-    let declared = match env.get(&names::of_enum(enum_name)) {
+/// The enum that `name` means in the scope `env`.
+fn enum_in_sight(name: &str, env: &Names<Value>) -> Option<Rc<EnumDecl>> {
+    match env.get(&names::of_enum(name)) {
         Some(Value::Enum(decl)) => Some(decl.clone()),
-        _ => ENUMS.with(|e| e.borrow().get(enum_name).cloned()),
-    };
-    declared?.variants.iter().find(|v| v.name == variant)?.payload.clone()
+        _ => ENUMS.with(|e| e.borrow().get(name).cloned()),
+    }
+}
+
+/// The type of what `variant` of `of` carries: `None` if there is no such
+/// variant, `Some(None)` if it carries nothing.
+fn payload_type<'a>(of: &'a EnumDecl, variant: &str) -> Option<Option<&'a TypeExpr>> {
+    of.variants.iter().find(|v| v.name == variant).map(|v| v.payload.as_ref())
 }
 
 fn fault(message: String) {
@@ -151,14 +158,17 @@ fn fault(message: String) {
 /// it was found. A declared pool must also have the profile a concrete
 /// `Pool<Profile>` names.
 fn check_conforms(value: &Value, ty: &TypeExpr, pools: &HashMap<String, PoolDecl>, what: impl FnOnce() -> String) {
-    let wrong_profile = match (value, ty) {
+    if has_wrong_profile(value, ty, pools) || !value.conforms_to(ty) {
+        fault(format!("{} is {:?}, which {:?} does not allow", what(), value, ty));
+    }
+}
+
+fn has_wrong_profile(value: &Value, ty: &TypeExpr, pools: &HashMap<String, PoolDecl>) -> bool {
+    match (value, ty) {
         (Value::PoolRef(name), TypeExpr::Pool(PoolType { state: PoolState::Profile(profile), .. })) => {
             pools.get(name).is_some_and(|pool| pool.profile != *profile)
         }
         _ => false,
-    };
-    if wrong_profile || !value.conforms_to(ty) {
-        fault(format!("{} is {:?}, which {:?} does not allow", what(), value, ty));
     }
 }
 
@@ -222,12 +232,12 @@ fn run(os: &mut NucleOS, program: &Program, test: Option<usize>, base_dir: &Path
         if test.is_some_and(|(at, _)| at == index) {
             in_test = env.clone();
         }
-        exec_declaration(declaration, &mut env, &funcs, &pools, os, base_dir, &mut steps, &mut HashSet::new())?;
+        exec_declaration(declaration, &mut env, &funcs, &pools, os, base_dir, &mut steps, &mut HashSet::new()).map_err(Failure::message)?;
     }
     if let Some((at, test)) = test {
         CURRENT_DECLARATION.with(|d| d.set(at));
         for declaration in &test.body {
-            exec_declaration(declaration, &mut in_test, &funcs, &pools, os, base_dir, &mut steps, &mut HashSet::new())?;
+            exec_declaration(declaration, &mut in_test, &funcs, &pools, os, base_dir, &mut steps, &mut HashSet::new()).map_err(Failure::message)?;
         }
     }
     Ok(steps)
@@ -268,7 +278,7 @@ fn eval_expr(
         Expr::DeleteExpr(op) => EvalOutcome::Value(Value::Result(exec_delete(op, env, os, steps).map(Box::new))),
         Expr::Ok(inner) => match eval_expr(inner, env, funcs, pools, os, base_dir, steps, calling) {
             EvalOutcome::Value(v) => EvalOutcome::Value(Value::Result(Ok(Box::new(v)))),
-            err @ EvalOutcome::Err(_) => err,
+            failed => failed,
         },
         Expr::Err(inner) => match eval_expr(inner, env, funcs, pools, os, base_dir, steps, calling) {
             EvalOutcome::Value(Value::Str(message)) => EvalOutcome::Value(Value::Result(Err(message))),
@@ -277,7 +287,7 @@ fn eval_expr(
                 fault(format!("Err(...) built from {:?}, which is not a Str", value));
                 EvalOutcome::Err("internal error: Err(...)'s payload was not a Str value".to_string())
             }
-            err @ EvalOutcome::Err(_) => err,
+            failed => failed,
         },
         // Evaluates the scrutinee, then dispatches by variant name to
         // whichever arm matches (or the wildcard, if present) via
@@ -293,19 +303,23 @@ fn eval_expr(
         // real, since it may itself be fallible (e.g. `MyEnum::Fallback(
         // some_function_call())`), propagating any `Err` short-circuit
         // through `?` if so.
-        Expr::EnumConstruct { enum_name, variant, payload } => match payload {
-            Some(inner) => match eval_expr(inner, env, funcs, pools, os, base_dir, steps, calling) {
-                EvalOutcome::Value(v) => {
-                    let v = match payload_type(enum_name, variant, env) {
-                        Some(ty) => bound_into(v, &ty),
-                        None => v,
-                    };
-                    EvalOutcome::Value(Value::EnumInstance { enum_name: enum_name.clone(), variant: variant.clone(), payload: Some(Box::new(v)) })
-                }
-                err @ EvalOutcome::Err(_) => err,
-            },
-            None => EvalOutcome::Value(Value::EnumInstance { enum_name: enum_name.clone(), variant: variant.clone(), payload: None }),
-        },
+        Expr::EnumConstruct { enum_name, variant, payload } => {
+            let Some(of) = enum_in_sight(enum_name, env) else {
+                // Unreachable for a program that passed type-checking.
+                fault(format!("no enum '{enum_name}' is in sight of {enum_name}::{variant}"));
+                return EvalOutcome::Stop(format!("internal error: undeclared enum '{enum_name}' reached execution"));
+            };
+            let payload = match payload.as_deref().map(|inner| eval_expr(inner, env, funcs, pools, os, base_dir, steps, calling)) {
+                // A closure takes on the ceiling this enum names for it.
+                Some(EvalOutcome::Value(v)) => Some(Box::new(match payload_type(&of, variant) {
+                    Some(Some(ty)) => bound_into(v, ty),
+                    _ => v,
+                })),
+                Some(failed) => return failed,
+                None => None,
+            };
+            EvalOutcome::Value(Value::EnumInstance { of, variant: variant.clone(), payload })
+        }
         // Never Result-shaped (see the type's own doc comment in
         // ast.rs), so there is no value to produce, but the search still
         // runs and is logged exactly like the statement form.
@@ -379,9 +393,14 @@ fn eval_match(
     match eval_expr(scrutinee, env, funcs, pools, os, base_dir, steps, calling) {
         EvalOutcome::Value(Value::Result(Ok(v))) => run_match_arm(arms, "Ok", Some(*v), env, funcs, pools, os, base_dir, steps, calling),
         EvalOutcome::Value(Value::Result(Err(msg))) => run_match_arm(arms, "Err", Some(Value::Str(msg)), env, funcs, pools, os, base_dir, steps, calling),
-        EvalOutcome::Value(Value::EnumInstance { variant, payload, .. }) => {
-            run_match_arm(arms, &variant, payload.map(|b| *b), env, funcs, pools, os, base_dir, steps, calling)
-        }
+        EvalOutcome::Value(Value::EnumInstance { of, variant, payload }) => match of_another_enum(&of, &variant, payload.as_deref(), arms, env, pools) {
+            None => run_match_arm(arms, &variant, payload.map(|b| *b), env, funcs, pools, os, base_dir, steps, calling),
+            Some(why) => {
+                let line = arms.first().map_or(0, |arm| arm.span.line);
+                RUN_TRACE.with(|t| t.borrow_mut().wrong_enum = Some((line, why.clone())));
+                EvalOutcome::Stop(why)
+            }
+        },
         // Unreachable for a program that passed type-checking
         // (`check_match` guarantees the scrutinee is Result- or
         // enum-shaped) -- passed through defensively rather than
@@ -393,6 +412,39 @@ fn eval_match(
             other
         }
     }
+}
+
+/// Why these arms, held by the checker to the enum in sight, cannot take
+/// `variant` of `of`, a value of another enum with the same name: none is for
+/// that variant, or the one that is was written for a payload of another kind.
+/// A run must not go on from there. What a pattern takes out is then always
+/// of the kind the checker said.
+fn of_another_enum(of: &EnumDecl, variant: &str, payload: Option<&Value>, arms: &[MatchArm], env: &Names<Value>, pools: &HashMap<String, PoolDecl>) -> Option<String> {
+    let expected = enum_in_sight(&of.name, env).filter(|expected| **expected != *of)?;
+    let what = |ty: Option<&TypeExpr>| ty.map_or("nothing".to_string(), |ty| format!("a {}", crate::docgen::render_type(ty)));
+    let why = match arms.iter().find(|arm| arm.variant.as_deref() == Some(variant)) {
+        Some(_) => {
+            let (made, taken) = (payload_type(of, variant).flatten(), payload_type(&expected, variant).flatten());
+            let fits = match (made, taken, payload) {
+                (Some(made), Some(taken), Some(value)) => {
+                    let names_a_file = |ty: &TypeExpr| matches!(ty, TypeExpr::Str | TypeExpr::File | TypeExpr::DnaFile);
+                    let alike = names_a_file(made) && names_a_file(taken) || matches!((made, taken), (TypeExpr::Pool(_), TypeExpr::Pool(_)));
+                    same_kind(made, taken) || (alike && value.conforms_to(taken) && !has_wrong_profile(value, taken, pools))
+                }
+                (made, taken, _) => made.is_none() && taken.is_none(),
+            };
+            if fits {
+                return None;
+            }
+            format!("its variant '{variant}' carries {}, and the one this `match` has an arm for carries {}", what(made), what(taken))
+        }
+        None if arms.iter().any(|arm| arm.variant.is_none()) => return None,
+        None => format!("it has a variant '{variant}', which this `match` has no arm for"),
+    };
+    Some(format!(
+        "a `match` on the enum '{0}' declared on line {1} got a value of another enum '{0}', the one declared on line {2}: {why}. Declare '{0}' once, at the top level",
+        of.name, expected.span.line, of.span.line
+    ))
 }
 
 /// `name(args...)`: a built-in, a closure in scope, or a function of the
@@ -428,7 +480,7 @@ fn eval_call(
     for arg in args {
         match eval_expr(arg, env, funcs, pools, os, base_dir, steps, calling) {
             EvalOutcome::Value(v) => arg_values.push(v),
-            err @ EvalOutcome::Err(_) => return err,
+            failed => return failed,
         }
     }
     let held = match env.get(name) {
@@ -472,11 +524,13 @@ fn run_match_arm(
         .find(|a| a.variant.as_deref() == Some(variant))
         .or_else(|| arms.iter().find(|a| a.variant.is_none()));
     let Some(arm) = arm else {
-        // The checker holds the arms to the enum in sight, so this is a
-        // value of another enum of that name, which it warned of
-        // (`E-ENUM-NAME-CLASH`).
+        // Unreachable post-typecheck (`check_match`'s exhaustiveness check
+        // and `of_another_enum` between them guarantee a matching arm or a
+        // wildcard) -- a runtime error rather than a panic, matching this
+        // codebase's existing "defensive, not a panic" convention for
+        // post-typecheck invariants.
         fault(format!("`match` has no arm for variant '{}'", variant));
-        return EvalOutcome::Err(format!("no arm of the `match` takes '{variant}': the value is of another enum with the same name, which has that variant"));
+        return EvalOutcome::Stop(format!("internal error: no match arm for variant '{}' reached execution", variant));
     };
     eval_expr(&arm.body, &names::in_arm(env, arm, payload), funcs, pools, os, base_dir, steps, calling)
 }
@@ -878,6 +932,7 @@ fn call_user_function(
         // through as a genuine short-circuit rather than silently
         // swallowed, if it ever is.
         EvalOutcome::Err(msg) => EvalOutcome::Err(msg),
+        EvalOutcome::Stop(msg) => EvalOutcome::Stop(msg),
         // The checker lets a `Void` function's body end on any binding,
         // so its last value is not what it returns: `Void` is.
         EvalOutcome::Value(_) if func.return_type == TypeExpr::Void => EvalOutcome::Value(Value::Unit),
@@ -939,6 +994,7 @@ fn call_closure(
     let returned = match outcome {
         EvalOutcome::Err(msg) if matches!(return_type, TypeExpr::Result(_, _)) => EvalOutcome::Value(Value::Result(Err(msg))),
         EvalOutcome::Err(msg) => EvalOutcome::Err(msg),
+        EvalOutcome::Stop(msg) => EvalOutcome::Stop(msg),
         EvalOutcome::Value(_) if *return_type == TypeExpr::Void => EvalOutcome::Value(Value::Unit),
         EvalOutcome::Value(Value::Result(r)) => EvalOutcome::Value(Value::Result(r)),
         EvalOutcome::Value(v) if matches!(return_type, TypeExpr::Result(_, _)) => EvalOutcome::Value(Value::Result(Ok(Box::new(v)))),
@@ -969,7 +1025,7 @@ fn exec_retrieve(op: &RetrieveOp, env: &Names<Value>, os: &NucleOS, steps: &mut 
 }
 
 /// Runs one declaration, at the top level or in a body, and gives back the
-/// value a `let` bound. `Err` is a failure on its way out of the function
+/// value a `let` bound. `Failure::Err` is one on its way out of the function
 /// it happened in: from a `?`, or from a statement, whose failure nothing
 /// in the function can catch. `call_user_function` turns it into the
 /// `Err(...)` of a function that returns a `Result`; past the top level it
@@ -987,7 +1043,7 @@ fn exec_declaration(
     base_dir: &Path,
     steps: &mut Vec<String>,
     calling: &mut HashSet<String>,
-) -> Result<Option<Value>, String> {
+) -> Result<Option<Value>, Failure> {
     match decl {
         Declaration::Let(binding) => return exec_let(binding, env, funcs, pools, os, base_dir, steps, calling).map(Some),
         Declaration::Operation(Operation::Store(op)) => {
@@ -1003,7 +1059,7 @@ fn exec_declaration(
         // The checker resolves both away, in every body it returns.
         Declaration::If(_) | Declaration::For(_) => {
             fault("an `if` or a `for` over a list was still in the program when it ran".to_string());
-            return Err("internal error: an unresolved `if` or `for` reached execution".to_string());
+            return Err(Failure::Stop("internal error: an unresolved `if` or `for` reached execution".to_string()));
         }
         Declaration::Enum(decl) => {
             env.insert(names::of_enum(&decl.name), Value::Enum(Rc::new(decl.clone())));
@@ -1033,7 +1089,7 @@ fn exec_let(
     base_dir: &Path,
     steps: &mut Vec<String>,
     calling: &mut HashSet<String>,
-) -> Result<Value, String> {
+) -> Result<Value, Failure> {
     let value = eval_expr(&binding.expr, env, funcs, pools, os, base_dir, steps, calling).into_value()?;
     check_conforms(&value, &binding.annotation, pools, || format!("'{}'", binding.name));
     let mut value = bound_into(value, &binding.annotation);
@@ -1066,7 +1122,7 @@ fn exec_function_body(
         match exec_declaration(decl, env, funcs, pools, os, base_dir, steps, calling) {
             Ok(Some(value)) => last = value,
             Ok(None) => {}
-            Err(msg) => return EvalOutcome::Err(msg),
+            Err(failure) => return failure.into(),
         }
     }
     EvalOutcome::Value(last)
@@ -1088,7 +1144,7 @@ fn run_files_loop(
     base_dir: &Path,
     steps: &mut Vec<String>,
     calling: &mut HashSet<String>,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
     let named = for_decl.files_of.as_deref().unwrap_or_default();
     let pool = resolve_pool(named, env);
     let mut names: Vec<String> = pool.map_or_else(Vec::new, |pool| os.dna_list(&format!("{pool}/"))).into_iter().map(|info| info.filename).collect();

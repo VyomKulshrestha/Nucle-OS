@@ -24,7 +24,9 @@ The last section says where each stops.
 4. **Value shapes.** Every value bound to an annotated name, passed as an
    argument or returned from a function has a shape its declared type
    allows, and `?` and `match` only ever meet the values they are typed
-   for.
+   for. The one exception is a program with the warning
+   `E-ENUM-NAME-CLASH`: a value of another enum of the same name can reach a
+   `match` there, which then stops the run ([below](#two-enums-of-one-name)).
 
 ## The effect rules
 
@@ -69,8 +71,8 @@ function of that name, whatever the binding's type promises. So:
   of one `L` can still reach a `match` where the other is in sight. The walk
   follows values by their declarations, and where one of another may arrive,
   what a pattern takes out has only the ceilings that every `L` gives it:
-  with none on one of them, a call through it has every effect. If it is a
-  closure in one and not in another, it may not be passed on at all.
+  with none on one of them, a call through it has every effect. A closure
+  that takes closures under another ceiling in each may not be passed on.
 - What a scope starts with, what a pattern or a pass of a loop adds to it,
   and what a call through a name reaches are written once, in
   `nucle_lang/src/names.rs`. The interpreter, the effect walk and
@@ -153,13 +155,41 @@ Only some types have runtime values; the rest exist only while checking.
 | `File`, `DnaFile` | a file name, or a stored file |
 | `Pool<...>` | a declared pool, or nothing for a pool that exists only at compile time |
 | `Fn(T₁, ..., Tₙ) -> T` | a closure taking `n` arguments |
-| `enum E` | an instance of an enum called `E` (see the end of this page for two of one name) |
+| `enum E` | an instance of an enum called `E` ([two of one name](#two-enums-of-one-name)) |
 | `Strand`, `Sequence`, `Recovery` | compile time only |
 
 `store` has type `Result<DnaFile, Str>`, `delete` `Result<Void, Str>`. `?`
 applies only to a `Result`, and only inside a function returning one. A
 `match` covers every variant of its scrutinee or has a wildcard. A function
 declared `returns Void` returns nothing, whatever its last binding holds.
+
+### Two enums of one name
+
+The type rules compare enums by name, and a signature may name an enum that
+only a body declares. So where two bodies declare different enums called `L`,
+a value of one can be bound, passed or returned as one of the other, and
+reach a `match` whose arms were checked against that one. The checker warns
+of every `match` this can happen to (`E-ENUM-NAME-CLASH`). It does not refuse
+the program, because NucleScript 1.0 accepted it and no operation passes its
+confirmation or ceiling.
+
+Promise 4 does not hold for the value such a `match` looks at. When the
+program runs:
+
+- a variant the enum in sight of the `match` has too, with a payload of the
+  same kind, goes to its arm. Two payloads are of one kind if their types are
+  the same but for the ceilings on closures and the error rates of pools.
+  File names (`Str`, `File`, `DnaFile`) and pools go by the value: it has to
+  be one the type allows;
+- any other variant goes to the wildcard arm if the `match` has one and no
+  arm for a variant of that name;
+- otherwise the run stops, with an error that names both enums and the lines
+  they are declared on. Nothing in the program can catch it, not even a
+  function that returns a `Result`.
+
+So what an arm takes out is of the kind its enum says, and the promise holds
+again from there. The monitor allows a run to stop like this only at a `match`
+the checker warned of.
 
 ## How the promises are checked
 
@@ -218,7 +248,8 @@ reported effect, and no fault was recorded. It runs two sets of programs:
     program in five holds nothing else, so that nothing else gets it refused;
   - several enums called `L`, each declared in the body of a function that
     makes a value, passes one on or takes one apart, with different ceilings
-    on what they carry. One program in five holds nothing else;
+    on what they carry, and now and then a string in place of the closure or
+    a third variant. One program in five holds nothing else;
   - `test` blocks that call things, run the way `nucle test` runs them, with
     the same names bound again further down;
   - names used again: a closure bound by `let`, a parameter, a pattern or
@@ -229,13 +260,13 @@ reported effect, and no fault was recorded. It runs two sets of programs:
   closure in twenty is given a ceiling its body does not fit, so the
   checker's rejections are exercised too. Some functions take a closure
   without a ceiling and pass it on to one that has a ceiling, by name or
-  inside a closure of their own. Of the 300, 150 were accepted; they ran
-  1,579 stores and 209 deletes.
+  inside a closure of their own. Of the 300, 155 were accepted; they ran
+  1,332 stores and 167 deletes.
 
 A longer run of 5,000 programs (`NSL_SOUNDNESS_PROGRAMS=5000`) on 24
-December 2026 accepted 2,601, ran 21,876 stores and 3,227 deletes, and broke
-no promise. The reports are also close to exact: of the 21,644 top-level
-declarations that ran an operation, 708 were reported with a worse effect
+December 2026 accepted 2,614, ran 21,758 stores and 3,094 deletes, and broke
+no promise. The reports are also close to exact: of the 21,447 top-level
+declarations that ran an operation, 619 were reported with a worse effect
 than they performed. The rules allow that: a closure the analysis cannot
 trace may do anything, every arm counts whether it runs or not, and a run
 that stops early never reaches its later operations.
@@ -433,9 +464,9 @@ not do what was reported. The monitor found 74 of 1,000 that broke a promise,
 running it past a ceiling, and 751 of 20,000 came out differently against the
 Lean rules. With all of it fixed but the last, and loops nested in the
 programs, the counts were 78 of 28,080, 22 of 1,000 and 30 of 20,000. Before
-the fix for enums, 1,231 of the 17,136 programs with two enums that
+the fixes for enums, 1,263 of the 22,449 programs with two enums that
 `name_rules.rs` writes ran a delete that was not reported or ran an operation
-past a ceiling, and the monitor reported 43 of its 1,000.
+past a ceiling, and the monitor reported 58 of its 1,000.
 
 Each is pinned in `soundness_regressions.rs` too, and those tests also
 fail on the code before the fixes.
@@ -735,13 +766,9 @@ that use them, found three more:
   that share a name, and the one that believes the ceiling on a closure an
   enum carries, are not in the Lean rules and rest on testing: the monitor's
   programs, and `nucle_lang/tests/name_rules.rs`, which writes every
-  combination of two payload types, 21 ways for a value to get from one body
-  to the other and up to 16 uses of what it carries.
-- **Two enums of one name are the exception to value shapes.** A value may
-  then be of a variant that no arm of a `match` takes, which stops the run,
-  or carry something of another type than the enum in sight says. NucleScript
-  1.0 accepted such programs, so the checker warns (`E-ENUM-NAME-CLASH`) and
-  does not refuse them. The other three promises hold for them.
+  combination of 12 payload types, 21 ways for a value to get from one body
+  to the other (for 7 of the types; one way for the rest) and up to 19 uses of
+  what it carries.
 - **The generator leaves pool expressions out** (`consensus_vote`,
   `synthesise`, `sequence`): they never run, existing only while
   checking, so the monitor has nothing to watch. Their rules are covered

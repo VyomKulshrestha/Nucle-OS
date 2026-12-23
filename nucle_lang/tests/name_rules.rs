@@ -165,9 +165,9 @@ struct Outcome {
     wrong: Vec<String>,
     /// How many reported a delete that no run made, by the start of `what`.
     vague: BTreeMap<String, usize>,
-    /// How many met a value of another enum than the one in sight, with a
-    /// variant or a payload that one does not have, after a warning.
-    mistaken: usize,
+    /// How many stopped at a value of another enum than the one in sight,
+    /// after a warning.
+    stopped: usize,
 }
 
 fn check_and_run(all: &[Case], prelude: &str) -> Outcome {
@@ -206,13 +206,14 @@ fn check_and_run(all: &[Case], prelude: &str) -> Outcome {
         if !ran.is_empty() && !reported(&written) {
             why.push("a delete ran that `nucle explain` does not report".to_string());
         }
-        let warned = plan.type_report.diagnostics.iter().any(|d| d.code == "E-ENUM-NAME-CLASH");
-        let (effects, shapes): (Vec<String>, Vec<String>) = trace.faults.iter().cloned().partition(|fault| fault.contains("inside a closure limited to"));
-        why.extend(effects);
-        if warned && !shapes.is_empty() {
-            outcome.mistaken += 1;
-        } else {
-            why.extend(shapes);
+        why.extend(trace.faults.iter().cloned());
+        if let Some((line, stopped)) = &trace.wrong_enum {
+            let warned = plan.type_report.diagnostics.iter().any(|d| d.code == "E-ENUM-NAME-CLASH" && (d.span.line..=d.span.end_line).contains(line));
+            if warned {
+                outcome.stopped += 1;
+            } else {
+                why.push(format!("stopped at line {line} without a warning: {stopped}"));
+            }
         }
         if !why.is_empty() {
             outcome.wrong.push(format!("{}:\n  {}\n{}", case.what, why.join("\n  "), &case.source[prelude.len()..]));
@@ -234,18 +235,32 @@ fn show(wrong: &[String]) -> String {
 #[test]
 fn a_name_means_the_same_to_the_checker_and_the_run() {
     let all = cases();
-    let Outcome { accepted, deleted, wrong, vague, mistaken } = check_and_run(&all, PRELUDE);
-    assert_eq!(mistaken, 0);
+    let Outcome { accepted, deleted, wrong, vague, stopped } = check_and_run(&all, PRELUDE);
+    assert_eq!(stopped, 0);
     eprintln!("{} programs, {accepted} accepted, {deleted} deleted; reported and not run: {vague:?}", all.len());
     assert!(wrong.is_empty(), "{} of {accepted} programs part from the checker:\n\n{}", wrong.len(), show(&wrong));
     assert!(accepted * 3 > all.len(), "only {accepted} of {} were accepted", all.len());
     assert!(deleted * 5 > accepted, "only {deleted} of {accepted} deleted anything");
 }
 
-/// Payload types for the variant `Run` of two enums called `L`, the last
-/// being none.
-const PAYLOADS: [&str; 7] =
-    ["Fn() -> Void", "Fn() -> Void confirm hardware", "Fn() -> Void confirm sequencing", "Fn() -> Void confirm physical_key", "Str", "Fn(Fn() -> Void confirm hardware) -> Void", ""];
+/// Payload types for the variant `Run` of two enums called `L`; the empty one
+/// is a variant that carries nothing. Those after `ON_EVERY_ROUTE` only go one
+/// way from one body to the other.
+const PAYLOADS: [&str; 12] = [
+    "Fn() -> Void",
+    "Fn() -> Void confirm hardware",
+    "Fn() -> Void confirm sequencing",
+    "Fn() -> Void confirm physical_key",
+    "Str",
+    "Fn(Fn() -> Void confirm hardware) -> Void",
+    "",
+    "Fn(Fn() -> Void) -> Void",
+    "Fn() -> Str",
+    "File",
+    "Pool<Illumina>",
+    "Pool<Twist>",
+];
+const ON_EVERY_ROUTE: usize = 7;
 
 /// How a value goes from the function that makes it, which declares its own
 /// `L`, to a `match` where another `L` is declared. `HERE` is that
@@ -279,19 +294,25 @@ const ROUTES: [(&str, &str); 21] = [
 /// and a type in a signature is only a name. A value of the first must not be
 /// taken for one of the second: its closure was held to the ceiling the first
 /// one's payload has, if any. What it carries can also be of another type,
-/// or it can be of a variant no arm takes. The checker warns of that.
+/// or it can be of a variant no arm takes. The checker warns of that, and the
+/// run stops there.
 #[test]
 fn an_enum_is_its_declaration_and_not_its_name() {
     let prelude = format!(
         "{PRELUDE}fn sequencing(k: Fn() -> Void confirm sequencing) returns Void {{\n    let ran: Void = k()\n}}\n\
          fn keyed(k: Fn() -> Void confirm physical_key) returns Void {{\n    let ran: Void = k()\n}}\n\
+         pool twists: DnaPool {{ codec: Ternary, redundancy: 3x, profile: Twist }}\n\
+         fn twist(p: Pool<Twist>) returns Void {{\n    store \"a.txt\" into p\n}}\nfn keeps(f: File) returns Void {{\n    store f into archive\n}}\n\
+         fn hands(k: Fn(Fn() -> Void) -> Void) returns Void {{\n    let ran: Void = k(fn() -> Void {{ {DELETE} }})\n}}\n\
          fn says(s: Str) returns Void {{\n    let ran: Void = s()\n}}\nfn s() returns Void {{ }}\nfn h() returns Void {{ }}\n\
          fn k() returns Void {{\n    {DELETE}\n}}\nfn g() returns Void {{\n    {DELETE}\n}}\n"
     );
     let (delete, store) = (format!("fn() -> Void {{\n        {DELETE}\n    }}"), "fn() -> Void {\n        store \"a.txt\" into archive\n    }".to_string());
     let takes = format!("fn(k: Fn() -> Void confirm hardware) -> Void {{\n        let ran: Void = k()\n        {DELETE}\n    }}");
+    let runs = "fn(k: Fn() -> Void) -> Void {\n        let ran: Void = k()\n    }";
+    let gives = "fn() -> Str {\n        let said: Str = \"x\"\n    }";
     let mut all = Vec::new();
-    for made in PAYLOADS {
+    for (i, made) in PAYLOADS.into_iter().enumerate() {
         let values: Vec<&str> = match made {
             "Str" => vec!["\"x\""],
             "Fn() -> Void" => vec![&delete, &store],
@@ -299,19 +320,29 @@ fn an_enum_is_its_declaration_and_not_its_name() {
             "Fn() -> Void confirm sequencing" => vec!["fn() -> Void { }"],
             "Fn() -> Void confirm physical_key" => vec![&delete],
             "" => vec![""],
+            "Fn(Fn() -> Void) -> Void" => vec![runs],
+            "Fn() -> Str" => vec![gives],
+            "File" => vec!["\"a.txt\""],
+            "Pool<Illumina>" => vec!["archive"],
+            "Pool<Twist>" => vec!["twists"],
             _ => vec![&takes],
         };
         let variant = |payload: &str| if payload.is_empty() { "Run".to_string() } else { format!("Run({payload})") };
-        for here in PAYLOADS {
+        for (j, here) in PAYLOADS.into_iter().enumerate() {
+            let routes = if i.max(j) < ON_EVERY_ROUTE { ROUTES.len() } else { 1 };
             for value in &values {
-                for (route, text) in ROUTES {
+                for (route, text) in ROUTES.into_iter().take(routes) {
                     let other = match here {
-                        "Str" => "\"y\"",
+                        "Str" | "File" => "\"y\"",
+                        "Fn() -> Str" => gives,
+                        "Fn(Fn() -> Void) -> Void" => runs,
+                        "Pool<Illumina>" => "archive",
+                        "Pool<Twist>" => "twists",
                         "Fn(Fn() -> Void confirm hardware) -> Void" => "fn(k: Fn() -> Void confirm hardware) -> Void { }",
                         _ => "fn() -> Void { }",
                     };
                     let mut usages: Vec<(String, String, &str)> =
-                        ["g()", "apply(g)", "hardware(g)", "sequencing(g)", "keyed(g)", "hardware(fn() -> Void {\n        let ran: Void = g()\n    })", "g(fn() -> Void { })", "quiet()", "says(g)"]
+                        ["g()", "apply(g)", "hardware(g)", "sequencing(g)", "keyed(g)", "hardware(fn() -> Void {\n        let ran: Void = g()\n    })", "g(fn() -> Void { })", "quiet()", "says(g)", "twist(g)", "keeps(g)", "hands(g)"]
                             .iter()
                             .map(|usage| (usage.to_string(), format!("let t: Void = match j {{\n        Run(g) => {usage},\n        Skip => quiet(),\n    }}"), "Skip"))
                             .collect();
@@ -340,9 +371,9 @@ fn an_enum_is_its_declaration_and_not_its_name() {
             }
         }
     }
-    let Outcome { accepted, deleted, wrong, vague, mistaken } = check_and_run(&all, &prelude);
-    eprintln!("{} programs with two enums, {accepted} accepted, {deleted} deleted, {mistaken} met the wrong enum; reported and not run: {vague:?}", all.len());
+    let Outcome { accepted, deleted, wrong, vague, stopped } = check_and_run(&all, &prelude);
+    eprintln!("{} programs with two enums, {accepted} accepted, {deleted} deleted, {stopped} stopped at a value of the other enum; reported and not run: {vague:?}", all.len());
     assert!(wrong.is_empty(), "{} of {accepted} programs with two enums part from the checker:\n\n{}", wrong.len(), show(&wrong));
     assert!(accepted * 8 > all.len(), "only {accepted} of {} were accepted", all.len());
-    assert!(deleted * 8 > accepted, "only {deleted} of {accepted} deleted anything");
+    assert!(deleted * 8 > accepted - stopped, "only {deleted} of {} that did not stop deleted anything", accepted - stopped);
 }

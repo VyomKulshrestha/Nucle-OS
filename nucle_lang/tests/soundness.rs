@@ -75,6 +75,7 @@ fn run_monitored(source: &str, base_dir: &Path, spare: &NucleOS) -> Option<Outco
             // The rest ran above.
             trace.effects.extend(of_test.effects.into_iter().filter(|seen| seen.declaration == at));
             trace.faults.extend(of_test.faults);
+            trace.wrong_enum = trace.wrong_enum.or(of_test.wrong_enum);
         }
     }
 
@@ -100,6 +101,14 @@ fn run_monitored(source: &str, base_dir: &Path, spare: &NucleOS) -> Option<Outco
         }
     }
     violations.extend(trace.faults.iter().map(|f| format!("type fault: {f}")));
+    // The one place a value may be of another shape than its type says, if
+    // the checker warned of it there.
+    if let Some((line, why)) = &trace.wrong_enum {
+        let warned = plan.type_report.diagnostics.iter().any(|d| d.code == "E-ENUM-NAME-CLASH" && (d.span.line..=d.span.end_line).contains(line));
+        if !warned {
+            violations.push(format!("stopped at line {line} without a warning: {why}"));
+        }
+    }
     let declarations_that_ran = worst.iter().filter(|w| w.is_some()).count();
     let over_approximated = worst
         .iter()
@@ -924,6 +933,7 @@ impl Gen {
              enum Held {\n    Removed(Result<Void, Str>),\n    Stored(Result<DnaFile, Str>),\n}\n\
              fn quiet() returns Void { }\n\
              fn note(r: Void) returns Void { }\n\
+             fn says(s: Str) returns Void { }\n\
              fn drop_result(r: Result<Void, Str>) returns Void { }\n\
              fn file_result(r: Result<DnaFile, Str>) returns Void { }\n\
              fn pass_drop_result(r: Result<Void, Str>) returns Result<Void, Str> {\n    let same: Result<Void, Str> = r\n}\n\
@@ -937,9 +947,17 @@ impl Gen {
             1 => Ceiling::Hardware,
             _ => Ceiling::PhysicalKey,
         };
-        let declared = |ceiling: Ceiling| format!("enum L {{ Run(Fn() -> Void{}), Skip }}\n", ceiling.suffix());
-        let taken = |gen: &mut Self, value: &str| {
+        // `None` is an `L` that carries a string.
+        let declared = |payload: Option<Ceiling>, more: &str| match payload {
+            Some(ceiling) => format!("enum L {{ Run(Fn() -> Void{}), Skip{more} }}\n", ceiling.suffix()),
+            None => format!("enum L {{ Run(Str), Skip{more} }}\n"),
+        };
+        let of_some_kind = |gen: &mut Self| if gen.chance(0.1) { None } else { Some(payload(gen)) };
+        let taken = |gen: &mut Self, value: &str, payload: Option<Ceiling>| {
             let (step, v) = (gen.hiding_name("step"), gen.name("done"));
+            if payload.is_none() {
+                return format!("let {v}: Void = match {value} {{\n        Run({step}) => says({step}),\n        Skip => quiet(),\n    }}\n");
+            }
             let call = match gen.rng.gen_range(0..12) {
                 0..=5 => format!("{step}()"),
                 6..=9 => format!("free({step})"),
@@ -952,26 +970,31 @@ impl Gen {
         for _ in 0..1 + self.rng.gen_range(0..3) {
             let (name, ceiling) = (self.name("makes"), payload(self));
             let closure = self.closure_literal(ceiling, "    ", &mut BodyEffects::default());
-            out.push_str(&format!("fn {name}() returns L {{\n    {}    let made: L = L::Run({closure})\n}}\n", declared(ceiling)));
+            let (more, value) = match self.rng.gen_range(0..12) {
+                0 => (", More", "L::More".to_string()),
+                1 => (", More", format!("L::Run({closure})")),
+                _ => ("", format!("L::Run({closure})")),
+            };
+            out.push_str(&format!("fn {name}() returns L {{\n    {}    let made: L = {value}\n}}\n", declared(Some(ceiling), more)));
             makers.push(name);
         }
         // The program's own `L`, which the functions without one mean.
-        let own = self.chance(0.5);
-        if own {
-            let ceiling = payload(self);
-            out.push_str(&declared(ceiling));
+        let own = self.chance(0.5).then(|| of_some_kind(self));
+        if let Some(own) = own {
+            out.push_str(&declared(own, ""));
         }
         let mut passes = Vec::new();
         for _ in 0..self.rng.gen_range(0..3) {
             let name = self.name("passes");
-            let local = if own { String::new() } else { format!("    {}", declared(payload(self))) };
+            let local = if own.is_some() { String::new() } else { format!("    {}", declared(Some(payload(self)), "")) };
             out.push_str(&format!("fn {name}(j: L) returns L {{\n{local}    let same: L = j\n}}\n"));
             passes.push(name);
         }
         let mut users = Vec::new();
         for _ in 0..1 + self.rng.gen_range(0..2) {
-            let (name, body) = (self.name("uses"), taken(self, "j"));
-            let local = if own { String::new() } else { format!("    {}", declared(payload(self))) };
+            let sight = own.unwrap_or_else(|| of_some_kind(self));
+            let (name, body) = (self.name("uses"), taken(self, "j", sight));
+            let local = if own.is_some() { String::new() } else { format!("    {}", declared(sight, "")) };
             if self.chance(0.7) {
                 out.push_str(&format!("fn {name}(j: L) returns Void {{\n{local}    {body}}}\n"));
             } else {
@@ -984,9 +1007,9 @@ impl Gen {
             if !passes.is_empty() && self.chance(0.5) {
                 value = format!("{}({value})", self.pick(&passes.clone()));
             }
-            if own && self.chance(0.4) {
+            if let (Some(own), true) = (own, self.chance(0.4)) {
                 let j = self.name("job");
-                let body = taken(self, &j);
+                let body = taken(self, &j, own);
                 out.push_str(&format!("let {j}: L = {value}\n{body}"));
             } else {
                 let (user, v) = (self.pick(&users.clone()).to_string(), self.name("done"));

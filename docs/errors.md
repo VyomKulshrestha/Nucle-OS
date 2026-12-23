@@ -38,7 +38,7 @@ Codes are grouped by which declaration/operation they check, matching
 | Code | Level | Meaning |
 |------|-------|---------|
 | `E-ENUM-DUPLICATE` | error | Two `enum` declarations share a name. |
-| `E-ENUM-NAME-CLASH` | warning | A `match` on a value that may be of any of several enums with the same name, declared in different bodies with different variants or payloads. An arm may be missing for it, or its payload may be something else than the enum in sight says; a closure it carries counts as every effect unless all of them give it the same ceiling. Give them different names, or declare one at the top level. |
+| `E-ENUM-NAME-CLASH` | warning | A `match` on a value that may be of any of several enums with the same name, declared in different bodies with different variants or payloads. The run stops there, with an error that names both enums, if the value's variant has no arm or carries something of another kind than in the enum in sight. A closure it carries counts as every effect unless all of them give it the same ceiling. Declare the enum once, at the top level. |
 | `E-ENUM-RESERVED-NAME` | error | `enum Result { ... }` — `Result` is a built-in, privileged type, not an instance of the general `enum` mechanism (see `docs/grammar.md`'s "Pattern Matching" section). |
 | `E-ENUM-EMPTY` | error | `enum Name { }` — an enum with zero variants. |
 | `E-ENUM-VARIANT-DUPLICATE` | error | The same variant name appears twice in one `enum`'s body. |

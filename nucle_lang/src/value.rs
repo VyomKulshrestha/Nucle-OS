@@ -9,7 +9,7 @@
 //! consume this -- every other pipeline stage is unaffected.
 
 use crate::ast::{Declaration, EnumDecl, FnEffectAnnotation, FnParam, TypeExpr};
-use crate::names::Names;
+use crate::names::{self, Names};
 use std::rc::Rc;
 
 /// What a [`Value::Closure`] holds.
@@ -83,7 +83,9 @@ pub enum Value {
     /// evaluator (`codegen::eval_expr`) needs to look at both shapes
     /// uniformly, extracting `(variant name, payload)` from either.
     EnumInstance {
-        enum_name: String,
+        /// The enum it was made with. Another body can declare a different
+        /// one of the same name (see `codegen::enter_arm`).
+        of: Rc<EnumDecl>,
         variant: String,
         payload: Option<Box<Value>>,
     },
@@ -107,7 +109,7 @@ impl Value {
             (TypeExpr::Result(ok, _), Value::Result(Ok(inner))) => inner.conforms_to(ok),
             (TypeExpr::Result(_, err), Value::Result(Err(_))) => **err == TypeExpr::Str,
             (TypeExpr::Fn(params, _, _), Value::Closure(closure)) => params.len() == closure.params.len(),
-            (TypeExpr::Enum(name), Value::EnumInstance { enum_name, .. }) => name == enum_name,
+            (TypeExpr::Enum(name), Value::EnumInstance { of, .. }) => *name == of.name,
             (TypeExpr::Result(..) | TypeExpr::Fn(..) | TypeExpr::Enum(_), _) => false,
             (_, Value::Result(_) | Value::Closure(_) | Value::EnumInstance { .. } | Value::Enum(_)) => false,
             (TypeExpr::Void, value) => matches!(value, Value::Unit | Value::Deleted { .. }),
@@ -125,6 +127,19 @@ impl Value {
     }
 }
 
+/// Whether two types are of one kind: the same but for the ceilings on their
+/// closures, the error rates of their pools, and which of several enums a name
+/// means.
+pub(crate) fn same_kind(one: &TypeExpr, other: &TypeExpr) -> bool {
+    match (one, other) {
+        (TypeExpr::Fn(p, r, _), TypeExpr::Fn(q, s, _)) => p.len() == q.len() && p.iter().zip(q).all(|(p, q)| same_kind(p, q)) && same_kind(r, s),
+        (TypeExpr::Result(ok, err), TypeExpr::Result(other_ok, other_err)) => same_kind(ok, other_ok) && same_kind(err, other_err),
+        (TypeExpr::Enum(one), TypeExpr::Enum(other)) => names::first_name(one) == names::first_name(other),
+        (TypeExpr::Pool(one), TypeExpr::Pool(other)) => one.state == other.state,
+        (one, other) => one == other,
+    }
+}
+
 /// What evaluating one `Expr` produces: an ordinary value, or a signal to
 /// short-circuit the *enclosing function* with this `Err` message. Kept
 /// separate from `Value` itself so only the statement-executing loop
@@ -138,6 +153,38 @@ pub enum EvalOutcome {
     /// Propagating an `Err` out of the current function -- the message
     /// that becomes that function's `Result<_, Str>`'s `Err(...)`.
     Err(String),
+    /// The run ends here, and nothing in the program can catch it.
+    Stop(String),
+}
+
+/// Why a declaration did not finish: [`EvalOutcome`] without the value.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Failure {
+    Err(String),
+    Stop(String),
+}
+
+impl Failure {
+    pub fn message(self) -> String {
+        match self {
+            Failure::Err(message) | Failure::Stop(message) => message,
+        }
+    }
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Failure::Err(message)
+    }
+}
+
+impl From<Failure> for EvalOutcome {
+    fn from(failure: Failure) -> Self {
+        match failure {
+            Failure::Err(message) => EvalOutcome::Err(message),
+            Failure::Stop(message) => EvalOutcome::Stop(message),
+        }
+    }
 }
 
 impl EvalOutcome {
@@ -145,10 +192,11 @@ impl EvalOutcome {
     /// distinction and just want "what value did this produce" (e.g. a
     /// top-level binding, which can't short-circuit anything since `?`
     /// is only valid inside a `Result`-returning function).
-    pub fn into_value(self) -> Result<Value, String> {
+    pub fn into_value(self) -> Result<Value, Failure> {
         match self {
             EvalOutcome::Value(v) => Ok(v),
-            EvalOutcome::Err(msg) => Err(msg),
+            EvalOutcome::Err(msg) => Err(Failure::Err(msg)),
+            EvalOutcome::Stop(msg) => Err(Failure::Stop(msg)),
         }
     }
 }

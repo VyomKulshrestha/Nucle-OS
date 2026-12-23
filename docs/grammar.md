@@ -779,8 +779,10 @@ let plan: RecoveryPlan = RecoveryPlan::Fallback
   is at the top level. Declare one that a signature names at the top level.
   A function whose own `enum L` is in its body can still take or return an
   `L`, but if another body has a different `enum L`, a value of one can turn
-  up where the other is meant. A `match` on it is an `E-ENUM-NAME-CLASH`
-  warning, and what it carries has only the ceilings they share.
+  up where the other is meant. A `match` it can reach is an
+  `E-ENUM-NAME-CLASH` warning. A closure it carries has only the ceilings
+  they share, and the run stops if the variant has no arm there or carries
+  something of another kind.
 - **At most one payload per variant** (`Variant` or `Variant(Type)`,
   never a tuple of several) -- mirroring `Ok(T)`/`Err(E)`'s own existing
   shape. Tuple/struct variants don't exist.

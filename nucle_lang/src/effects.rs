@@ -15,6 +15,7 @@ use crate::ast::{
 };
 use crate::names::{self, Callee, Held, Names};
 use crate::typeck::{never_runs, Diagnostic, DiagnosticLevel, NeverRuns};
+use crate::value::same_kind;
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -410,9 +411,8 @@ pub struct Bound {
     /// closure, the call is to the function of the name.
     certain: bool,
     /// The enum it was taken out of, if there are several of that name and
-    /// what it is depends on which of them the value is of: a closure in one
-    /// and a string in another, say. A call through it may then do anything,
-    /// and it may not be passed on as something of one type.
+    /// what the closure may be given depends on which of them the value is of.
+    /// A call through it may do anything, and it may not be passed on.
     unclear: Option<Rc<str>>,
 }
 
@@ -462,6 +462,16 @@ fn variants_of(decl: &EnumDecl) -> Variants {
     decl.variants.iter().map(|v| (v.name.clone(), v.payload.clone())).collect()
 }
 
+/// Whether two enums have the same variants with the same payloads.
+fn alike(one: &Variants, other: &Variants) -> bool {
+    one.len() == other.len()
+        && one.iter().all(|(name, payload)| match (payload, other.get(name)) {
+            (Some(one), Some(Some(other))) => same_kind(one, other) && same_ceilings(one, other),
+            (None, Some(None)) => true,
+            _ => false,
+        })
+}
+
 /// The enums of a program.
 ///
 /// Two bodies can each declare an enum of one name, with other payloads. An
@@ -490,9 +500,8 @@ struct Enums {
 enum Carried {
     Nothing,
     Value(TypeExpr),
-    /// Values of several types, none of them a closure, or nothing at all.
-    NoClosure { perhaps_nothing: bool },
-    /// It depends on which enum of the name the value is of.
+    /// A closure, but which ceilings its type has inside depends on which
+    /// enum of the name the value is of.
     Unclear,
     Unknown,
 }
@@ -596,24 +605,52 @@ impl Enums {
         }
     }
 
-    fn carried(&self, name: &str, variant: &str) -> Carried {
-        let payloads: Vec<Option<TypeExpr>> = self.possible(name).iter().filter_map(|variants| variants.get(variant).cloned()).collect();
-        let Some(first) = payloads.first() else { return Carried::Unknown };
-        if payloads.iter().all(|other| other == first) {
-            return first.clone().map_or(Carried::Nothing, Carried::Value);
+    /// What a pattern takes out of `variant` of a value of the type `name`,
+    /// where `sight` is the enum its `match` is held to. A run stops at a
+    /// payload of another kind than that one's (`codegen::of_another_enum`),
+    /// so it is of that kind, and only its ceilings may be another enum's.
+    fn carried(&self, name: &str, sight: &str, variant: &str) -> Carried {
+        let Some(expected) = self.known.borrow().get(sight).and_then(|variants| variants.get(variant)).cloned() else { return Carried::Unknown };
+        let Some(expected) = expected else { return Carried::Nothing };
+        if !may_hold_a_closure(&expected) {
+            return Carried::Value(expected);
         }
-        let types: Vec<&TypeExpr> = payloads.iter().flatten().collect();
-        let perhaps_nothing = types.len() < payloads.len();
-        // Closures that only differ in their ceilings: one without.
-        if let (false, TypeExpr::Fn(params, returns, _)) = (perhaps_nothing, types[0]) {
-            if types.iter().all(|ty| matches!(ty, TypeExpr::Fn(p, r, _) if p == params && r == returns)) {
-                return Carried::Value(TypeExpr::Fn(params.clone(), returns.clone(), None));
+        let made: Vec<TypeExpr> =
+            self.possible(name).iter().filter_map(|variants| variants.get(variant).cloned().flatten()).filter(|ty| same_kind(ty, &expected)).collect();
+        if made.iter().all(|ty| *ty == expected) {
+            return Carried::Value(expected);
+        }
+        // Which enums the types in it mean is not known either.
+        let expected = resolved(&expected, &Names::new(), &HashMap::new());
+        if made.iter().all(|ty| same_ceilings(ty, &expected)) {
+            return Carried::Value(expected);
+        }
+        match expected {
+            // Closures that only differ in their own ceilings: one without.
+            TypeExpr::Fn(params, returns, _) if made.iter().all(|ty| matches!(ty, TypeExpr::Fn(p, r, _) if same_signature((p, r), (&params, &returns)))) => {
+                Carried::Value(TypeExpr::Fn(params, returns, None))
             }
+            _ => Carried::Unclear,
         }
-        if types.iter().any(|ty| may_hold_a_closure(ty)) {
-            Carried::Unclear
-        } else {
-            Carried::NoClosure { perhaps_nothing }
+    }
+
+    /// The name of the enum if a value of type `matched` may be of another one
+    /// than that in sight of a `match` with these `arms`, and unlike it.
+    fn may_clash(&self, matched: Option<&TypeExpr>, arms: &[MatchArm], in_sight: impl Fn(&str) -> String) -> Option<String> {
+        let clashes = |name: &str| {
+            let expected = self.known.borrow().get(&in_sight(name)).cloned();
+            expected.is_some_and(|expected| self.possible(name).iter().any(|variants| !alike(variants, &expected)))
+        };
+        match matched {
+            Some(TypeExpr::Enum(name)) => clashes(name).then(|| names::first_name(name).to_string()),
+            Some(_) => None,
+            // Any enum that has the variants the arms are for.
+            None => {
+                let has_them = |variants: &Variants| arms.iter().filter_map(|arm| arm.variant.as_ref()).all(|variant| variants.contains_key(variant));
+                let mut names: Vec<&String> = self.all.iter().filter(|(_, all)| all.iter().any(has_them)).map(|(name, _)| name).collect();
+                names.sort();
+                names.into_iter().find(|name| clashes(name)).cloned()
+            }
         }
     }
 
@@ -664,8 +701,7 @@ impl Enums {
                 // Taken care of here, for whatever has it in it.
                 true
             }
-            (TypeExpr::Pool(_), TypeExpr::Pool(_)) => true,
-            (from, to) => from == to,
+            (from, to) => same_kind(from, to),
         }
     }
 
@@ -691,11 +727,15 @@ impl Enums {
 }
 
 /// `ty` with the name of each enum in it replaced by the one the walk gave
-/// the declaration that is in sight. A name nothing in sight has is left.
+/// the declaration that is in sight. A name nothing in sight has is left as
+/// the source has it, and stands for any enum of that name.
 fn resolved(ty: &TypeExpr, scope: &Names<String>, program: &HashMap<String, String>) -> TypeExpr {
     let within = |ty: &TypeExpr| resolved(ty, scope, program);
     match ty {
-        TypeExpr::Enum(name) => TypeExpr::Enum(scope.get(name).or_else(|| program.get(name)).unwrap_or(name).clone()),
+        TypeExpr::Enum(name) => {
+            let name = names::first_name(name);
+            TypeExpr::Enum(scope.get(name).or_else(|| program.get(name)).map_or_else(|| name.to_string(), String::clone))
+        }
         TypeExpr::Fn(params, returns, ceiling) => TypeExpr::Fn(params.iter().map(within).collect(), Box::new(within(returns)), *ceiling),
         TypeExpr::Result(ok, err) => TypeExpr::Result(Box::new(within(ok)), Box::new(within(err))),
         ty => ty.clone(),
@@ -908,12 +948,12 @@ impl ProgramEffects {
     }
 
     /// The same program with the functions and enums a `test` block
-    /// declares, which exist while it runs. `scope` holds those enums.
-    fn with_those_of(&self, test: &[Declaration], scope: &Scope) -> Self {
+    /// declares, which exist while it runs.
+    fn with_those_of(&self, test: &[Declaration], enums: Names<String>) -> Self {
         let mut declared = self.declared.clone();
         for decl in test {
             if let Declaration::Function(func) = decl {
-                declared.insert(func.name.clone(), Declared { func: Rc::new(func.clone()), enums: scope.enums.clone() });
+                declared.insert(func.name.clone(), Declared { func: Rc::new(func.clone()), enums: enums.clone() });
             }
         }
         ProgramEffects::worked_out(declared, self.own_enums.clone(), self.enums.clone())
@@ -1204,7 +1244,7 @@ fn same_signature(one: (&[TypeExpr], &TypeExpr), other: (&[TypeExpr], &TypeExpr)
 }
 
 fn unclear(name: &str) -> String {
-    format!("there are several enums called '{name}', and whether this is a closure depends on which of them the value is of; give them different names, or declare one '{name}' at the top level")
+    format!("there are several enums called '{name}', and which closures this one takes under which ceilings depends on which of them the value is of; declare '{name}' once, at the top level")
 }
 
 /// What a call to a name may run, and what is known of its type.
@@ -1390,11 +1430,10 @@ impl Walk<'_> {
             // The scrutinee and every arm, taken or not.
             Expr::Match { scrutinee, arms } => {
                 let scrutinee = self.expr(scrutinee, scope, span);
-                if let (Some(checking), Some(TypeExpr::Enum(name))) = (self.checking, &scrutinee.ty) {
-                    if self.program.enums.possible(name).len() > 1 {
+                if let Some(checking) = self.checking {
+                    if let Some(name) = self.program.enums.may_clash(scrutinee.ty.as_ref(), arms, |name| self.in_sight(name, scope)) {
                         checking.warn("E-ENUM-NAME-CLASH", format!(
-                            "there are several enums called '{0}', with other variants or payloads, and the value matched here may be of any of them; give them different names, or declare one '{0}' at the top level",
-                            names::first_name(name)
+                            "the value matched here may be of another enum called '{name}', with other variants or payloads; the run stops if it is of one no arm takes, or carries something of another kind; declare '{name}' once, at the top level"
                         ), span);
                     }
                 }
@@ -1430,6 +1469,13 @@ impl Walk<'_> {
         resolved(ty, &scope.enums, &self.program.own_enums)
     }
 
+    /// The enum that `name`, one of the walk's or the source's, means where
+    /// `scope` holds: the one the arms of a `match` there are held to.
+    fn in_sight(&self, name: &str, scope: &Scope) -> String {
+        let name = names::first_name(name);
+        scope.enums.get(name).or_else(|| self.program.own_enums.get(name)).map_or_else(|| name.to_string(), String::clone)
+    }
+
     /// What the variant a `match` arm names carries, given the type of what
     /// is matched on. `None` when it carries nothing.
     fn payload(&self, arm: &MatchArm, matched: Option<&TypeExpr>, scope: &Scope) -> Option<Rc<Bound>> {
@@ -1437,15 +1483,9 @@ impl Walk<'_> {
         match matched {
             Some(TypeExpr::Result(ok, _)) if variant == "Ok" => Some(Bound::of_type(ok)),
             Some(TypeExpr::Result(_, err)) if variant == "Err" => Some(Bound::of_type(err)),
-            Some(TypeExpr::Enum(name)) => match self.program.enums.carried(name, variant) {
+            Some(TypeExpr::Enum(name)) => match self.program.enums.carried(name, &self.in_sight(name, scope), variant) {
                 Carried::Nothing => None,
                 Carried::Value(ty) => Some(Bound::of_type(&ty)),
-                Carried::NoClosure { perhaps_nothing } => {
-                    let value = Rc::new(Bound { ty: None, closure: None, certain: true, unclear: None });
-                    // A pattern's name is not bound to nothing.
-                    let outer = arm.binding.as_ref().filter(|_| perhaps_nothing).and_then(|name| scope.get(name));
-                    if perhaps_nothing { Bound::either(Some(value), outer) } else { Some(value) }
-                }
                 Carried::Unclear => Some(Rc::new(Bound { unclear: Some(names::first_name(name).into()), ..(*Bound::unknown()).clone() })),
                 Carried::Unknown => Some(Bound::unknown()),
             },
@@ -1584,12 +1624,13 @@ impl Walk<'_> {
                 self.block(&for_decl.body, &mut Scope { names: names::in_pass(&scope.names, &for_decl.binding, file), ..scope.clone() })
             }
             Declaration::Test(test) if test.body.iter().any(|decl| matches!(decl, Declaration::Function(_))) => {
-                let mut inside = scope.clone();
+                // Its functions see its enums, wherever in it they are.
+                let mut of_test = Names::new();
                 for decl in enums_in(&test.body) {
-                    self.program.enums.declare(decl, &mut inside.enums, &self.program.own_enums);
+                    self.program.enums.declare(decl, &mut of_test, &self.program.own_enums);
                 }
-                let program = self.program.with_those_of(&test.body, &inside);
-                Walk { checking: self.checking, ..program.walk() }.block(&test.body, &mut inside)
+                let program = self.program.with_those_of(&test.body, of_test);
+                Walk { checking: self.checking, ..program.walk() }.block(&test.body, &mut scope.clone())
             }
             Declaration::Test(test) => self.block(&test.body, &mut scope.clone()),
         }
