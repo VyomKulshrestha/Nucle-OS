@@ -1,7 +1,7 @@
 //! Bio-aware mid-level IR and optimizer for NucleScript.
 
 use crate::ast::*;
-use crate::effects::{expr_effect, function_table, operation_effect};
+use crate::effects::{operation_effect, ProgramEffects, Scope};
 use crate::probabilistic::{consensus_error_rate_percent, profile_error_rate_percent};
 use std::collections::HashMap;
 
@@ -57,7 +57,8 @@ pub enum MirOp {
 }
 
 pub fn lower_program(program: &Program) -> MirProgram {
-    let funcs = function_table(program);
+    let effects = ProgramEffects::of(program);
+    let mut scope = Scope::default();
     let pools: HashMap<_, _> = program
         .declarations
         .iter()
@@ -69,8 +70,6 @@ pub fn lower_program(program: &Program) -> MirProgram {
 
     let mut bindings: HashMap<String, (PoolState, f64)> = HashMap::new();
     let mut files: HashMap<&str, &str> = HashMap::new();
-    let mut closures = crate::effects::FunctionTable::new();
-    let mut ceilings = HashMap::new();
     let mut ops = Vec::new();
     let notes = Vec::new();
 
@@ -85,7 +84,7 @@ pub fn lower_program(program: &Program) -> MirProgram {
                 });
             }
             Declaration::Let(binding) => {
-                crate::effects::bind_callable(&mut closures, &mut ceilings, declaration);
+                let effect = effects.declaration(declaration, &mut scope).effect;
                 let held = match &binding.expr {
                     Expr::StringLiteral(path) => Some(path.as_str()),
                     Expr::Variable(other) => files.get(other.as_str()).copied(),
@@ -103,7 +102,7 @@ pub fn lower_program(program: &Program) -> MirProgram {
                     name: binding.name.clone(),
                     state,
                     error_rate_percent,
-                    effect: expr_effect(&binding.expr, &funcs, &closures, &ceilings, &mut std::collections::HashSet::new()),
+                    effect,
                 });
             }
             Declaration::Operation(Operation::Store(store)) => {

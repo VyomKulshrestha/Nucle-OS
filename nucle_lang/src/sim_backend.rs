@@ -149,7 +149,7 @@ pub fn compile_simulation(program: Program, type_report: TypeReport) -> Simulati
 /// unchanged (unwrapping doesn't change what would run); a call to a
 /// `Result`-returning function narrates every store/delete in *that*
 /// function's own body, one level at a time via ordinary recursion.
-/// `calling` is a cycle guard mirroring `effects::ResolvingSet`'s pattern
+/// `calling` is a cycle guard
 /// -- a function that (mutually) recurses into itself is described once
 /// per distinct name, not unrolled forever.
 /// `closures` is a `let`-bound closure's name mapped to its own body,

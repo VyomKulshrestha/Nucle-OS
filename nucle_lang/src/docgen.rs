@@ -11,7 +11,7 @@
 //! only ever walks whatever `Program` it's given.
 
 use crate::ast::{Declaration, PipelineStep, Program, TypeExpr};
-use crate::effects::{decl_effect_info, function_table, ResolvingSet};
+use crate::effects::{ProgramEffects, Scope};
 
 /// Renders every documented (and undocumented -- see below) top-level
 /// `pool`/`strand`/`seq`/`fn`/`pipeline` declaration in `program` as one
@@ -20,10 +20,10 @@ use crate::effects::{decl_effect_info, function_table, ResolvingSet};
 /// the subset someone remembered to document), just without a
 /// description paragraph.
 pub fn generate_docs(program: &Program) -> String {
-    let funcs = function_table(program);
+    let effects = ProgramEffects::of(program);
     let mut out = String::from("# NucleScript Documentation\n");
 
-    render_section(&mut out, "Pools", program, &funcs, |decl| match decl {
+    render_section(&mut out, "Pools", program, &effects, |decl| match decl {
         Declaration::Pool(d) => Some(DocEntry {
             name: &d.name,
             doc: d.doc.as_deref(),
@@ -39,7 +39,7 @@ pub fn generate_docs(program: &Program) -> String {
         _ => None,
     });
 
-    render_section(&mut out, "Enums", program, &funcs, |decl| match decl {
+    render_section(&mut out, "Enums", program, &effects, |decl| match decl {
         Declaration::Enum(d) => Some(DocEntry {
             name: &d.name,
             doc: d.doc.as_deref(),
@@ -59,21 +59,21 @@ pub fn generate_docs(program: &Program) -> String {
         _ => None,
     });
 
-    render_section(&mut out, "Strands", program, &funcs, |decl| match decl {
+    render_section(&mut out, "Strands", program, &effects, |decl| match decl {
         Declaration::Strand(d) => {
             Some(DocEntry { name: &d.name, doc: d.doc.as_deref(), signature: format!("strand {}: Strand = \"{}\"", d.name, d.sequence) })
         }
         _ => None,
     });
 
-    render_section(&mut out, "Sequences", program, &funcs, |decl| match decl {
+    render_section(&mut out, "Sequences", program, &effects, |decl| match decl {
         Declaration::Sequence(d) => {
             Some(DocEntry { name: &d.name, doc: d.doc.as_deref(), signature: format!("seq {}: Sequence = \"{}\"", d.name, d.sequence) })
         }
         _ => None,
     });
 
-    render_section(&mut out, "Functions", program, &funcs, |decl| match decl {
+    render_section(&mut out, "Functions", program, &effects, |decl| match decl {
         Declaration::Function(d) => Some(DocEntry {
             name: &d.name,
             doc: d.doc.as_deref(),
@@ -88,7 +88,7 @@ pub fn generate_docs(program: &Program) -> String {
         _ => None,
     });
 
-    render_section(&mut out, "Pipelines", program, &funcs, |decl| match decl {
+    render_section(&mut out, "Pipelines", program, &effects, |decl| match decl {
         Declaration::Pipeline(d) => Some(DocEntry {
             name: &d.name,
             doc: d.doc.as_deref(),
@@ -110,7 +110,7 @@ fn render_section<'a>(
     out: &mut String,
     heading: &str,
     program: &'a Program,
-    funcs: &crate::effects::FunctionTable,
+    effects: &ProgramEffects,
     extract: impl Fn(&'a Declaration) -> Option<DocEntry<'a>>,
 ) {
     let entries: Vec<(DocEntry<'a>, &'a Declaration)> =
@@ -127,7 +127,7 @@ fn render_section<'a>(
         }
         out.push_str(&format!("\n```nuclescript\n{}\n```\n", entry.signature));
 
-        let info = decl_effect_info(decl, funcs, &crate::effects::FunctionTable::new(), &std::collections::HashMap::new(), &mut ResolvingSet::new());
+        let info = effects.declaration(decl, &mut Scope::default());
         let confirmation = if !info.confirmation_required {
             String::new()
         } else if info.confirmed {

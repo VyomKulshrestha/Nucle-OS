@@ -314,14 +314,12 @@ pub enum TypeExpr {
     /// (`Fn(...) -> T confirm hardware`/`confirm physical_key`) -- `None`
     /// for every `Fn(...)` type written without one, which is every
     /// `Fn(...)` type that existed before this field was added. See
-    /// `FnEffectAnnotation` and `effects.rs`'s `fn_param_effects`
-    /// plumbing for why this closes the "effect analysis through an
-    /// arbitrary closure call" gap: calling a `Fn(...)`-typed
-    /// *parameter* can't have its real body inspected (the concrete
-    /// closure passed in isn't known until runtime), so without an
-    /// annotation it's optimistically treated as `Pure` -- a real,
-    /// accepted, still-standing limitation for anything that doesn't
-    /// opt in.
+    /// `FnEffectAnnotation` and `effects::Scope::bind_param` for how this
+    /// lets a call to a `Fn(...)`-typed *parameter* be classified: its
+    /// real body can't be inspected (the concrete closure passed in isn't
+    /// known until runtime), but a ceiling bounds it. Without one, the
+    /// calls that pass the closure count it, and under a ceiling a call
+    /// through the parameter counts as every effect.
     Fn(Vec<TypeExpr>, Box<TypeExpr>, Option<FnEffectAnnotation>),
     /// Names a user-declared `enum` by name, resolved against
     /// `typeck::TypeChecker::enums` at type-check time

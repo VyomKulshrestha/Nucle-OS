@@ -23,8 +23,7 @@ Source: `nucle_lang/src/ast.rs`'s `Effect` enum; classification logic lives in
 - `simulate`/`consensus_vote` are always `Pure` — they never touch hardware.
 - `synthesise ... via <profile>` is `Synthesis`; `sequence ... via <profile>`
   is `Sequencing`. Both require `confirm hardware` in source, or the
-  narrower `confirm synthesis` and `confirm sequencing` respectively,
-  checked by `expr_has_required_confirmation`.
+  narrower `confirm synthesis` and `confirm sequencing` respectively.
 - `store` is `Synthesis` unless written as `simulate store ...`, which is
   `Pure` (it never reaches real hardware). A `pipeline` with a `store into`
   step is `Synthesis` too: it stores for real.
@@ -97,6 +96,14 @@ closure was `let`-bound earlier in the same block, at top level or inside
 a function, so a function that deletes through its own closure is
 `Destructive` to its callers and in `nucle explain`. Another name for a
 closure (`let again: Fn() -> Void = wipe`) resolves to the same closure.
+
+A name used twice means its innermost binding. A closure bound by `let`, a
+parameter, a pattern or a loop's file hides a function, or anything else in
+scope, that has the same name: a call through it runs the closure it holds,
+and has that closure's effects. If what hides the name is not a closure,
+such as the `Str` in `Err(why)`, a call `why()` is to the function `why`. A
+closure's own names mean what they mean where it is written, wherever it is
+called from.
 
 A closure the analysis cannot trace, one returned by a function or taken
 out of an enum, may do anything: a call through it has every effect, and

@@ -996,6 +996,9 @@ fn archive_with_retry() returns Result<DnaFile, Str> {
   whether `name` is a top-level `fn` or a local closure/`Fn(...)`-typed
   parameter, the call site looks identical; typeck/the runtime both
   resolve closures *before* falling back to the global function table.
+  Among bindings of the same name the innermost counts, whatever its type:
+  where a pattern or parameter that is no closure hides a closure, the
+  call is to the global function of that name.
 - **Generic closures, `fn<T>(...)`** — a closure literal can
   declare its own type-parameter list, exactly mirroring a named
   function's `fn name<T>(...)`. Since a fresh type-parameter name is only

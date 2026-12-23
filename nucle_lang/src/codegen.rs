@@ -766,10 +766,9 @@ fn search_pool(os: &NucleOS, pool: &str, query: &str, top_k: usize) -> Vec<Strin
 /// in this compiler's history a function body actually executes
 /// statement-by-statement, rather than being purely a compile-time
 /// signature lookup. Rust's own call stack serves as NucleScript's; no
-/// bytecode VM is introduced. `calling` is a cycle guard mirroring
-/// `effects::ResolvingSet`'s pattern exactly -- it must be the SAME set
-/// threaded through every nested call, never a fresh one, or the guard
-/// can't see a call already in progress.
+/// bytecode VM is introduced. `calling` is a cycle guard: it must be the
+/// SAME set threaded through every nested call, never a fresh one, or the
+/// guard can't see a call already in progress.
 /// Deepest nesting of user function and closure calls a program may
 /// reach. Recursion that terminates (a function calling itself with a
 /// different enum variant, a closure retrying with a fallback) stays far

@@ -1,15 +1,14 @@
 //! Semantic analysis and biological constraint checking for NucleScript.
 
 use crate::ast::*;
-use crate::effects::{
-    delete_has_required_confirmation, expr_effect, expr_has_required_confirmation, operation_effect,
-};
+use crate::effects::{delete_has_required_confirmation, operation_effect, Bound, ProgramEffects, Scope};
 use crate::package::{package_exists, resolve_import};
 use crate::probabilistic::{consensus_error_rate_percent, profile_error_rate_percent, ProbPoolType};
 use nucle_codec::base::DnaStrand;
 use nucle_codec::constraints::{ConstraintConfig, ConstraintValidator};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::rc::Rc;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TypeReport {
@@ -163,28 +162,18 @@ struct TypeChecker {
     /// resolved through that outer scope's own call-site unification,
     /// not this one.
     closures: HashMap<String, (Vec<String>, Vec<TypeExpr>, TypeExpr)>,
-    /// Real, callable bodies for `let`-bound closures ONLY -- a synthetic
-    /// `FunctionDecl` per closure (`name`/`type_params`/`doc` unused,
-    /// `params`/`return_type`/`body` real), so `effects::expr_effect`'s
-    /// call-site resolution can compute the closure's *actual* effect by
-    /// recursing into it, exactly like a named function already can.
-    /// Deliberately NOT populated for a `Fn(...)`-typed *parameter* --
-    /// whatever closure a caller passes isn't knowable here at all, only
-    /// at runtime, so that case is a real, documented gap (see
-    /// `effects::expr_effect`'s doc comment), not silently guessed at.
+    /// The bodies of the closure literals `let`-bound in scope, so a call
+    /// to a generic one can check its body again with the call's profiles
+    /// (`check_instantiation`). What a closure does when called is in
+    /// `scope`, not here.
     closure_decls: HashMap<String, FunctionDecl>,
-    /// A `Fn(...)`-typed *parameter*'s declared effect ceiling (from an
-    /// `Fn(...) -> T confirm hardware`/`confirm physical_key` annotation
-    /// on its type), keyed by parameter name -- the counterpart to
-    /// `closure_decls` for the one case that has no real body to recurse
-    /// into. `Hardware`/`PhysicalKey` are converted to the `Effect` they
-    /// stand in for (see `FnEffectAnnotation::to_effect`) before storage,
-    /// since this is purely internal bookkeeping consumed by
-    /// `effects.rs`'s own `fn_param_effects` threading. Only ever
-    /// populated for an *annotated* `Fn(...)`-typed parameter -- an
-    /// unannotated one contributes no entry here, preserving today's
-    /// exact "unresolvable call, assumed Pure" behavior unchanged.
-    fn_param_effects: crate::effects::ParamEffects,
+    /// What each function of the program does when called.
+    effects: Rc<ProgramEffects>,
+    /// What each name in scope does when called: closures, `Fn` parameters,
+    /// and names that hold something else and so hide a closure. It follows
+    /// the same rule as `closures` (the innermost binding of a name is what
+    /// a call runs), and `effects` reads it.
+    scope: Scope,
     /// The `(Ok, Err)` pair of the function/closure currently being
     /// type-checked, if it declares a `Result<...>` return type -- `None`
     /// at top level (a `?` outside any function) and for a non-`Result`-
@@ -244,14 +233,18 @@ struct VariantSignature {
     payload_ty: Option<TypeExpr>,
 }
 
-/// What a match arm's closure pattern shadowed while the arm was checked:
-/// see `TypeChecker::scope_closure_pattern`.
-struct ScopedPattern {
-    name: String,
-    closure: Option<(Vec<String>, Vec<TypeExpr>, TypeExpr)>,
-    ceiling: Option<crate::effects::EffectSet>,
-    decl: Option<FunctionDecl>,
+/// What a name stood for in every table before an inner binding took it:
+/// see `TypeChecker::hide_name`.
+struct HiddenName {
     binding: Option<LetDecl>,
+    pool: Option<ProbPoolType>,
+    result: Option<(TypeExpr, TypeExpr)>,
+    enum_name: Option<String>,
+    closure: Option<(Vec<String>, Vec<TypeExpr>, TypeExpr)>,
+    closure_decl: Option<FunctionDecl>,
+    strand: Option<Span>,
+    sequence: Option<Span>,
+    does: Option<Rc<Bound>>,
 }
 
 /// What `TypeChecker::infer_scrutinee_kind` resolves a `match`'s
@@ -275,8 +268,8 @@ impl TypeChecker {
     fn check(&mut self, program: &Program) -> Program {
         let expanded = crate::imports::expand_imports(program);
         let program = &expanded;
-        crate::effects::set_closure_payloads(program);
         self.predeclare_functions(program);
+        self.effects = Rc::new(self.program_effects(program));
         let mut declarations = Vec::new();
         for declaration in &program.declarations {
             declarations.extend(self.check_declaration_single(declaration));
@@ -302,6 +295,12 @@ impl TypeChecker {
                 self.functions.insert(function.name.clone(), function.clone());
             }
         }
+    }
+
+    /// What each of `program`'s functions does, as far as they are known
+    /// before any body is checked.
+    fn program_effects(&self, program: &Program) -> ProgramEffects {
+        ProgramEffects::new(&self.functions, program.declarations.iter().filter_map(|decl| if let Declaration::Enum(e) = decl { Some(e) } else { None }))
     }
 
     /// Checks one declaration and returns its desugared form: every
@@ -408,6 +407,8 @@ impl TypeChecker {
             result_bindings: self.result_bindings.clone(),
             closures: self.closures.clone(),
             closure_decls: self.closure_decls.clone(),
+            effects: self.effects.clone(),
+            scope: self.scope.clone(),
             functions: self.functions.clone(),
             enums: self.enums.clone(),
             enum_bindings: self.enum_bindings.clone(),
@@ -476,10 +477,11 @@ impl TypeChecker {
     /// value in a fresh copy of `body`, type-checking each copy
     /// independently -- see `ForDecl`'s doc comment.
     ///
-    /// Each iteration's own `let`s are dropped before the next iteration is
-    /// checked, so a loop body can bind a name every time round, the same
-    /// as writing the unrolled copies one after another with shadowing.
-    /// The last iteration's bindings stay visible after the loop.
+    /// A loop body can bind a name every time round, the same as writing
+    /// the unrolled copies one after another with shadowing: each
+    /// iteration's `let` replaces the last one's when it is reached, and
+    /// not before, since that is when it does as the copies run. The last
+    /// iteration's bindings stay visible after the loop.
     fn check_for(&mut self, for_decl: &ForDecl) -> Vec<Declaration> {
         if let Some(pool) = &for_decl.files_of {
             return self.check_files_loop(for_decl, pool);
@@ -494,13 +496,13 @@ impl TypeChecker {
             .collect();
         let mut out = Vec::new();
         for (i, item) in for_decl.items.iter().enumerate() {
-            if i > 0 {
-                for name in &body_lets {
-                    self.forget_binding(name);
-                }
-            }
             let literal = for_decl.literal_items.get(i).copied().unwrap_or(false);
             for substituted in substitute_block(&for_decl.body, &for_decl.binding, item, literal) {
+                if let Declaration::Let(binding) = &substituted {
+                    if i > 0 && body_lets.contains(&binding.name) {
+                        self.forget_binding(&binding.name);
+                    }
+                }
                 out.extend(self.check_declaration_single(&substituted));
             }
         }
@@ -519,12 +521,15 @@ impl TypeChecker {
                 for_decl.binding, pool, did_you_mean(self.suggest_pool_name(pool))
             ));
         }
-        let shadowed = self.bindings.insert(for_decl.binding.clone(), LetDecl {
+        let outside = self.scope.clone();
+        let hidden = self.hide_name(&for_decl.binding);
+        self.bindings.insert(for_decl.binding.clone(), LetDecl {
             name: for_decl.binding.clone(),
             annotation: TypeExpr::File,
             expr: Expr::Variable(for_decl.binding.clone()),
             span: for_decl.span,
         });
+        self.scope.bind_value(&for_decl.binding, Some(&TypeExpr::File));
         let mut body = Vec::new();
         for decl in &for_decl.body {
             body.extend(self.check_declaration_single(decl));
@@ -534,10 +539,8 @@ impl TypeChecker {
                 self.forget_binding(&binding.name);
             }
         }
-        match shadowed {
-            Some(previous) => { self.bindings.insert(for_decl.binding.clone(), previous); }
-            None => { self.bindings.remove(&for_decl.binding); }
-        }
+        self.scope = outside;
+        self.restore_name(&for_decl.binding, hidden);
         vec![Declaration::For(ForDecl { body, ..for_decl.clone() })]
     }
 
@@ -549,6 +552,42 @@ impl TypeChecker {
         self.enum_bindings.remove(name);
         self.closures.remove(name);
         self.closure_decls.remove(name);
+    }
+
+    /// Takes `name` out of every table, for an inner binding of it that is
+    /// about to go into the table its type belongs to: left in the others,
+    /// the outer binding would still answer for the name there. Returns
+    /// what it stood for, for `restore_name` to put back.
+    fn hide_name(&mut self, name: &str) -> HiddenName {
+        HiddenName {
+            binding: self.bindings.remove(name),
+            pool: self.pool_bindings.remove(name),
+            result: self.result_bindings.remove(name),
+            enum_name: self.enum_bindings.remove(name),
+            closure: self.closures.remove(name),
+            closure_decl: self.closure_decls.remove(name),
+            strand: self.strands.remove(name),
+            sequence: self.sequences.remove(name),
+            does: self.scope.set(name, None),
+        }
+    }
+
+    fn restore_name(&mut self, name: &str, hidden: HiddenName) {
+        fn put<T>(table: &mut HashMap<String, T>, name: &str, previous: Option<T>) {
+            match previous {
+                Some(previous) => table.insert(name.to_string(), previous),
+                None => table.remove(name),
+            };
+        }
+        put(&mut self.bindings, name, hidden.binding);
+        put(&mut self.pool_bindings, name, hidden.pool);
+        put(&mut self.result_bindings, name, hidden.result);
+        put(&mut self.enum_bindings, name, hidden.enum_name);
+        put(&mut self.closures, name, hidden.closure);
+        put(&mut self.closure_decls, name, hidden.closure_decl);
+        put(&mut self.strands, name, hidden.strand);
+        put(&mut self.sequences, name, hidden.sequence);
+        self.scope.set(name, hidden.does);
     }
 
     /// Resolves a numeric operand in an `if`/`assert` condition: either a
@@ -729,15 +768,75 @@ impl TypeChecker {
         // common shape for a side-effecting function. Bailing out on `None`
         // before this check would silently skip confirmation checking for
         // exactly that case.
-        let effect = expr_effect(&binding.expr, &self.functions, &self.closure_decls, &self.fn_param_effects, &mut std::collections::HashSet::new());
-        if !expr_has_required_confirmation(&binding.expr, &self.functions, &self.closure_decls, &self.fn_param_effects, &mut std::collections::HashSet::new()) {
+        let (does, bound) = self.effects.let_binding(binding, &self.scope);
+        if !does.confirmed {
             self.report.error(binding.span, "E-SYNTHESIS-UNCONFIRMED", format!(
                 "binding '{}' has {} effect and requires explicit hardware confirmation",
-                binding.name, effect
+                binding.name, does.effects.worst()
             ));
         }
         self.check_operations(&binding.expr);
 
+        // What the name does from here on. A closure literal's own body can
+        // call it by that name, so for one the name is bound before the body
+        // is checked; anywhere else the expression still sees whatever the
+        // name meant before.
+        if matches!(binding.expr, Expr::Closure { .. }) {
+            self.scope.set(&binding.name, Some(bound));
+            self.check_binding_type(binding);
+        } else {
+            self.check_binding_type(binding);
+            self.scope.set(&binding.name, Some(bound));
+        }
+        // The name may have stood for an enum value before.
+        if !matches!(binding.annotation, TypeExpr::Enum(_)) {
+            self.enum_bindings.remove(&binding.name);
+        }
+    }
+
+    /// Checks every operation written anywhere in `expr` the way the
+    /// statement form of the same operation is checked: its pool is
+    /// declared, a `delete` is confirmed, a `store`'s options make sense.
+    /// Working out an expression's type does not visit every operation in
+    /// it (an argument's type can be known without looking inside it), so
+    /// this walk is separate and matches every form of expression, with no
+    /// catch-all arm: a new one does not compile until it says here where
+    /// its operations are.
+    fn check_operations(&mut self, expr: &Expr) {
+        match expr {
+            Expr::StoreExpr(op) => self.check_store(op),
+            Expr::DeleteExpr(op) => self.check_delete(op),
+            Expr::RetrieveExpr(op) => self.check_retrieve(op),
+            // `infer_expr` checks the pool each of these reads, and their
+            // confirmations are part of the binding's (`ProgramEffects::expr`).
+            Expr::SimulatePool { .. } | Expr::SynthesizePool { .. } | Expr::SequencePool { .. } => {}
+            Expr::Variable(_) | Expr::StringLiteral(_) | Expr::Number(_) => {}
+            // A closure's body is a block of its own, which
+            // `check_closure_expr` checks declaration by declaration. Every
+            // place a closure literal can be written either does that or
+            // reports the literal as out of place.
+            Expr::Closure { .. } => {}
+            Expr::FunctionCall { name: _, args, explicit_type_args: _ } => args.iter().for_each(|arg| self.check_operations(arg)),
+            Expr::BinaryOp { op: _, left, right } => {
+                self.check_operations(left);
+                self.check_operations(right);
+            }
+            Expr::Not(inner) | Expr::Try(inner) | Expr::Ok(inner) | Expr::Err(inner) => self.check_operations(inner),
+            Expr::EnumConstruct { enum_name: _, variant: _, payload } => {
+                if let Some(inner) = payload {
+                    self.check_operations(inner);
+                }
+            }
+            Expr::Match { scrutinee, arms } => {
+                self.check_operations(scrutinee);
+                arms.iter().for_each(|arm| self.check_operations(&arm.body));
+            }
+        }
+    }
+
+    /// Checks `binding`'s expression against its annotation, and adds the
+    /// name to the tables its type belongs to.
+    fn check_binding_type(&mut self, binding: &LetDecl) {
         // `let x: T = <fallible>?` -- the unwrap form. Checked before
         // anything else since `?`'s own validity (is the inner expression
         // really Result-shaped? is there an enclosing Result-returning
@@ -752,6 +851,7 @@ impl TypeChecker {
                     ));
                 } else {
                     self.bindings.insert(binding.name.clone(), binding.clone());
+                    self.bind_closure_value(binding);
                 }
             }
             return;
@@ -780,6 +880,7 @@ impl TypeChecker {
                         self.pool_bindings.insert(binding.name.clone(), ProbPoolType::new(state.clone(), *rate));
                     }
                     self.bindings.insert(binding.name.clone(), binding.clone());
+                    self.bind_closure_value(binding);
                 }
             }
             return;
@@ -900,15 +1001,6 @@ impl TypeChecker {
                     if let TypeExpr::Fn(param_types, ret, _) = closure_ty {
                         self.check_fn_effect_compatibility(declared_effect, &binding.expr, binding.span);
                         self.closures.insert(binding.name.clone(), (type_params.clone(), param_types, *ret));
-                        self.closure_decls.insert(binding.name.clone(), FunctionDecl {
-                            name: binding.name.clone(),
-                            type_params: type_params.clone(),
-                            params: params.clone(),
-                            return_type: return_type.clone(),
-                            body: body.clone(),
-                            span: *span,
-                            doc: None,
-                        });
                         self.bindings.insert(binding.name.clone(), binding.clone());
                     }
                 }
@@ -1001,46 +1093,6 @@ impl TypeChecker {
         self.bindings.insert(binding.name.clone(), binding.clone());
     }
 
-    /// Checks every operation written anywhere in `expr` the way the
-    /// statement form of the same operation is checked: its pool is
-    /// declared, a `delete` is confirmed, a `store`'s options make sense.
-    /// Working out an expression's type does not visit every operation in
-    /// it (an argument's type can be known without looking inside it), so
-    /// this walk is separate and matches every form of expression, with no
-    /// catch-all arm: a new one does not compile until it says here where
-    /// its operations are.
-    fn check_operations(&mut self, expr: &Expr) {
-        match expr {
-            Expr::StoreExpr(op) => self.check_store(op),
-            Expr::DeleteExpr(op) => self.check_delete(op),
-            Expr::RetrieveExpr(op) => self.check_retrieve(op),
-            // `infer_expr` checks the pool each of these reads, and their
-            // confirmations are part of the binding's (`expr_has_required_confirmation`).
-            Expr::SimulatePool { .. } | Expr::SynthesizePool { .. } | Expr::SequencePool { .. } => {}
-            Expr::Variable(_) | Expr::StringLiteral(_) | Expr::Number(_) => {}
-            // A closure's body is a block of its own, which
-            // `check_closure_expr` checks declaration by declaration. Every
-            // place a closure literal can be written either does that or
-            // reports the literal as out of place.
-            Expr::Closure { .. } => {}
-            Expr::FunctionCall { name: _, args, explicit_type_args: _ } => args.iter().for_each(|arg| self.check_operations(arg)),
-            Expr::BinaryOp { op: _, left, right } => {
-                self.check_operations(left);
-                self.check_operations(right);
-            }
-            Expr::Not(inner) | Expr::Try(inner) | Expr::Ok(inner) | Expr::Err(inner) => self.check_operations(inner),
-            Expr::EnumConstruct { enum_name: _, variant: _, payload } => {
-                if let Some(inner) = payload {
-                    self.check_operations(inner);
-                }
-            }
-            Expr::Match { scrutinee, arms } => {
-                self.check_operations(scrutinee);
-                arms.iter().for_each(|arm| self.check_operations(&arm.body));
-            }
-        }
-    }
-
     /// Checks a `let` whose RHS is an ordinary value rather than a Pool,
     /// Result, closure literal, match, or enum construction. Returns true
     /// when this expression shape was fully handled (success or error).
@@ -1109,41 +1161,20 @@ impl TypeChecker {
             if let TypeExpr::Enum(name) = &actual {
                 self.enum_bindings.insert(binding.name.clone(), name.clone());
             }
-            // A closure value obtained from a call (`let f: Fn() -> T =
-            // make_f()`) or another binding is callable through `f()` the
-            // same way an `Fn`-typed parameter is: its signature comes
-            // from the type, its effect from the type's declared ceiling.
-            // Without a ceiling the value's effect is known only when it
-            // names a closure or parameter already in scope; otherwise a
-            // call through it has every effect (`effects::bind_callable`).
-            if let TypeExpr::Fn(param_types, ret, effect) = &binding.annotation {
-                self.closures.insert(binding.name.clone(), (Vec::new(), param_types.clone(), (**ret).clone()));
-                // Another name for a closure or parameter in scope stands
-                // for exactly what that one does, ceiling or not, as in
-                // `effects::bind_callable`; otherwise a declared ceiling is
-                // all that is known.
-                match (effect, &binding.expr) {
-                    (_, Expr::Variable(other)) if self.closure_decls.contains_key(other) => {
-                        let aliased = self.closure_decls[other].clone();
-                        self.closure_decls.insert(binding.name.clone(), aliased);
-                    }
-                    (_, Expr::Variable(other)) if self.fn_param_effects.contains_key(other) => {
-                        let ceiling = self.fn_param_effects[other];
-                        self.fn_param_effects.insert(binding.name.clone(), ceiling);
-                    }
-                    (Some(effect), _) => {
-                        self.fn_param_effects.insert(binding.name.clone(), effect.allowed());
-                    }
-                    // Untraceable: every effect, which a call it is passed
-                    // to must count too.
-                    (None, _) => {
-                        self.fn_param_effects.insert(binding.name.clone(), crate::effects::EffectSet::all());
-                    }
-                }
-            }
+            self.bind_closure_value(binding);
             self.bindings.insert(binding.name.clone(), binding.clone());
         }
         true
+    }
+
+    /// A closure value obtained from a call (`let f: Fn() -> T = make_f()`),
+    /// `?`, a `match` or another binding is callable through `f()` the same
+    /// way an `Fn`-typed parameter is: its signature comes from the type.
+    /// What calling it does is up to `effects::ProgramEffects::bind`.
+    fn bind_closure_value(&mut self, binding: &LetDecl) {
+        if let TypeExpr::Fn(param_types, ret, _) = &binding.annotation {
+            self.closures.insert(binding.name.clone(), (Vec::new(), param_types.clone(), (**ret).clone()));
+        }
     }
 
     /// Infers the `(Ok, Err)` type pair of a `Result`-shaped expression --
@@ -1368,10 +1399,10 @@ impl TypeChecker {
         let mut any_failed = false;
         for arm in arms {
             let pattern_ty = arm.variant.as_ref().and_then(|n| declared_variants.iter().find(|v| &v.name == n)).and_then(|v| v.payload_ty.clone());
-            let saved = self.scope_closure_pattern(arm.binding.as_deref(), pattern_ty.as_ref());
+            let hidden = arm.binding.as_deref().zip(pattern_ty.as_ref()).map(|(name, ty)| (name, self.bind_pattern(name, ty, arm.span)));
             let checked = self.check_match_arm_general(&arm.body, arm.binding.as_deref(), pattern_ty.as_ref(), &declared_variants, arm.span);
-            if let Some(saved) = saved {
-                self.unscope_closure_pattern(saved);
+            if let Some((name, hidden)) = hidden {
+                self.restore_name(name, hidden);
             }
             match checked {
                 Some(ty) => resolved.push((arm.span, ty)),
@@ -1403,50 +1434,29 @@ impl TypeChecker {
         Some(joined)
     }
 
-    /// While one match arm is checked, a pattern that binds a closure (a
-    /// `Fn`-typed payload) is callable and can be passed on like any other
-    /// closure. Its body is out of sight, so with no ceiling on the payload
-    /// type it is left out of `fn_param_effects` and counts as doing
-    /// anything; with a ceiling it is trusted to stay within it, which
-    /// `check_enum_construct` enforced where the enum value was built.
-    /// Returns what the arm's scope shadowed, for `unscope_closure_pattern`.
-    fn scope_closure_pattern(&mut self, binding: Option<&str>, pattern_ty: Option<&TypeExpr>) -> Option<ScopedPattern> {
-        let (Some(name), Some(fn_ty @ TypeExpr::Fn(params, ret, effect))) = (binding, pattern_ty) else { return None };
-        let saved = ScopedPattern {
-            name: name.to_string(),
-            closure: self.closures.insert(name.to_string(), (Vec::new(), params.clone(), (**ret).clone())),
-            ceiling: self.fn_param_effects.remove(name),
-            decl: self.closure_decls.remove(name),
-            binding: self.bindings.insert(name.to_string(), LetDecl {
-                name: name.to_string(),
-                annotation: fn_ty.clone(),
-                expr: Expr::Variable(name.to_string()),
-                span: Span::default(),
-            }),
-        };
-        if let Some(effect) = effect {
-            self.fn_param_effects.insert(name.to_string(), effect.allowed());
+    /// Binds the name a match arm's pattern gives its payload, of type
+    /// `ty`, for as long as the arm is checked: inside the arm the name is
+    /// the payload, whatever it stood for outside. A closure payload is
+    /// callable and can be passed on like any other closure; its body is
+    /// out of sight, so it counts as doing anything unless its type names a
+    /// ceiling, which `check_enum_construct` enforced where the enum value
+    /// was built. A payload with no table of values here (a pool, a strand
+    /// or a sequence) only hides what the name stood for as a value, so
+    /// that the name of a pool in scope can still be written after `into`.
+    /// Returns what the name stood for, for `restore_name`.
+    fn bind_pattern(&mut self, name: &str, ty: &TypeExpr, span: Span) -> HiddenName {
+        let hidden = self.hide_name(name);
+        match ty {
+            TypeExpr::Pool(_) | TypeExpr::Strand | TypeExpr::Sequence => {
+                self.pool_bindings.extend(hidden.pool.clone().map(|pool| (name.to_string(), pool)));
+                self.strands.extend(hidden.strand.map(|span| (name.to_string(), span)));
+                self.sequences.extend(hidden.sequence.map(|span| (name.to_string(), span)));
+            }
+            _ => self.bind_param(&FnParam { name: name.to_string(), ty: ty.clone() }, span),
         }
-        Some(saved)
-    }
-
-    fn unscope_closure_pattern(&mut self, saved: ScopedPattern) {
-        let ScopedPattern { name, closure, ceiling, decl, binding } = saved;
-        match binding {
-            Some(previous) => { self.bindings.insert(name.clone(), previous); }
-            None => { self.bindings.remove(&name); }
-        }
-        match closure {
-            Some(previous) => { self.closures.insert(name.clone(), previous); }
-            None => { self.closures.remove(&name); }
-        }
-        match ceiling {
-            Some(previous) => { self.fn_param_effects.insert(name.clone(), previous); }
-            None => { self.fn_param_effects.remove(&name); }
-        }
-        if let Some(previous) = decl {
-            self.closure_decls.insert(name, previous);
-        }
+        // As a value from out of sight, not as a parameter a caller fills.
+        self.scope.bind_value(name, Some(ty));
+        hidden
     }
 
     /// A match arm's body is one of: the pattern variable itself (the
@@ -1989,16 +1999,7 @@ impl TypeChecker {
     /// body, and a call in the callee to a function with the parameter's
     /// name would run the closure instead.
     fn refuse_closure(&mut self, arg: &Expr, param_name: &str, span: Span) {
-        let is_closure = match arg {
-            Expr::Closure { .. } => true,
-            Expr::Variable(name) => self.closures.contains_key(name),
-            Expr::FunctionCall { name, .. } => {
-                let returns = self.closures.get(name).map(|(_, _, returns)| returns.clone()).or_else(|| self.lookup_function(name).map(|f| f.return_type));
-                matches!(returns, Some(TypeExpr::Fn(..)))
-            }
-            _ => false,
-        };
-        if is_closure {
+        if self.effects.closure(arg, &self.scope).is_some() {
             self.report.error(span, "E-ARG-TYPE-MISMATCH", format!("argument for parameter '{}' expects Void, but got a closure", param_name));
         }
     }
@@ -2051,86 +2052,50 @@ impl TypeChecker {
     /// The soundness-critical check that makes an effect-annotated
     /// `Fn(...)` type actually sound, not just decorative: whenever a
     /// concrete closure expression is bound into an annotated slot (an
-    /// argument passed to an annotated parameter, or a closure literal
-    /// assigned to an annotated `let`), its own *real* effect -- computed
-    /// the identical way any named function's/let-bound closure's call
-    /// already is, via `effects::function_call_effect`/`effects::
-    /// body_effect` -- must already be internally confirmed and must
-    /// fall within the declared ceiling. This single check, reused at
-    /// every concrete-binding site, is what lets a call to the
-    /// *parameter itself* later be trusted as `(declared_effect,
-    /// confirmed=true)` inside `effects.rs` (see `fn_param_effects`)
-    /// without ever needing to see the real body at that inner call site
-    /// -- by induction, every value that could ever reach it was already
-    /// checked here, wherever it was concretely bound.
+    /// argument passed to an annotated parameter, a closure literal
+    /// assigned to an annotated `let`, or an enum payload), everything a
+    /// call to it may do must already be confirmed and must fall within the
+    /// declared ceiling. This single check, reused at every
+    /// concrete-binding site, is what lets a call to the *parameter itself*
+    /// be trusted to stay within the ceiling inside `effects.rs` without
+    /// ever needing to see the real body at that inner call site -- by
+    /// induction, every value that could ever reach it was already checked
+    /// here, wherever it was concretely bound.
     ///
-    /// `expr` is resolved the same way regardless of shape -- a literal
-    /// closure's body is joined directly via `effects::body_effect`; a
-    /// named reference resolves via `effects::function_call_effect`,
-    /// which itself already checks `closure_decls` (a real body) before
-    /// `fn_param_effects` (a trusted ceiling from an *enclosing*
-    /// annotated parameter) before falling back to today's unchanged
-    /// `Pure`/confirmed default for anything unannotated -- so this one
-    /// call correctly handles a literal, a `let`-bound closure, a
-    /// captured outer parameter, and a forwarded parameter alike, with
-    /// no special-casing for any of them.
+    /// `expr` is resolved the same way regardless of shape: a literal by
+    /// its body, a name by what it was bound to where it was bound (a
+    /// `let`-bound closure's body, an annotated parameter's own ceiling, or
+    /// nothing at all for a closure from out of sight). Its own parameters
+    /// without a ceiling, and any it captured, count as every effect
+    /// (`Callable::under_ceiling`).
     fn check_fn_effect_compatibility(&mut self, expected: Option<FnEffectAnnotation>, expr: &Expr, span: Span) {
         let Some(expected) = expected else { return };
-        // A parameter without a ceiling of its own may hold any closure,
-        // and that closure runs under this ceiling: so it counts as every
-        // effect here, though reporting leaves it to its call sites.
-        let visible = crate::effects::ceiling_view(&self.fn_param_effects);
-        let (actual, actual_confirmed) = match expr {
-            Expr::Closure { params, body, .. } => {
-                // The literal's own annotated `Fn(...)`-typed parameters
-                // (if it takes any) are scoped in too, exactly like
-                // `function_call_effect` already does for a named
-                // function/closure -- so a closure literal that itself
-                // takes an effect-annotated parameter resolves calls to
-                // it correctly, not just calls to whatever it captures.
-                // Its unannotated ones count as every effect, as above.
-                let scoped = crate::effects::ceiling_view(&crate::effects::scoped_fn_param_effects(params, &visible));
-                crate::effects::body_effects(body, &self.functions, &self.closure_decls, &scoped, &mut HashSet::new())
+        let Some(closure) = self.effects.closure(expr, &self.scope) else { return };
+        let actual = closure.under_ceiling();
+        match expr {
+            Expr::Variable(name) if !closure.is_traced() => {
+                self.report.error(span, "E-FN-EFFECT-ARG-MISMATCH", format!(
+                    "'{}' holds a closure whose body the checker cannot see (a parameter without a ceiling, a function's return value, an enum payload, or a binding of one of these), so it may do anything; give the `Fn` type it comes through a `confirm {}` ceiling",
+                    name,
+                    expected.keyword(),
+                ));
             }
-            // A closure bound to a name is held to the ceiling the same way
-            // as a literal: its own parameters without a ceiling count as
-            // every effect, since whatever it is passed runs under it.
-            Expr::Variable(name) => match self.closure_decls.get(name) {
-                Some(decl) => {
-                    let scoped = crate::effects::ceiling_view(&crate::effects::scoped_fn_param_effects(&decl.params, &visible));
-                    crate::effects::body_effects(&decl.body, &self.functions, &self.closure_decls, &scoped, &mut HashSet::new())
-                }
-                None => crate::effects::function_call_effects(name, &self.functions, &self.closure_decls, &visible, &mut HashSet::new()),
-            },
-            _ => return,
-        };
-        let actual_effect = actual.worst();
-        let confirmed_enough = actual_effect == Effect::Pure || actual_confirmed;
-        // Every kind of effect the closure may have must fit, not just its
-        // worst: one that stores and deletes fits neither ceiling.
-        // No ceiling allows all three kinds of effect, so a name entered
-        // with all three is a closure the checker cannot see into.
-        let untraceable = matches!(expr, Expr::Variable(name) if !self.closure_decls.contains_key(name)
-            && !self.functions.contains_key(name)
-            && visible.get(name).is_none_or(|effects| *effects == crate::effects::EffectSet::all()));
-        if untraceable {
-            let Expr::Variable(name) = expr else { unreachable!() };
-            self.report.error(span, "E-FN-EFFECT-ARG-MISMATCH", format!(
-                "'{}' holds a closure whose body the checker cannot see (a parameter without a ceiling, a function's return value, an enum payload, or a binding of one of these), so it may do anything; give the `Fn` type it comes through a `confirm {}` ceiling",
-                name,
-                expected.keyword(),
-            ));
-        } else if !actual.within(expected) {
-            self.report.error(span, "E-FN-EFFECT-ARG-MISMATCH", format!(
-                "this closure's real effect is {}, which doesn't fall within the parameter's declared confirm {}",
-                actual,
-                expected.keyword(),
-            ));
-        } else if !confirmed_enough {
-            self.report.error(span, "E-FN-EFFECT-ARG-MISMATCH", format!(
-                "this closure has {} effect but isn't itself confirmed (missing its own confirm inside its body)",
-                actual_effect,
-            ));
+            // Every kind of effect the closure may have must fit, not just
+            // its worst: one that stores and deletes fits neither ceiling.
+            _ if !actual.within(expected) => {
+                self.report.error(span, "E-FN-EFFECT-ARG-MISMATCH", format!(
+                    "this closure's real effect is {}, which doesn't fall within the parameter's declared confirm {}",
+                    actual,
+                    expected.keyword(),
+                ));
+            }
+            _ if !closure.confirmed() => {
+                self.report.error(span, "E-FN-EFFECT-ARG-MISMATCH", format!(
+                    "this closure has {} effect but isn't itself confirmed (missing its own confirm inside its body)",
+                    actual.worst(),
+                ));
+            }
+            _ => {}
         }
     }
 
@@ -2430,6 +2395,10 @@ impl TypeChecker {
     /// own, which `FnParam` does not carry: the enclosing function's or
     /// closure's.
     fn bind_param(&mut self, param: &FnParam, span: Span) {
+        // Inside the body the name is the parameter, whatever a closure
+        // captured, or the program declared, under the same name.
+        self.hide_name(&param.name);
+        self.scope.bind_param(&param.name, &param.ty);
         match &param.ty {
             TypeExpr::Pool(pool_type) => {
                 self.pool_bindings.insert(
@@ -2453,10 +2422,9 @@ impl TypeChecker {
             // `infer_result_expr`'s closures-first `FunctionCall`
             // lookup exactly like a `let`-bound closure already is.
             // An unannotated one is `Pure` inside the body: each call site
-            // adds the closure it passes (see `effects::scoped_fn_param_effects`).
-            TypeExpr::Fn(param_types, return_type, effect) => {
+            // adds the closure it passes (see `effects::Scope::bind_param`).
+            TypeExpr::Fn(param_types, return_type, _) => {
                 self.closures.insert(param.name.clone(), (Vec::new(), param_types.clone(), (**return_type).clone()));
-                self.fn_param_effects.insert(param.name.clone(), effect.map_or(crate::effects::EffectSet::default(), |e| e.allowed()));
                 // Its declared type, so `let again: Fn() -> Void = action`
                 // can give the parameter a second name, which must repeat
                 // its type, ceiling included.
@@ -2513,6 +2481,7 @@ impl TypeChecker {
             functions: self.functions.clone(),
             enums: self.enums.clone(),
             enum_bindings: self.enum_bindings.clone(),
+            effects: self.effects.clone(),
             instantiating: self.instantiating.clone(),
             in_callable: true,
             ..Default::default()
@@ -2534,7 +2503,8 @@ impl TypeChecker {
             sequences: self.sequences.clone(),
             closures: self.closures.clone(),
             closure_decls: self.closure_decls.clone(),
-            fn_param_effects: self.fn_param_effects.clone(),
+            effects: self.effects.clone(),
+            scope: self.scope.clone(),
             enums: self.enums.clone(),
             enum_bindings: self.enum_bindings.clone(),
             instantiating: self.instantiating.clone(),
@@ -2627,6 +2597,7 @@ impl TypeChecker {
                 self.nested_functions.insert(func.name.clone());
             } else {
                 self.functions.insert(func.name.clone(), func.clone());
+                self.effects = Rc::new(self.effects.with_functions(&self.functions));
             }
         }
 
@@ -3094,7 +3065,7 @@ fn substitute_declaration(decl: &Declaration, binding: &str, value: &str, litera
 
 /// `substitute_declaration` over a block, up to a `let` that gives the
 /// loop variable's name to something else: from there on the name is that.
-fn substitute_block(body: &[Declaration], binding: &str, value: &str, literal: bool) -> Vec<Declaration> {
+pub(crate) fn substitute_block(body: &[Declaration], binding: &str, value: &str, literal: bool) -> Vec<Declaration> {
     let rebound = body.iter().position(|decl| matches!(decl, Declaration::Let(d) if d.name == binding)).map_or(body.len(), |at| at + 1);
     let (before, after) = body.split_at(rebound);
     before.iter().map(|decl| substitute_declaration(decl, binding, value, literal)).chain(after.iter().cloned()).collect()

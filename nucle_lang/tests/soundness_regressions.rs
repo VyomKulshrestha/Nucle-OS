@@ -339,7 +339,115 @@ fn a_closure_out_of_place_is_refused() {
         format!("{POOL}{act}fn make() returns Fn() -> Void {{\n    {named}}}\nlet x: Void = eat(make())\n"),
     ] {
         assert_eq!(count(&diagnostic_codes(&src), "E-ARG-TYPE-MISMATCH"), 1, "{:?}\n{src}", diagnostic_codes(&src));
+        assert_eq!(effect_of(&src, "x"), Effect::Destructive, "{src}");
     }
     let src = format!("{POOL}enum Job {{\n    Wipe(Str),\n}}\nlet j: Job = Job::Wipe({closure})\n");
     assert_eq!(diagnostic_codes(&src), ["E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH"]);
+}
+
+const DELETES: &str = "fn() -> Void {\n    delete \"a.txt\" from archive confirm physical_key\n}";
+const HARDWARE_ONLY: &str = "fn hardware_only(step: Fn() -> Void confirm hardware) returns Void {\n    let d: Void = step()\n}\n";
+const SEQUENCING_ONLY: &str = "fn relay(g: Fn(Fn() -> Void) -> Void confirm sequencing) returns Void {\n    let wipe: Fn() -> Void = fn() -> Void {\n        delete \"a.txt\" from archive confirm physical_key\n    }\n    let d: Void = g(wipe)\n}\n";
+
+/// The checker and the interpreter take a call's name to mean its innermost
+/// binding; the effect walk looked among the top-level functions first and
+/// the closures in scope next, so a harmless declaration elsewhere under
+/// the same name answered for the closure that ran. Each of these was
+/// reported Pure and deleted.
+#[test]
+fn a_call_has_the_effect_of_the_innermost_binding_of_its_name() {
+    let harmless = "fn step() returns Void { }\n";
+    let harmless_closure = "let step: Fn() -> Void = fn() -> Void { }\n";
+    let programs = [
+        ("a closure named like a function", format!("{harmless}let step: Fn() -> Void = {DELETES}\nlet x: Void = step()\n")),
+        (
+            "an enum's closure named like one in scope",
+            format!("enum Job {{\n    Run(Fn() -> Void),\n    Idle,\n}}\nlet job: Job = Job::Run({DELETES})\n{harmless_closure}let x: Void = match job {{\n    Run(step) => step(),\n    Idle => step(),\n}}\n"),
+        ),
+        (
+            "an enum's closure named like a function",
+            format!("enum Job {{\n    Run(Fn() -> Void),\n    Idle,\n}}\nlet job: Job = Job::Run({DELETES})\n{harmless}let x: Void = match job {{\n    Run(step) => step(),\n    Idle => step(),\n}}\n"),
+        ),
+        (
+            "a Result's closure named like one in scope",
+            format!("fn risky() returns Result<Fn() -> Void, Str> {{\n    let wipe: Fn() -> Void = {DELETES}\n    let r: Result<Fn() -> Void, Str> = Ok(wipe)\n}}\n{harmless_closure}let x: Void = match risky() {{\n    Ok(step) => step(),\n    Err(why) => step(),\n}}\n"),
+        ),
+        (
+            "a closure out of `?` named like a function",
+            format!("{harmless}fn risky() returns Result<Fn() -> Void, Str> {{\n    let wipe: Fn() -> Void = {DELETES}\n    let r: Result<Fn() -> Void, Str> = Ok(wipe)\n}}\nfn work() returns Result<Void, Str> {{\n    let step: Fn() -> Void = risky()?\n    let r: Result<Void, Str> = Ok(step())\n}}\nlet x: Result<Void, Str> = work()\n"),
+        ),
+        (
+            "a function's parameter named like a function",
+            format!("{harmless}fn run(step: Fn() -> Void) returns Void {{\n    let d: Void = step()\n}}\nlet x: Void = run({DELETES})\n"),
+        ),
+        (
+            "a function called where the pattern's name hides a closure",
+            format!("fn step() returns Void {{\n    delete \"a.txt\" from archive confirm physical_key\n}}\nlet r: Result<DnaFile, Str> = store \"a.txt\" into archive\n{harmless_closure}let x: Void = match r {{\n    Ok(step) => step(),\n    Err(why) => step(),\n}}\n"),
+        ),
+        (
+            "a function called where a loop's file hides a closure",
+            format!("fn step() returns Void {{\n    delete \"a.txt\" from archive confirm physical_key\n}}\n{harmless_closure}for step in files of archive {{\n    let x: Void = step()\n}}\nlet x: Void = {{}}\n").replace("let x: Void = {}\n", ""),
+        ),
+        (
+            "a closure bound in the branch an if takes",
+            format!("{harmless}if 2 > 1 {{\n    let step: Fn() -> Void = {DELETES}\n}}\nlet x: Void = step()\n"),
+        ),
+        (
+            "a closure bound by the first round of an unrolled loop",
+            format!("{harmless}fn work() returns Void {{\n    for f in [\"a.txt\", \"b.txt\"] {{\n        let d: Void = step()\n        let step: Fn() -> Void = {DELETES}\n    }}\n}}\nlet x: Void = work()\n"),
+        ),
+        (
+            "a closure's captured name taken by the parameter of its caller",
+            format!("fn run(step: Fn() -> Void) returns Void {{\n    let d: Void = step()\n}}\nlet step: Fn() -> Void = {DELETES}\nlet outer: Fn() -> Void = fn() -> Void {{\n    let d: Void = step()\n}}\nlet through: Fn(Fn() -> Void) -> Void = fn(step: Fn() -> Void) -> Void {{\n    let d: Void = outer()\n}}\nlet x: Void = through(fn() -> Void {{ }})\n"),
+        ),
+    ];
+    for (what, program) in programs {
+        let src = format!("{POOL}store \"a.txt\" into archive\n{program}");
+        let name = if program.contains("for step in") { "step" } else { "x" };
+        assert_eq!(effect_of(&src, name), Effect::Destructive, "{what}");
+        let checked = diagnostic_codes(&src);
+        assert!(checked.iter().all(|c| c == "E-STORE-SYNTHESIS-WITHOUT-SIMULATE"), "{what}: {checked:?}");
+        assert!(!deletes_when_run(&src).is_empty(), "{what}: the delete never ran, so the case shows nothing");
+    }
+}
+
+/// The same under a ceiling: the reused name let a delete run inside a
+/// closure held to `confirm hardware` or `confirm sequencing`.
+#[test]
+fn a_reused_name_does_not_get_a_delete_past_a_ceiling() {
+    let programs = [
+        format!("fn act() returns Void {{ }}\n{HARDWARE_ONLY}fn work() returns Void {{\n    let act: Fn() -> Void = {DELETES}\n    let d: Void = hardware_only(fn() -> Void {{\n        let e: Void = act()\n    }})\n}}\n"),
+        // The closure's own parameter, which `relay` fills with a delete.
+        format!("{SEQUENCING_ONLY}let k: Fn() -> Void = fn() -> Void {{ }}\nlet x: Void = relay(fn(k: Fn() -> Void) -> Void {{\n    let e: Void = k()\n}})\n"),
+        format!("{SEQUENCING_ONLY}let k: Fn() -> Void = fn() -> Void {{ }}\nlet h: Fn(Fn() -> Void) -> Void = fn(k: Fn() -> Void) -> Void {{\n    let e: Void = k()\n}}\nlet x: Void = relay(h)\n"),
+        format!("fn noop() returns Void {{ }}\n{SEQUENCING_ONLY}let x: Void = relay(fn(noop: Fn() -> Void) -> Void {{\n    let e: Void = noop()\n}})\n"),
+        // The name bound inside a branch, then handed on after it.
+        format!("fn act() returns Void {{ }}\n{HARDWARE_ONLY}fn work() returns Void {{\n    if 2 > 1 {{\n        let act: Fn() -> Void = {DELETES}\n    }}\n    let d: Void = act()\n}}\nlet x: Void = hardware_only(fn() -> Void {{\n    let e: Void = work()\n}})\n"),
+        // An argument, and the closure the name stands for.
+        format!("fn act() returns Result<Void, Str> {{\n    let r: Result<Void, Str> = Ok(quiet())\n}}\nfn quiet() returns Void {{ }}\nfn note(r: Result<Void, Str>) returns Void {{ }}\n{HARDWARE_ONLY}fn work() returns Void {{\n    let act: Fn() -> Result<Void, Str> = fn() -> Result<Void, Str> {{\n        let r: Result<Void, Str> = delete \"a.txt\" from archive confirm physical_key\n    }}\n    let d: Void = hardware_only(fn() -> Void {{\n        let e: Void = note(act())\n    }})\n}}\n"),
+    ];
+    for program in programs {
+        let codes = diagnostic_codes(&format!("{POOL}{program}"));
+        assert_eq!(codes, ["E-FN-EFFECT-ARG-MISMATCH"], "{program}");
+    }
+}
+
+/// A name that hides a closure hides its type as well as its effects: the
+/// checker went on calling the closure outside, and the run called the
+/// function, or found nothing to call.
+#[test]
+fn a_parameter_or_pattern_that_is_no_closure_hides_one() {
+    let step = "let step: Fn() -> Void = fn() -> Void { }\n";
+    for program in [
+        format!("{step}let f: Fn(Str) -> Void = fn(step: Str) -> Void {{\n    let d: Void = step()\n}}\n"),
+        format!("{step}let r: Result<Void, Str> = delete \"a.txt\" from archive confirm physical_key\nlet x: Void = match r {{\n    Ok(done) => step(),\n    Err(step) => step(),\n}}\n"),
+        format!("{step}for step in files of archive {{\n    let x: Void = step()\n}}\n"),
+    ] {
+        let codes = diagnostic_codes(&format!("{POOL}{program}"));
+        assert!(codes.contains(&"E-FUNCTION-UNDECLARED".to_string()), "{codes:?}\n{program}");
+    }
+    // The payload's type is the pattern's, not that of a name outside.
+    let shapes = "fn note(s: Str) returns Void { }\nfn quiet() returns Void { }\nfn work(x: Str) returns Void {\n    let r: Result<DnaFile, Str> = store \"a.txt\" into archive\n    let v: Void = match r {\n        Ok(x) => note(x),\n        Err(why) => quiet(),\n    }\n}\n";
+    let codes = diagnostic_codes(&format!("{POOL}{shapes}"));
+    assert!(codes.contains(&"E-ARG-TYPE-MISMATCH".to_string()), "{codes:?}");
 }

@@ -38,6 +38,11 @@ not.
 Write `Γ ⊢ d : E` for "in scope Γ, `d` may perform the effects in `E`".
 Γ holds the program's functions, the closures `let`-bound so far in the
 enclosing blocks, and the ceilings of any annotated `Fn(...)` parameters.
+A name means its innermost binding: a `let`, a parameter, a pattern or a
+loop's file hides whatever else has the name. A call runs the closure that
+binding holds; if it holds something else, or there is none, the call is to
+the top-level function of that name. A closure's names mean what they mean
+where it is written, wherever it is called.
 
 | Form | Effects |
 |---|---|
@@ -80,11 +85,12 @@ reports `E-FN-EFFECT-ARG-MISMATCH` otherwise. Calling the parameter can
 then be trusted to stay within `k` without seeing the closure, because
 every closure that can reach it was checked where it was bound.
 
-The rules live in `nucle_lang/src/effects.rs` (`expr_effects`,
-`block_effect`, `EffectSet`) and in `typeck::check_fn_effect_compatibility`.
-An operation inside an expression is checked as its statement form is, for
-its pool, its confirmation and its options, by `typeck::check_operations`,
-which matches every form of expression with no catch-all arm.
+The rules live in `nucle_lang/src/effects.rs` (`Walk`, which matches every
+form of expression and declaration with no catch-all arm, `Scope` and
+`EffectSet`) and in `typeck::check_fn_effect_compatibility`. An operation
+inside an expression is checked as its statement form is, for its pool, its
+confirmation and its options, by `typeck::check_operations`, which has no
+catch-all arm either.
 
 ## The value rules
 
@@ -237,9 +243,9 @@ a ceiling may do inside one.
   delete. Both paths now count them. The comparison with the Lean rules
   found this one (below).
 
-Two more were ways round the checker that the generators could not reach,
+Three more were ways round the checker that the generators could not reach,
 since they wrote every operation as a statement or as the whole of a
-`let`.
+`let`, and nearly every name once.
 
 - **An operation written as an argument was not looked at.** Given `fn
   note(r: Result<Void, Str>)`, the program `let t: Void = note(delete
@@ -254,6 +260,16 @@ since they wrote every operation as a statement or as the whole of a
   call in the function to another one with the parameter's name ran it. An
   enum variant carrying a `Str` took one too, and the binding was dropped
   without a word. Both are errors now.
+- **A reused name answered for the wrong closure.** The effect walk looked
+  a callee up among the functions, then the closures, then the parameters,
+  while the type rules and the interpreter take the innermost binding. A
+  harmless function or closure of the same name hid what a closure under
+  it did: a closure bound by `let` with a function's name, one taken out of
+  an enum or a `Result` by a pattern, or a closure's parameter, which got a
+  delete past `confirm hardware` and `confirm sequencing` as well. The
+  walk now resolves names as a run does. The type rules had a smaller
+  version: a pattern, a parameter or a loop's file that is no closure left
+  a closure of the same name callable, where a run called the function.
 
 Each is pinned in `soundness_regressions.rs` too, and those tests also
 fail on the code before the fixes.
@@ -326,8 +342,8 @@ Rust checker does. A closure's parameter may reuse any name in scope and
 then hides it; a closure in scope that
 runs the outer parameter of that name counts, inside the body, as doing
 anything, since the name there means the closure's own parameter. The
-Rust checker resolves such a call to the inner parameter instead, and
-still counts the outer parameter's closure at the call that passed it in.
+Rust checker numbers its parameters, so it knows the closure still runs
+the outer one, and counts that one's closure at the call that passed it in.
 The generator below reuses names only where no closure in scope runs the
 outer one, so the two checkers agree there; elsewhere the core is the
 stricter of the two. A function's effect may be any set

@@ -99,24 +99,26 @@ mod tests {
 
     #[test]
     fn builtin_functions_are_pure_and_confirmed_via_the_shared_effect_path() {
-        use crate::effects::{expr_effect, expr_has_required_confirmation, FunctionTable, ResolvingSet};
+        use crate::effects::{ProgramEffects, Scope};
         use crate::ast::Expr;
 
-        let funcs = builtin_functions();
+        let effects = ProgramEffects::new(&builtin_functions(), []);
         let call = Expr::FunctionCall {
             name: "consensus_vote".to_string(),
             args: vec![Expr::Variable("noisy".to_string()), Expr::Number(10.0)],
             explicit_type_args: Vec::new(),
         };
-        assert_eq!(expr_effect(&call, &funcs, &FunctionTable::new(), &std::collections::HashMap::new(), &mut ResolvingSet::new()), crate::ast::Effect::Pure);
-        assert!(expr_has_required_confirmation(&call, &funcs, &FunctionTable::new(), &std::collections::HashMap::new(), &mut ResolvingSet::new()));
+        let does = effects.expr(&call, &Scope::default());
+        assert_eq!(does.effects.worst(), crate::ast::Effect::Pure);
+        assert!(does.confirmed);
 
         let call = Expr::FunctionCall {
             name: "protect".to_string(),
             args: vec![Expr::Variable("data".to_string()), Expr::Variable("guarantee".to_string())],
             explicit_type_args: Vec::new(),
         };
-        assert_eq!(expr_effect(&call, &funcs, &FunctionTable::new(), &std::collections::HashMap::new(), &mut ResolvingSet::new()), crate::ast::Effect::Pure);
-        assert!(expr_has_required_confirmation(&call, &funcs, &FunctionTable::new(), &std::collections::HashMap::new(), &mut ResolvingSet::new()));
+        let does = effects.expr(&call, &Scope::default());
+        assert_eq!(does.effects.worst(), crate::ast::Effect::Pure);
+        assert!(does.confirmed);
     }
 }

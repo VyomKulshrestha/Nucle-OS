@@ -365,8 +365,7 @@ let second: Result<DnaFile, Str> = archive_named()
 
 #[test]
 fn a_call_carries_the_effect_of_the_closure_it_passes_to_an_unannotated_parameter() {
-    use nucle_lang::effects::{function_call_effect, function_table, FunctionTable, ResolvingSet};
-    use std::collections::HashMap;
+    use nucle_lang::effects::ProgramEffects;
     // `run`'s own body only calls its parameter, which resolves to Pure
     // inside it; the call in `caller`, which knows the closure, is
     // Destructive. The closure confirms its own delete, so nothing new is
@@ -383,9 +382,11 @@ fn caller() returns Void {{
 ",
         POOL
     );
-    let program = parse(&src);
-    let funcs = function_table(&program);
-    let effect = |name: &str| function_call_effect(name, &funcs, &FunctionTable::new(), &HashMap::new(), &mut ResolvingSet::new());
+    let effects = ProgramEffects::of(&parse(&src));
+    let effect = |name: &str| {
+        let call = effects.function(name).unwrap();
+        (call.effects().worst(), call.confirmed())
+    };
     assert_eq!(effect("run"), (Effect::Pure, true));
     assert_eq!(effect("caller"), (Effect::Destructive, true));
     assert!(diagnostic_codes(&src).is_empty(), "{:?}", diagnostic_codes(&src));

@@ -1,40 +1,17 @@
 //! Effect classification and confirmation checks for NucleScript.
 
-use crate::ast::{DeleteOp, Declaration, Effect, Expr, FnEffectAnnotation, FnParam, FunctionDecl, LetDecl, Operation, PipelineStep, Program, TypeExpr};
+use crate::ast::{
+    DeleteOp, Declaration, Effect, EnumDecl, Expr, FnEffectAnnotation, FnParam, FunctionDecl, LetDecl, MatchArm, Operation, PipelineStep, Program, TypeExpr,
+};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
-
-thread_local! {
-    /// The enum variants whose payload is a closure, set from the program
-    /// being analysed by [`set_closure_payloads`]: a `match` arm that binds
-    /// one of these knows its binding is a closure.
-    static CLOSURE_PAYLOADS: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
-}
-
-/// Records which enum variants of `program` carry a closure, for the
-/// `match` arms that take one out (see [`expr_effects`]).
-pub fn set_closure_payloads(program: &Program) {
-    let payloads: HashSet<String> = program
-        .declarations
-        .iter()
-        .filter_map(|decl| if let Declaration::Enum(e) = decl { Some(e) } else { None })
-        .flat_map(|e| e.variants.iter())
-        .filter(|v| matches!(v.payload, Some(TypeExpr::Fn(..))))
-        .map(|v| v.name.clone())
-        .collect();
-    CLOSURE_PAYLOADS.with(|p| *p.borrow_mut() = payloads);
-}
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 
 /// Maps a function's declared name to its declaration, built once per
 /// program and threaded through effect classification so a call site can
 /// see what the callee's body actually does instead of assuming `Pure`.
 pub type FunctionTable = HashMap<String, FunctionDecl>;
-
-/// Tracks functions currently being resolved, so a (mutually-)recursive
-/// call can be detected instead of recursing forever. Must be the SAME set
-/// threaded through every nested call in one top-level resolution — never
-/// a fresh one per call, or the cycle guard can't see the call in progress.
-pub type ResolvingSet = HashSet<String>;
 
 /// Every kind of effect a piece of code may have, each tracked on its own.
 /// `Effect` orders them (`Destructive > Synthesis > Sequencing > Pure`)
@@ -130,144 +107,6 @@ pub fn function_table(program: &Program) -> FunctionTable {
     table
 }
 
-/// `closures` resolves a call to a `let`-bound closure literal to its own
-/// real effect, computed by recursing into its actual body -- the one
-/// case this analysis CAN see through, because the body is right there
-/// in the AST. `fn_param_effects` resolves a call to an *effect-
-/// annotated* `Fn(...)`-typed parameter (`Fn(...) -> T confirm
-/// hardware`/`confirm physical_key`) to the ceiling its declaration
-/// promised -- sound because every concrete closure ever bound into such
-/// an annotated slot was already checked against that ceiling at its own
-/// binding site (see `typeck::TypeChecker::check_fn_effect_compatibility`).
-/// An *unannotated* `Fn(...)`-typed parameter's call still falls through
-/// to `function_call_effect`'s "can't resolve" fallback -- no worse than
-/// the pre-existing behavior for any other unresolvable name, just an
-/// explicit, still-accepted opt-in boundary now rather than the only
-/// option. `effect_summary` (used by `nucle explain`) and `body_effect`
-/// build `closures` up as they walk, so a call to a closure bound earlier
-/// in the same block resolves to its body (see `block_effect`).
-pub fn expr_effect(expr: &Expr, funcs: &FunctionTable, closures: &FunctionTable, fn_param_effects: &ParamEffects, resolving: &mut ResolvingSet) -> Effect {
-    expr_effects(expr, funcs, closures, fn_param_effects, resolving).worst()
-}
-
-/// Every kind of effect `expr` may have; see [`EffectSet`].
-pub fn expr_effects(expr: &Expr, funcs: &FunctionTable, closures: &FunctionTable, fn_param_effects: &ParamEffects, resolving: &mut ResolvingSet) -> EffectSet {
-    match expr {
-        Expr::SimulatePool { .. } => EffectSet::default(),
-        Expr::SynthesizePool { .. } => EffectSet::of(Effect::Synthesis),
-        Expr::SequencePool { .. } => EffectSet::of(Effect::Sequencing),
-        // A call evaluates its arguments first, so whatever they do counts,
-        // besides what the callee does and what it may run of the closures
-        // among them.
-        Expr::FunctionCall { name, args, .. } => {
-            let call = function_call_effects(name, funcs, closures, fn_param_effects, resolving)
-                .0
-                .union(closure_args_effect(name, args, funcs, closures, fn_param_effects, resolving));
-            args.iter().fold(call, |acc, arg| acc.union(expr_effects(arg, funcs, closures, fn_param_effects, resolving)))
-        }
-        Expr::Variable(_) | Expr::StringLiteral(_) | Expr::Number(_) => EffectSet::default(),
-        // Defining a closure is always inert -- nothing runs until it's
-        // called. The call site (`Expr::FunctionCall` above) is where its
-        // real effect gets resolved, via `closures`.
-        Expr::Closure { .. } => EffectSet::default(),
-        Expr::BinaryOp { left, right, .. } => {
-            expr_effects(left, funcs, closures, fn_param_effects, resolving).union(expr_effects(right, funcs, closures, fn_param_effects, resolving))
-        }
-        Expr::Not(inner) => expr_effects(inner, funcs, closures, fn_param_effects, resolving),
-        // Wrapping something in `?` never changes its effect classification
-        // -- `?` is purely a control-flow/unwrap operator, not an operation
-        // in its own right, so this forwards to the inner expression.
-        Expr::Try(inner) => expr_effects(inner, funcs, closures, fn_param_effects, resolving),
-        // Constructing a Result is inert on its own -- same reasoning as
-        // `Try`'s forwarding arm; only what's already inside could have
-        // an effect.
-        Expr::Ok(inner) => expr_effects(inner, funcs, closures, fn_param_effects, resolving),
-        Expr::Err(inner) => expr_effects(inner, funcs, closures, fn_param_effects, resolving),
-        // Constructing a user enum instance is inert the same
-        // way -- only its payload (if any) could have an effect.
-        Expr::EnumConstruct { payload, .. } => payload.as_deref().map_or(EffectSet::default(), |inner| expr_effects(inner, funcs, closures, fn_param_effects, resolving)),
-        // The expression-position and statement-position forms of these
-        // operations share the identical `StoreOp`/`RetrieveOp`/`DeleteOp`
-        // payload, so they get the identical effect via the same
-        // `operation_effect` the statement form already uses -- one
-        // resolution path, not two.
-        Expr::StoreExpr(op) => EffectSet::of(operation_effect(&Operation::Store(op.clone()))),
-        Expr::RetrieveExpr(op) => EffectSet::of(operation_effect(&Operation::Retrieve(op.clone()))),
-        Expr::DeleteExpr(op) => EffectSet::of(operation_effect(&Operation::Delete(op.clone()))),
-        // Joins the scrutinee and every arm's body unconditionally
-        // (generalized from a fixed two-arm join to N arms), mirroring
-        // `Declaration::If`'s existing branch-join: this
-        // analysis has never modeled "this branch might not run" (an
-        // `If`'s untaken branch already counts), so a `Destructive`
-        // operation in any one arm still requires confirmation.
-        // A closure an arm takes out of the enum is one the analysis cannot
-        // see into: a call through it has every effect, as before, and so
-        // does a call it is passed to.
-        Expr::Match { scrutinee, arms } => arms.iter().fold(expr_effects(scrutinee, funcs, closures, fn_param_effects, resolving), |acc, arm| {
-            let closure_binding = match (&arm.variant, &arm.binding) {
-                (Some(variant), Some(binding)) if CLOSURE_PAYLOADS.with(|p| p.borrow().contains(variant)) => Some(binding),
-                _ => None,
-            };
-            let arm_effects = match closure_binding {
-                Some(binding) => {
-                    let mut scoped = fn_param_effects.clone();
-                    scoped.insert(binding.clone(), EffectSet::all());
-                    expr_effects(&arm.body, funcs, closures, &scoped, resolving)
-                }
-                None => expr_effects(&arm.body, funcs, closures, fn_param_effects, resolving),
-            };
-            acc.union(arm_effects)
-        }),
-    }
-}
-
-/// What the closures a call passes to its callee's *unannotated*
-/// `Fn(...)` parameters do: inside the callee those parameters' calls
-/// resolve to `Pure` (their bodies aren't known there), so the call site,
-/// which knows each concrete closure, joins their real effects in. An
-/// inline literal's body is resolved directly; a name resolves the way a
-/// call to it would (a `let`-bound closure, or a parameter forwarded from
-/// an enclosing function). Annotated parameters need nothing here: the
-/// callee's body already counts their declared ceiling. Joined whether or
-/// not the callee calls the parameter on every path, the same
-/// over-approximation an untaken `if` branch gets.
-///
-/// A call through a parameter or a closure the analysis cannot see into
-/// has no body here to say which arguments it calls, so every closure
-/// passed to it counts: the closure it holds may call any of them, and no
-/// other call site knows they reach it. A callee held to a ceiling is the
-/// exception, since a closure that calls its arguments fits no ceiling.
-fn closure_args_effect(name: &str, args: &[Expr], funcs: &FunctionTable, closures: &FunctionTable, fn_param_effects: &ParamEffects, resolving: &mut ResolvingSet) -> EffectSet {
-    let Some(callee) = funcs.get(name).or_else(|| closures.get(name)) else {
-        // Unless it is held to a ceiling: a closure that calls its
-        // arguments fits none, so one that fits never runs them.
-        if fn_param_effects.get(name).is_some_and(|e| !e.is_empty() && *e != EffectSet::all()) {
-            return EffectSet::default();
-        }
-        return args.iter().fold(EffectSet::default(), |acc, arg| {
-            let effect = match arg {
-                Expr::Closure { params, body, .. } => body_effects(body, funcs, closures, &scoped_fn_param_effects(params, fn_param_effects), resolving).0,
-                Expr::Variable(bound) if funcs.contains_key(bound) || closures.contains_key(bound) || fn_param_effects.contains_key(bound) => {
-                    function_call_effects(bound, funcs, closures, fn_param_effects, resolving).0
-                }
-                _ => EffectSet::default(),
-            };
-            acc.union(effect)
-        });
-    };
-    callee.params.iter().zip(args).fold(EffectSet::default(), |acc, (param, arg)| {
-        if !matches!(param.ty, TypeExpr::Fn(_, _, None)) {
-            return acc;
-        }
-        let effect = match arg {
-            Expr::Closure { params, body, .. } => body_effects(body, funcs, closures, &scoped_fn_param_effects(params, fn_param_effects), resolving).0,
-            Expr::Variable(bound) => function_call_effects(bound, funcs, closures, fn_param_effects, resolving).0,
-            _ => EffectSet::default(),
-        };
-        acc.union(effect)
-    })
-}
-
 /// Does `actual` fall within what `declared` promises? `Pure` always
 /// satisfies any ceiling (it's the empty case); `Synthesis`/`Sequencing`
 /// only satisfy `Hardware` (the language's own `confirm hardware` already
@@ -293,48 +132,6 @@ impl FnEffectAnnotation {
     }
 }
 
-/// The ceilings of the `Fn` parameters and bindings in scope, as the
-/// effects a call through each may have. An unannotated `Fn` parameter is
-/// entered with no effects: its call sites add whatever closure they pass.
-pub type ParamEffects = HashMap<String, EffectSet>;
-
-/// The `fn_param_effects` a callable's *own* body should be resolved
-/// against: its own annotated `Fn(...)`-typed parameters (always
-/// authoritative, since a name collision with an outer scope's own
-/// `fn_param_effects` entry could only ever type-check if this callable
-/// *itself* also declares that name -- a named function's body can never
-/// reference an outer scope's binding at all, and a closure's own
-/// parameter shadows whatever it captured) layered over whatever the
-/// enclosing scope already had (meaningful only for a closure, which
-/// really does capture lexically; harmless-but-unreachable for a named
-/// function, which never captures anything, so nothing in `outer` could
-/// ever be referenced by its body regardless).
-///
-/// An unannotated `Fn(...)` parameter is entered as `Pure`: inside the
-/// callee its call adds nothing, because every call site joins the effect
-/// of the closure it passes (`closure_args_effect`). A callable name found
-/// nowhere, neither here nor among functions and `let`-bound closures, is
-/// a closure value the analysis cannot trace, and has every effect (see
-/// `function_call_effects`).
-pub fn scoped_fn_param_effects(params: &[FnParam], outer: &ParamEffects) -> ParamEffects {
-    let mut scoped = outer.clone();
-    for param in params {
-        if let TypeExpr::Fn(_, _, annotation) = &param.ty {
-            scoped.insert(param.name.clone(), annotation.map_or(EffectSet::default(), |a| a.allowed()));
-        }
-    }
-    scoped
-}
-
-/// `fn_param_effects` as an effect ceiling must see it: without the
-/// parameters that have no ceiling of their own (entered as `Pure`), so a
-/// call through one counts as every effect. Reporting can leave such a
-/// parameter's closure to the call site that passed it; a ceiling cannot,
-/// because whatever closure the parameter holds runs under the ceiling.
-pub fn ceiling_view(fn_param_effects: &ParamEffects) -> ParamEffects {
-    fn_param_effects.iter().filter(|(_, effects)| !effects.is_empty()).map(|(name, effects)| (name.clone(), *effects)).collect()
-}
-
 pub fn operation_effect(operation: &Operation) -> Effect {
     match operation {
         Operation::Store(store) if store.simulate => Effect::Pure,
@@ -343,45 +140,6 @@ pub fn operation_effect(operation: &Operation) -> Effect {
         Operation::Delete(_) => Effect::Destructive,
         Operation::Assert(_) => Effect::Pure,
         Operation::Decode(_) => Effect::Pure,
-    }
-}
-
-pub fn expr_has_required_confirmation(expr: &Expr, funcs: &FunctionTable, closures: &FunctionTable, fn_param_effects: &ParamEffects, resolving: &mut ResolvingSet) -> bool {
-    match expr {
-        Expr::SimulatePool { .. } => true,
-        Expr::SynthesizePool { confirmed, .. } | Expr::SequencePool { confirmed, .. } => *confirmed,
-        Expr::FunctionCall { name, args, .. } => {
-            function_call_effect(name, funcs, closures, fn_param_effects, resolving).1
-                && args.iter().all(|arg| expr_has_required_confirmation(arg, funcs, closures, fn_param_effects, resolving))
-        }
-        Expr::Variable(_) | Expr::StringLiteral(_) | Expr::Number(_) => true,
-        // Same reasoning as `expr_effect`'s `Closure` arm: defining one is
-        // always inert.
-        Expr::Closure { .. } => true,
-        Expr::BinaryOp { left, right, .. } => {
-            expr_has_required_confirmation(left, funcs, closures, fn_param_effects, resolving) && expr_has_required_confirmation(right, funcs, closures, fn_param_effects, resolving)
-        }
-        Expr::Not(inner) => expr_has_required_confirmation(inner, funcs, closures, fn_param_effects, resolving),
-        Expr::Try(inner) => expr_has_required_confirmation(inner, funcs, closures, fn_param_effects, resolving),
-        Expr::Ok(inner) => expr_has_required_confirmation(inner, funcs, closures, fn_param_effects, resolving),
-        Expr::Err(inner) => expr_has_required_confirmation(inner, funcs, closures, fn_param_effects, resolving),
-        Expr::EnumConstruct { payload, .. } => payload.as_deref().is_none_or(|inner| expr_has_required_confirmation(inner, funcs, closures, fn_param_effects, resolving)),
-        // Store's "confirmed" is always true today (see decl_effect_info's
-        // Operation::Store arm below) -- store never hard-blocks on
-        // confirmation the way Delete/Synthesize/Sequence do, it only
-        // drives a separate warning. Retrieve is always Pure, so it's
-        // trivially "confirmed". Delete mirrors the statement form exactly.
-        Expr::StoreExpr(_) => true,
-        Expr::RetrieveExpr(_) => true,
-        Expr::DeleteExpr(op) => op.confirmed,
-        // The scrutinee and every arm's body must already be confirmed
-        // (generalized from a fixed two-arm AND to N arms) -- same
-        // conservative "every declaration in this join counts"
-        // reasoning as `expr_effect`'s `Match` arm above.
-        Expr::Match { scrutinee, arms } => {
-            expr_has_required_confirmation(scrutinee, funcs, closures, fn_param_effects, resolving)
-                && arms.iter().all(|arm| expr_has_required_confirmation(&arm.body, funcs, closures, fn_param_effects, resolving))
-        }
     }
 }
 
@@ -416,364 +174,711 @@ pub fn join_effects(a: Effect, b: Effect) -> Effect {
     }
 }
 
-/// The effect and confirmation state of calling `name`, computed by joining
-/// the effects of every declaration in its body. `resolving` guards against
-/// infinite recursion on a (mutually-)recursive function. A back-edge is
-/// the neutral element (`Pure`, confirmed): the enclosing DFS still visits
-/// every concrete operation in the recursive component and joins its real
-/// effect, while the call edge itself contributes no new operation. This is
-/// the least fixed point of the effect lattice, and avoids inventing a
-/// destructive effect for a genuinely pure recursive component. The SAME
-/// `resolving` set must be threaded through every nested lookup within one
-/// resolution (never a fresh one per call), or the cycle can't be detected.
-///
-/// `pub` (not private) so `typeck::TypeChecker::check_fn_effect_
-/// compatibility` can resolve a named reference to a let-bound closure
-/// the identical way a real call to it already would, when validating a
-/// concrete closure bound into an effect-annotated `Fn(...)`-typed slot.
-pub fn function_call_effect(name: &str, funcs: &FunctionTable, closures: &FunctionTable, fn_param_effects: &ParamEffects, resolving: &mut ResolvingSet) -> (Effect, bool) {
-    let (effects, confirmed) = function_call_effects(name, funcs, closures, fn_param_effects, resolving);
-    (effects.worst(), confirmed)
+/// What running a piece of code may do.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Does {
+    /// The effects of its own operations and of everything it calls.
+    pub effects: EffectSet,
+    /// Whether every operation those effects come from carries its
+    /// confirmation.
+    pub confirmed: bool,
+    /// The `Fn` parameters without a ceiling it may call, by the number
+    /// `Scope::bind_param` gave each. What such a parameter holds is not
+    /// known where it is called, so `effects` leaves it out, and each call
+    /// that passes it a closure adds that closure. Under a ceiling it
+    /// counts as every effect (see [`Callable::under_ceiling`]).
+    calls: BTreeSet<u32>,
 }
 
-/// `function_call_effect` with every kind of effect kept; see [`EffectSet`].
-pub fn function_call_effects(name: &str, funcs: &FunctionTable, closures: &FunctionTable, fn_param_effects: &ParamEffects, resolving: &mut ResolvingSet) -> (EffectSet, bool) {
-    // Global functions take priority (matches typeck's own closures-
-    // *before*-global lookup order for resolving *what* gets called --
-    // but here it doesn't actually matter which table wins first, since
-    // a name can only ever be in one of the two by the time typeck has
-    // validated the program: `self.closures`' own duplicate-binding
-    // check already rejects a closure shadowing anything, so this `or`
-    // is never ambiguous in practice).
-    let Some(func) = funcs.get(name).or_else(|| closures.get(name)) else {
-        // Undeclared function, or an *unannotated* `Fn(...)`-typed
-        // parameter's call (its real body isn't knowable here, only at
-        // runtime): typeck's `infer_expr` already reports the former as
-        // its own error. An *annotated* one resolves via
-        // `fn_param_effects` below instead of reaching here at all; this
-        // fallback is now specifically the still-accepted "didn't opt
-        // in" case, not the only option -- see `expr_effect`'s doc
-        // comment.
-        return match fn_param_effects.get(name) {
-            Some(&effects) => (effects, true),
-            // A closure value from somewhere the analysis cannot see into:
-            // returned by a function, taken out of an enum, or bound
-            // through an unannotated `Fn` type to any of those. It may do
-            // anything, so it fits no effect ceiling. Its own operations
-            // still carried their confirmations where they were written.
-            None => (EffectSet::all(), true),
+impl Does {
+    fn nothing() -> Self {
+        Does { effects: EffectSet::default(), confirmed: true, calls: BTreeSet::new() }
+    }
+
+    fn operation(effect: Effect, confirmed: bool) -> Self {
+        Does { effects: EffectSet::of(effect), confirmed, calls: BTreeSet::new() }
+    }
+
+    fn add(&mut self, other: Does) {
+        self.effects = self.effects.union(other.effects);
+        self.confirmed &= other.confirmed;
+        self.calls.extend(other.calls);
+    }
+
+    fn and(mut self, other: Does) -> Does {
+        self.add(other);
+        self
+    }
+}
+
+/// How a callee treats one of its parameters, as far as the closures passed
+/// to it go.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Param {
+    /// A `Fn` without a ceiling: the call counts the closure it passes.
+    Free,
+    /// A `Fn` with a ceiling: the callee's body already counts everything
+    /// the ceiling allows, and the closure was held to it where it was
+    /// passed.
+    Held,
+    /// Not a `Fn`. The checker lets no closure through here; one that got
+    /// here would count, like one passed to `Free`.
+    Value,
+}
+
+/// Which of the closures a call passes the callee may run.
+#[derive(Debug, Clone, PartialEq)]
+enum Takes {
+    /// The callee's body is known: what its parameters say.
+    Params(Vec<Param>),
+    /// Nothing is known about the callee, a parameter without a ceiling or
+    /// a closure from out of sight: all of them.
+    Anything,
+    /// The callee is known only by its ceiling: none, since a closure that
+    /// calls its arguments fits no ceiling.
+    Nothing,
+}
+
+/// What calling a function, a closure or a parameter may do, worked out
+/// once, where it is declared or bound. A closure's body means what it says
+/// where it is written, so its names are resolved there and not again at
+/// each call, where the same names may stand for something else.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Callable {
+    does: Does,
+    /// Whether it calls a parameter of its own that has no ceiling.
+    calls_own: bool,
+    takes: Takes,
+}
+
+impl Callable {
+    /// A closure the analysis cannot see into: returned by a function,
+    /// taken out of an enum or a `Result`, or bound through an unannotated
+    /// `Fn` type to one of those. It may do anything and call any closure
+    /// passed to it, so it fits no ceiling. Its own operations carried
+    /// their confirmations where they were written.
+    fn untraced() -> Self {
+        Callable {
+            does: Does { effects: EffectSet::all(), confirmed: true, calls: BTreeSet::new() },
+            calls_own: false,
+            takes: Takes::Anything,
+        }
+    }
+
+    /// A closure known only by the ceiling it was held to where it was
+    /// bound (see `typeck::TypeChecker::check_fn_effect_compatibility`).
+    fn held_to(ceiling: FnEffectAnnotation) -> Self {
+        Callable {
+            does: Does { effects: ceiling.allowed(), confirmed: true, calls: BTreeSet::new() },
+            calls_own: false,
+            takes: Takes::Nothing,
+        }
+    }
+
+    /// Whatever closure the parameter without a ceiling numbered `id` holds.
+    fn parameter(id: u32) -> Self {
+        Callable {
+            does: Does { effects: EffectSet::default(), confirmed: true, calls: BTreeSet::from([id]) },
+            calls_own: false,
+            takes: Takes::Anything,
+        }
+    }
+
+    /// A function or closure with these parameters and a body that has not
+    /// been looked at yet.
+    fn unseen(params: &[FnParam]) -> Self {
+        let takes = params
+            .iter()
+            .map(|param| match &param.ty {
+                TypeExpr::Fn(_, _, None) => Param::Free,
+                TypeExpr::Fn(_, _, Some(_)) => Param::Held,
+                _ => Param::Value,
+            })
+            .collect();
+        Callable { does: Does::nothing(), calls_own: false, takes: Takes::Params(takes) }
+    }
+
+    /// A value of type `ty` that came from out of sight, if it is a closure.
+    fn of_type(ty: &TypeExpr) -> Option<Self> {
+        match ty {
+            TypeExpr::Fn(_, _, Some(ceiling)) => Some(Self::held_to(*ceiling)),
+            TypeExpr::Fn(_, _, None) => Some(Self::untraced()),
+            _ => None,
+        }
+    }
+
+    /// Either of two, when it is not known which.
+    fn or(self, other: Callable) -> Callable {
+        let takes = match (self.takes, other.takes) {
+            (Takes::Nothing, Takes::Nothing) => Takes::Nothing,
+            (Takes::Params(a), Takes::Params(b)) if a == b => Takes::Params(a),
+            _ => Takes::Anything,
         };
-    };
-    if !resolving.insert(name.to_string()) {
-        return (EffectSet::default(), true);
+        Callable { does: self.does.and(other.does), calls_own: self.calls_own || other.calls_own, takes }
     }
-    let scoped = scoped_fn_param_effects(&func.params, fn_param_effects);
-    let (joint_effect, confirmed) = body_effects(&func.body, funcs, closures, &scoped, resolving);
-    resolving.remove(name);
-    (joint_effect, confirmed)
-}
 
-/// The effect and confirmation state of a callable's own body -- joining
-/// every declaration in it, exactly as `function_call_effect` already
-/// did for a *named* callable's body. Extracted so a closure *literal*'s
-/// body (which has no name of its own to resolve a call against) can be
-/// effect-computed the identical way, from `typeck::TypeChecker::
-/// check_fn_effect_compatibility` -- the one place this analysis needs
-/// to inspect a concrete closure's real effect without first resolving
-/// it by name. `closures` are the closures in scope where the body is
-/// written; ones the body binds itself are added as the walk reaches them.
-pub fn body_effect(body: &[Declaration], funcs: &FunctionTable, closures: &FunctionTable, fn_param_effects: &ParamEffects, resolving: &mut ResolvingSet) -> (Effect, bool) {
-    let (effects, confirmed) = body_effects(body, funcs, closures, fn_param_effects, resolving);
-    (effects.worst(), confirmed)
-}
-
-/// `body_effect` with every kind of effect kept; see [`EffectSet`].
-pub fn body_effects(body: &[Declaration], funcs: &FunctionTable, closures: &FunctionTable, fn_param_effects: &ParamEffects, resolving: &mut ResolvingSet) -> (EffectSet, bool) {
-    let (effects, _, confirmed) = block_effect(body, funcs, closures, fn_param_effects, resolving);
-    (effects, confirmed)
-}
-
-/// Joins every declaration in `block` in the order it runs, adding each
-/// closure a `let` binds to the scope of the declarations after it, so a
-/// later call to that closure resolves to its body instead of to nothing.
-/// Returns the joined effect, whether anything in it needs confirmation,
-/// and whether everything that does has it.
-fn block_effect(block: &[Declaration], funcs: &FunctionTable, closures: &FunctionTable, fn_param_effects: &ParamEffects, resolving: &mut ResolvingSet) -> (EffectSet, bool, bool) {
-    let mut scope = closures.clone();
-    let mut ceilings = fn_param_effects.clone();
-    let (mut effect, mut required, mut confirmed) = (EffectSet::default(), false, true);
-    for decl in block {
-        let info = decl_effect_info(decl, funcs, &scope, &ceilings, resolving);
-        effect = effect.union(info.effects);
-        if info.confirmation_required {
-            required = true;
-            confirmed &= info.confirmed;
-        }
-        bind_callable(&mut scope, &mut ceilings, decl);
+    /// The effects a call may have, closures passed to it aside.
+    pub fn effects(&self) -> EffectSet {
+        self.does.effects
     }
-    (effect, required, confirmed)
+
+    /// Whether every operation a call may run carries its confirmation.
+    pub fn confirmed(&self) -> bool {
+        self.does.confirmed
+    }
+
+    /// The effects a call may have as a ceiling must see them. Reporting
+    /// can leave a parameter without a ceiling to the call that passes it a
+    /// closure; a ceiling cannot, because whatever closure the parameter
+    /// holds runs under it. So calling one, in scope or its own, counts as
+    /// every effect here.
+    pub fn under_ceiling(&self) -> EffectSet {
+        if self.calls_own || !self.does.calls.is_empty() {
+            EffectSet::all()
+        } else {
+            self.does.effects
+        }
+    }
+
+    /// Whether anything is known about what it does, from its body or from
+    /// a ceiling.
+    pub fn is_traced(&self) -> bool {
+        self.takes != Takes::Anything
+    }
 }
 
-/// Adds what a `let` makes callable to the scope of the declarations after
-/// it: a closure literal by its body; another name for a closure or
-/// parameter already in scope, as that one; any other value of an
-/// annotated `Fn(...) -> T confirm ...` type, by its ceiling, which the
-/// checker enforced where the value was bound; any other `Fn` value as
-/// doing anything. Other values are not callable.
-pub fn bind_callable(scope: &mut FunctionTable, ceilings: &mut ParamEffects, decl: &Declaration) {
-    let Declaration::Let(LetDecl { name, annotation, expr, .. }) = decl else { return };
-    match expr {
-        Expr::Closure { type_params, params, return_type, body, span } => {
-            scope.insert(name.clone(), FunctionDecl {
-                name: name.clone(),
-                type_params: type_params.clone(),
-                params: params.clone(),
-                return_type: return_type.clone(),
-                body: body.clone(),
-                span: *span,
-                doc: None,
-            });
+/// What a name means where it is used, as a [`Scope`] holds it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bound {
+    /// The type its declaration gives it; `None` for a pattern whose
+    /// scrutinee's type the walk does not know.
+    ty: Option<TypeExpr>,
+    /// What calling it does, when it holds a closure.
+    closure: Option<Callable>,
+    /// Whether a call through the name may reach the top-level function of
+    /// that name instead: when it holds no closure, or may hold none.
+    or_function: bool,
+}
+
+impl Bound {
+    fn new(ty: Option<TypeExpr>, closure: Option<Callable>) -> Rc<Self> {
+        let or_function = ty.is_none() || closure.is_none();
+        Rc::new(Bound { ty, closure, or_function })
+    }
+}
+
+/// The names in scope at a point of a program and what each means there,
+/// the innermost binding of a name hiding the others, as in the interpreter
+/// (`codegen::eval_expr`): a call runs the closure its name holds, and a
+/// name that is not bound, or holds something else, calls the top-level
+/// function of that name. A function's body starts from an empty scope, a
+/// closure's from the scope it is written in.
+#[derive(Debug, Clone, Default)]
+pub struct Scope {
+    names: HashMap<Rc<str>, Rc<Bound>>,
+    /// The number the next parameter without a ceiling gets. Two parameters
+    /// that are in scope together never share one, whatever their names.
+    next_param: u32,
+}
+
+impl Scope {
+    /// Makes `name` mean `bound` from here on, and returns what it meant.
+    /// `None` leaves it to the function of that name, if there is one.
+    pub fn set(&mut self, name: &str, bound: Option<Rc<Bound>>) -> Option<Rc<Bound>> {
+        match bound {
+            Some(bound) => self.names.insert(name.into(), bound),
+            None => self.names.remove(name),
         }
-        Expr::Variable(other) if scope.contains_key(other) => {
-            let aliased = scope[other].clone();
-            scope.insert(name.clone(), aliased);
-        }
-        Expr::Variable(other) if ceilings.contains_key(other) => {
-            let ceiling = ceilings[other];
-            ceilings.insert(name.clone(), ceiling);
-        }
-        _ => match annotation {
-            TypeExpr::Fn(_, _, Some(ceiling)) => {
-                ceilings.insert(name.clone(), ceiling.allowed());
-            }
-            // A closure the analysis cannot see into: a call through it
-            // has every effect either way, and naming it here lets a call
-            // it is passed to count it as well.
+    }
+
+    /// Binds a function's or closure's own parameter.
+    pub fn bind_param(&mut self, name: &str, ty: &TypeExpr) {
+        let closure = match ty {
             TypeExpr::Fn(_, _, None) => {
-                ceilings.insert(name.clone(), EffectSet::all());
+                self.next_param += 1;
+                Some(Callable::parameter(self.next_param - 1))
             }
-            _ => {}
-        },
+            _ => Callable::of_type(ty),
+        };
+        self.set(name, Some(Bound::new(Some(ty.clone()), closure)));
+    }
+
+    /// Binds a name to a value taken from out of sight: what a `match`
+    /// pattern takes out of its scrutinee, or a loop's file. Without a type
+    /// it may be a closure.
+    pub fn bind_value(&mut self, name: &str, ty: Option<&TypeExpr>) {
+        let closure = match ty {
+            Some(ty) => Callable::of_type(ty),
+            None => Some(Callable::untraced()),
+        };
+        self.set(name, Some(Bound::new(ty.cloned(), closure)));
+    }
+
+    /// The scope after an `if`, whose branches' names stay in scope after
+    /// it: a name the two leave with different meanings may have either.
+    /// Only the branch taken is type-checked with what follows, so a name
+    /// one branch leaves unbound is the other's, or a function's.
+    fn either(self, other: Scope) -> Scope {
+        let mut names = other.names;
+        for (name, bound) in self.names {
+            let joined = match names.remove(&name) {
+                Some(theirs) if Rc::ptr_eq(&theirs, &bound) => bound,
+                Some(theirs) => Rc::new(Bound {
+                    ty: if theirs.ty == bound.ty { bound.ty.clone() } else { None },
+                    closure: match (&bound.closure, &theirs.closure) {
+                        (Some(a), Some(b)) => Some(a.clone().or(b.clone())),
+                        (a, b) => a.clone().or_else(|| b.clone()),
+                    },
+                    or_function: bound.or_function || theirs.or_function,
+                }),
+                None => Rc::new(Bound { or_function: true, ..(*bound).clone() }),
+            };
+            names.insert(name, joined);
+        }
+        Scope { names, next_param: self.next_param.max(other.next_param) }
     }
 }
 
-/// `closures` are the `let`-bound closures in scope at `decl`.
-pub fn decl_effect_info(decl: &Declaration, funcs: &FunctionTable, closures: &FunctionTable, fn_param_effects: &ParamEffects, resolving: &mut ResolvingSet) -> DeclEffect {
-    match decl {
-        Declaration::Pool(pool) => DeclEffect {
-            name: pool.name.clone(),
-            kind: "pool".into(),
-            effect: Effect::Pure,
-            effects: EffectSet::of(Effect::Pure),
-            confirmation_required: false,
-            confirmed: true,
-        },
-        Declaration::Strand(strand) => DeclEffect {
-            name: strand.name.clone(),
-            kind: "strand".into(),
-            effect: Effect::Pure,
-            effects: EffectSet::of(Effect::Pure),
-            confirmation_required: false,
-            confirmed: true,
-        },
-        Declaration::Sequence(seq) => DeclEffect {
-            name: seq.name.clone(),
-            kind: "sequence".into(),
-            effect: Effect::Pure,
-            effects: EffectSet::of(Effect::Pure),
-            confirmation_required: false,
-            confirmed: true,
-        },
-        Declaration::Let(binding) => {
-            let effects = expr_effects(&binding.expr, funcs, closures, fn_param_effects, resolving);
-            let eff = effects.worst();
-            let req = eff == Effect::Synthesis || eff == Effect::Sequencing || eff == Effect::Destructive;
-            let conf = expr_has_required_confirmation(&binding.expr, funcs, closures, fn_param_effects, resolving);
-            DeclEffect {
-                name: binding.name.clone(),
-                kind: "let".into(),
-                effect: eff,
-                effects,
-                confirmation_required: req,
-                confirmed: conf,
+/// What an expression does when it is evaluated, and what is known about
+/// its value.
+struct Walked {
+    does: Does,
+    ty: Option<TypeExpr>,
+    /// What calling its value does, when that is a closure.
+    closure: Option<Callable>,
+}
+
+impl Walked {
+    /// A value of type `ty`, and what it takes to get it.
+    fn value(does: Does, ty: Option<TypeExpr>) -> Self {
+        let closure = ty.as_ref().and_then(Callable::of_type);
+        Walked { does, ty, closure }
+    }
+}
+
+/// `Result<ok, Str>`, the type of a `store`, a `delete` or an `Ok(...)`.
+fn result_of(ok: TypeExpr) -> TypeExpr {
+    TypeExpr::Result(Box::new(ok), Box::new(TypeExpr::Str))
+}
+
+/// What each function of a program does, and with it what any expression or
+/// declaration of the program does in a given [`Scope`].
+#[derive(Debug, Clone, Default)]
+pub struct ProgramEffects {
+    functions: HashMap<String, Function>,
+    /// Each enum's variants with their payload types, for `match` patterns.
+    enums: HashMap<String, HashMap<String, Option<TypeExpr>>>,
+}
+
+#[derive(Debug, Clone)]
+struct Function {
+    call: Callable,
+    returns: TypeExpr,
+}
+
+impl ProgramEffects {
+    /// The effects of `program`, its imported functions and enums included.
+    pub fn of(program: &Program) -> Self {
+        let expanded = crate::imports::expand_imports(program);
+        let enums = expanded.declarations.iter().filter_map(|decl| if let Declaration::Enum(e) = decl { Some(e) } else { None });
+        Self::new(&function_table(program), enums)
+    }
+
+    /// The effects of `functions`, and the built-in ones they do not
+    /// redeclare, in a program with these enums.
+    pub fn new<'a>(functions: &FunctionTable, enums: impl IntoIterator<Item = &'a EnumDecl>) -> Self {
+        let enums = enums.into_iter().map(|e| (e.name.clone(), e.variants.iter().map(|v| (v.name.clone(), v.payload.clone())).collect()));
+        ProgramEffects { functions: HashMap::new(), enums: enums.collect() }.with_functions(functions)
+    }
+
+    /// The same program with `functions` for its functions. They may call
+    /// one another, however recursively: their effects are the least ones
+    /// that agree with every body. Each function starts out doing nothing,
+    /// and one whose callee turns out to do more is looked at again, so a
+    /// recursive call adds nothing of its own while every operation the
+    /// functions reach still counts. A function's effects can only grow, by
+    /// three effects and one lost confirmation, so this ends after a few
+    /// looks at each body, not one for every path of calls that leads to it.
+    pub fn with_functions(&self, functions: &FunctionTable) -> Self {
+        let builtin = crate::stdlib::builtin_functions();
+        let functions: HashMap<&str, &FunctionDecl> = builtin.iter().chain(functions).map(|(name, func)| (name.as_str(), func)).collect();
+        let mut effects = ProgramEffects {
+            functions: functions
+                .iter()
+                .map(|(name, func)| (name.to_string(), Function { call: Callable::unseen(&func.params), returns: func.return_type.clone() }))
+                .collect(),
+            enums: self.enums.clone(),
+        };
+        let mut queue: VecDeque<&str> = functions.keys().copied().collect();
+        queue.make_contiguous().sort_unstable();
+        let mut queued: HashSet<&str> = queue.iter().copied().collect();
+        let mut callers: HashMap<String, BTreeSet<&str>> = HashMap::new();
+        while let Some(name) = queue.pop_front() {
+            queued.remove(name);
+            let walk = Walk { program: &effects, called: RefCell::default() };
+            let call = walk.callable(&functions[name].params, &functions[name].body, &Scope::default());
+            for callee in walk.called.into_inner() {
+                callers.entry(callee).or_default().insert(name);
+            }
+            let known = effects.functions.get_mut(name).expect("every queued function is in the table");
+            if known.call != call {
+                known.call = call;
+                for &caller in callers.get(name).into_iter().flatten() {
+                    if queued.insert(caller) {
+                        queue.push_back(caller);
+                    }
+                }
             }
         }
-        Declaration::Operation(Operation::Store(store)) => {
-            let eff = operation_effect(&Operation::Store(store.clone()));
-            let req = eff == Effect::Synthesis && !store.simulate;
-            DeclEffect {
-                name: store.file.to_string(),
-                kind: "store".into(),
-                effect: eff,
-                effects: EffectSet::of(eff),
-                confirmation_required: req,
-                confirmed: true,
-            }
+        effects
+    }
+
+    fn walk(&self) -> Walk<'_> {
+        Walk { program: self, called: RefCell::default() }
+    }
+
+    /// What calling the function `name` does, if the program has one.
+    pub fn function(&self, name: &str) -> Option<&Callable> {
+        self.functions.get(name).map(|f| &f.call)
+    }
+
+    /// What evaluating `expr` in `scope` does.
+    pub fn expr(&self, expr: &Expr, scope: &Scope) -> Does {
+        self.walk().expr(expr, scope).does
+    }
+
+    /// What calling the value of `expr` does, when that is a closure.
+    pub fn closure(&self, expr: &Expr, scope: &Scope) -> Option<Callable> {
+        self.walk().expr(expr, scope).closure
+    }
+
+    /// What evaluating the expression of `binding` in `scope` does, and
+    /// what its name means afterwards.
+    pub fn let_binding(&self, binding: &LetDecl, scope: &Scope) -> (Does, Rc<Bound>) {
+        self.walk().let_binding(binding, scope)
+    }
+
+    /// What `decl` does in `scope`, to which it adds what it binds.
+    pub fn declaration(&self, decl: &Declaration, scope: &mut Scope) -> DeclEffect {
+        let (name, kind) = match decl {
+            Declaration::Pool(d) => (d.name.clone(), "pool"),
+            Declaration::Strand(d) => (d.name.clone(), "strand"),
+            Declaration::Sequence(d) => (d.name.clone(), "sequence"),
+            Declaration::Let(d) => (d.name.clone(), "let"),
+            Declaration::Operation(Operation::Store(op)) => (op.file.to_string(), "store"),
+            Declaration::Operation(Operation::Retrieve(op)) => (op.pool.clone(), "retrieve"),
+            Declaration::Operation(Operation::Delete(op)) => (op.file.to_string(), "delete"),
+            Declaration::Operation(Operation::Decode(op)) => (op.reads.clone(), "decode"),
+            Declaration::Operation(Operation::Assert(op)) => (op.message.clone().unwrap_or_else(|| "assert".into()), "assert"),
+            Declaration::Pipeline(d) => (d.name.clone(), "pipeline"),
+            Declaration::Function(d) => (d.name.clone(), "function"),
+            Declaration::Import(d) => (d.source.clone(), "import"),
+            Declaration::If(_) => ("if".into(), "if"),
+            Declaration::For(d) => (d.binding.clone(), "for"),
+            Declaration::Test(d) => (d.name.clone(), "test"),
+            Declaration::Enum(d) => (d.name.clone(), "enum"),
+        };
+        let does = self.walk().declaration(decl, scope);
+        let effect = does.effects.worst();
+        DeclEffect {
+            name,
+            kind: kind.into(),
+            effect,
+            effects: does.effects,
+            confirmation_required: effect != Effect::Pure,
+            confirmed: does.confirmed,
         }
-        Declaration::Operation(Operation::Retrieve(retrieve)) => DeclEffect {
-            name: retrieve.pool.clone(),
-            kind: "retrieve".into(),
-            effect: Effect::Pure,
-            effects: EffectSet::of(Effect::Pure),
-            confirmation_required: false,
-            confirmed: true,
-        },
-        Declaration::Operation(Operation::Delete(delete)) => {
-            let eff = Effect::Destructive;
-            DeclEffect {
-                name: delete.file.to_string(),
-                kind: "delete".into(),
-                effect: eff,
-                effects: EffectSet::of(eff),
-                confirmation_required: true,
-                confirmed: delete.confirmed,
+    }
+}
+
+/// One walk over a piece of a program. `expr` and `declaration` match every
+/// form there is with no catch-all arm, so a form added to the language
+/// does not compile until it says here what it does.
+struct Walk<'p> {
+    program: &'p ProgramEffects,
+    /// The functions the walk looked up, which its result depends on.
+    called: RefCell<BTreeSet<String>>,
+}
+
+impl Walk<'_> {
+    /// What a call to `name` may run, and the type it returns if that is
+    /// known. A name bound nowhere is reported by the checker
+    /// (`E-FUNCTION-UNDECLARED`); here it may do anything.
+    fn callee(&self, name: &str, scope: &Scope) -> (Callable, Option<TypeExpr>) {
+        let bound = scope.names.get(name);
+        let closure = bound.and_then(|b| b.closure.clone());
+        let mut returns = match bound.and_then(|b| b.ty.as_ref()) {
+            Some(TypeExpr::Fn(_, returns, _)) => Some((**returns).clone()),
+            _ => None,
+        };
+        let function = match bound {
+            Some(b) if !b.or_function => None,
+            _ => {
+                self.called.borrow_mut().insert(name.to_string());
+                self.program.functions.get(name)
             }
-        }
-        Declaration::Operation(Operation::Decode(decode)) => DeclEffect {
-            name: decode.reads.clone(),
-            kind: "decode".into(),
-            effect: Effect::Pure,
-            effects: EffectSet::default(),
-            confirmation_required: false,
-            confirmed: true,
-        },
-        // A condition holds no operation in a program that checks, and one
-        // that does not check should still say what is written in it.
-        Declaration::Operation(Operation::Assert(assert)) => {
-            let effects = expr_effects(&assert.condition, funcs, closures, fn_param_effects, resolving);
-            DeclEffect {
-                name: assert.message.clone().unwrap_or_else(|| "assert".into()),
-                kind: "assert".into(),
-                effect: effects.worst(),
-                effects,
-                confirmation_required: !effects.is_empty(),
-                confirmed: expr_has_required_confirmation(&assert.condition, funcs, closures, fn_param_effects, resolving),
+        };
+        let callable = match (closure, function) {
+            (Some(closure), None) => closure,
+            (None, Some(function)) => {
+                returns = Some(function.returns.clone());
+                function.call.clone()
             }
-        }
-        // A pipeline with a `store into` step writes for real
-        // (`middle::lower_pipeline` never simulates one): the same
-        // Synthesis, needing the same no confirmation, as a `store`.
-        Declaration::Pipeline(pipeline) => {
-            let stores = pipeline.steps.iter().any(|step| matches!(step, PipelineStep::Store { .. }));
-            DeclEffect {
-                name: pipeline.name.clone(),
-                kind: "pipeline".into(),
-                effect: if stores { Effect::Synthesis } else { Effect::Pure },
-                effects: EffectSet::of(if stores { Effect::Synthesis } else { Effect::Pure }),
-                confirmation_required: stores,
-                confirmed: true,
+            (Some(closure), Some(function)) => {
+                if returns.as_ref() != Some(&function.returns) {
+                    returns = None;
+                }
+                closure.or(function.call.clone())
             }
-        }
-        Declaration::Function(func) => {
-            if !resolving.insert(func.name.clone()) {
-                return DeclEffect {
-                    name: func.name.clone(),
-                    kind: "function".into(),
-                    effect: Effect::Destructive,
-                    effects: EffectSet::of(Effect::Destructive),
-                    confirmation_required: true,
-                    confirmed: false,
+            (None, None) => Callable::untraced(),
+        };
+        (callable, returns)
+    }
+
+    fn expr(&self, expr: &Expr, scope: &Scope) -> Walked {
+        match expr {
+            Expr::SimulatePool { .. } | Expr::Number(_) => Walked::value(Does::nothing(), None),
+            Expr::StringLiteral(_) => Walked::value(Does::nothing(), Some(TypeExpr::Str)),
+            Expr::SynthesizePool { confirmed, .. } => Walked::value(Does::operation(Effect::Synthesis, *confirmed), None),
+            Expr::SequencePool { confirmed, .. } => Walked::value(Does::operation(Effect::Sequencing, *confirmed), None),
+            // `store` needs no confirmation, only a warning, and `retrieve`
+            // changes nothing.
+            Expr::StoreExpr(op) => {
+                Walked::value(Does::operation(operation_effect(&Operation::Store(op.clone())), true), Some(result_of(TypeExpr::DnaFile)))
+            }
+            Expr::RetrieveExpr(_) => Walked::value(Does::nothing(), None),
+            Expr::DeleteExpr(op) => Walked::value(Does::operation(Effect::Destructive, op.confirmed), Some(result_of(TypeExpr::Void))),
+            Expr::Variable(name) => {
+                let bound = scope.names.get(name.as_str());
+                Walked { does: Does::nothing(), ty: bound.and_then(|b| b.ty.clone()), closure: bound.and_then(|b| b.closure.clone()) }
+            }
+            // A call evaluates its arguments, then runs its callee, which
+            // may run the closures among them (see `Takes`).
+            Expr::FunctionCall { name, args, explicit_type_args: _ } => {
+                let (callee, returns) = self.callee(name, scope);
+                let mut does = callee.does;
+                for (i, arg) in args.iter().enumerate() {
+                    let arg = self.expr(arg, scope);
+                    does.add(arg.does);
+                    let runs = match &callee.takes {
+                        Takes::Anything => arg.closure,
+                        Takes::Nothing => None,
+                        Takes::Params(params) => match params.get(i) {
+                            Some(Param::Held) => None,
+                            // What the callee will call is here even when
+                            // the walk cannot say what it is.
+                            Some(Param::Free) => Some(arg.closure.unwrap_or_else(Callable::untraced)),
+                            Some(Param::Value) | None => arg.closure,
+                        },
+                    };
+                    if let Some(closure) = runs {
+                        does.add(closure.does);
+                    }
+                }
+                Walked::value(does, returns)
+            }
+            // Defining a closure runs nothing. Calling it does what its
+            // body does here, where it is written.
+            Expr::Closure { type_params: _, params, return_type, body, span: _ } => Walked {
+                does: Does::nothing(),
+                ty: Some(TypeExpr::Fn(params.iter().map(|p| p.ty.clone()).collect(), Box::new(return_type.clone()), None)),
+                closure: Some(self.callable(params, body, scope)),
+            },
+            Expr::BinaryOp { op: _, left, right } => {
+                Walked::value(self.expr(left, scope).does.and(self.expr(right, scope).does), None)
+            }
+            Expr::Not(inner) => Walked::value(self.expr(inner, scope).does, None),
+            // `?`, `Ok`, `Err` and enum constructors do nothing themselves.
+            Expr::Try(inner) => {
+                let inner = self.expr(inner, scope);
+                let ok = match inner.ty {
+                    Some(TypeExpr::Result(ok, _)) => Some(*ok),
+                    _ => None,
                 };
+                Walked::value(inner.does, ok)
             }
-            // Note for `?`/Result: a body like `let x = risky()?;
-            // delete_something();` needs no special-casing here -- this
-            // loop already joins EVERY declaration in the body
-            // unconditionally, regardless of whether an earlier `?` might
-            // short-circuit before `delete_something()` ever runs (it
-            // doesn't model "declaration N might not execute" at all,
-            // exactly like `If`'s untaken branch above still counts). So a
-            // Destructive effect after a `?` still requires confirmation --
-            // conservatively correct, and free: `Expr::Try`'s own
-            // `expr_effect` arm just forwards to its inner expression's
-            // effect, contributing nothing extra to this join.
-            //
-            // `func`'s own annotated `Fn(...)`-typed parameters (if any)
-            // are scoped in here via `scoped_fn_param_effects` -- the
-            // same call `function_call_effect` makes for a real call --
-            // so this reporting-only walk resolves an effect-annotated
-            // parameter's call just as accurately as the real
-            // confirmation gate does, not just as blindly as it used to.
-            let scoped = scoped_fn_param_effects(&func.params, fn_param_effects);
-            let (effects, conf) = body_effects(&func.body, funcs, closures, &scoped, resolving);
-            let joint_effect = effects.worst();
-            let req = joint_effect == Effect::Synthesis || joint_effect == Effect::Sequencing || joint_effect == Effect::Destructive;
-            resolving.remove(&func.name);
-            DeclEffect {
-                name: func.name.clone(),
-                kind: "function".into(),
-                effect: joint_effect,
-                effects,
-                confirmation_required: req,
-                confirmed: conf,
+            Expr::Ok(inner) => {
+                let inner = self.expr(inner, scope);
+                Walked::value(inner.does, inner.ty.map(result_of))
+            }
+            Expr::Err(inner) => Walked::value(self.expr(inner, scope).does, None),
+            Expr::EnumConstruct { enum_name, variant: _, payload } => {
+                let does = payload.as_deref().map_or_else(Does::nothing, |inner| self.expr(inner, scope).does);
+                Walked::value(does, Some(TypeExpr::Enum(enum_name.clone())))
+            }
+            // The scrutinee and every arm, taken or not, as for `if`.
+            Expr::Match { scrutinee, arms } => {
+                let scrutinee = self.expr(scrutinee, scope);
+                let (mut does, mut ty) = (scrutinee.does, None);
+                for arm in arms {
+                    let body = match self.arm_scope(arm, scrutinee.ty.as_ref(), scope) {
+                        Some(inner) => self.expr(&arm.body, &inner),
+                        None => self.expr(&arm.body, scope),
+                    };
+                    does.add(body.does);
+                    // The arms agree on their type; the first that says
+                    // what it is will do.
+                    ty = ty.or(body.ty);
+                }
+                Walked::value(does, ty)
             }
         }
-        Declaration::Import(import) => DeclEffect {
-            name: import.source.clone(),
-            kind: "import".into(),
-            effect: Effect::Pure,
-            effects: EffectSet::of(Effect::Pure),
-            confirmation_required: false,
-            confirmed: true,
-        },
-        // `if`/`for` are resolved away by `typeck::check_and_desugar` before
-        // codegen ever runs, but effect classification can still see the
-        // pre-desugared form (e.g. via `nucle-cli explain` on raw source),
-        // so this joins across every branch/the loop body conservatively --
-        // a function's effect is the worst case over anything it might run.
-        Declaration::If(if_decl) => {
-            let condition = expr_effects(&if_decl.condition, funcs, closures, fn_param_effects, resolving);
-            let condition_conf = expr_has_required_confirmation(&if_decl.condition, funcs, closures, fn_param_effects, resolving);
-            let (then_effect, then_req, then_conf) = block_effect(&if_decl.then_branch, funcs, closures, fn_param_effects, resolving);
-            let (else_effect, else_req, else_conf) = block_effect(if_decl.else_branch.as_deref().unwrap_or_default(), funcs, closures, fn_param_effects, resolving);
-            DeclEffect {
-                name: "if".into(),
-                kind: "if".into(),
-                effect: condition.union(then_effect).union(else_effect).worst(),
-                effects: condition.union(then_effect).union(else_effect),
-                confirmation_required: !condition.is_empty() || then_req || else_req,
-                confirmed: condition_conf && then_conf && else_conf,
+    }
+
+    /// The scope of a `match` arm that binds a name, given the type of what
+    /// is matched on. `None` when it binds nothing: a wildcard, or a variant
+    /// without a payload, for which a run leaves the pattern's name alone.
+    fn arm_scope(&self, arm: &MatchArm, matched: Option<&TypeExpr>, scope: &Scope) -> Option<Scope> {
+        let (variant, name) = (arm.variant.as_ref()?, arm.binding.as_ref()?);
+        let payload = match matched {
+            Some(TypeExpr::Result(ok, _)) if variant == "Ok" => Some(&**ok),
+            Some(TypeExpr::Result(_, err)) if variant == "Err" => Some(&**err),
+            Some(TypeExpr::Enum(e)) => match self.program.enums.get(e).and_then(|variants| variants.get(variant)) {
+                Some(Some(payload)) => Some(payload),
+                Some(None) => return None,
+                None => None,
+            },
+            _ => None,
+        };
+        let mut inner = scope.clone();
+        inner.bind_value(name, payload);
+        Some(inner)
+    }
+
+    /// What calling a function or closure with this body does, `scope`
+    /// being the scope it is written in.
+    fn callable(&self, params: &[FnParam], body: &[Declaration], scope: &Scope) -> Callable {
+        let mut inner = scope.clone();
+        for param in params {
+            inner.bind_param(&param.name, &param.ty);
+        }
+        let mut does = self.block(body, &mut inner);
+        // Its own parameters are filled by each call to it, so they are not
+        // among the ones it leaves to the calls around it.
+        let own = does.calls.split_off(&scope.next_param);
+        Callable { does, calls_own: !own.is_empty(), ..Callable::unseen(params) }
+    }
+
+    /// Every declaration of a block in turn, each in the scope the ones
+    /// before it leave.
+    fn block(&self, block: &[Declaration], scope: &mut Scope) -> Does {
+        let mut does = Does::nothing();
+        for decl in block {
+            does.add(self.declaration(decl, scope));
+        }
+        does
+    }
+
+    fn declaration(&self, decl: &Declaration, scope: &mut Scope) -> Does {
+        match decl {
+            Declaration::Import(_) | Declaration::Pool(_) | Declaration::Strand(_) | Declaration::Sequence(_) | Declaration::Enum(_) => Does::nothing(),
+            Declaration::Let(binding) => {
+                let (does, bound) = self.let_binding(binding, scope);
+                scope.set(&binding.name, Some(bound));
+                does
             }
+            Declaration::Operation(op) => match op {
+                Operation::Store(_) | Operation::Retrieve(_) | Operation::Decode(_) => Does::operation(operation_effect(op), true),
+                Operation::Delete(delete) => Does::operation(operation_effect(op), delete.confirmed),
+                Operation::Assert(assert) => self.expr(&assert.condition, scope).does,
+            },
+            // A pipeline with a `store into` step writes for real
+            // (`middle::lower_pipeline` never simulates one): the same
+            // Synthesis, needing the same no confirmation, as a `store`.
+            // Its steps hold no expressions.
+            Declaration::Pipeline(pipeline) => {
+                let stores = pipeline.steps.iter().any(|step| match step {
+                    PipelineStep::Store { pool: _ } => true,
+                    PipelineStep::Encode { .. } | PipelineStep::Protect { .. } | PipelineStep::VerifyRoundtrip => false,
+                });
+                Does::operation(if stores { Effect::Synthesis } else { Effect::Pure }, true)
+            }
+            // A function sees none of the names around it. A top-level
+            // one's calls resolve through the program's functions; what
+            // one declared in a body does counts where it is declared.
+            Declaration::Function(func) => self.callable(&func.params, &func.body, &Scope::default()).does,
+            // `if` and list `for` are resolved while checking
+            // (`typeck::check_and_desugar`), but the program as written
+            // still has them, as `nucle explain` and the body of a function
+            // not yet checked do. Every branch counts, and what a branch
+            // binds stays in scope after it, as it does once resolved.
+            Declaration::If(if_decl) => {
+                let mut does = self.expr(&if_decl.condition, scope).does;
+                let (mut then_scope, mut else_scope) = (scope.clone(), std::mem::take(scope));
+                does.add(self.block(&if_decl.then_branch, &mut then_scope));
+                does.add(self.block(if_decl.else_branch.as_deref().unwrap_or_default(), &mut else_scope));
+                *scope = then_scope.either(else_scope);
+                does
+            }
+            // Unrolled as the checker unrolls it: one copy of the body per
+            // item, one after another in the same scope.
+            Declaration::For(for_decl) if for_decl.files_of.is_none() && !for_decl.items.is_empty() => {
+                let mut does = Does::nothing();
+                for (i, item) in for_decl.items.iter().enumerate() {
+                    let literal = for_decl.literal_items.get(i).copied().unwrap_or(false);
+                    for decl in crate::typeck::substitute_block(&for_decl.body, &for_decl.binding, item, literal) {
+                        does.add(self.declaration(&decl, scope));
+                    }
+                }
+                does
+            }
+            // A loop over a pool's files runs its body zero times or more;
+            // the names it binds end with it. (So does a list with nothing
+            // in it, whose body still counts.)
+            Declaration::For(for_decl) => {
+                let mut inner = scope.clone();
+                inner.bind_value(&for_decl.binding, Some(&TypeExpr::File));
+                self.block(&for_decl.body, &mut inner)
+            }
+            Declaration::Test(test) => self.block(&test.body, &mut scope.clone()),
         }
-        Declaration::For(for_decl) => {
-            let (effect, req, conf) = block_effect(&for_decl.body, funcs, closures, fn_param_effects, resolving);
-            DeclEffect { name: for_decl.binding.clone(), kind: "for".into(), effect: effect.worst(), effects: effect, confirmation_required: req, confirmed: conf }
-        }
-        // A test's own effect is the worst case over its body, same
-        // reasoning as `if`/`for` above -- a test that stores/deletes
-        // something for real should still surface as non-`Pure` in an
-        // effect summary, not be hidden just because it's wrapped in
-        // `test { ... }`.
-        Declaration::Test(test) => {
-            let (effect, req, conf) = block_effect(&test.body, funcs, closures, fn_param_effects, resolving);
-            DeclEffect { name: test.name.clone(), kind: "test".into(), effect: effect.worst(), effects: effect, confirmation_required: req, confirmed: conf }
-        }
-        Declaration::Enum(decl) => DeclEffect {
-            name: decl.name.clone(),
-            kind: "enum".into(),
-            effect: Effect::Pure,
-            effects: EffectSet::of(Effect::Pure),
-            confirmation_required: false,
-            confirmed: true,
-        },
+    }
+
+    /// `let name: T = expr`. A closure literal, or another name for a
+    /// closure in scope, stands for exactly what that closure does, whatever
+    /// ceiling `T` names; any other closure is known by `T` alone.
+    fn let_binding(&self, binding: &LetDecl, scope: &Scope) -> (Does, Rc<Bound>) {
+        let LetDecl { name, annotation, expr, span: _ } = binding;
+        let walked = match expr {
+            // A closure bound by `let` can call itself. As for a function,
+            // the call adds nothing to what the rest of the body does.
+            Expr::Closure { params, .. } => {
+                let mut inner = scope.clone();
+                inner.set(name, Some(Bound::new(Some(annotation.clone()), Some(Callable::unseen(params)))));
+                self.expr(expr, &inner)
+            }
+            _ => self.expr(expr, scope),
+        };
+        let closure = match expr {
+            Expr::Closure { .. } | Expr::Variable(_) if walked.closure.is_some() => walked.closure,
+            _ => Callable::of_type(annotation),
+        };
+        (walked.does, Bound::new(Some(annotation.clone()), closure))
     }
 }
 
 pub fn effect_summary(program: &Program) -> EffectSummary {
-    set_closure_payloads(program);
-    let funcs = function_table(program);
-    let (mut closures, mut ceilings) = (FunctionTable::new(), HashMap::new());
-    let mut declarations = Vec::new();
-    for decl in &program.declarations {
-        declarations.push(decl_effect_info(decl, &funcs, &closures, &ceilings, &mut ResolvingSet::new()));
-        bind_callable(&mut closures, &mut ceilings, decl);
-    }
-    EffectSummary { declarations }
+    let effects = ProgramEffects::of(program);
+    let mut scope = Scope::default();
+    EffectSummary { declarations: program.declarations.iter().map(|decl| effects.declaration(decl, &mut scope)).collect() }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ast::*;
+
+    fn effect_in(call: &Expr, funcs: &FunctionTable, scope: &Scope) -> Does {
+        ProgramEffects::new(funcs, []).expr(call, scope)
+    }
+
+    fn effect(call: &Expr, funcs: &FunctionTable) -> Effect {
+        effect_in(call, funcs, &Scope::default()).effects.worst()
+    }
+
+    fn confirmed(call: &Expr, funcs: &FunctionTable) -> bool {
+        effect_in(call, funcs, &Scope::default()).confirmed
+    }
 
     fn destructive_delete_fn(name: &str, confirmed: bool) -> FunctionDecl {
         FunctionDecl {
@@ -797,7 +902,7 @@ mod tests {
         let mut funcs = FunctionTable::new();
         funcs.insert("wipe".into(), destructive_delete_fn("wipe", true));
         let call = Expr::FunctionCall { name: "wipe".into(), args: vec![], explicit_type_args: vec![] };
-        assert_eq!(expr_effect(&call, &funcs, &FunctionTable::new(), &HashMap::new(), &mut ResolvingSet::new()), Effect::Destructive);
+        assert_eq!(effect(&call, &funcs), Effect::Destructive);
     }
 
     #[test]
@@ -805,7 +910,7 @@ mod tests {
         let mut funcs = FunctionTable::new();
         funcs.insert("wipe".into(), destructive_delete_fn("wipe", false));
         let call = Expr::FunctionCall { name: "wipe".into(), args: vec![], explicit_type_args: vec![] };
-        assert!(!expr_has_required_confirmation(&call, &funcs, &FunctionTable::new(), &HashMap::new(), &mut ResolvingSet::new()));
+        assert!(!confirmed(&call, &funcs));
     }
 
     #[test]
@@ -813,7 +918,7 @@ mod tests {
         let mut funcs = FunctionTable::new();
         funcs.insert("wipe".into(), destructive_delete_fn("wipe", true));
         let call = Expr::FunctionCall { name: "wipe".into(), args: vec![], explicit_type_args: vec![] };
-        assert!(expr_has_required_confirmation(&call, &funcs, &FunctionTable::new(), &HashMap::new(), &mut ResolvingSet::new()));
+        assert!(confirmed(&call, &funcs));
     }
 
     #[test]
@@ -824,8 +929,8 @@ mod tests {
             FunctionDecl { name: "noop".into(), type_params: vec![], params: vec![], return_type: TypeExpr::Void, body: vec![], span: Span::default(), doc: None },
         );
         let call = Expr::FunctionCall { name: "noop".into(), args: vec![], explicit_type_args: vec![] };
-        assert_eq!(expr_effect(&call, &funcs, &FunctionTable::new(), &HashMap::new(), &mut ResolvingSet::new()), Effect::Pure);
-        assert!(expr_has_required_confirmation(&call, &funcs, &FunctionTable::new(), &HashMap::new(), &mut ResolvingSet::new()));
+        assert_eq!(effect(&call, &funcs), Effect::Pure);
+        assert!(confirmed(&call, &funcs));
     }
 
     #[test]
@@ -834,8 +939,8 @@ mod tests {
         // effect walk assumes the worst of it and asks for no confirmation.
         let funcs = FunctionTable::new();
         let call = Expr::FunctionCall { name: "missing".into(), args: vec![], explicit_type_args: vec![] };
-        assert_eq!(expr_effect(&call, &funcs, &FunctionTable::new(), &HashMap::new(), &mut ResolvingSet::new()), Effect::Destructive);
-        assert!(expr_has_required_confirmation(&call, &funcs, &FunctionTable::new(), &HashMap::new(), &mut ResolvingSet::new()));
+        assert_eq!(effect(&call, &funcs), Effect::Destructive);
+        assert!(confirmed(&call, &funcs));
     }
 
     #[test]
@@ -861,8 +966,8 @@ mod tests {
         let call = Expr::FunctionCall { name: "loop_fn".into(), args: vec![], explicit_type_args: vec![] };
         // Must terminate (no stack overflow); the recursive edge itself is
         // effect-free, so an otherwise empty body reaches Pure/confirmed.
-        assert_eq!(expr_effect(&call, &funcs, &FunctionTable::new(), &HashMap::new(), &mut ResolvingSet::new()), Effect::Pure);
-        assert!(expr_has_required_confirmation(&call, &funcs, &FunctionTable::new(), &HashMap::new(), &mut ResolvingSet::new()));
+        assert_eq!(effect(&call, &funcs), Effect::Pure);
+        assert!(confirmed(&call, &funcs));
     }
 
     #[test]
@@ -877,8 +982,8 @@ mod tests {
         let mut funcs = FunctionTable::new();
         funcs.insert("loop_fn".into(), recursive);
         let call = Expr::FunctionCall { name: "loop_fn".into(), args: vec![], explicit_type_args: vec![] };
-        assert_eq!(expr_effect(&call, &funcs, &FunctionTable::new(), &HashMap::new(), &mut ResolvingSet::new()), Effect::Destructive);
-        assert!(!expr_has_required_confirmation(&call, &funcs, &FunctionTable::new(), &HashMap::new(), &mut ResolvingSet::new()));
+        assert_eq!(effect(&call, &funcs), Effect::Destructive);
+        assert!(!confirmed(&call, &funcs));
     }
 
     #[test]
@@ -894,12 +999,9 @@ mod tests {
     }
 
     // -------------------------------------------------------------
-    // fn_param_effects -- the actual proof the closure-call gap is
-    // closed, at the level this analysis operates: a populated
-    // `fn_param_effects` table makes a call to an otherwise-
-    // unresolvable name (exactly the shape a `Fn(...)`-typed
-    // parameter's call has) resolve to the declared ceiling instead
-    // of silently falling back to Pure.
+    // Parameters -- a call to a name in scope that holds a closure
+    // (exactly the shape a `Fn(...)`-typed parameter's call has)
+    // resolves to the declared ceiling, never to Pure.
     // -------------------------------------------------------------
 
     #[test]
@@ -908,7 +1010,7 @@ mod tests {
         // cannot see its body, so it may do anything.
         let funcs = FunctionTable::new();
         let call = Expr::FunctionCall { name: "made".into(), args: vec![], explicit_type_args: vec![] };
-        let effects = expr_effects(&call, &funcs, &FunctionTable::new(), &HashMap::new(), &mut ResolvingSet::new());
+        let effects = effect_in(&call, &funcs, &Scope::default()).effects;
         assert_eq!(effects, EffectSet::all());
         assert!(!effects.within(FnEffectAnnotation::Hardware) && !effects.within(FnEffectAnnotation::PhysicalKey));
     }
@@ -916,17 +1018,17 @@ mod tests {
     #[test]
     fn an_unannotated_fn_parameter_is_pure_inside_its_function() {
         // Its closures count where the function is called, not here.
-        let params = [FnParam { name: "attempt_fn".into(), ty: TypeExpr::Fn(vec![], Box::new(TypeExpr::Void), None) }];
-        let scoped = scoped_fn_param_effects(&params, &HashMap::new());
+        let mut scope = Scope::default();
+        scope.bind_param("attempt_fn", &TypeExpr::Fn(vec![], Box::new(TypeExpr::Void), None));
         let call = Expr::FunctionCall { name: "attempt_fn".into(), args: vec![], explicit_type_args: vec![] };
-        assert_eq!(expr_effect(&call, &FunctionTable::new(), &FunctionTable::new(), &scoped, &mut ResolvingSet::new()), Effect::Pure);
+        assert_eq!(effect_in(&call, &FunctionTable::new(), &scope).effects.worst(), Effect::Pure);
     }
 
     #[test]
     fn an_unresolvable_call_with_a_declared_fn_param_effect_resolves_to_it() {
         let funcs = FunctionTable::new();
-        let mut fn_param_effects = HashMap::new();
-        fn_param_effects.insert("attempt_fn".to_string(), EffectSet::of(Effect::Destructive));
+        let mut scope = Scope::default();
+        scope.bind_param("attempt_fn", &TypeExpr::Fn(vec![], Box::new(TypeExpr::Void), Some(FnEffectAnnotation::PhysicalKey)));
         let call = Expr::FunctionCall { name: "attempt_fn".into(), args: vec![], explicit_type_args: vec![] };
         // The actual fix: an effect-annotated `Fn(...)`-typed
         // parameter's call resolves to its declared ceiling, and is
@@ -934,8 +1036,9 @@ mod tests {
         // closure ever bound into that slot was checked against the
         // ceiling at its own binding site -- see
         // `typeck::TypeChecker::check_fn_effect_compatibility`).
-        assert_eq!(expr_effect(&call, &funcs, &FunctionTable::new(), &fn_param_effects, &mut ResolvingSet::new()), Effect::Destructive);
-        assert!(expr_has_required_confirmation(&call, &funcs, &FunctionTable::new(), &fn_param_effects, &mut ResolvingSet::new()));
+        let does = effect_in(&call, &funcs, &scope);
+        assert_eq!(does.effects.worst(), Effect::Destructive);
+        assert!(does.confirmed);
     }
 
     #[test]
@@ -945,8 +1048,7 @@ mod tests {
         // reports the parameter's declared effect as its own -- before
         // this fix, `run_with_confirm`'s effect would always resolve to
         // Pure regardless of what the parameter's own annotation
-        // promised, since nothing populated `fn_param_effects` for it at
-        // all.
+        // promised.
         let mut funcs = FunctionTable::new();
         funcs.insert(
             "run_with_confirm".into(),
@@ -969,7 +1071,7 @@ mod tests {
             },
         );
         let call = Expr::FunctionCall { name: "run_with_confirm".into(), args: vec![], explicit_type_args: vec![] };
-        assert_eq!(expr_effect(&call, &funcs, &FunctionTable::new(), &HashMap::new(), &mut ResolvingSet::new()), Effect::Destructive);
-        assert!(expr_has_required_confirmation(&call, &funcs, &FunctionTable::new(), &HashMap::new(), &mut ResolvingSet::new()));
+        assert_eq!(effect(&call, &funcs), Effect::Destructive);
+        assert!(confirmed(&call, &funcs));
     }
 }

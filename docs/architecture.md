@@ -555,17 +555,15 @@ the literal's own position, so two independently-`let`-bound closures can
 never see each other -- `codegen.rs`'s existing `calling`/`func.name`
 guard (built for named function recursion) stays completely untouched.
 
-`effects.rs` needed a real signature change, not just an additive match
-arm -- the one place this feature couldn't stay purely additive. It's a
-free-function pass over `&FunctionTable` with no visibility into
-typeck's per-scope state, so `expr_effect`/`expr_has_required_
-confirmation`/`function_call_effect` all gained a second `closures:
-&FunctionTable` parameter: a synthetic `FunctionDecl` per `let`-bound
-closure (real params/return_type/body, so its actual effect can be
-computed by recursing into it, exactly like a named function already
-can) that `typeck::TypeChecker::check_let` populates and passes through
-at its own confirmation-gating call site -- the one place that actually
-gates compilation. A `Fn(...)`-typed *parameter*'s call was left as a
+`effects.rs` needed a real change, not just an additive match arm -- the
+one place this feature couldn't stay purely additive. Its walk had no
+visibility into typeck's per-scope state, so it now takes an
+`effects::Scope`: what each name in scope means, and what calling it does
+if it holds a closure. A closure is worked out once, where it is written
+(`effects::Callable`), and typeck keeps a `Scope` of its own that
+`check_let`, `bind_param` and `bind_pattern` add to as they check, which
+its confirmation gate reads -- the one place that actually gates
+compilation. A `Fn(...)`-typed *parameter*'s call was left as a
 real, deliberately open gap at the time (its real body isn't knowable
 until runtime, so it was optimistically treated as `Pure`/confirmed, no
 worse than the pre-existing "can't resolve, assume Pure" fallback for
@@ -582,7 +580,7 @@ Inside a function, a call to an unannotated `Fn(...)` parameter can't be
 analyzed: which closure arrives is only known where the function is
 called. Both passes that needed it now look there instead.
 
-- **Effects.** `effects::expr_effect` joins into a call's effect the real
+- **Effects.** `effects::ProgramEffects` joins into a call's effect the real
   effect of each closure the call passes to an unannotated `Fn(...)`
   parameter of its callee: an inline literal's body directly, a name the
   way a call to it would resolve (a `let`-bound closure, or a parameter
@@ -635,7 +633,7 @@ The fix, adopted in the final design: run the *same* effect computation
 uniformly everywhere a concrete closure is bound into an annotated slot
 (`typeck::TypeChecker::check_fn_effect_compatibility`, called from both
 `check_fn_typed_arg` and `check_let`'s existing closure-registration
-flow), always using the *current* scope's real `fn_param_effects` --
+flow), always using what the *current* scope says its names do --
 this naturally resolves the capture case for free (the enclosing
 function's own annotated parameters are already in scope when the inner
 closure's effect gets computed) and the *forwarding* case too (an
@@ -643,25 +641,13 @@ annotated parameter passed straight through as another function's
 compatibly-annotated parameter resolves via its own trusted ceiling,
 no real body needed) with no special-casing for either.
 
-Concretely: `effects.rs` gained `fn_param_effects: &HashMap<String,
-Effect>` as a new parameter threaded through `expr_effect`/`expr_has_
-required_confirmation`/`function_call_effect`/`decl_effect_info` (mapping
-a `Fn(...)`-typed parameter's name to the `Effect` its annotation stands
-for) -- `function_call_effect`'s existing "unresolvable name" fallback
-now checks this table before defaulting to `(Pure, true)`. A new
-`effects::scoped_fn_param_effects` builds the table a callable's *own*
-body should be resolved against: its own annotated parameters (always
-authoritative -- a name collision could only type-check if the callable
-itself also declares that name) layered over whatever the enclosing
-scope already had (meaningful only for a closure, which really does
-capture lexically). `function_call_effect`'s own body-joining loop was
-extracted into a new `effects::body_effect`, reused by `typeck::
-TypeChecker::check_fn_effect_compatibility` to compute a closure
-*literal*'s effect directly (it has no name of its own to resolve a call
-against). `typeck::TypeChecker` gained a parallel `fn_param_effects:
-HashMap<String, Effect>` field, populated in `check_function`'s and
-`check_closure_expr`'s existing parameter-seeding loops and cloned into
-child checkers the same way `closures`/`closure_decls` already are.
+Concretely: `effects::Scope::bind_param` binds an annotated parameter to
+what its ceiling allows and an unannotated one to a number of its own, and
+`Callable` keeps, beside a closure's effects, the numbers of the
+unannotated parameters it may call. A call to a closure leaves out the ones
+that are its own, since each call fills those, and
+`check_fn_effect_compatibility` asks for `Callable::under_ceiling`, where
+calling any of them counts as every effect.
 
 **Deliberately not attempted**: distinguishing `Synthesis` from
 `Sequencing` at the annotation level -- the language's own `confirm
@@ -693,8 +679,8 @@ that deleted through a closure it bound itself counted as Pure, and a
 closure calling that function fit `confirm hardware`. And the walk kept
 only the worst effect, so a closure that both stored and deleted counted
 as Destructive and fit `confirm physical_key`, store and all. The walk now
-carries the closures in scope through every block (`effects::
-block_effect`, also used by `effect_summary` and MIR lowering), and keeps
+carries the closures in scope through every block (the same walk serves
+`effect_summary` and MIR lowering), and keeps
 every kind of effect in an `EffectSet`; `effect_satisfies_annotation`
 applies to each kind and a ceiling holds only if all fit. The monitor
 itself is described in [soundness.md](soundness.md).
@@ -707,19 +693,32 @@ effect (`EffectSet::all`), and so fits no ceiling unless the `Fn` type it
 comes through declares one, which the checker enforced where the value
 was bound. An unannotated `Fn` parameter is still `Pure` inside its
 function, because each call site joins in the closure it passes; to keep
-that distinction, unannotated parameters now enter `fn_param_effects` as
-`Pure`, and a name found nowhere is the untraceable case.
-`effects::bind_callable` also resolves `let again = wipe` to `wipe` and an
-annotated binding to its ceiling, and `function_table` includes imported
-functions, so calls into packages resolve to their bodies.
+that distinction, unannotated parameters enter the scope as what they
+are, and a name found nowhere is the untraceable case. A `let again =
+wipe` resolves to `wipe` and an annotated binding to its ceiling, and
+`function_table` includes imported functions, so calls into packages
+resolve to their bodies.
 
 That `Pure` is right for reporting and wrong under a ceiling. A function
 that passes its unannotated parameter on to a `confirm hardware` slot
 runs whatever closure its own caller chose under that ceiling, and the
-caller's choice is checked against no ceiling at all. So
-`check_fn_effect_compatibility` looks at `effects::ceiling_view`, which
-drops the `Pure` entries: there, a call through such a parameter is
-untraceable and has every effect.
+caller's choice is checked against no ceiling at all. So under a ceiling a
+call through such a parameter has every effect (`Callable::under_ceiling`).
+
+Two more holes were in what the walk looked at. It skipped a call's
+arguments, so `note(delete "a.txt" from archive)` was Pure and its delete
+needed no confirmation. And it looked a callee up among the functions, then
+the closures, then the parameters, where the checker and the interpreter
+take the innermost binding of the name, so a harmless function answered for
+a closure of the same name. `effects::Walk` now matches every form of
+`Expr` and `Declaration` with no catch-all arm, as does
+`TypeChecker::check_operations`, which holds each operation in an
+expression to the rules its statement form has; and `Scope` holds one
+binding per name. A closure's names are resolved where it is written, once.
+Before, each call walked the callee's body again in the scope of the call,
+which gave a captured name whatever meaning it had there, and took time
+exponential in the depth of calls. `ProgramEffects` now holds one result
+per function, found as a least fixed point over the calls between them.
 
 [soundness.md](soundness.md#the-machine-checked-core) proves in Lean that
 these rules, `ceiling_view` included, keep the confirmation, effect-report
