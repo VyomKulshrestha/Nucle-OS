@@ -183,3 +183,41 @@ fn a_pool_declared_for_another_vendor_is_named() {
     assert_eq!(listed(&dir.join("order.fasta")), ["cold/a.txt", "spare/a.txt"]);
     assert!(text(&out.stderr).contains("pool 'spare' for IDT") && !text(&out.stderr).contains("'cold'"), "{}", text(&out.stderr));
 }
+
+/// A pool keeps a file's folders, so files of one base name are files of
+/// their own, on the sheet and in what it says it holds.
+#[test]
+fn two_files_of_one_name_in_different_folders_are_both_ordered() {
+    let dir = scratch("folders");
+    for year in ["2025", "2026"] {
+        std::fs::create_dir_all(dir.join(year)).unwrap();
+        std::fs::write(dir.join(year).join("report.txt"), format!("the report of {year}")).unwrap();
+    }
+    let program = "store \"2025/report.txt\" into cold\nstore \"2026/report.txt\" into cold\n";
+    std::fs::write(dir.join("p.nsl"), format!("{POOL}{program}")).unwrap();
+    let out = nucle().args(["hardware", "order"]).arg(dir.join("p.nsl")).args(["--vendor", "twist", "--out"]).arg(dir.join("order.fasta")).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(listed(&dir.join("order.fasta")), ["cold/2025/report.txt", "cold/2026/report.txt"]);
+    assert_eq!(ordered(&dir.join("order.fasta")), ["cold_2025_report.txt", "cold_2026_report.txt"]);
+}
+
+/// A real store after a simulated one is a real file: the noise of the
+/// simulation is its own.
+#[test]
+fn a_simulated_store_before_a_real_one_does_not_spoil_the_sheet() {
+    let dir = scratch("simulated");
+    let program = "simulate store \"draft.txt\" into cold { coverage: 5x }\nstore \"final.txt\" into cold\n";
+    let out = order(&dir, &["draft.txt", "final.txt"], program, "order.fasta");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(listed(&dir.join("order.fasta")), ["cold/final.txt"]);
+
+    // One file both simulated and stored for real is ordered as it is stored.
+    let both = order(&dir, &["a.txt"], "simulate store \"a.txt\" into cold { coverage: 5x }\nstore \"a.txt\" into cold\n", "both.fasta");
+    assert!(both.status.success(), "{}", text(&both.stderr));
+    assert_eq!(listed(&dir.join("both.fasta")), ["cold/a.txt"]);
+    let sheet = std::fs::read_to_string(dir.join("both.fasta")).unwrap();
+    let strands: Vec<&str> = sheet.lines().filter(|l| !l.starts_with('>')).collect();
+    assert_eq!(strands.len(), strands.iter().collect::<std::collections::HashSet<_>>().len(), "a noisy copy reached the sheet");
+    nucle().args(["restore", "both.fasta", "--out", "restored"]).current_dir(&dir).output().unwrap();
+    assert_eq!(std::fs::read_to_string(dir.join("restored/cold/a.txt")).unwrap(), "a.txt a.txt a.txt\n");
+}

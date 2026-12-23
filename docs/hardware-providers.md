@@ -39,9 +39,9 @@ replace any of these gates.
 
 A program that stores and deletes only in statements of its own is read as it
 is written; its files need not be at hand. One that does so in a `let`, a
-function, a closure or a loop, or that names one file in two folders, is run
-first, against pools in memory, because only a run shows what it does; its
-files must then be readable, and an error in the run stops the export.
+function, a closure or a loop is run first, against pools in memory, because
+only a run shows what it does there; its files must then be readable, and an
+error in the run stops the export.
 
 A request names its file as `<pool>/<file>`. Done in order, the batch leaves a
 lab with the files the program ends with, whatever the lab held before:

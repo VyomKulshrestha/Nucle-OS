@@ -151,33 +151,24 @@ fn a_batch_read_off_statements_ends_as_the_program_does() {
     }
 }
 
-/// Two paths can be one stored file or two, by where a pool keeps them; only
-/// a run knows.
+/// A pool keeps a file's folders, so two paths are two files, and a batch
+/// read off the statements names each as the pool does.
 #[test]
-fn one_name_from_two_folders_takes_a_run() {
+fn one_name_in_two_folders_is_two_files() {
     let dir = scratch("folders");
     let program = "pool hot: DnaPool { codec: Ternary, redundancy: 1x, profile: Twist }\n\
-                   store \"2025/report.txt\" into hot\nstore \"2026/report.txt\" into hot\n";
-    let error = requests_of_program(&mut nucle_lang::compile(program).unwrap(), &dir).unwrap_err();
-    assert!(error.contains("report.txt"), "{error}");
+                   store \"2025/report.txt\" into hot\nstore \"2026/report.txt\" into hot\n\
+                   delete \"2025/report.txt\" from hot confirm physical_key\n";
     for year in ["2025", "2026"] {
         std::fs::create_dir_all(dir.join(year)).unwrap();
         std::fs::write(dir.join(year).join("report.txt"), year).unwrap();
     }
-    let batch = requests_of_program(&mut nucle_lang::compile(program).unwrap(), &dir).unwrap();
-    let mut os = nucle_vfs::syscall::NucleOS::new(20);
-    nucle_lang::execute_program(&mut os, &mut nucle_lang::compile(program).unwrap(), &dir).unwrap();
-    let mut left: Vec<String> = os.catalog.list().iter().map(|f| f.filename.clone()).collect();
-    let mut asked: Vec<String> = batch.requests.iter().map(|r| r.target.clone()).collect();
-    left.sort();
-    asked.sort();
-    assert_eq!(asked, left);
-
-    // One folder is no question, and the name read off the statement is the
-    // one a run gives.
-    let program = "pool hot: DnaPool { codec: Ternary, redundancy: 1x, profile: Twist }\nstore \"2025/report.txt\" into hot\n";
+    // Without a run, so without the files.
     let batch = requests_of_program(&mut nucle_lang::compile(program).unwrap(), std::path::Path::new("nowhere")).unwrap();
+    let asked: Vec<(Effect, &str)> = batch.requests.iter().map(|r| (r.effect, r.target.as_str())).collect();
+    assert_eq!(asked, [(Effect::Synthesis, "hot/2026/report.txt"), (Effect::Destructive, "hot/2025/report.txt")]);
+
     let mut os = nucle_vfs::syscall::NucleOS::new(20);
     nucle_lang::execute_program(&mut os, &mut nucle_lang::compile(program).unwrap(), &dir).unwrap();
-    assert_eq!(batch.requests[0].target, os.catalog.list()[0].filename);
+    assert_eq!(os.catalog.list().iter().map(|f| f.filename.clone()).collect::<Vec<_>>(), ["hot/2026/report.txt"]);
 }

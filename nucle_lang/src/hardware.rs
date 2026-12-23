@@ -189,18 +189,13 @@ struct Step {
 impl Step {
     fn of(op: &MirOp) -> Option<Step> {
         match op {
-            MirOp::Store { file, pool, simulate: false, .. } => Some(Step { deletes: false, file: stored_as(pool, file) }),
-            MirOp::Delete { file, pool, .. } => Some(Step { deletes: true, file: stored_as(pool, file) }),
+            MirOp::Store { file, pool, simulate: false, .. } => Some(Step { deletes: false, file: crate::pool_path(pool, file) }),
+            MirOp::Delete { file, pool, .. } => Some(Step { deletes: true, file: crate::pool_path(pool, file) }),
             _ => None,
         }
     }
 }
 
-/// The name `file` is stored under in `pool`, as the interpreter gives it.
-fn stored_as(pool: &str, file: &str) -> String {
-    let name = std::path::Path::new(file).file_name().and_then(|n| n.to_str()).unwrap_or(file);
-    format!("{pool}/{name}")
-}
 
 /// Which of a program's stores and deletes a lab has to carry out, in the
 /// order they are written, to end with the files the program ends with,
@@ -267,14 +262,10 @@ pub fn requests_of_program(plan: &mut crate::codegen::CompiledPlan, base_dir: &s
     for (name, _) in hidden.iter().filter(|(_, effects)| has(*effects, Effect::Sequencing)) {
         batch.notes.push(format!("'{name}' has the effect Sequencing through a function or closure, which is not in the batch; write the `sequence` at the top level to export it"));
     }
-    // One file or two, by how a pool names what comes from another folder.
-    let unclear = file_of_two_paths(&lower_program(&plan.program).ops);
-    let acts = hidden.iter().any(|(_, effects)| has(*effects, Effect::Synthesis) || has(*effects, Effect::Destructive));
-    let why = match (&unclear, acts) {
-        (_, true) => "the program stores or deletes in a `let`, a function or a loop".to_string(),
-        (Some(name), false) => format!("the program names '{name}' in more than one folder"),
-        (None, false) => return Ok(batch),
-    };
+    if !hidden.iter().any(|(_, effects)| has(*effects, Effect::Synthesis) || has(*effects, Effect::Destructive)) {
+        return Ok(batch);
+    }
+    let why = "the program stores or deletes in a `let`, a function or a loop";
 
     without_reads(&mut plan.program);
     let mut os = nucle_vfs::syscall::NucleOS::new(100);
@@ -321,20 +312,6 @@ pub fn requests_of_program(plan: &mut crate::codegen::CompiledPlan, base_dir: &s
     }
     batch.requests = requests;
     Ok(batch)
-}
-
-/// A file name some pool's stores and deletes give in two different paths.
-#[cfg(feature = "runtime")]
-fn file_of_two_paths(ops: &[MirOp]) -> Option<String> {
-    let mut paths: HashMap<String, &str> = HashMap::new();
-    ops.iter().find_map(|op| match op {
-        MirOp::Store { file, pool, .. } | MirOp::Delete { file, pool, .. } => {
-            let name = std::path::Path::new(file).file_name().and_then(|n| n.to_str()).unwrap_or(file);
-            let first = *paths.entry(format!("{pool}/{name}")).or_insert(file);
-            (first != file).then(|| name.to_string())
-        }
-        _ => None,
-    })
 }
 
 /// Takes every `decode reads` statement out of `program` and says how many
