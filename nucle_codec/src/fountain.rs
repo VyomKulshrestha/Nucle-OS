@@ -898,6 +898,11 @@ impl DnaCodec for FountainCodec {
     fn strand_length(&self, _data_len: usize, _number: usize) -> Option<usize> {
         Some(4 * (8 + self.config.segment_size))
     }
+
+    /// Any droplets that together hold every segment will do.
+    fn strands_needed(&self, data_len: usize, written: usize) -> usize {
+        self.segment_count(data_len).min(written)
+    }
 }
 
 // ---------------------------------------------------------------------------

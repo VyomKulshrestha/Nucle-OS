@@ -13,6 +13,7 @@ use crate::reed_solomon::{Corrected, ReedSolomon, RsConfig, RsError, TRUSTED_SPA
 use crate::consensus::{self, ConsensusResult};
 use crate::parallel::parallel_map;
 use nucle_codec::base::{DnaStrand, Nucleotide};
+use nucle_codec::stable_rng::StableRng;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::ops::Range;
@@ -301,7 +302,7 @@ fn rs_decode_slots(data: &[Option<&DnaStrand>], parity: &[Option<&DnaStrand>], l
     let Ok(recovered) = packed.rs.decode_block(&packed.data, &packed.parity) else {
         return as_they_are();
     };
-    recovered.iter().enumerate().map(|(i, row)| Some(packed.unpack(i, row))).collect()
+    recovered.iter().enumerate().map(|(i, row)| Some(packed.unpack(i, row, data[i]))).collect()
 }
 
 /// A file's strands as Reed-Solomon symbols, a row for each.
@@ -352,9 +353,16 @@ impl<'a> Packed<'a> {
         Self { rs, layout, data: data_rows, parity: parity_rows, usual: usual.map_or(usize::MAX, |(len, _)| len) }
     }
 
-    /// Data strand `i` from its corrected row.
-    fn unpack(&self, i: usize, row: &[u8]) -> DnaStrand {
-        let len = self.layout.data_lengths.and_then(|l| l.get(i).copied()).unwrap_or(self.usual);
+    /// Data strand `i` from its corrected row. `read` is the strand as it was
+    /// read. If that needed no correction and is as long as another strand of
+    /// the file, it is another one in this one's place, and it stays whole for
+    /// the codec to put it where it belongs.
+    fn unpack(&self, i: usize, row: &[u8], read: Option<&DnaStrand>) -> DnaStrand {
+        let lengths = self.layout.data_lengths.unwrap_or(&[]);
+        let len = lengths.get(i).copied().unwrap_or(self.usual);
+        if let Some(read) = read.filter(|read| read.len() != len && self.data[i].as_deref() == Some(row) && lengths.contains(&read.len())) {
+            return read.clone();
+        }
         DnaStrand::new(unpack_bases(row, self.layout.rs_config.bases_per_symbol.max(1), len))
     }
 
@@ -397,7 +405,7 @@ pub fn consensus_then_rs_decode_with_retry<'a>(
     layout: impl Into<StrandLayout<'a>>,
     is_valid: impl FnMut(&[Option<DnaStrand>]) -> bool,
 ) -> Vec<Option<DnaStrand>> {
-    retry_decode_within(data_groups, parity_groups, layout, RetryLimit { work: RETRY_WORK, per_check: 0 }, is_valid).strands
+    retry_decode_within(data_groups, parity_groups, layout, RetryLimit { work: RETRY_WORK, per_check: 0, spare: 0 }, is_valid).strands
 }
 
 /// The work a failed read may spend on retries: about a minute on one core
@@ -405,6 +413,16 @@ pub fn consensus_then_rs_decode_with_retry<'a>(
 /// 16 parity strands, some 4,000, take under two seconds, so this is enough
 /// for dozens of failed stripes, however large the file is.
 pub const RETRY_WORK: u64 = 60_000_000_000;
+
+/// Sets of strands tried for a codec that can spare some, when leaving out the
+/// doubtful ones was not enough. Of 49 droplets with 17 to spare, one set in a
+/// few hundred leaves out the three that are wrong.
+const RANDOM_SETS: usize = 1_000;
+
+/// The work they may take: about three seconds. From some 4 KB on that is not
+/// all of them. A large file has a smaller part to spare, and a set is less
+/// likely to be the right one.
+const RANDOM_SETS_WORK: u64 = 500_000_000;
 
 /// Retries made for a file whatever they cost, if there are as many.
 pub const MIN_RETRIES: usize = 8;
@@ -418,6 +436,12 @@ pub struct RetryLimit {
     pub work: u64,
     /// What one call of `is_valid` costs, in the same unit.
     pub per_check: u64,
+    /// Strands the codec wrote beyond the fewest it needs (see
+    /// `nucle_codec::base::DnaCodec::strands_needed`). If there are any,
+    /// `is_valid` can say yes with strands missing, and a stripe past
+    /// correction is tried as it was read, without the strands that are taken
+    /// as lost.
+    pub spare: usize,
 }
 
 /// What [`retry_decode_within`] came to.
@@ -439,7 +463,8 @@ pub struct Retried {
 impl std::fmt::Display for Retried {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match (self.stripes, self.failed_stripes) {
-            (0, _) => return write!(f, "there is no parity to correct it with"),
+            (0, _) if self.possible == 0 => return write!(f, "there is no parity to correct it with"),
+            (0, _) => write!(f, "there is no parity to correct it with")?,
             (_, 0) => write!(f, "no stripe had more damage than its parity can correct")?,
             (stripes, failed) => write!(f, "{failed} of {stripes} stripes had more damage than their parity can correct")?,
         }
@@ -471,8 +496,11 @@ pub fn retry_decode_within<'a>(
     // exactly once.
     let (voted_data, voted_parity) = vote_file(data_groups, parity_groups, layout);
     let (data, parity) = (sequences(&voted_data), sequences(&voted_parity));
-    let as_read: Vec<Option<DnaStrand>> = data.iter().map(|s| s.cloned()).collect();
-    if parity.iter().all(Option::is_none) {
+    // A strand that is too short is wrong, and is left out if it can be spared.
+    let too_short = |i: usize, strand: &DnaStrand| limit.spare > 0 && layout.data_lengths.is_some_and(|l| l.get(i).is_some_and(|&len| strand.len() < len));
+    let as_read: Vec<Option<DnaStrand>> = data.iter().enumerate().map(|(i, s)| s.filter(|s| !too_short(i, s)).cloned()).collect();
+    let no_parity = parity.iter().all(Option::is_none);
+    if no_parity && limit.spare == 0 {
         let valid = is_valid(&as_read);
         return Retried { strands: as_read, valid, failed_stripes: 0, stripes: 0, tried: 0, possible: 0 };
     }
@@ -480,84 +508,127 @@ pub fn retry_decode_within<'a>(
     // A stripe that is past correction says nothing about the others.
     let mut packed = Packed::new(&data, &parity, layout);
     let stripes = packed.stripes();
-    let mut strands = as_read;
+    let mut strands = as_read.clone();
     let mut failed = Vec::new();
     for (stripe, (data, parity)) in stripes.iter().enumerate() {
         match packed.rs.decode_block(&packed.data[data.clone()], &packed.parity[parity.clone()]) {
-            Ok(rows) => rows.iter().zip(data.clone()).for_each(|(row, i)| strands[i] = Some(packed.unpack(i, row))),
+            Ok(rows) => rows.iter().zip(data.clone()).for_each(|(row, i)| strands[i] = Some(packed.unpack(i, row, as_read[i].as_ref()))),
             Err(_) => failed.push(stripe),
         }
     }
-    let mut retried = Retried { valid: false, failed_stripes: failed.len(), stripes: stripes.len(), tried: 0, possible: 0, strands };
+    let stripes_with_parity = if no_parity { 0 } else { stripes.len() };
+    let mut retried = Retried { valid: false, failed_stripes: failed.len(), stripes: stripes_with_parity, tried: 0, possible: 0, strands };
     if is_valid(&retried.strands) {
         return Retried { valid: true, ..retried };
     }
-    // Nothing was past correction, and yet the file is wrong: a stripe with
-    // as much damage as its parity can correct has nothing left to check the
-    // result by. Any of them can be the one.
-    let to_retry = if failed.is_empty() { (0..stripes.len()).collect() } else { failed };
-    let certainty = |voted: &Option<ConsensusResult>| Some(voted.as_ref()?.confidence.iter().copied().fold(1.0, f64::min));
-    let searches: Vec<StripeSearch> = to_retry
-        .iter()
-        .map(|&stripe| {
-            let (data, parity) = stripes[stripe].clone();
-            let slots = data.clone().map(Slot::Data).chain(parity.clone().map(Slot::Parity));
-            let mut slots: Vec<(Slot, f64)> = slots
-                .filter_map(|slot| match slot {
-                    Slot::Data(i) => Some((slot, certainty(&voted_data[i])?)),
-                    Slot::Parity(i) => Some((slot, certainty(&voted_parity[i])?)),
-                })
-                .collect();
-            slots.sort_by(|a, b| a.1.total_cmp(&b.1));
-            let missing = data.len() + parity.len() - slots.len();
-            let rounds = parity.len().saturating_sub(missing).min(slots.len());
-            StripeSearch { data, parity, slots: slots.into_iter().map(|(slot, _)| slot).collect(), rounds }
-        })
-        .collect();
-    retried.possible = searches.iter().map(StripeSearch::retries).sum();
+    // A stripe whose strands changed places can come out as another codeword,
+    // while a codec that finds their order in them needs no correction.
+    if as_read != retried.strands && is_valid(&as_read) {
+        return Retried { strands: as_read, valid: true, ..retried };
+    }
 
+    // The least certain strands of each stripe first.
+    let certainty = |slot: Slot| {
+        let voted = match slot {
+            Slot::Data(i) => &voted_data[i],
+            Slot::Parity(i) => &voted_parity[i],
+        };
+        Some(voted.as_ref()?.confidence.iter().copied().fold(1.0, f64::min))
+    };
+    let search_of = |chosen: &[usize]| -> StripeSearch {
+        let mut slots: Vec<(Doubted, f64)> = Vec::new();
+        // What the codec can always do without (`encode_accepted` leaves two
+        // spare droplets), and what the parity of a stripe can restore.
+        let mut rounds = limit.spare.min(2);
+        for (at, &stripe) in chosen.iter().enumerate() {
+            let (data, parity) = stripes[stripe].clone();
+            let of_stripe = data.clone().map(Slot::Data).chain(parity.clone().map(Slot::Parity));
+            let arrived = slots.len();
+            slots.extend(of_stripe.filter_map(|slot| Some((Doubted { at, slot }, certainty(slot)?))));
+            let missing = data.len() + parity.len() - (slots.len() - arrived);
+            rounds = rounds.max(parity.len().saturating_sub(missing));
+        }
+        slots.sort_by(|a, b| a.1.total_cmp(&b.1));
+        StripeSearch {
+            stripes: chosen.iter().map(|&stripe| stripes[stripe].clone()).collect(),
+            rounds: rounds.min(slots.len()),
+            slots: slots.into_iter().map(|(doubted, _)| doubted).collect(),
+        }
+    };
+
+    // Each failed stripe on its own, as long as there are several: enough of
+    // its parity has to agree with the result.
     let mut found = retried.strands.clone();
     let mut budget = Budget { tried: 0, spent: 0, limit: limit.work };
-    // Stripes that nothing in them settles. The whole file can settle one.
-    let mut open: Vec<&StripeSearch> = Vec::new();
-    if retried.failed_stripes > 1 {
-        for search in &searches {
-            let solved = search.run(&mut packed, &mut budget, |corrected, packed| {
-                let trusted = corrected.spare() >= TRUSTED_SPARE;
+    let mut open = failed.clone();
+    if failed.len() > 1 {
+        open.retain(|&stripe| {
+            let search = search_of(&[stripe]);
+            retried.possible += search.retries();
+            !search.run(&mut packed, &mut budget, |corrected, packed| {
+                let trusted = corrected[0].as_ref().is_some_and(|corrected| corrected.spare() >= TRUSTED_SPARE);
                 if trusted {
-                    search.place(&corrected, packed, &mut found);
+                    search.place(corrected, packed, &as_read, &mut found);
                 }
                 (trusted, 0)
-            });
-            if !solved {
-                open.push(search);
-            }
-            if open.len() > 1 || budget.is_spent() {
-                return Retried { tried: budget.tried, ..retried };
-            }
-        }
-        if open.is_empty() && is_valid(&found) {
-            return Retried { strands: found, valid: true, tried: budget.tried, ..retried };
-        }
-    } else {
-        open.extend(&searches);
-    }
-    for search in open {
-        let before = found[search.data.clone()].to_vec();
-        let solved = search.run(&mut packed, &mut budget, |corrected, packed| {
-            search.place(&corrected, packed, &mut found);
-            // Leaving out a strand that is right changes nothing.
-            if found[search.data.clone()] == before[..] {
-                return (false, 0);
-            }
-            let solved = is_valid(&found);
-            if !solved {
-                found[search.data.clone()].clone_from_slice(&before);
-            }
-            (solved, limit.per_check)
+            })
         });
-        if solved {
-            return Retried { strands: found, valid: true, tried: budget.tried, ..retried };
+        if open.is_empty() {
+            if is_valid(&found) {
+                return Retried { strands: found, valid: true, tried: budget.tried, ..retried };
+            }
+            open = failed;
+        }
+    } else if failed.is_empty() {
+        // Nothing was past correction, and yet the file is wrong: a stripe
+        // with as much damage as its parity can correct has nothing left to
+        // check the result by. Any of them can be the one.
+        open = (0..stripes.len()).collect();
+    }
+
+    // The stripes that are left, together: only the whole file can tell.
+    let search = search_of(&open);
+    retried.possible += search.retries();
+    let before = found.clone();
+    let valid = search.run(&mut packed, &mut budget, |corrected, packed| {
+        if limit.spare == 0 && corrected.iter().any(Option::is_none) {
+            return (false, 0);
+        }
+        search.place(corrected, packed, &as_read, &mut found);
+        // Leaving out a strand that is right can change nothing.
+        if search.stripes.iter().all(|(data, _)| found[data.clone()] == before[data.clone()]) {
+            return (false, 0);
+        }
+        (is_valid(&found), limit.per_check)
+    });
+    if valid {
+        return Retried { strands: found, valid, tried: budget.tried, ..retried };
+    }
+
+    // More strands are wrong than were left out, or the reads do not show
+    // which. Any set without them will do if it is large enough.
+    let all = if retried.failed_stripes > 0 { &retried.strands } else { &as_read };
+    let mut arrived: Vec<usize> = (0..all.len()).filter(|&i| all[i].is_some()).collect();
+    let most = (arrived.len() + limit.spare).saturating_sub(all.len());
+    if most >= 2 {
+        let sets = RANDOM_SETS.min((RANDOM_SETS_WORK / limit.per_check.max(1)) as usize);
+        retried.possible += sets;
+        let mut rng = StableRng::seed_from_u64(0);
+        for _ in 0..sets {
+            if budget.is_spent() {
+                break;
+            }
+            budget.tried += 1;
+            budget.spent += limit.per_check;
+            let mut some = all.clone();
+            for at in 0..rng.gen_range(2..most + 1) {
+                let other = rng.gen_range(at..arrived.len());
+                arrived.swap(at, other);
+                some[arrived[at]] = None;
+            }
+            if is_valid(&some) {
+                return Retried { strands: some, valid: true, tried: budget.tried, ..retried };
+            }
         }
     }
     Retried { tried: budget.tried, ..retried }
@@ -582,12 +653,19 @@ impl Budget {
     }
 }
 
-/// One stripe to decode again with some of its strands left out.
+/// A strand that a search can leave out, and which of its stripes it is in.
+#[derive(Debug, Clone, Copy)]
+struct Doubted {
+    at: usize,
+    slot: Slot,
+}
+
+/// Stripes to decode again with some of their strands left out.
 struct StripeSearch {
-    data: Range<usize>,
-    parity: Range<usize>,
+    /// The data and the parity strands of each.
+    stripes: Vec<(Range<usize>, Range<usize>)>,
     /// The strands that arrived, the least certain first.
-    slots: Vec<Slot>,
+    slots: Vec<Doubted>,
     /// Strands that can be left out at once.
     rounds: usize,
 }
@@ -597,8 +675,9 @@ impl StripeSearch {
         (0..self.rounds).map(|round| self.slots.len() - round).sum()
     }
 
-    /// Decodes the stripe without one strand after another until `accept`
-    /// takes the result. `accept` also says what it cost.
+    /// Decodes the stripes without one strand after another until `accept`
+    /// takes the result: each stripe corrected, or `None` for one that is past
+    /// correction all the same. `accept` also says what it cost.
     ///
     /// Confidence doesn't reliably rank *which* strand is actually wrong, so
     /// trying only the confidence-sorted prefix (erase the single worst, then
@@ -607,43 +686,59 @@ impl StripeSearch {
     /// few. Instead, at each step, *every* strand still there is left out on
     /// top of those already left out, and then the worst-looking one is left
     /// out for good.
-    fn run(&self, packed: &mut Packed, budget: &mut Budget, mut accept: impl FnMut(Corrected, &Packed) -> (bool, u64)) -> bool {
-        let rows = (packed.data[self.data.clone()].to_vec(), packed.parity[self.parity.clone()].to_vec());
-        let symbols = rows.0.iter().flatten().map(Vec::len).max().unwrap_or(0);
+    fn run(&self, packed: &mut Packed, budget: &mut Budget, mut accept: impl FnMut(&[Option<Corrected>], &Packed) -> (bool, u64)) -> bool {
+        let correct = |packed: &Packed, at: usize| {
+            let (data, parity) = self.stripes[at].clone();
+            packed.rs.correct_stripe(&packed.data[data], &packed.parity[parity])
+        };
         // Every strand is added to every syndrome, and packing it into
         // symbols and back costs about as much as eight more.
-        let per_retry = (self.slots.len() * symbols * (packed.layout.rs_config.parity_count + 8)) as u64;
+        let cost = |packed: &Packed, at: usize| {
+            let (data, parity) = self.stripes[at].clone();
+            let symbols = packed.data[data.clone()].iter().flatten().map(Vec::len).max().unwrap_or(0);
+            ((data.len() + parity.len()) * symbols * (packed.layout.rs_config.parity_count + 8)) as u64
+        };
+        let costs: Vec<u64> = (0..self.stripes.len()).map(|at| cost(packed, at)).collect();
+        let mut corrected: Vec<Option<Corrected>> = (0..self.stripes.len()).map(|at| correct(packed, at)).collect();
+        let mut left_out: Vec<(Slot, Option<Vec<u8>>)> = Vec::new();
         let mut accepted = false;
         'search: for round in 0..self.rounds {
-            for &slot in &self.slots[round..] {
+            for &Doubted { at, slot } in &self.slots[round..] {
                 if budget.is_spent() {
                     break 'search;
                 }
                 budget.tried += 1;
-                budget.spent += per_retry;
                 let row = packed.row_mut(slot).take();
-                let corrected = packed.rs.correct_stripe(&packed.data[self.data.clone()], &packed.parity[self.parity.clone()]);
+                let with_it = std::mem::replace(&mut corrected[at], correct(packed, at));
+                let more;
+                (accepted, more) = accept(&corrected, packed);
+                budget.spent += costs[at] + more;
                 *packed.row_mut(slot) = row;
-                if let Some(corrected) = corrected {
-                    let cost;
-                    (accepted, cost) = accept(corrected, packed);
-                    budget.spent += cost;
-                    if accepted {
-                        break 'search;
-                    }
+                if accepted {
+                    break 'search;
                 }
+                corrected[at] = with_it;
             }
-            *packed.row_mut(self.slots[round]) = None;
+            let Doubted { at, slot } = self.slots[round];
+            left_out.push((slot, packed.row_mut(slot).take()));
+            corrected[at] = correct(packed, at);
         }
-        packed.data[self.data.clone()].clone_from_slice(&rows.0);
-        packed.parity[self.parity.clone()].clone_from_slice(&rows.1);
+        for (slot, row) in left_out {
+            *packed.row_mut(slot) = row;
+        }
         accepted
     }
 
-    /// Puts this stripe's corrected strands in their places in the file.
-    fn place(&self, corrected: &Corrected, packed: &Packed, strands: &mut [Option<DnaStrand>]) {
-        for (i, row) in self.data.clone().zip(&corrected.strands) {
-            strands[i] = Some(packed.unpack(i, row));
+    /// Puts the strands of these stripes in their places in the file: the
+    /// corrected ones, or those that were read and not left out.
+    fn place(&self, corrected: &[Option<Corrected>], packed: &Packed, as_read: &[Option<DnaStrand>], strands: &mut [Option<DnaStrand>]) {
+        for ((data, _), corrected) in self.stripes.iter().zip(corrected) {
+            for (row, i) in data.clone().enumerate() {
+                strands[i] = match corrected {
+                    Some(corrected) => Some(packed.unpack(i, &corrected.strands[row], as_read[i].as_ref())),
+                    None => packed.data[i].as_ref().and(as_read[i].clone()),
+                };
+            }
         }
     }
 }
@@ -821,7 +916,7 @@ mod tests {
     fn retries_stop_at_the_limit_and_say_so() {
         let config = RsConfig::new(4).with_bases_per_symbol(4);
         let (data, parity) = (strands(30), strands(4));
-        let run = |work, per_check| retry_decode_within(&data, &parity, config, RetryLimit { work, per_check }, |_| false);
+        let run = |work, per_check| retry_decode_within(&data, &parity, config, RetryLimit { work, per_check, spare: 0 }, |_| false);
         // 34 strands of 10 symbols, added up 4 + 8 times: 4,080 a retry.
         let all = run(u64::MAX, 0);
         assert_eq!((all.tried, all.possible, all.valid), (130, 34 + 33 + 32 + 31, false));
@@ -834,7 +929,7 @@ mod tests {
         // whole file can tell. That check is work too.
         let costly = run(4_080 * 130 + 5_000_000, 1_000_000).tried;
         assert!((34 + 33..130).contains(&costly), "{costly}");
-        let none = retry_decode_within(&data, &[], RsConfig::new(0), RetryLimit { work: u64::MAX, per_check: 0 }, |_| false);
+        let none = retry_decode_within(&data, &[], RsConfig::new(0), RetryLimit { work: u64::MAX, per_check: 0, spare: 0 }, |_| false);
         assert_eq!((none.tried, none.possible), (0, 0));
         assert!(none.to_string().contains("no parity"), "{none}");
     }
@@ -843,7 +938,7 @@ mod tests {
     #[test]
     fn every_file_gets_a_few_retries() {
         let config = RsConfig::new(4).with_bases_per_symbol(4);
-        let limit = RetryLimit { work: 0, per_check: 1 };
+        let limit = RetryLimit { work: 0, per_check: 1, spare: 0 };
         let retried = retry_decode_within(&strands(30), &strands(4), config, limit, |_| false);
         assert_eq!((retried.tried, retried.possible), (MIN_RETRIES, 130));
         // Fewer where there are fewer to make.
@@ -879,7 +974,7 @@ mod tests {
             doubt(&mut data[wrong], random_strand(&mut rng, 24));
         }
         let mut checks = 0;
-        let retried = retry_decode_within(&data, &parity, config, RetryLimit { work: RETRY_WORK, per_check: 0 }, |got| {
+        let retried = retry_decode_within(&data, &parity, config, RetryLimit { work: RETRY_WORK, per_check: 0, spare: 0 }, |got| {
             checks += 1;
             got.iter().zip(&strands).all(|(got, strand)| got.as_ref() == Some(strand))
         });
@@ -905,7 +1000,7 @@ mod tests {
             }
         }
         let mut checks = 0;
-        let retried = retry_decode_within(&data, &parity, config, RetryLimit { work: RETRY_WORK, per_check: 0 }, |got| {
+        let retried = retry_decode_within(&data, &parity, config, RetryLimit { work: RETRY_WORK, per_check: 0, spare: 0 }, |got| {
             checks += 1;
             got.iter().zip(&strands).all(|(got, strand)| got.as_ref() == Some(strand))
         });

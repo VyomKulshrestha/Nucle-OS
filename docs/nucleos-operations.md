@@ -82,9 +82,10 @@ older physical representation stays readable. The software checks demonstrate
 constraint compliance, not successful physical synthesis. A stored Fountain
 file decodes with any two of its droplets lost, parity or not: the encoder
 checks the droplets it chose and adds more until that holds. Recovery from a
-rank-deficient subset is impossible; the hard arbitrary known-erasure bound is
-provided by `-r/--redundancy` Reed-Solomon parity:
-`2*errors + erasures <= parity_count` after consensus. The default, 2 parity
+rank-deficient subset is impossible. `-r/--redundancy` Reed-Solomon parity
+corrects any `2*errors + erasures <= parity_count` strands of a stripe after
+consensus. Strands that are wrong throughout, each in its own way, are mostly
+corrected up to one less than the parity. The default, 2 parity
 strands per stripe, is sized for clean reads. To size it for the reads a file
 will actually get, give `store` or `migrate` the channel:
 

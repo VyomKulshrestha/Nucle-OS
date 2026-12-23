@@ -95,9 +95,10 @@ All three grammar-level codecs execute through the VFS backend. A pool-level
 both paths, and its pipeline performs a real byte comparison after VFS
 readback. This intact-set roundtrip is narrower than an arbitrary-loss
 guarantee: a stored Fountain file survives any two lost droplets, outer
-Reed–Solomon has the hard `2*errors + erasures <= parity_count` bound, and
-any recovery beyond both depends on the surviving Fountain equations having
-full rank.
+Reed–Solomon always corrects `2*errors + erasures <= parity_count` strands of
+a stripe, and any recovery beyond both depends on what the damage is (see
+[Reed-Solomon over strand bases](#reed-solomon-over-strand-bases)) and on the
+surviving Fountain equations having full rank.
 
 `if` and a `for` over a list are resolved entirely inside
 `typeck::check_and_desugar`, before any of that MIR/optimizer/backend
@@ -1316,8 +1317,11 @@ the same logical strand (via `PoolEntry::source_index`), and `dna_read` groups
 them and runs `nucle_ecc::consensus::build_consensus` per group before RS
 decode. Consensus corrects substitution/indel noise across copies;
 Reed-Solomon then corrects residual same-length wrong-but-present strands
-and reconstructs known missing strands within the bound
-`2*errors + erasures <= parity_count`. Actual consensus still requires
+and reconstructs known missing strands: always within
+`2*errors + erasures <= parity_count`, and mostly up to one wrong strand less
+than the parity that lost strands leave (see
+[Reed-Solomon over strand bases](#reed-solomon-over-strand-bases)). Actual
+consensus still requires
 sequencing coverage (`coverage_depth > 1` in `SimulationConfig`) — a single
 read has nothing to vote against.
 
@@ -1358,7 +1362,17 @@ its coefficients. This is the decoding of interleaved Reed-Solomon codes
 (Bleichenbacher, Kiayias and Yung 2003; Schmidt, Sidorenko and Bossert 2009).
 The strands it finds are then restored like lost ones, for one parity strand
 each, so parity 8 corrects seven, or in general one less than the parity left
-over from lost strands. `wrong_strands` looks at all damaged positions first
+over from lost strands.
+
+That bound holds for errors that have nothing to do with each other, as random
+bases or the reads of strands from elsewhere have. It is not a guarantee as
+half the parity is. When strands of one stripe have changed places, what is
+wrong with one is made of what is wrong with the others, and the positions say
+less than they seem to: of 45 stripes with three strands swapped at parity 3,
+20 came back as another codeword, where the earlier decoder refused them. See
+[What is left to the hash](#what-is-left-to-the-hash).
+
+`wrong_strands` looks at all damaged positions first
 and then at small samples of them, since here and there another strand can be
 wrong too, and takes a result only if at least four bytes of parity beyond
 those it needed agree with it. It runs only for a stripe that failed position by
@@ -1371,19 +1385,26 @@ With strands of one stripe replaced by random bases, 20 files each read back:
 | ternary, Yin-Yang, Fountain | 1 KB | 4 | 2, 3 | 20 of 20 each |
 | ternary, Yin-Yang, Fountain | 20 KB | 8 | 4, 5, 6, 7 | 20 of 20 each |
 | ternary, Yin-Yang | 20 KB | 16 | 8 to 15 | 20 of 20 each |
-| any of these | | n | n, n + 1 | 1 of 320, a Fountain file |
+| ternary, Yin-Yang | 1 KB, 20 KB | n | n, n + 1 | 0 of 240 |
+| Fountain | 1 KB | 4 | 4 | 19 of 20 |
+| Fountain | 1 KB | 4 | 5 | 13 of 20 |
 
 Before, none of 20 ternary files of 1 KB at parity 4 came back with 3 wrong
 strands. Through simulated sequencing, 100 files of 4,000 bytes at each
-coverage, the same ones before and after:
+coverage, the same ones before and after, with the 95% interval of the share
+that 100 files leave open:
 
 | Channel | Codec | Parity | Right before | Right now |
 |---|---|---:|---:|---:|
-| Nanopore, 6 reads per strand | ternary | 8 | 80 | 92 |
-| Nanopore, 6 reads per strand | Yin-Yang | 8 | 50 | 68 |
-| Nanopore, 6 reads per strand | ternary, Yin-Yang | 16 | 100, 98 | 100, 100 |
-| Illumina, 2 reads per strand | ternary | 8 | 57 | 60 |
-| Illumina, 2 reads per strand | Yin-Yang | 8 | 83 | 87 |
+| Nanopore, 6 reads per strand | ternary | 8 | 80 (71 to 87) | 92 (85 to 96) |
+| Nanopore, 6 reads per strand | Yin-Yang | 8 | 50 (40 to 60) | 68 (58 to 76) |
+| Nanopore, 6 reads per strand | ternary | 16 | 100 (96 to 100) | 100 (96 to 100) |
+| Nanopore, 6 reads per strand | Yin-Yang | 16 | 98 (93 to 99) | 100 (96 to 100) |
+| Illumina, 2 reads per strand | ternary | 8 | 57 (47 to 66) | 60 (50 to 69) |
+| Illumina, 2 reads per strand | Yin-Yang | 8 | 83 (74 to 89) | 87 (79 to 92) |
+
+An independent run of ternary at 6 Nanopore reads and parity 8 gave 79 before
+and 96 now.
 
 At 4 Nanopore reads and at 1 Illumina read none came back either way, and at 8
 and 3 all did. `nucle_vfs/tests/wrong_strands.rs` measures both tables again.
@@ -1460,6 +1481,29 @@ only at the symbols they spoil, while an erasure costs it at every symbol.
 The parity planner still charges a wrong strand at every symbol, so for
 the consensus codecs it asks for more parity than this decoder needs.
 
+### What is left to the hash
+
+More damage than parity can correct does not always look like it. It can make
+another codeword, and then Reed-Solomon gives back strands that are not the
+file's. That was always possible past half the parity, and looking at all
+positions together adds a way when the errors depend on each other. So a result
+is never taken on Reed-Solomon's word. Every command compares it with a part of
+the SHA-256 of what was written:
+
+| Command | Bytes compared | Results compared for one read |
+|---|---:|---|
+| `retrieve`, `scan`, `migrate` | 8 | one for each retry, a few thousand at most |
+| `block read` | 4 | 1 |
+| `block read` of a block from v0.1.98 or earlier | 0 | 1, given with a warning |
+| `restore` | 4 | one for each primer pair with reads and each parity per stripe that fits the header's counts |
+
+A wrong result passes 4 bytes once in 4.3 billion times. The decoder tries more
+sets of strands inside a stripe than it did, but gives out only the first one
+that four bytes of parity agree with, so a block read still compares one result
+and a `restore` as many as before. With 100 to compare, a file that is past
+rescue is mistaken for itself once in 43 million times. So 4 bytes are still
+enough where 4 are stored. Only `retrieve` compares many, and it has 8.
+
 ### How far a failed read goes
 
 A stripe can still be past correction: with strands wrong at different places,
@@ -1469,7 +1513,29 @@ and as many rounds as the parity has room for, starting with the strands whose
 reads agreed least. That is at most a few thousand decodes of one stripe, a
 second or two. A result that enough of the parity agrees with settles the
 stripe; one that uses all of the parity can only be told by the hash of the
-whole file, which works when it is the last stripe left.
+whole file, so the stripes that are left are searched together. For one stripe
+that finds what there is to find. For several it finds strands whose reads
+agreed least.
+
+Before any retry the codec is also given the strands as they were read. It
+finds their order in them, so strands that changed places need no correction,
+and correcting them can make another file of them. A strand that needed no
+correction but has the length of another strand is taken for that one and not
+cut to the length its place has.
+
+A Fountain file needs only enough of its droplets. So where a stripe stays past
+correction, the codec is also given the droplets as they were read, without the
+ones left out and without any that are too short (`DnaCodec::strands_needed`).
+Without any parity it is tried without one droplet and then without the least
+certain and one more, which are the two every file can spare. A small file has
+more to spare: one of 498 bytes has 49 droplets for 32 segments. So if that
+fails, up to a thousand sets of the droplets are drawn, as many as three
+seconds allow, and one without the wrong droplets gives the file. Of 3,000
+Fountain pools with a file of 100 to 1,000 bytes at parity 2 to 4, with up to
+one strand lost more than the parity and up to two more made wrong, v0.1.98
+reads 1,571 and this reads those and 1,290 more.
+`nucle_ecc/tests/retry_reference.rs` keeps the search of that release to
+compare with, for all codecs.
 
 The retries used to go through the strands of the whole file and decode all of
 it each time. At 200 KB, parity 8 and one failed stripe that was 66,092
@@ -1639,7 +1705,9 @@ in-silico filters, not a wet-lab synthesis or sequencing result. A finite stored
 batch also cannot recover a rank-deficient survivor set. The hard guarantees
 are two lost droplets anywhere in the file, and outer Reed-Solomon when
 requested: `2*errors + erasures <= parity_count` per stripe. Beyond both,
-recovery depends on the rank of what survives.
+recovery depends on the rank of what survives, and on the damage: strands that
+are wrong throughout, each in its own way, are corrected up to one less than
+the parity.
 
 **Illumina worked first; Nanopore required several additional fixes before it also passed.** The historical investigation is retained here because each incorrect intermediate diagnosis produced a useful regression test. First diagnosis: `build_consensus` voted by raw position, which breaks under indels. Fixed by aligning each read to the reference before voting (Needleman-Wunsch). Second, bigger diagnosis: `nucle_index::primer::PrimerPair::{matches_forward, untag_strand}` matched primers by exact position, so a single indel landing inside a primer — routine at Nanopore's ~4%/base indel rate — made CRISPR retrieval drop the whole strand before it ever reached consensus; this, not the voting algorithm, was the dominant blocker. Fixed via bounded edit-distance boundary search (`nucle_index::primer::tests::test_untag_tolerates_*`).
 

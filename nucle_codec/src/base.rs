@@ -516,6 +516,13 @@ pub trait DnaCodec {
     fn strand_length(&self, _data_len: usize, _number: usize) -> Option<usize> {
         None
     }
+
+    /// The fewest strands that can hold a file of `data_len` bytes, of the
+    /// `written` it was written as. A codec that writes more than it needs
+    /// can do without one that seems wrong.
+    fn strands_needed(&self, _data_len: usize, written: usize) -> usize {
+        written
+    }
 }
 
 // ---------------------------------------------------------------------------

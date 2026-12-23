@@ -1532,7 +1532,8 @@ impl NucleOS {
             // droplets, one in twenty is a sum over half the file.
             let strands = dna_file.data_strand_count as u64;
             let per_check = if codec_kind == CodecKind::Fountain { 1_500 * strands + strands * strands } else { 1_000 * strands };
-            let retried = retry_decode_within(&dense_data_groups, &dense_parity_groups, layout, RetryLimit { work: RETRY_WORK, per_check }, is_valid);
+            let spare = dna_file.data_strand_count - codec.strands_needed(dna_file.size, dna_file.data_strand_count);
+            let retried = retry_decode_within(&dense_data_groups, &dense_parity_groups, layout, RetryLimit { work: RETRY_WORK, per_check, spare }, is_valid);
             if !retried.valid {
                 retries = format!("; {retried}");
             }

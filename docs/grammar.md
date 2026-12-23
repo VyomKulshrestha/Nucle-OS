@@ -308,9 +308,11 @@ pipeline backup {
 `nucle run` lowers this to a real `CodecKind::Fountain` VFS write and
 `verify roundtrip` reads and byte-compares the stored file. The representation
 records its exact Fountain parameters for later decoding. Exact recovery under
-arbitrary loss is guaranteed only within the separate outer Reed–Solomon bound
-`2*errors + erasures <= parity_count`; beyond it, the surviving Fountain
-droplets must form a full-rank equation set. See the runnable
+arbitrary damage is guaranteed for two lost droplets and, with outer
+Reed–Solomon parity, for `2*errors + erasures <= parity_count` strands of a
+stripe. Beyond that, strands that are wrong throughout, each in its own way,
+are mostly corrected up to one less than the parity, and otherwise the
+surviving droplets must form a full-rank equation set. See the runnable
 [`fountain_roundtrip.nsl`](examples/fountain_roundtrip.nsl) example.
 
 A pipeline's steps run in the order they are written, and every one of them

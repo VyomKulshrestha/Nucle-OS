@@ -19,8 +19,10 @@
 //! - Can correct up to `t/2` errors at each byte position, blindly -- the
 //!   caller never has to say which strands are wrong
 //! - The two combine: `2 * errors + erasures <= t`
-//! - Can correct up to `t - erasures - 1` strands that are wrong throughout,
-//!   because the same ones are then wrong at every position
+//! - Can mostly correct up to `t - erasures - 1` strands that are wrong
+//!   throughout, because the same ones are then wrong at every position.
+//!   Mostly, because it takes errors that are independent of each other, and
+//!   those of strands that changed places are not
 
 use nucle_codec::base::DnaError;
 use nucle_codec::stable_rng::StableRng;
@@ -408,7 +410,10 @@ impl ReedSolomon {
     /// `2*errors + erasures <= parity_count` there. If one is past that, the
     /// strands that are wrong at many positions are looked for at all of
     /// them together ([`wrong_strands`]) and taken for erasures: that finds
-    /// up to `parity_count - erasures - 1` of them, near twice as many.
+    /// up to `parity_count - erasures - 1` of them, near twice as many, if
+    /// their errors are independent. If not, the result can be another
+    /// codeword. The caller has to hold it to a hash, as it has to past half
+    /// the parity in any case.
     fn decode_stripe(&self, received: &[Option<Vec<u8>>], parity: &[Option<Vec<u8>>]) -> Result<Vec<Vec<u8>>, RsError> {
         let word = Word::new(received, parity, self.config.parity_count)?;
         let failure = match word.correct() {
@@ -570,7 +575,10 @@ impl<'a> Word<'a> {
 /// makes a recurrence of the syndromes of every position: with `count` wrong
 /// strands and `n` syndromes a position gives `n - count` equations for its
 /// `count` coefficients, and a few positions together have enough up to
-/// `count = n - 1`. This is the decoding of interleaved Reed-Solomon codes
+/// `count = n - 1`. That takes errors that are independent from strand to
+/// strand: if one is made of the others, as when strands changed places, the
+/// equations have fewer solutions to tell apart, and a smaller set can fit
+/// that is not the wrong one. This is the decoding of interleaved Reed-Solomon codes
 /// (Bleichenbacher, Kiayias and Yung 2003; Schmidt, Sidorenko and Bossert
 /// 2009). Correcting a position on its own takes two syndromes for each wrong
 /// strand, one to find it and one for its value.
@@ -1063,7 +1071,7 @@ mod tests {
         wrong
     }
 
-    /// A strand that is another one is wrong at every position. Position by
+    /// A strand of random symbols is wrong at every position. Position by
     /// position half as many of them as there is parity can be corrected;
     /// together they give themselves away up to one less than the parity.
     #[test]
