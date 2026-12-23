@@ -1000,11 +1000,7 @@ impl Parser {
             self.expect_ident_text("store")?;
             false
         };
-        let file = if self.check(TokenKind::String(String::new())) {
-            self.expect_string("file path")?
-        } else {
-            self.expect_ident_any("file variable")?
-        };
+        let file = self.parse_file_arg()?;
         self.expect_ident_text("into")?;
         let pool = self.expect_ident_any("pool name")?;
         let options = if self.check(TokenKind::LBrace) {
@@ -1013,6 +1009,15 @@ impl Parser {
             StoreOptions::default()
         };
         Ok(StoreOp { simulate, file, pool, options, span: self.span_since(start) })
+    }
+
+    /// The file of a `store` or `delete`: StringLiteral | Identifier.
+    fn parse_file_arg(&mut self) -> Result<FileArg, ParseError> {
+        if self.check(TokenKind::String(String::new())) {
+            self.expect_string("file path").map(FileArg::Quoted)
+        } else {
+            self.expect_ident_any("file variable").map(FileArg::Name)
+        }
     }
 
     fn parse_store_options(&mut self) -> Result<StoreOptions, ParseError> {
@@ -1102,11 +1107,7 @@ impl Parser {
     fn parse_delete(&mut self) -> Result<DeleteOp, ParseError> {
         let start = self.start_span();
         self.expect_ident_text("delete")?;
-        let file = if self.check(TokenKind::String(String::new())) {
-            self.expect_string("file path")?
-        } else {
-            self.expect_ident_any("file variable")?
-        };
+        let file = self.parse_file_arg()?;
         self.expect_ident_text("from")?;
         let pool = self.expect_ident_any("pool name")?;
         let confirmed = self.consume_confirmation("physical_key")?;

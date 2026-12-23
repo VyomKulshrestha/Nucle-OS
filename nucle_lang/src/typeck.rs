@@ -492,8 +492,7 @@ impl TypeChecker {
                 }
             }
             let literal = for_decl.literal_items.get(i).copied().unwrap_or(false);
-            for body_decl in &for_decl.body {
-                let substituted = substitute_declaration(body_decl, &for_decl.binding, item, literal);
+            for substituted in substitute_block(&for_decl.body, &for_decl.binding, item, literal) {
                 out.extend(self.check_declaration_single(&substituted));
             }
         }
@@ -2932,11 +2931,11 @@ fn did_you_mean(suggestion: Option<String>) -> String {
 /// substituted copy per item, each checked independently as if
 /// hand-written. Declarations that carry no identifier fields at all
 /// (`Import`/`Pool`/`Strand`/`Sequence`/`Pipeline`/`Function`) pass through
-/// unchanged -- a loop is only useful for repeating operations/bindings
-/// that reference the loop variable, and those are the variants handled
-/// below.
+/// unchanged -- a loop is only useful for repeating operations/bindings that
+/// reference the loop variable, and those are the variants handled below.
 fn substitute_declaration(decl: &Declaration, binding: &str, value: &str, literal: bool) -> Declaration {
     let sub = |s: &str| -> String { if s == binding { value.to_string() } else { s.to_string() } };
+    let quoted = |d: &ForDecl, i: usize| d.literal_items.get(i).copied().unwrap_or(false);
     match decl {
         Declaration::Let(d) => Declaration::Let(LetDecl {
             name: d.name.clone(),
@@ -2944,24 +2943,13 @@ fn substitute_declaration(decl: &Declaration, binding: &str, value: &str, litera
             expr: substitute_expr(&d.expr, binding, value, literal),
             span: d.span,
         }),
-        Declaration::Operation(Operation::Store(op)) => Declaration::Operation(Operation::Store(StoreOp {
-            simulate: op.simulate,
-            file: sub(&op.file),
-            pool: sub(&op.pool),
-            options: op.options.clone(),
-            span: op.span,
-        })),
+        Declaration::Operation(Operation::Store(op)) => Declaration::Operation(Operation::Store(substitute_store(op, binding, value, literal))),
         Declaration::Operation(Operation::Retrieve(op)) => Declaration::Operation(Operation::Retrieve(RetrieveOp {
             pool: sub(&op.pool),
             query: op.query.clone(),
             span: op.span,
         })),
-        Declaration::Operation(Operation::Delete(op)) => Declaration::Operation(Operation::Delete(DeleteOp {
-            file: sub(&op.file),
-            pool: sub(&op.pool),
-            confirmed: op.confirmed,
-            span: op.span,
-        })),
+        Declaration::Operation(Operation::Delete(op)) => Declaration::Operation(Operation::Delete(substitute_delete(op, binding, value, literal))),
         Declaration::Operation(Operation::Assert(op)) => Declaration::Operation(Operation::Assert(AssertOp {
             condition: substitute_expr(&op.condition, binding, value, literal),
             message: op.message.clone(),
@@ -2969,33 +2957,21 @@ fn substitute_declaration(decl: &Declaration, binding: &str, value: &str, litera
         })),
         Declaration::If(d) => Declaration::If(IfDecl {
             condition: substitute_expr(&d.condition, binding, value, literal),
-            then_branch: d.then_branch.iter().map(|inner| substitute_declaration(inner, binding, value, literal)).collect(),
-            else_branch: d
-                .else_branch
-                .as_ref()
-                .map(|branch| branch.iter().map(|inner| substitute_declaration(inner, binding, value, literal)).collect()),
+            then_branch: substitute_block(&d.then_branch, binding, value, literal),
+            else_branch: d.else_branch.as_ref().map(|branch| substitute_block(branch, binding, value, literal)),
             span: d.span,
         }),
         Declaration::For(d) => Declaration::For(ForDecl {
             binding: d.binding.clone(),
-            items: d.items.iter().map(|item| sub(item)).collect(),
-            // An inner item naming the outer loop variable takes on the
-            // outer item's kind (string literal or identifier).
-            literal_items: d
-                .items
-                .iter()
-                .enumerate()
-                .map(|(i, item)| if item == binding { literal } else { d.literal_items.get(i).copied().unwrap_or(false) })
-                .collect(),
+            // An unquoted item naming the outer loop variable takes on the
+            // outer item, quoted or not; a quoted one is never a variable.
+            items: d.items.iter().enumerate().map(|(i, item)| if quoted(d, i) { item.clone() } else { sub(item) }).collect(),
+            literal_items: d.items.iter().enumerate().map(|(i, item)| quoted(d, i) || (item == binding && literal)).collect(),
             files_of: d.files_of.as_ref().map(|pool| sub(pool)),
             // An inner loop reusing the same binding name shadows the
             // outer one within its own body, matching ordinary lexical
             // scoping -- don't substitute through it.
-            body: if d.binding == binding {
-                d.body.clone()
-            } else {
-                d.body.iter().map(|inner| substitute_declaration(inner, binding, value, literal)).collect()
-            },
+            body: if d.binding == binding { d.body.clone() } else { substitute_block(&d.body, binding, value, literal) },
             span: d.span,
         }),
         // `test`'s `name` is just a description string, not a binding
@@ -3003,7 +2979,7 @@ fn substitute_declaration(decl: &Declaration, binding: &str, value: &str, litera
         // above) -- always substitute through its body.
         Declaration::Test(d) => Declaration::Test(TestDecl {
             name: d.name.clone(),
-            body: d.body.iter().map(|inner| substitute_declaration(inner, binding, value, literal)).collect(),
+            body: substitute_block(&d.body, binding, value, literal),
             span: d.span,
         }),
         // Its two paths are string literals, never a loop variable.
@@ -3016,6 +2992,33 @@ fn substitute_declaration(decl: &Declaration, binding: &str, value: &str, litera
         | Declaration::Function(_)
         | Declaration::Enum(_) => decl.clone(),
     }
+}
+
+/// `substitute_declaration` over a block, up to a `let` that gives the
+/// loop variable's name to something else: from there on the name is that.
+fn substitute_block(body: &[Declaration], binding: &str, value: &str, literal: bool) -> Vec<Declaration> {
+    let rebound = body.iter().position(|decl| matches!(decl, Declaration::Let(d) if d.name == binding)).map_or(body.len(), |at| at + 1);
+    let (before, after) = body.split_at(rebound);
+    before.iter().map(|decl| substitute_declaration(decl, binding, value, literal)).chain(after.iter().cloned()).collect()
+}
+
+/// A quoted file name is never the loop variable, whatever it says.
+fn substitute_file(file: &FileArg, binding: &str, value: &str, literal: bool) -> FileArg {
+    match file {
+        FileArg::Name(name) if name == binding && literal => FileArg::Quoted(value.to_string()),
+        FileArg::Name(name) if name == binding => FileArg::Name(value.to_string()),
+        _ => file.clone(),
+    }
+}
+
+fn substitute_store(op: &StoreOp, binding: &str, value: &str, literal: bool) -> StoreOp {
+    let pool = if op.pool == binding { value.to_string() } else { op.pool.clone() };
+    StoreOp { file: substitute_file(&op.file, binding, value, literal), pool, ..op.clone() }
+}
+
+fn substitute_delete(op: &DeleteOp, binding: &str, value: &str, literal: bool) -> DeleteOp {
+    let pool = if op.pool == binding { value.to_string() } else { op.pool.clone() };
+    DeleteOp { file: substitute_file(&op.file, binding, value, literal), pool, ..op.clone() }
 }
 
 fn substitute_expr(expr: &Expr, binding: &str, value: &str, literal: bool) -> Expr {
@@ -3046,32 +3049,17 @@ fn substitute_expr(expr: &Expr, binding: &str, value: &str, literal: bool) -> Ex
         },
         Expr::Not(inner) => Expr::Not(Box::new(substitute_expr(inner, binding, value, literal))),
         Expr::Try(inner) => Expr::Try(Box::new(substitute_expr(inner, binding, value, literal))),
-        // Mirrors the statement-form Operation::Store/Retrieve/Delete arms
-        // in substitute_declaration above exactly -- same fields, same
-        // `sub(...)` substitution, since both surface forms wrap the
-        // identical StoreOp/RetrieveOp/DeleteOp struct.
-        Expr::StoreExpr(op) => Expr::StoreExpr(StoreOp {
-            simulate: op.simulate,
-            file: sub(&op.file),
-            pool: sub(&op.pool),
-            options: op.options.clone(),
-            span: op.span,
-        }),
+        // The statement forms of these, in substitute_declaration above,
+        // wrap the identical StoreOp/RetrieveOp/DeleteOp struct.
+        Expr::StoreExpr(op) => Expr::StoreExpr(substitute_store(op, binding, value, literal)),
         Expr::RetrieveExpr(op) => Expr::RetrieveExpr(RetrieveOp {
             pool: sub(&op.pool),
             query: op.query.clone(),
             span: op.span,
         }),
-        Expr::DeleteExpr(op) => Expr::DeleteExpr(DeleteOp {
-            file: sub(&op.file),
-            pool: sub(&op.pool),
-            confirmed: op.confirmed,
-            span: op.span,
-        }),
-        // The pattern names (`MatchArm::binding`) are a separate,
-        // function-body-local namespace from the `for`-loop's substituted
-        // `binding` -- only the scrutinee and arm bodies can reference
-        // it, so only they get recursed into.
+        Expr::DeleteExpr(op) => Expr::DeleteExpr(substitute_delete(op, binding, value, literal)),
+        // Only the scrutinee and the arm bodies can reference the loop
+        // variable, and an arm whose pattern takes its name hides it.
         Expr::Match { scrutinee, arms } => Expr::Match {
             scrutinee: Box::new(substitute_expr(scrutinee, binding, value, literal)),
             arms: arms
@@ -3079,19 +3067,21 @@ fn substitute_expr(expr: &Expr, binding: &str, value: &str, literal: bool) -> Ex
                 .map(|arm| MatchArm {
                     variant: arm.variant.clone(),
                     binding: arm.binding.clone(),
-                    body: Box::new(substitute_expr(&arm.body, binding, value, literal)),
+                    body: if arm.binding.as_deref() == Some(binding) {
+                        arm.body.clone()
+                    } else {
+                        Box::new(substitute_expr(&arm.body, binding, value, literal))
+                    },
                     span: arm.span,
                 })
                 .collect(),
         },
-        // Params are their own local namespace (same shadowing model as
-        // any nested `let` reusing the loop variable's name) -- only the
-        // body's declarations get recursed into.
+        // A parameter with the loop variable's name hides it in the body.
         Expr::Closure { type_params, params, return_type, body, span } => Expr::Closure {
             type_params: type_params.clone(),
             params: params.clone(),
             return_type: return_type.clone(),
-            body: body.iter().map(|decl| substitute_declaration(decl, binding, value, literal)).collect(),
+            body: if params.iter().any(|param| param.name == binding) { body.clone() } else { substitute_block(body, binding, value, literal) },
             span: *span,
         },
         Expr::Ok(inner) => Expr::Ok(Box::new(substitute_expr(inner, binding, value, literal))),

@@ -313,6 +313,22 @@ arbitrary loss is guaranteed only within the separate outer Reed–Solomon bound
 droplets must form a full-rank equation set. See the runnable
 [`fountain_roundtrip.nsl`](examples/fountain_roundtrip.nsl) example.
 
+### Naming a file (`"genome"` / `genome`)
+
+`store` and `delete` take a file either way, and the quotes matter:
+
+```nsl
+fn put(genome: File) returns Void {
+    store genome into hot       // the file the caller passed
+    store "genome" into hot     // the file called genome, whatever was passed
+}
+```
+
+- A quoted name is always that file, never a variable, a parameter or a
+  loop variable that has the same name.
+- An unquoted name is a variable that holds a file, or, where there is no
+  such variable, the file called that.
+
 ### Pools are namespaces
 
 Each declared pool is its own namespace in the VFS: `store "report.csv" into
@@ -434,7 +450,9 @@ for target in [archive] {
   wherever the binding appears as an expression (`put(f)` with
   `for f in ["a.txt", "b.txt"]` passes each file name); an identifier item
   (a pool name) stays a name. A `let` in the body is rebound on every
-  iteration, and the last iteration's value is visible after the loop.
+  iteration, and the last iteration's value is visible after the loop. A
+  parameter, a pattern or a `let` in the body that takes the loop
+  variable's name hides it, and quoted text is never the loop variable.
 - **`for f in files of pool`** is the one loop that runs. It visits the
   files `pool` holds when the program reaches it, in name order, with `f`
   bound to each file's name (a `File`); the list is read before the first

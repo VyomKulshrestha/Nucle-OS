@@ -108,3 +108,43 @@ fn if_and_for_run_in_a_closure_in_a_test_block() {
     assert!(report.compile_errors.is_empty(), "{:?}", report.compile_errors);
     assert!(!report.results[0].passed, "the store of a file that is not there never ran");
 }
+
+// Quoted and unquoted names.
+
+#[test]
+fn a_quoted_name_is_never_a_variable() {
+    let in_loop = run("store \"a.txt\" into hot\nstore \"keep\" into hot\nfor keep in [\"a.txt\"] { delete \"keep\" from hot confirm physical_key }\n");
+    assert_eq!(in_loop.did, ["store hot/a.txt", "store hot/keep", "delete hot/keep"]);
+    let in_function = run("fn put(genome: File) returns Void {\n  store \"genome\" into hot\n  let r: Result<DnaFile, Str> = store \"genome\" into cold\n}\nlet x: Void = put(\"a.txt\")\n");
+    assert_eq!(in_function.did, ["store hot/genome", "store cold/genome"]);
+    let in_expression = run("for keep in [\"a.txt\"] { let r: Result<DnaFile, Str> = store \"keep\" into hot }\n");
+    assert_eq!(in_expression.did, ["store hot/keep"]);
+}
+
+/// A name a loop's body gives to something else is that thing in there.
+#[test]
+fn a_name_that_hides_a_loop_variable_is_not_the_loop_variable() {
+    let hidden = "\
+fn f() returns Void {
+    for keep in [\"a.txt\"] {
+        let by_parameter: Fn(File) -> Void = fn(keep: File) -> Void { store keep into hot }
+        let x: Void = by_parameter(\"b.txt\")
+        store keep into hot
+        let keep: File = \"c.txt\"
+        store keep into hot
+    }
+}
+let x: Void = f()
+";
+    assert_eq!(run(hidden).did, ["store hot/b.txt", "store hot/a.txt", "store hot/c.txt"]);
+    let by_pattern = "\
+enum Job { Put(Str) }
+fn put(job: Job) returns Void {
+    for keep in [\"a.txt\"] {
+        let r: Result<DnaFile, Str> = match job { Put(keep) => store keep into hot }
+    }
+}
+let x: Void = put(Job::Put(\"b.txt\"))
+";
+    assert_eq!(run(by_pattern).did, ["store hot/b.txt"]);
+}

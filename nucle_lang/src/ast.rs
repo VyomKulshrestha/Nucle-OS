@@ -677,10 +677,50 @@ pub struct AssertOp {
     pub span: Span,
 }
 
+/// The file a `store` or `delete` names, and whether it was quoted. Only an
+/// unquoted name can be a variable: `delete "keep"` is always the file
+/// called `keep`, whatever variables are in scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FileArg {
+    /// `"report.csv"`: that file.
+    Quoted(String),
+    /// `report`: the file the variable `report` holds, or, with no such
+    /// variable, the file called `report`.
+    Name(String),
+}
+
+impl FileArg {
+    /// The path or name as written, without its quotes.
+    pub fn as_str(&self) -> &str {
+        match self {
+            FileArg::Quoted(text) | FileArg::Name(text) => text,
+        }
+    }
+}
+
+impl std::fmt::Display for FileArg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A path, as if it had been written in quotes.
+impl From<&str> for FileArg {
+    fn from(path: &str) -> Self {
+        FileArg::Quoted(path.to_string())
+    }
+}
+
+impl PartialEq<&str> for FileArg {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StoreOp {
     pub simulate: bool,
-    pub file: String,
+    pub file: FileArg,
     pub pool: String,
     pub options: StoreOptions,
     #[serde(default)]
@@ -755,7 +795,7 @@ pub struct RetrieveOp {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeleteOp {
-    pub file: String,
+    pub file: FileArg,
     pub pool: String,
     pub confirmed: bool,
     #[serde(default)]

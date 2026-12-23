@@ -657,10 +657,14 @@ fn resolve_pool_arg<'a>(pool: &'a str, env: &'a HashMap<String, Value>) -> &'a s
     }
 }
 
-fn resolve_file_arg<'a>(file: &'a str, env: &'a HashMap<String, Value>) -> &'a str {
-    match env.get(file) {
-        Some(Value::Str(s)) => s,
-        _ => file,
+/// A quoted file name is that file, whatever variables are in scope.
+fn resolve_file_arg<'a>(file: &'a FileArg, env: &'a HashMap<String, Value>) -> &'a str {
+    match file {
+        FileArg::Quoted(path) => path,
+        FileArg::Name(name) => match env.get(name) {
+            Some(Value::Str(path)) => path,
+            _ => name,
+        },
     }
 }
 

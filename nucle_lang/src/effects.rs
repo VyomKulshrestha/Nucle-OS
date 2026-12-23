@@ -593,7 +593,7 @@ pub fn decl_effect_info(decl: &Declaration, funcs: &FunctionTable, closures: &Fu
             let eff = operation_effect(&Operation::Store(store.clone()));
             let req = eff == Effect::Synthesis && !store.simulate;
             DeclEffect {
-                name: store.file.clone(),
+                name: store.file.to_string(),
                 kind: "store".into(),
                 effect: eff,
                 effects: EffectSet::of(eff),
@@ -612,7 +612,7 @@ pub fn decl_effect_info(decl: &Declaration, funcs: &FunctionTable, closures: &Fu
         Declaration::Operation(Operation::Delete(delete)) => {
             let eff = Effect::Destructive;
             DeclEffect {
-                name: delete.file.clone(),
+                name: delete.file.to_string(),
                 kind: "delete".into(),
                 effect: eff,
                 effects: EffectSet::of(eff),

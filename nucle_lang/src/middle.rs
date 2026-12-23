@@ -95,7 +95,7 @@ pub fn lower_program(program: &Program) -> MirProgram {
                 if let Some(pool) = pools.get(&store.pool) {
                     let redundancy = store.options.redundancy.unwrap_or(pool.redundancy);
                     ops.push(MirOp::Store {
-                        file: store.file.clone(),
+                        file: store.file.to_string(),
                         pool: store.pool.clone(),
                         codec: pool.codec,
                         redundancy,
@@ -118,7 +118,7 @@ pub fn lower_program(program: &Program) -> MirProgram {
             }
             Declaration::Operation(Operation::Delete(delete)) => {
                 ops.push(MirOp::Delete {
-                    file: delete.file.clone(),
+                    file: delete.file.to_string(),
                     pool: delete.pool.clone(),
                     effect: operation_effect(&Operation::Delete(delete.clone())),
                 });

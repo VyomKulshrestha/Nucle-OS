@@ -178,7 +178,9 @@ inert placeholder) — what makes a `File`/`Str`-
 typed *parameter*'s argument become a real, bound value inside the
 callee's own `env`, which `store <ident> into <pool>`'s existing "file
 variable" syntax (accepted since it was written, never actually resolved)
-now resolves through via a new `resolve_file_arg` helper.
+now resolves through via a new `resolve_file_arg` helper. The AST keeps
+whether the name was quoted (`ast::FileArg`), since only an unquoted one can
+be a variable.
 
 The language layer now exposes ecosystem-facing integration points:
 

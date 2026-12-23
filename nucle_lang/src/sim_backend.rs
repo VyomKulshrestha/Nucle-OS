@@ -187,7 +187,7 @@ fn narrate_result_expr(
                 let redundancy = op.options.redundancy.unwrap_or(pool.redundancy);
                 let coverage = op.options.coverage.unwrap_or(redundancy);
                 steps.push(SimulationStep::Store {
-                    file: op.file.clone(),
+                    file: op.file.to_string(),
                     pool: op.pool.clone(),
                     redundancy,
                     coverage,
@@ -197,7 +197,7 @@ fn narrate_result_expr(
             }
         }
         Expr::DeleteExpr(op) => {
-            steps.push(SimulationStep::Delete { file: op.file.clone(), pool: op.pool.clone(), hardware_free: true });
+            steps.push(SimulationStep::Delete { file: op.file.to_string(), pool: op.pool.clone(), hardware_free: true });
         }
         // The narrator can't know at plan-time which arm would actually
         // run, so -- like effects/confirmation above it -- it narrates
