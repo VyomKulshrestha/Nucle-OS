@@ -58,13 +58,16 @@ impl TestRunReport {
 pub fn run_tests(program: &Program, base_dir: &Path) -> TestRunReport {
     let (report, desugared) = check_and_desugar(program);
 
-    // Anything other than a failed assertion is a real compile error --
-    // abort before running anything, the same way a type error anywhere
-    // in a Rust test file stops `cargo test` from running any test at all.
+    // Anything other than an assertion that fails in a test is a real compile
+    // error -- abort before running anything, the same way a type error
+    // anywhere in a Rust test file stops `cargo test` from running any test
+    // at all. An assertion outside of every test is one the program itself
+    // makes, and `nucle check` refuses it.
+    let tests: Vec<&TestDecl> = desugared.declarations.iter().filter_map(|decl| if let Declaration::Test(test) = decl { Some(test) } else { None }).collect();
     let compile_errors: Vec<Diagnostic> = report
         .diagnostics
         .iter()
-        .filter(|d| d.level == DiagnosticLevel::Error && d.code != "E-ASSERTION-FAILED")
+        .filter(|d| d.level == DiagnosticLevel::Error && !(d.code == "E-ASSERTION-FAILED" && tests.iter().any(|test| is_in(d, test))))
         .cloned()
         .collect();
     if !compile_errors.is_empty() {
@@ -87,11 +90,15 @@ pub fn run_tests(program: &Program, base_dir: &Path) -> TestRunReport {
     TestRunReport { compile_errors: Vec::new(), results }
 }
 
+fn is_in(diagnostic: &Diagnostic, test: &TestDecl) -> bool {
+    (test.span.line..=test.span.end_line).contains(&diagnostic.span.line)
+}
+
 fn run_one_test(test: &TestDecl, at: usize, program: &Program, report: &TypeReport, base_dir: &Path) -> TestResult {
     let mut failures: Vec<TestFailure> = report
         .diagnostics
         .iter()
-        .filter(|d| d.code == "E-ASSERTION-FAILED" && d.span.line >= test.span.line && d.span.line <= test.span.end_line)
+        .filter(|d| d.code == "E-ASSERTION-FAILED" && is_in(d, test))
         .map(|d| TestFailure { message: d.message.clone(), span: d.span })
         .collect();
 

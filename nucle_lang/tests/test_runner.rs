@@ -91,3 +91,25 @@ fn multiple_tests_in_one_file_are_reported_independently() {
     assert!(!report.results[1].passed, "second test should fail");
     assert_eq!(report.results[1].failures[0].message, "one is not two");
 }
+
+/// The program's own assertions are not a test's: `nucle check` refuses the
+/// program, and `nucle test` said that every test had passed.
+#[test]
+fn a_false_assertion_outside_of_every_test_is_a_compile_error() {
+    let pool = "pool archive: DnaPool { codec: Ternary, redundancy: 3x, profile: Illumina }\nlet noisy: Pool<Illumina, 0.35%> = simulate archive under Illumina\n";
+    let test = "test \"holds\" {\n    assert noisy < 1.0\n}\n";
+    for source in [
+        format!("{pool}assert noisy > 1.0, \"too clean\"\n{test}"),
+        format!("{pool}{test}assert noisy > 1.0, \"too clean\"\n"),
+        format!("{pool}fn f() returns Void {{\n    assert noisy > 1.0, \"too clean\"\n}}\n{test}"),
+    ] {
+        let report = run_tests(&parse(&source), Path::new("."));
+        assert!(!report.all_passed() && report.results.is_empty(), "{report:?}");
+        assert!(matches!(&report.compile_errors[..], [one] if one.code == "E-ASSERTION-FAILED" && one.message == "too clean"), "{report:?}");
+    }
+    // One in a test is that test's, as before, also where it held in 1.0.
+    let source = format!("{pool}fn vote(p: Pool<Illumina>) returns Pool<Recovered> {{\n    let r: Pool<Recovered> = consensus_vote(p, coverage: 2x)\n}}\ntest \"clean\" {{\n    let r: Pool<Recovered> = vote(noisy)\n    assert r < 0.0001, \"clean\"\n}}\n{test}");
+    let report = run_tests(&parse(&source), Path::new("."));
+    assert!(report.compile_errors.is_empty(), "{report:?}");
+    assert_eq!(report.results.iter().map(|r| r.passed).collect::<Vec<_>>(), [false, true]);
+}

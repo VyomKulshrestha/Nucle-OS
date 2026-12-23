@@ -1242,7 +1242,8 @@ it evaluates false, or if a real VFS operation inside it errors at
 execution time; a test whose body has a genuine compile error (anything
 other than a failed assertion) aborts the whole run and is reported the
 same way `nucle check` would report it, not folded into that one test's
-result. See [docs/errors.md](errors.md) for `E-ASSERTION-FAILED` and the
+result. So does an assertion that fails outside of every test, which is the
+program's own. See [docs/errors.md](errors.md) for `E-ASSERTION-FAILED` and the
 shared `E-CONDITION-*` codes.
 
 ---
