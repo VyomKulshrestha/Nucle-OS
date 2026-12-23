@@ -1,5 +1,7 @@
 use nucle_hardware::nanopore::pb::minknow_api::{manager, protocol};
 use nucle_hardware::{JobStatus, NanoporeAuth, NanoporeConfig, NanoporeProvider, Provider};
+use nucle_lang::hardware::{HardwareRequest, RequestType};
+use nucle_lang::Effect;
 use std::convert::Infallible;
 use std::net::TcpListener as StdTcpListener;
 use std::pin::Pin;
@@ -114,7 +116,12 @@ impl UnaryService<protocol::StartProtocolRequest> for StartProtocolMock {
 
     fn call(&mut self, request: Request<protocol::StartProtocolRequest>) -> Self::Future {
         Box::pin(async move {
-            assert_eq!(request.into_inner().identifier, "sequencing/mock");
+            let request = request.into_inner();
+            assert_eq!(request.identifier, "sequencing/mock");
+            // Names say what the sample is. An argument is an instruction to
+            // the protocol's script.
+            assert_eq!(request.args, Vec::<String>::new());
+            assert_eq!(request.user_info.and_then(|info| info.sample_id).as_deref(), Some("reads,more_reads"));
             Ok(Response::new(protocol::StartProtocolResponse {
                 run_id: "run-123".to_string(),
             }))
@@ -230,7 +237,14 @@ fn submit_and_resume_status_against_a_local_minknow_grpc_server() {
         protocol_identifier: "sequencing/mock".to_string(),
     };
     let provider = NanoporeProvider::new(config()).unwrap();
-    let handle = provider.submit(&[]);
+    let sequencing = |name: &str| HardwareRequest {
+        effect: Effect::Sequencing,
+        target: name.to_string(),
+        profile: Some("Nanopore".to_string()),
+        confirmation: "hardware".to_string(),
+        detail: RequestType::Sequencing { file_name: name.to_string(), profile: "Nanopore".to_string() },
+    };
+    let handle = provider.submit(&[sequencing("reads"), sequencing("more_reads")]);
     let token = handle
         .resume_token()
         .expect("accepted run must be resumable");

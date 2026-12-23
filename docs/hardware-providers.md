@@ -357,7 +357,13 @@ the scale: the sheet command lists the ones that take the pool.
 
 `base_url` defaults to the US BaseSpace v2 host shown. This adapter launches
 and monitors a BaseSpace secondary-analysis `AppSession`; it does not
-commission a physical sequencing run.
+commission a physical sequencing run. The launch request is
+`{ "inputs": [{ "name": "reads" }] }`, the names of the program's `sequence`
+bindings: a program knows no BaseSpace data set. BaseSpace's published v2
+[reference](https://developer.basespace.illumina.com/docs/content/documentation/rest-api/api-reference),
+read on 24 December 2026, updates and stops analyses and has no request that
+launches an application, so the command refuses to send this to an Illumina
+host unless the config says `"order_format_confirmed": true`.
 
 ## Oxford Nanopore
 
@@ -393,6 +399,9 @@ Client-certificate authentication:
   }
 }
 ```
+
+One run is started per source. The names of the program's `sequence` bindings
+become its `sample_id`, which MinKNOW files the output under.
 
 Certificate paths are resolved relative to the config file. The protocol
 identifier must come from the target MinKNOW installation for the loaded flow

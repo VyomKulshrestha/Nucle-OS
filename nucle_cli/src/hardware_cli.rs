@@ -104,6 +104,9 @@ struct IlluminaFileConfig {
     base_url: String,
     access_token_env: String,
     launch_path: String,
+    /// As for Twist.
+    #[serde(default)]
+    order_format_confirmed: bool,
 }
 
 #[derive(Deserialize)]
@@ -272,33 +275,35 @@ pub fn load_vendor_config(
     Ok(provider)
 }
 
-/// Whether the order request can be what the configured host takes. It holds
+/// Whether the request can be what the configured host takes. An order holds
 /// everything to be made, but its form is this project's own, for a service of
-/// the lab's that passes orders on. As far as is public, neither vendor's own
-/// hosts take it: IDT's API has no request that places an order, and Twist's
-/// places one in four, for genes.
+/// the lab's that passes orders on. As far as is public, no vendor's own hosts
+/// take it: IDT's API has no request that places an order, and Twist's places
+/// one in four, for genes. A launch at Illumina's names what to sequence and
+/// no data to analyse.
 pub fn check_order_format(config_path: &Path) -> Result<(), String> {
     let bytes = fs::read(config_path).map_err(|e| format!("failed to read vendor config '{}': {e}", config_path.display()))?;
     let config = serde_json::from_slice(&bytes).map_err(|e| format!("invalid vendor config '{}': {e}", config_path.display()))?;
     let (url, confirmed, why) = match config {
         VendorConfigFile::Twist(c) => (c.base_url, c.order_format_confirmed, "Twist's API places an order in four requests (constructs, their scores, a quote, the order), and the ones known are for genes and fragments, not oligo pools"),
         VendorConfigFile::Idt(c) => (c.api_base_url, c.order_format_confirmed, "IDT's published API reads orders and has no request that places one"),
-        VendorConfigFile::Illumina(_) | VendorConfigFile::Nanopore(_) => return Ok(()),
+        VendorConfigFile::Illumina(c) => (c.base_url, c.order_format_confirmed, "BaseSpace's published reference has no request that launches an application, and this one names the program's `sequence` bindings and no data set"),
+        VendorConfigFile::Nanopore(_) => return Ok(()),
     };
     if confirmed || !is_vendor_host(&url) {
         return Ok(());
     }
     Err(format!(
-        "{why}, so this order would make nothing or something else. Write a sheet to upload with `nucle hardware order`. If your account's documentation shows that this host takes the request (docs/hardware-providers.md gives its form), set \"order_format_confirmed\": true in '{}'",
+        "{why}, so this request would do nothing or something else. Strands to synthesize can be written to a sheet to upload with `nucle hardware order`. If your account's documentation shows that this host takes the request (docs/hardware-providers.md gives its form), set \"order_format_confirmed\": true in '{}'",
         config_path.display()
     ))
 }
 
-/// Whether `url` is on a host of Twist's or IDT's own.
+/// Whether `url` is on a host of Twist's, IDT's or Illumina's own.
 fn is_vendor_host(url: &str) -> bool {
     let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
     let host = after_scheme.split(['/', ':', '?', '#']).next().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase();
-    ["twistdna.com", "twistbioscience.com", "twistbioscience-staging.com", "idtdna.com"].iter().any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
+    ["twistdna.com", "twistbioscience.com", "twistbioscience-staging.com", "idtdna.com", "illumina.com"].iter().any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
 }
 
 fn load_secret(env_name: &str, field: &str) -> Result<String, String> {
@@ -737,7 +742,7 @@ mod tests {
 
     #[test]
     fn the_vendors_own_hosts_are_known() {
-        for url in ["https://www.idtdna.com", "https://twist-api.twistdna.com", "https://api.twistbioscience.com/v1", "https://IDTDNA.com:443/x", "https://twist-api.twistbioscience-staging.com."] {
+        for url in ["https://www.idtdna.com", "https://twist-api.twistdna.com", "https://api.twistbioscience.com/v1", "https://IDTDNA.com:443/x", "https://twist-api.twistbioscience-staging.com.", "https://api.basespace.illumina.com/v2"] {
             assert!(is_vendor_host(url), "{url}");
         }
         for url in ["http://127.0.0.1:8080", "https://orders.example.org/idtdna.com", "https://notidtdna.com", "https://idtdna.com.example.org"] {

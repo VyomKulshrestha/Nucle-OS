@@ -12,8 +12,8 @@
 //!
 //! A `submit()` call here starts one MinKNOW protocol run per batch (a
 //! flow-cell run typically serves one physical experiment, not one request
-//! each) and passes each request's target file name through as a protocol
-//! argument; `JobHandle::status()` polls `ProtocolService.get_run_info`
+//! each) and gives the names of what is sequenced as the run's sample id;
+//! `JobHandle::status()` polls `ProtocolService.get_run_info`
 //! and maps `ProtocolState` onto `JobStatus`.
 
 use crate::provider::{ImmediateJobHandle, JobHandle, JobStatus, Provider, ProviderCapabilities, NANOPORE_CAPABILITIES};
@@ -69,7 +69,7 @@ use pb::minknow_api::manager::{
 };
 use pb::minknow_api::protocol::{
     protocol_service_client::ProtocolServiceClient, GetRunInfoRequest, ProtocolState,
-    StartProtocolRequest,
+    ProtocolRunUserInfo, StartProtocolRequest,
 };
 
 /// How the client authenticates to MinKNOW. Client certificates are ONT's
@@ -238,14 +238,14 @@ impl Provider for NanoporeProvider {
     fn capabilities(&self) -> ProviderCapabilities { NANOPORE_CAPABILITIES }
 
     fn submit(&self, batch: &[HardwareRequest]) -> Box<dyn JobHandle> {
-        let args: Vec<String> = batch.iter().map(|request| request.target.clone()).collect();
+        let sample_id = batch.iter().map(|request| request.target.as_str()).collect::<Vec<_>>().join(",");
         let outcome = (|| -> Result<(Channel, String, u16), String> {
             let (_position_name, position_port) = self.discover_running_position()?;
             let channel = self.connect(&self.config.host, position_port)?;
             let mut client = ProtocolServiceClient::new(channel.clone());
             let request = self.with_auth(Request::new(StartProtocolRequest {
                 identifier: self.config.protocol_identifier.clone(),
-                args,
+                user_info: Some(ProtocolRunUserInfo { sample_id: Some(sample_id), ..Default::default() }),
                 ..Default::default()
             }));
             let response = self
