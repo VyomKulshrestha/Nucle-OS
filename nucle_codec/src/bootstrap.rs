@@ -31,6 +31,10 @@
 //! primer, for instance); the decoder scans every offset.
 
 use crate::base::{DnaStrand, Nucleotide};
+use crate::fountain::FountainCodec;
+use crate::hedges::{HedgesCodec, HedgesConfig};
+use crate::ternary::{TernaryCodec, TernaryConfig};
+use crate::yinyang::{YinYangCodec, YinYangConfig};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -94,6 +98,51 @@ pub struct FileEntry {
     pub parity_strands: u32,
     /// First four bytes of the file's content hash.
     pub hash_prefix: [u8; 4],
+}
+
+impl FileEntry {
+    /// Data strands a file of this entry's codec and size takes: exactly,
+    /// or for Fountain at least. `None` for a codec this version does not
+    /// know.
+    pub fn data_strands_needed(&self) -> Option<usize> {
+        let size = usize::try_from(self.size).unwrap_or(usize::MAX);
+        match self.codec {
+            CODEC_TERNARY => Some(TernaryCodec::new(TernaryConfig::no_overlap()).strands_for(size)),
+            CODEC_FOUNTAIN => Some(FountainCodec::default_codec().segment_count(size)),
+            CODEC_YINYANG => Some(YinYangCodec::new(YinYangConfig::default()).strands_for(size)),
+            CODEC_HEDGES => Some(HedgesCodec::new(HedgesConfig::default()).strands_for(size)),
+            _ => None,
+        }
+    }
+
+    /// Why no file could have this entry's size and strand counts, if none
+    /// could. A header is whatever the reads say it is, so nothing should be
+    /// allocated or counted up to on its word before this has passed.
+    pub fn impossible(&self) -> Option<String> {
+        let needed = self.data_strands_needed()?;
+        let (data, parity) = (self.data_strands as usize, self.parity_strands as usize);
+        let codec = codec_name(self.codec);
+        // Headers in the narrow format kept 65,535 for anything above it.
+        let clamped = data == usize::from(u16::MAX) && needed > data;
+        let right = if self.codec == CODEC_FOUNTAIN { data >= needed } else { data == needed };
+        if !right && !clamped {
+            return Some(format!("a {codec} file of {} bytes takes {needed} data strands, not {data}", self.size));
+        }
+        let limit = match self.codec {
+            CODEC_TERNARY => TernaryCodec::MAX_STRANDS,
+            CODEC_YINYANG => YinYangCodec::MAX_STRANDS,
+            CODEC_HEDGES => HedgesCodec::MAX_STRANDS.saturating_sub(parity),
+            _ => usize::MAX,
+        };
+        if needed > limit {
+            return Some(format!("{codec} cannot number {needed} data strands{}", if self.codec == CODEC_HEDGES { " and the parity after them" } else { "" }));
+        }
+        // A Reed-Solomon stripe is 256 strands with at least one of data.
+        if parity > needed.max(data).saturating_mul(255) {
+            return Some(format!("{data} data strands cannot have {parity} of parity"));
+        }
+        None
+    }
 }
 
 /// Everything a reader needs before decoding any data strand.
@@ -458,6 +507,53 @@ mod tests {
         h.files[0].version = 70_000;
         assert_eq!(format(&h), WIDE);
         assert_eq!(ArchiveHeader::from_strands(&h.to_strands().unwrap()).unwrap(), h);
+    }
+
+    #[test]
+    fn counts_that_no_file_could_have_are_told_from_those_one_does() {
+        let entry = |codec: u8, size: u32, data_strands: u32, parity_strands: u32| FileEntry {
+            name: "f".into(),
+            codec,
+            size,
+            version: 1,
+            data_strands,
+            parity_strands,
+            hash_prefix: [0; 4],
+        };
+        let possible = [
+            (CODEC_TERNARY, 1_073, 44, 2),
+            (CODEC_TERNARY, 13_286_021, 531_441, 4_186),
+            // As a header that kept 16 bits has it.
+            (CODEC_TERNARY, 2_400_000, 65_535, 760),
+            (CODEC_FOUNTAIN, 1_073, 103, 2),
+            (CODEC_FOUNTAIN, 1_073, 5_000, 40),
+            (CODEC_YINYANG, 1_073, 31, 2),
+            (CODEC_YINYANG, 2_326_524, 65_536, 518),
+            (CODEC_HEDGES, 0, 1, 2),
+            (CODEC_HEDGES, 300, 19, 4),
+            (CODEC_HEDGES, 1, 1, 255),
+            (CODEC_HEDGES, 1_048_576, 65_536, 0),
+            (CODEC_HEDGES, 1_040_384, 65_024, 512),
+            (9, 300, u32::MAX, u32::MAX),
+        ];
+        for (codec, size, data, parity) in possible {
+            assert_eq!(entry(codec, size, data, parity).impossible(), None);
+        }
+        let impossible = [
+            (CODEC_TERNARY, 1_073, 45, 2),
+            (CODEC_TERNARY, 13_286_022, 531_442, 0),
+            (CODEC_TERNARY, 1_073, 44, 44 * 255 + 1),
+            (CODEC_FOUNTAIN, 1_073, 67, 0),
+            (CODEC_YINYANG, 2_326_525, 65_537, 0),
+            (CODEC_YINYANG, 1_073, u32::MAX, u32::MAX),
+            (CODEC_HEDGES, 300, u32::MAX, u32::MAX),
+            (CODEC_HEDGES, 300, 19, u32::MAX),
+            (CODEC_HEDGES, 1_048_576, 65_536, 2),
+            (CODEC_HEDGES, u32::MAX, 268_435_456, 0),
+        ];
+        for (codec, size, data, parity) in impossible {
+            assert!(entry(codec, size, data, parity).impossible().is_some(), "{codec} {size} {data} {parity}");
+        }
     }
 
     #[test]

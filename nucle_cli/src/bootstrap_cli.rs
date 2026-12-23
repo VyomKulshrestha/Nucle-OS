@@ -98,6 +98,9 @@ pub fn cmd_inspect(file: &str, flank: Option<&str>, json: bool) {
             f.parity_strands,
             hash
         );
+        if let Some(why) = f.impossible() {
+            println!("      these counts cannot be right: {why}");
+        }
     }
 }
 

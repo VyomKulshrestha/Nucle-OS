@@ -124,6 +124,11 @@ impl HedgesCodec {
         Self::MAX_STRANDS * self.config.payload_bytes
     }
 
+    /// Data strands a file of `len` bytes takes.
+    pub fn strands_for(&self, len: usize) -> usize {
+        len.div_ceil(self.config.payload_bytes).max(1)
+    }
+
     pub fn strand_len(&self) -> usize {
         (self.config.payload_bytes + 3) * 8
     }
@@ -424,7 +429,7 @@ impl DnaCodec for HedgesCodec {
 
     fn encode(&self, data: &[u8]) -> Result<StrandCollection, DnaError> {
         let p = self.config.payload_bytes;
-        let chunks = data.len().div_ceil(p).max(1);
+        let chunks = self.strands_for(data.len());
         if chunks > Self::MAX_STRANDS {
             return Err(DnaError::EncodingError(format!(
                 "HEDGES numbers its strands with 16 bits, so it takes files up to {} bytes ({} strands); this one is {}. \
@@ -444,8 +449,14 @@ impl DnaCodec for HedgesCodec {
     }
 
     fn decode(&self, strands: &StrandCollection) -> Result<Vec<u8>, DnaError> {
-        let p = self.config.payload_bytes;
-        let needed = strands.original_size.div_ceil(p).max(1);
+        let needed = self.strands_for(strands.original_size);
+        if needed > Self::MAX_STRANDS {
+            return Err(DnaError::DecodingError(format!(
+                "no HEDGES file is {} bytes: the codec takes at most {}",
+                strands.original_size,
+                self.max_bytes()
+            )));
+        }
         // A CRC-8 passes about one wrong decode in 256, so when several
         // reads cover a strand the most common payload wins.
         let mut votes: Vec<HashMap<Vec<u8>, usize>> = vec![HashMap::new(); needed];
@@ -577,6 +588,16 @@ mod tests {
         let err = codec.encode(&vec![0; data.len() + 1]).unwrap_err().to_string();
         assert!(err.contains("up to 131072 bytes (65536 strands)") && err.contains("ternary codec"), "{err}");
         assert_eq!(HedgesCodec::new(HedgesConfig::default()).max_bytes(), 1_048_576);
+    }
+
+    /// The size can come from a header, and used to be allocated for.
+    #[test]
+    fn a_size_no_file_could_have_is_refused() {
+        let codec = HedgesCodec::new(HedgesConfig::default());
+        let mut encoded = codec.encode(&[1u8; 40]).unwrap();
+        encoded.original_size = 32_000_000;
+        let err = codec.decode(&encoded).unwrap_err().to_string();
+        assert!(err.contains("at most 1048576"), "{err}");
     }
 
     #[test]

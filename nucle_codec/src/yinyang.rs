@@ -250,9 +250,12 @@ const VIRTUAL_BASE: Nucleotide = Nucleotide::A;
 const INDEX_BASES: usize = 8;
 
 /// Strands a 2-byte number can tell apart.
-const MAX_STRANDS: usize = 1 << 16;
+const MAX_STRANDS: usize = YinYangCodec::MAX_STRANDS;
 
 impl YinYangCodec {
+    /// Strands the 2-byte number can tell apart.
+    pub const MAX_STRANDS: usize = 1 << 16;
+
     /// Payload bases per strand, after its number.
     fn payload_bases(&self) -> usize {
         if self.config.strand_length > INDEX_BASES {
@@ -269,7 +272,7 @@ impl YinYangCodec {
     }
 
     /// Strands a file of `len` bytes takes.
-    fn strands_for(&self, len: usize) -> usize {
+    pub fn strands_for(&self, len: usize) -> usize {
         len.saturating_add(4).saturating_mul(4).div_ceil(self.payload_bases())
     }
 

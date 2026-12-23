@@ -859,6 +859,14 @@ impl DnaCodec for FountainCodec {
         // tried as they stand.
         if strands.original_size > 0 {
             let num_segments = self.segment_count(strands.original_size);
+            // Before anything is allocated for that many: the size may come
+            // from a header.
+            if num_segments > strands.strand_count() {
+                return Err(DnaError::DecodingError(format!(
+                    "fountain equations are rank deficient: {} droplets for {num_segments} segments",
+                    strands.strand_count()
+                )));
+            }
             let whitened = self.decode_droplets(strands, num_segments, segment_size, false);
             return whitened.and_then(|data| Self::of_size(data, strands.original_size)).or_else(|e| {
                 self.decode_droplets(strands, num_segments, segment_size, true)
@@ -1031,6 +1039,15 @@ mod tests {
             encoded.original_size = 0;
             assert_eq!(codec.decode(&encoded).as_ref(), Ok(&data), "{size} bytes");
         }
+    }
+
+    #[test]
+    fn a_size_the_droplets_could_not_hold_is_refused_at_once() {
+        let codec = FountainCodec::default_codec();
+        let mut encoded = codec.encode(&random_bytes(100, 1)).unwrap();
+        encoded.original_size = 40_000_000;
+        let err = codec.decode(&encoded).unwrap_err().to_string();
+        assert!(err.contains("droplets for 2500001 segments"), "{err}");
     }
 
     #[test]

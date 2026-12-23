@@ -1835,7 +1835,16 @@ and parity strand counts and the first four bytes of its content hash.
 Version and strand counts take 16 bits each. A table with one that does not
 fit, such as the 96,001 strands of a 2.4 MB ternary file, is written in
 format version 2, where they take 32; the header used to say 65,535 instead.
-A version it does not know is refused rather than misread. Both
+A version it does not know is refused rather than misread. Releases up to
+v0.1.97 do not look at the version: they read a version 2 table as version 1,
+list wrong counts (such as `0d+65535p`) and garble the files after the first,
+so the strands of a pool that needs version 2 need a newer `nucle` to read.
+
+A header is whatever the reads say it is, so its numbers are checked before
+anything is allocated for them (`FileEntry::impossible`): the data strands
+must be the number a file of that size takes with that codec, within what the
+codec can number, and the parity no more than 255 strands for each of data. A
+file that fails is reported and the others are restored. Both
 sectors use one code: bytes are XORed with a 32-bit linear congruential
 stream (keeping GC near 50%), split into six base-3 digits each, and every
 digit picks one of the three bases that differ from the previous base, so no

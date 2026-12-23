@@ -48,7 +48,7 @@ use serde::{Serialize, Deserialize};
 const STRAND_INDEX_TRITS: usize = 12;
 
 /// Strands that many trits can number.
-const MAX_STRANDS: usize = 3usize.pow(STRAND_INDEX_TRITS as u32);
+const MAX_STRANDS: usize = TernaryCodec::MAX_STRANDS;
 
 /// Trits to a byte.
 const TRITS_PER_BYTE: usize = 6;
@@ -118,6 +118,9 @@ pub struct TernaryCodec {
 }
 
 impl TernaryCodec {
+    /// Strands the 12-trit number can tell apart.
+    pub const MAX_STRANDS: usize = 3usize.pow(STRAND_INDEX_TRITS as u32);
+
     /// Create a new ternary codec with the given configuration.
     pub fn new(config: TernaryConfig) -> Self {
         Self { config }
@@ -143,7 +146,7 @@ impl TernaryCodec {
     }
 
     /// Strands a file of `len` bytes takes.
-    fn strands_for(&self, len: usize) -> usize {
+    pub fn strands_for(&self, len: usize) -> usize {
         let trits = len.saturating_add(4).saturating_mul(TRITS_PER_BYTE);
         1 + trits.saturating_sub(self.config.strand_length).div_ceil(self.step())
     }

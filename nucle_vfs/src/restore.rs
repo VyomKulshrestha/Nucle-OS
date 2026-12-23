@@ -20,6 +20,7 @@ use nucle_codec::bootstrap::{codec_name, ArchiveHeader, FileEntry, CODEC_HEDGES}
 use nucle_codec::hedges::{HedgesCodec, HedgesConfig};
 use nucle_ecc::cluster::{cluster_reads, ClusterConfig};
 use nucle_ecc::consensus::{build_consensus, build_consensus_with_length};
+use nucle_ecc::reed_solomon::{ReedSolomon, RsConfig, MAX_PARITY};
 use nucle_index::primer::{PrimerLibrary, PrimerPair};
 use sha2::{Digest, Sha256};
 
@@ -83,6 +84,10 @@ pub fn restore_from_reads(reads: &[DnaStrand], flanks: Option<&PrimerPair>) -> R
                 bytes: None,
                 problem: None,
             };
+            if let Some(why) = entry.impossible() {
+                restored.problem = Some(format!("the header's counts for it cannot be right: {why}"));
+                return restored;
+            }
             if entry.codec != CODEC_HEDGES {
                 restored.problem = Some(format!("{} strands do not carry their own order; only HEDGES files are rebuilt from reads", restored.codec));
                 return restored;
@@ -137,8 +142,12 @@ fn read_header(reads: &[DnaStrand]) -> Result<ArchiveHeader, String> {
 /// A HEDGES file from its untagged reads, if they decode to its hash.
 /// Every read names its strand's index; reads are sorted by it, voted as
 /// the pool's own read path votes them, and Reed-Solomon fills the gaps.
+/// The entry must have passed [`FileEntry::impossible`]: its counts are
+/// allocated for.
 fn rebuild_hedges(reads: &[DnaStrand], entry: &FileEntry, header_parity: usize) -> Option<Vec<u8>> {
-    let (data, parity) = (entry.data_strands as usize, entry.parity_strands as usize);
+    // The size gives the data strands; a header that kept 16 bits can have
+    // cut the count itself by one.
+    let (data, parity) = (entry.data_strands_needed()?, entry.parity_strands as usize);
     let codec = HedgesCodec::new(HedgesConfig::default());
     let indexer = HedgesCodec::new(HedgesConfig { max_expansions: HEDGES_PER_READ_EXPANSIONS, ..HedgesConfig::default() });
     let mut by_index: Vec<Vec<DnaStrand>> = vec![Vec::new(); data + parity];
@@ -175,15 +184,16 @@ fn rebuild_hedges(reads: &[DnaStrand], entry: &FileEntry, header_parity: usize) 
         }
     }
     let (data_groups, parity_groups) = by_index.split_at(data);
-    // The header keeps the largest parity per stripe; a file stored with
-    // less has a divisor of its own parity count.
-    let mut per_stripe: Vec<usize> = (1..=parity).rev().filter(|p| parity % p == 0).collect();
-    if header_parity > 0 && parity % header_parity == 0 {
-        per_stripe.retain(|&p| p != header_parity);
-        per_stripe.insert(0, header_parity);
+    // The header keeps the largest parity per stripe of any file; this one
+    // was stored with some parity per stripe that gives its parity count.
+    let gives_parity = |&p: &usize| parity > 0 && ReedSolomon::new(RsConfig::new(p)).parity_strands_for(data) == parity;
+    let mut per_stripe: Vec<usize> = (1..=MAX_PARITY).rev().filter(gives_parity).collect();
+    if let Some(at) = per_stripe.iter().position(|&p| p == header_parity) {
+        per_stripe[..=at].rotate_right(1);
     }
-    if parity == 0 {
-        per_stripe = vec![0];
+    // With no parity, or a count no stripe gives, the data strands alone.
+    if per_stripe.is_empty() {
+        per_stripe.push(0);
     }
     per_stripe.into_iter().find_map(|p| {
         let strands = hedges_rebuild_data_strands(data_groups, parity_groups, p);
@@ -244,6 +254,35 @@ mod tests {
         assert_eq!(got, vec![("pilot/a.bin", Some(&a[..])), ("pilot/b.bin", Some(&b[..]))], "{:?}", report.files);
         // Without the flanks named, nothing parses as a header.
         assert!(restore_from_reads(&reads, None).is_err());
+    }
+
+    /// A header is whatever the reads say it is. Counts of 4,294,967,295
+    /// used to be allocated for, and ended the program.
+    #[test]
+    fn counts_no_file_could_have_are_refused_and_the_other_files_restored() {
+        let bytes = data(300, 5);
+        let mut os = NucleOS::new(100);
+        os.dna_write_with_codec("real.bin", &bytes, 4, CodecKind::Hedges).unwrap();
+        let mut header = os.archive_header();
+        let real = header.files[0].clone();
+        for (size, data_strands, parity_strands) in [
+            (300, u32::MAX, u32::MAX),
+            (300, 19, u32::MAX),
+            (300, 19, 19 * 255 + 1),
+            (300, 20, 4),
+            (300, 0, 0),
+            (u32::MAX, 268_435_456, 0),
+            (1_048_576, 65_536, 2),
+        ] {
+            let forged = FileEntry { name: "forged.bin".into(), size, data_strands, parity_strands, ..real.clone() };
+            header.files = vec![forged, real.clone()];
+            let mut reads = header.to_strands().unwrap();
+            reads.extend(os.pool.all_strands().into_iter().cloned());
+            let report = restore_from_reads(&reads, None).unwrap();
+            let problem = report.files[0].problem.as_deref().unwrap();
+            assert!(report.files[0].bytes.is_none() && problem.contains("cannot be right"), "{problem}");
+            assert_eq!(report.files[1].bytes.as_deref(), Some(&bytes[..]), "{:?}", report.files[1].problem);
+        }
     }
 
     #[test]
