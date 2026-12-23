@@ -557,3 +557,181 @@ fn a_call_with_its_profile_already_given_is_reported_once() {
     let lines: Vec<usize> = check_source(&src).diagnostics.iter().filter(|d| d.code == "E-STORE-UNSATISFIABLE-RECOVERY").map(|d| d.span.line).collect();
     assert_eq!(lines, [src.lines().position(|l| l.contains("keep(cheap)")).unwrap() + 1]);
 }
+
+/// A function that deletes, and what calls a closure with and without a
+/// ceiling.
+const WIPE: &str = "store \"a.txt\" into archive\n\
+     fn wipe() returns Void {\n    delete \"a.txt\" from archive confirm physical_key\n}\n\
+     fn apply(k: Fn() -> Void) returns Void {\n    let x: Void = k()\n}\n\
+     fn note(r: Void) returns Void { }\n\
+     fn run(a: Fn() -> Void confirm hardware) returns Void {\n    let x: Void = a()\n}\n";
+
+/// `program` checks without an error, `name` has `effect`, and running it
+/// deletes `deletes` times without meeting a value it should not.
+fn keeps_its_word(what: &str, program: &str, name: &str, effect: Effect, deletes: usize) {
+    let src = format!("{POOL}{WIPE}{program}");
+    let errors: Vec<_> = check_source(&src).diagnostics.into_iter().filter(|d| d.level == DiagnosticLevel::Error).collect();
+    assert!(errors.is_empty(), "{what}: {errors:?}");
+    assert_eq!(effect_of(&src, name), effect, "{what}");
+    let trace = run(&src);
+    assert_eq!(trace.effects.iter().filter(|seen| seen.effect == Effect::Destructive).count(), deletes, "{what}");
+    assert_eq!(trace.faults, Vec::<String>::new(), "{what}");
+}
+
+/// The effect walk may only go by a `let` the run is certain to make. A `let`
+/// in an `if` or a loop over a list was not made when a closure's body held
+/// them, because the interpreter passed over both, so `wipe()` after it ran
+/// the function while the walk went by the closure.
+#[test]
+fn a_let_in_a_block_of_a_closure_is_made_when_the_closure_runs() {
+    let quiet = "let wipe: Fn() -> Void = fn() -> Void { }";
+    let in_loop = format!("for f in [\"a.txt\"] {{\n        {quiet}\n    }}\n    let u: Void = wipe()");
+    let in_if = format!("if 1 < 2 {{\n        {quiet}\n    }} else {{\n        {quiet}\n    }}\n    let u: Void = wipe()");
+    keeps_its_word("in a loop", &format!("let c: Fn() -> Void = fn() -> Void {{\n    {in_loop}\n}}\nlet t: Void = c()\n"), "t", Effect::Pure, 0);
+    keeps_its_word("in both branches", &format!("let c: Fn() -> Void = fn() -> Void {{\n    {in_if}\n}}\nlet t: Void = c()\n"), "t", Effect::Pure, 0);
+    keeps_its_word("in an inline closure", &format!("let t: Void = apply(fn() -> Void {{\n    {in_if}\n}})\n"), "t", Effect::Pure, 0);
+    keeps_its_word("under a ceiling", &format!("let t: Void = run(fn() -> Void {{\n    {in_loop}\n}})\n"), "t", Effect::Synthesis, 0);
+    keeps_its_word(
+        "in an enum's closure with a ceiling",
+        &format!(
+            "enum Job {{\n    Run(Fn() -> Void confirm hardware),\n}}\nfn go(j: Job) returns Void {{\n    let t: Void = match j {{\n        Run(g) => g(),\n    }}\n}}\n\
+             let t: Void = go(Job::Run(fn() -> Void {{\n    {in_loop}\n}}))\n"
+        ),
+        "t",
+        Effect::Synthesis,
+        0,
+    );
+}
+
+/// ...and one in a branch that may not be taken is not certain. Only the
+/// second branch binds the name here, and the first is the one taken.
+#[test]
+fn a_let_in_the_second_branch_alone_may_not_have_been_made() {
+    let work = "fn work() returns Void {\n    if 1 < 2 {\n        retrieve from archive\n    } else {\n        let wipe: Fn() -> Void = fn() -> Void { }\n    }\n    let u: Void = wipe()\n}\n";
+    keeps_its_word("in a function", &format!("{work}let t: Void = work()\n"), "t", Effect::Destructive, 1);
+    let codes = diagnostic_codes(&format!("{POOL}{WIPE}{work}let t: Void = run(fn() -> Void {{\n    let u: Void = work()\n}})\n"));
+    assert!(codes.contains(&"E-FN-EFFECT-ARG-MISMATCH".to_string()), "{codes:?}");
+}
+
+/// A top-level `let` whose call names a closure was left out of the run when
+/// a function of that name returned a File: the interpreter asked the
+/// function what the call gives. `wipe` was then not bound, and the ceiling
+/// on its type vouched for a function that deletes.
+#[test]
+fn a_let_from_a_call_whose_name_a_function_shares_is_made() {
+    let make = |ceiling: &str| {
+        format!(
+            "fn make() returns File {{\n    let g: File = \"a.txt\"\n}}\n\
+             let make: Fn() -> Fn() -> Void{ceiling} = fn() -> Fn() -> Void{ceiling} {{\n    let inner: Fn() -> Void{ceiling} = fn() -> Void {{ }}\n}}\n\
+             let wipe: Fn() -> Void{ceiling} = make()\n"
+        )
+    };
+    keeps_its_word("called", &format!("{}let t: Void = wipe()\n", make(" confirm sequencing")), "t", Effect::Sequencing, 0);
+    keeps_its_word(
+        "under a ceiling",
+        &format!("{}let t: Void = run(fn() -> Void {{\n    let u: Void = wipe()\n}})\n", make(" confirm hardware")),
+        "t",
+        Effect::Synthesis,
+        0,
+    );
+    // The closure itself, rather than the one it returns.
+    keeps_its_word(
+        "a closure that deletes",
+        &format!("fn act() returns File {{\n    let g: File = \"a.txt\"\n}}\nlet act: Fn() -> Void = {DELETES}\nlet t: Void = act()\n"),
+        "t",
+        Effect::Destructive,
+        1,
+    );
+}
+
+/// `let s = Ok(...)` was not made at the top level either, and what used `s`
+/// met nothing.
+#[test]
+fn a_result_written_out_at_the_top_level_is_made() {
+    keeps_its_word(
+        "matched in a function",
+        "let s: Result<Str, Str> = Ok(\"x\")\nfn text(r: Result<Str, Str>) returns Str {\n    let t: Str = match r {\n        Ok(v) => v,\n        Err(v) => v,\n    }\n}\nlet u: Str = text(s)\n",
+        "u",
+        Effect::Pure,
+        0,
+    );
+}
+
+/// A `let` in the body of a loop over a pool's files ends with the pass, and
+/// what the name meant outside comes back. The checker forgot it instead.
+#[test]
+fn a_let_in_a_files_loop_leaves_the_outer_one_as_it_was() {
+    keeps_its_word(
+        "a file",
+        "fn work(note: File) returns Void {\n    for f in files of archive {\n        let note: File = \"b.txt\"\n    }\n    store note into archive\n}\nlet t: Void = work(\"a.txt\")\n",
+        "t",
+        Effect::Synthesis,
+        0,
+    );
+    // Bound directly, or in an `if` in the body.
+    for bound in ["let note: File = \"b.txt\"", "if 1 < 2 {\n            let note: File = \"b.txt\"\n        }"] {
+        let src = format!("{POOL}fn work(note: File) returns File {{\n    for f in files of archive {{\n        {bound}\n    }}\n    let same: File = note\n}}\nlet t: File = work(\"a.txt\")\n");
+        assert!(diagnostic_codes(&src).is_empty(), "{:?}", diagnostic_codes(&src));
+    }
+}
+
+/// The items of a loop over a list mean what they mean before the loop. The
+/// checker writes them into the body, where a parameter, a pattern or a
+/// `let` of the same name took them over.
+#[test]
+fn a_loops_item_is_not_taken_over_by_a_name_in_the_body() {
+    let stored = |body: &str| {
+        let src = format!(
+            "{POOL}enum Say {{\n    It(File),\n}}\nfn give(f: File) returns File {{\n    let same: File = f\n}}\nfn work(note: File) returns Void {{\n{body}\n}}\nlet t: Void = work(\"a.txt\")\n"
+        );
+        let codes: Vec<_> = check_source(&src).diagnostics.into_iter().filter(|d| d.level == DiagnosticLevel::Error).collect();
+        assert!(codes.is_empty(), "{codes:?}\n{src}");
+        let trace = run(&src);
+        assert_eq!(trace.faults, Vec::<String>::new(), "{src}");
+        trace.effects.into_iter().map(|seen| seen.target.trim_start_matches("archive/").to_string()).collect::<Vec<_>>()
+    };
+    let in_closure = "    for keep in [note] {\n        let put: Fn(File) -> Void = fn(note: File) -> Void {\n            store keep into archive\n            store note into archive\n        }\n        let d: Void = put(\"b.txt\")\n    }";
+    assert_eq!(stored(in_closure), ["a.txt", "b.txt"]);
+    // A `let` holds for the copies after it too.
+    let by_let = "    for keep in [note, note] {\n        store keep into archive\n        let note: File = \"b.txt\"\n        store note into archive\n    }";
+    assert_eq!(stored(by_let), ["a.txt", "b.txt", "a.txt", "b.txt"]);
+    // So does one that starts from the name's old value, each time round.
+    let again = "    for keep in [\"b.txt\", \"c.txt\"] {\n        let note: File = note\n        store note into archive\n    }";
+    assert_eq!(stored(again), ["a.txt", "a.txt"]);
+    // One in the branch an `if` takes takes the name; in the other it does not.
+    let in_branch = "    for keep in [note] {\n        if 1 < 2 {\n            let keep: File = \"b.txt\"\n        } else {\n            let note: File = \"b.txt\"\n        }\n        store keep into archive\n        store note into archive\n    }";
+    assert_eq!(stored(in_branch), ["b.txt", "a.txt"]);
+    // A pool, and a loop in a loop.
+    let pools = "    for each in [archive] {\n        let put: Fn(Str) -> Void = fn(archive: Str) -> Void {\n            store \"a.txt\" into each\n        }\n        let d: Void = put(\"x\")\n        for note in [note, \"b.txt\"] {\n            store note into each\n        }\n    }";
+    assert_eq!(stored(pools), ["a.txt", "a.txt", "b.txt"]);
+}
+
+/// A call through the variable of a loop over closures runs the item. It ran
+/// whatever had the variable's name outside the loop, or was refused.
+#[test]
+fn a_call_through_a_loops_variable_runs_the_item() {
+    let program = format!("let quiet: Fn() -> Void = fn() -> Void {{ }}\nlet gone: Fn() -> Void = {DELETES}\nfor wipe in [quiet, quiet] {{\n    let a: Void = wipe()\n}}\nfor each in [quiet, gone] {{\n    let b: Void = each()\n}}\n");
+    keeps_its_word("the second loop", &program, "each", Effect::Destructive, 1);
+    let summary = effect_summary(&parse(&format!("{POOL}{WIPE}{program}")));
+    let first = summary.declarations.iter().find(|d| d.kind == "for").unwrap();
+    assert_eq!(first.effect, Effect::Pure, "the item hides the function");
+}
+
+/// An imported function is a function like any other: a closure of its name
+/// hides it from there on, and not before.
+#[test]
+fn a_closure_hides_an_imported_function_of_its_name() {
+    let hides = "let clear: Fn(Pool<Illumina>) -> Void = fn(p: Pool<Illumina>) -> Void { }";
+    let program = |body: &str| format!("import {{ clear }} from \"nuclescript/std\"\n{POOL}store \"a.txt\" into archive\n{body}\n");
+    for (body, effect, deletes) in [
+        (format!("let t: Void = clear(archive)\n{hides}"), Effect::Destructive, 1),
+        (format!("{hides}\nlet t: Void = clear(archive)"), Effect::Pure, 0),
+        (format!("let c: Fn() -> Void = fn() -> Void {{\n    for f in [\"a.txt\"] {{\n        {hides}\n    }}\n    let u: Void = clear(archive)\n}}\nlet t: Void = c()"), Effect::Pure, 0),
+    ] {
+        let src = program(&body);
+        let errors: Vec<_> = check_source(&src).diagnostics.into_iter().filter(|d| d.level == DiagnosticLevel::Error).collect();
+        assert!(errors.is_empty(), "{errors:?}\n{src}");
+        assert_eq!(effect_of(&src, "t"), effect, "{src}");
+        assert_eq!(run(&src).effects.iter().filter(|seen| seen.effect == Effect::Destructive).count(), deletes, "{src}");
+    }
+}

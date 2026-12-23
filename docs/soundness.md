@@ -44,6 +44,22 @@ binding holds; if it holds something else, or there is none, the call is to
 the top-level function of that name. A closure's names mean what they mean
 where it is written, wherever it is called.
 
+The rules may go by a binding only if a run is certain to make it and what
+it holds is certain to be a closure. Otherwise the call could reach the
+function of that name, whatever the binding's type promises. So:
+
+- What a scope starts with, what a pattern or a pass of a loop adds to it,
+  and what a call through a name reaches are written once, in
+  `nucle_lang/src/names.rs`. The interpreter, the effect walk and
+  `operands::check` all use it, and differ only in what stands behind a
+  name.
+- An annotation does not make a value a closure. The walk goes by the
+  expression, and where that gives none a `let` typed `Fn(...)` is an
+  error.
+- A `let` in one branch of an `if` may not have been made. Where the walk
+  cannot see which branch runs, a call through the name may reach the
+  closure or the function, and has the effects of both.
+
 | Form | Effects |
 |---|---|
 | `store f into p` | {Synthesis} |
@@ -58,9 +74,11 @@ where it is written, wherever it is called.
 | `p()`, `p` an unannotated `Fn` parameter | ∅; the call that passed the closure adds its effects (row above) |
 | `g()`, `g` a closure the analysis cannot trace: returned by a function, taken out of an enum, or bound to either through an unannotated `Fn` type | every effect |
 | `?`, `Ok`, `Err`, enum constructors, `!`, binary operators | the effects of their operands |
-| `match`, `if` | the union over the scrutinee and every arm or branch, taken or not |
-| `for` | the effects of its body |
-| a block `d₁ ... dₙ` | the union of E(dᵢ), where `let x = fn ...` in dᵢ puts `x` in Γ for dᵢ₊₁ ... dₙ, `let x = y` puts `x` in Γ as whatever `y` is, and `let x: Fn(...) -> T confirm k = e` puts `x` in Γ with ceiling `k` |
+| `match` | the union over the scrutinee and every arm, taken or not |
+| `if` | the union over both branches, taken or not, in `nucle explain`; the branch that is taken where a function or a closure is checked for confirmations and ceilings, since the other is not in the program that runs |
+| `for f in files of p` | the effects of its body |
+| `for x in [a, b]` | the union over a copy of the body for each item, where `x` stands for the item |
+| a block `d₁ ... dₙ` | the union of E(dᵢ), where `let x = fn ...` in dᵢ puts `x` in Γ for dᵢ₊₁ ... dₙ, `let x = y` puts `x` in Γ as whatever `y` is, and `let x: Fn(...) -> T confirm k = e` puts `x` in Γ with ceiling `k`, where `e` gives a closure whose type names it |
 
 A recursive call contributes ∅ to its own component, which gives the least
 fixed point: a recursive function that deletes is still Destructive, and a
@@ -87,7 +105,7 @@ every closure that can reach it was checked where it was bound.
 
 The rules live in `nucle_lang/src/effects.rs` (`Walk`, which matches every
 form of expression and declaration with no catch-all arm, `Scope` and
-`EffectSet`) and in `typeck::check_fn_effect_compatibility`. An operation
+`EffectSet`), in `nucle_lang/src/names.rs` and in `typeck::check_fn_effect_compatibility`. An operation
 inside an expression is checked as its statement form is, for its pool, its
 confirmation and its options, by `typeck::check_operations`, which has no
 catch-all arm either.
@@ -274,7 +292,7 @@ called Pure.
   it did: a closure bound by `let` with a function's name, one taken out of
   an enum or a `Result` by a pattern, or a closure's parameter, which got a
   delete past `confirm hardware` and `confirm sequencing` as well. The
-  walk now resolves names as a run does. The type rules had a smaller
+  walk goes by the innermost binding now. The type rules had a smaller
   version: a pattern, a parameter or a loop's file that is no closure left
   a closure of the same name callable, where a run called the function.
 - **A closure ran under the name it was called through.** A run put a

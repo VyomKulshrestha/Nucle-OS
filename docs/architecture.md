@@ -112,8 +112,12 @@ returned `Program` carries the resolved body.
 `check_and_desugar` evaluates each `if` condition once and keeps only the
 taken branch (closer to `#[cfg(...)]` than a real conditional; the untaken
 branch is checked on a copy of the checker and its errors become
-`E-IF-UNTAKEN-BRANCH` warnings), and unrolls each `for` by
-substituting the loop binding with every item in its literal list. The
+`E-IF-UNTAKEN-BRANCH` warnings), and unrolls each `for` into one copy of its
+body per item (`TypeChecker::check_for`). The loop variable becomes the item
+in each declaration as it is checked, and not in the whole body beforehand,
+because only then is it known which names something in between has taken. If
+something in the body takes the item's own name, the item is bound to a
+second one before the loop. The
 result is a plain, control-flow-free `Program` — `middle` never sees an
 `if`/`for` node at all. See
 [docs/grammar.md](grammar.md#control-flow-if--for) for the full semantics
@@ -196,6 +200,13 @@ the name was quoted (`ast::FileArg`), since only an unquoted one can be a
 variable.
 
 ### What a store's names hold
+
+What a name means is decided in one place, `nucle_lang/src/names.rs`: which
+names a function's, a closure's, a `match` arm's or a loop pass's scope
+starts with, and whether a call through a name reaches a closure or a
+function. The interpreter, the effect walk and `operands::check` each keep
+something else behind a name (a value, a type and what a call does, a pool),
+and pass it to the same functions.
 
 Types do not say everything a `store` needs to know about its two names, so
 `operands::check` walks the desugared program after type checking with the

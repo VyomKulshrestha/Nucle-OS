@@ -1,7 +1,7 @@
 //! Semantic analysis and biological constraint checking for NucleScript.
 
 use crate::ast::*;
-use crate::effects::{delete_has_required_confirmation, operation_effect, Bound, ProgramEffects, Scope};
+use crate::effects::{delete_has_required_confirmation, enums_in, operation_effect, Bound, ProgramEffects, Scope};
 use crate::package::{package_exists, resolve_import};
 use crate::probabilistic::{consensus_error_rate_percent, profile_error_rate_percent, ProbPoolType};
 use nucle_codec::base::DnaStrand;
@@ -222,6 +222,9 @@ struct TypeChecker {
     /// The functions declared in the body being checked, to explain why a
     /// call to one is undeclared.
     nested_functions: HashSet<String>,
+    /// The variables of the loops over a list whose bodies are being
+    /// written out around this point, innermost last.
+    loop_vars: Vec<LoopVar>,
     report: TypeReport,
 }
 
@@ -246,6 +249,50 @@ struct HiddenName {
     strand: Option<Span>,
     sequence: Option<Span>,
     does: Option<Rc<Bound>>,
+    loop_vars: Vec<LoopVar>,
+}
+
+/// The variable of a loop over a list while a copy of the body is checked.
+/// The program that runs has no such variable: wherever the source names
+/// it, the copy names the item (see `TypeChecker::written_out`).
+#[derive(Debug, Clone)]
+struct LoopVar {
+    name: String,
+    /// What the copy says instead, and whether that is a quoted name.
+    item: String,
+    quoted: bool,
+    /// The item holds a closure, so a call through the variable is one too.
+    /// Otherwise the call means what it means without the loop.
+    callable: bool,
+    /// Another name for what the item names, bound before the first copy
+    /// when something in the body takes the item's name. From there on it
+    /// stands in for the item.
+    spare: Option<Rc<Spare>>,
+    /// Something in the body has taken the variable's own name.
+    hidden: bool,
+}
+
+#[derive(Debug)]
+struct Spare {
+    name: String,
+    used: Cell<bool>,
+}
+
+impl LoopVar {
+    /// Follows a binding of `name`, which hides the variable or its item.
+    fn hide(&mut self, name: &str) {
+        self.hidden |= self.name == name;
+        self.hide_item(name);
+    }
+
+    fn hide_item(&mut self, name: &str) {
+        if !self.quoted && self.item == name {
+            if let Some(spare) = &self.spare {
+                spare.used.set(true);
+                self.item = spare.name.clone();
+            }
+        }
+    }
 }
 
 /// What a check inside a generic body does with the generic calls it meets;
@@ -310,12 +357,13 @@ fn in_untaken_branch(diagnostic: Diagnostic) -> Option<Diagnostic> {
 }
 
 thread_local! {
-    static NEXT_CLOSURE: Cell<u64> = const { Cell::new(0) };
+    static NEXT_NUMBER: Cell<u64> = const { Cell::new(0) };
 }
 
-/// A number no other closure literal the checker has met on this thread has.
-fn next_closure_number() -> u64 {
-    NEXT_CLOSURE.with(|n| n.replace(n.get() + 1))
+/// A number nothing else in the check in progress has: it tells apart
+/// closure literals, and the second names of loop items.
+fn next_number() -> u64 {
+    NEXT_NUMBER.with(|n| n.replace(n.get() + 1))
 }
 
 /// What `TypeChecker::infer_scrutinee_kind` resolves a `match`'s
@@ -339,16 +387,17 @@ impl TypeChecker {
     fn check(&mut self, program: &Program) -> Program {
         let expanded = crate::imports::expand_imports(program);
         let program = &expanded;
+        NEXT_NUMBER.with(|n| n.set(0));
         self.predeclare_functions(program);
-        self.effects = Rc::new(self.program_effects(program));
-        let mut declarations = Vec::new();
-        for declaration in &program.declarations {
-            declarations.extend(self.check_declaration_single(declaration));
-        }
+        self.effects = Rc::new(ProgramEffects::new(&self.functions, enums_in(&program.declarations)));
+        let checked = Program { declarations: self.check_declarations(program) };
         self.functions_predeclared = false;
-        let checked = Program { declarations };
         crate::operands::check(&checked, &mut self.report);
         checked
+    }
+
+    fn check_declarations(&mut self, program: &Program) -> Vec<Declaration> {
+        program.declarations.iter().flat_map(|declaration| self.check_declaration_single(declaration)).collect()
     }
 
     /// Collect top-level signatures before checking any body, making
@@ -368,12 +417,6 @@ impl TypeChecker {
         }
     }
 
-    /// What each of `program`'s functions does, as far as they are known
-    /// before any body is checked.
-    fn program_effects(&self, program: &Program) -> ProgramEffects {
-        ProgramEffects::new(&self.functions, program.declarations.iter().filter_map(|decl| if let Declaration::Enum(e) = decl { Some(e) } else { None }))
-    }
-
     /// Checks one declaration and returns its desugared form: every
     /// variant except `If`/`For` type-checks itself and passes through
     /// unchanged (as a one-element `Vec`); `If`/`For` expand into zero or
@@ -381,6 +424,8 @@ impl TypeChecker {
     /// nested `Function`'s body is recursively desugared the same way, so
     /// control flow inside a function body is resolved too.
     fn check_declaration_single(&mut self, declaration: &Declaration) -> Vec<Declaration> {
+        let written_out = self.written_out(declaration);
+        let declaration = written_out.as_ref().unwrap_or(declaration);
         match declaration {
             Declaration::Import(import) => {
                 self.check_import(import);
@@ -401,6 +446,7 @@ impl TypeChecker {
             Declaration::Let(binding) => {
                 self.resolved_closures.clear();
                 self.check_let(binding);
+                self.loop_vars.iter_mut().for_each(|var| var.hide(&binding.name));
                 let expr = with_resolved_closures(&binding.expr, &self.resolved_closures);
                 vec![Declaration::Let(LetDecl { expr, ..binding.clone() })]
             }
@@ -483,6 +529,7 @@ impl TypeChecker {
             functions: self.functions.clone(),
             enums: self.enums.clone(),
             enum_bindings: self.enum_bindings.clone(),
+            loop_vars: self.loop_vars.clone(),
             ..Default::default()
         };
 
@@ -529,21 +576,30 @@ impl TypeChecker {
         let mut shadow = self.clone();
         shadow.report = TypeReport::default();
         shadow.instances.untaken += 1;
+        // A loop item's second name is only bound if what runs needs it.
+        for var in &mut shadow.loop_vars {
+            var.spare = var.spare.take().map(|spare| Rc::new(Spare { name: spare.name.clone(), used: Cell::new(false) }));
+        }
         for decl in branch {
             shadow.check_declaration_single(decl);
         }
         self.report.diagnostics.extend(shadow.report.diagnostics.into_iter().filter_map(in_untaken_branch));
     }
 
-    /// Unrolls the loop by substituting `binding` with each item's literal
-    /// value in a fresh copy of `body`, type-checking each copy
-    /// independently -- see `ForDecl`'s doc comment.
+    /// Writes the loop out: a copy of `body` per item, which names the item
+    /// where the body names `binding`, each copy checked by itself -- see
+    /// `ForDecl`'s doc comment.
     ///
     /// A loop body can bind a name every time round, the same as writing
     /// the unrolled copies one after another with shadowing: each
     /// iteration's `let` replaces the last one's when it is reached, and
     /// not before, since that is when it does as the copies run. The last
     /// iteration's bindings stay visible after the loop.
+    ///
+    /// The items mean what they mean before the loop. Where a parameter, a
+    /// pattern or a `let` in the body has the name of one, that name means
+    /// something else from there on, in this copy or, for a `let`, the next
+    /// ones too, so the item gets a second name that nothing else has.
     fn check_for(&mut self, for_decl: &ForDecl) -> Vec<Declaration> {
         if let Some(pool) = &for_decl.files_of {
             return self.check_files_loop(for_decl, pool);
@@ -556,19 +612,149 @@ impl TypeChecker {
                 _ => None,
             })
             .collect();
-        let mut out = Vec::new();
+        let without_loop = self.scope.get(&for_decl.binding);
+        let mut copies: Vec<LoopVar> = Vec::new();
+        let mut spares: Vec<(Rc<Spare>, LetDecl)> = Vec::new();
         for (i, item) in for_decl.items.iter().enumerate() {
-            let literal = for_decl.literal_items.get(i).copied().unwrap_or(false);
-            for substituted in substitute_block(&for_decl.body, &for_decl.binding, item, literal) {
-                if let Declaration::Let(binding) = &substituted {
-                    if i > 0 && body_lets.contains(&binding.name) {
+            let quoted = for_decl.literal_items.get(i).copied().unwrap_or(false);
+            let mut copy = LoopVar { name: for_decl.binding.clone(), item: item.clone(), quoted, callable: false, spare: None, hidden: false };
+            if !quoted {
+                copy.callable = self.closures.contains_key(item);
+                if let Some(seen) = copies.iter().find(|seen| !seen.quoted && seen.item == *item) {
+                    copy.spare = seen.spare.clone();
+                } else if takes_name(&for_decl.body, item) {
+                    let bound = self.bind_spare(item, for_decl.span);
+                    copy.spare = bound.as_ref().map(|(spare, _)| spare.clone());
+                    // The name of a file, if of anything: there is no such
+                    // variable for the body's to hide.
+                    copy.quoted = bound.is_none();
+                    spares.extend(bound);
+                }
+            }
+            copies.push(copy);
+        }
+        // What each copy's variable stands for, worked out before the first
+        // copy can bind anything.
+        let held: Vec<Option<Rc<Bound>>> =
+            copies.iter().map(|copy| if copy.quoted { Some(Scope::quoted_item()) } else { self.scope.get(&copy.item) }).collect();
+
+        let mut out = Vec::new();
+        let mut taken: HashSet<String> = HashSet::new();
+        let mut without = without_loop;
+        for (i, (mut copy, held)) in copies.into_iter().zip(held).enumerate() {
+            taken.iter().for_each(|name| copy.hide_item(name));
+            let variable = self.scope.bind_item(&for_decl.binding, held, without.as_ref());
+            self.loop_vars.push(copy);
+            for body_decl in &for_decl.body {
+                if let Declaration::Let(binding) = body_decl {
+                    // Any other name can be bound again as it is, and `let
+                    // f: File = f` still needs what it stands for.
+                    if i > 0 && body_lets.contains(&binding.name) && self.is_taken(&binding.name) {
                         self.forget_binding(&binding.name);
                     }
                 }
-                out.extend(self.check_declaration_single(&substituted));
+                let checked = self.check_declaration_single(body_decl);
+                taken.extend(checked.iter().filter_map(|decl| if let Declaration::Let(binding) = decl { Some(binding.name.clone()) } else { None }));
+                out.extend(checked);
+            }
+            self.loop_vars.pop();
+            // The variable ends with the copy, unless a `let` in it took
+            // the name.
+            let after = self.scope.get(&for_decl.binding);
+            if !after.as_ref().is_some_and(|after| Rc::ptr_eq(after, &variable)) {
+                without = after;
+            }
+            self.scope.set(&for_decl.binding, without.clone());
+        }
+        let spares = spares.into_iter().filter(|(spare, _)| spare.used.get()).map(|(_, binding)| Declaration::Let(binding));
+        spares.chain(out).collect()
+    }
+
+    /// Binds a second name to what `item`, an unquoted item of the loop at
+    /// `span`, names. `None` when it names nothing.
+    fn bind_spare(&mut self, item: &str, span: Span) -> Option<(Rc<Spare>, LetDecl)> {
+        let pool_type = |state: PoolState| TypeExpr::Pool(PoolType { state, error_rate_percent: None });
+        let annotation = self
+            .bindings
+            .get(item)
+            .map(|binding| binding.annotation.clone())
+            .or_else(|| self.pool_bindings.get(item).map(|pool| pool_type(pool.state.clone())))
+            .or_else(|| self.pools.get(item).map(|pool| pool_type(PoolState::Profile(pool.profile))))?;
+        // No identifier has a quote in it.
+        let name = format!("{item}'{}", next_number());
+        let binding = LetDecl { name: name.clone(), annotation, expr: Expr::Variable(item.to_string()), span };
+        fn copy<T: Clone>(table: &mut HashMap<String, T>, from: &str, to: &str) {
+            if let Some(entry) = table.get(from).cloned() {
+                table.insert(to.to_string(), entry);
             }
         }
-        out
+        copy(&mut self.pool_bindings, item, &name);
+        copy(&mut self.result_bindings, item, &name);
+        copy(&mut self.enum_bindings, item, &name);
+        copy(&mut self.closures, item, &name);
+        copy(&mut self.closure_decls, item, &name);
+        if let Some(pool) = self.pools.get(item).filter(|_| !self.bindings.contains_key(item) && !self.pool_bindings.contains_key(item)) {
+            let as_declared = ProbPoolType::new(PoolState::Profile(pool.profile), profile_error_rate_percent(pool.profile));
+            self.pool_bindings.insert(name.clone(), as_declared);
+        }
+        self.bindings.insert(name.clone(), binding.clone());
+        let bound = self.scope.get(item);
+        self.scope.set(&name, bound);
+        Some((Rc::new(Spare { name, used: Cell::new(false) }), binding))
+    }
+
+    /// `declaration` with the variables of the loops around it written out as
+    /// the items they stand for in this copy. `None` when there are none.
+    /// Blocks and closures inside it are left as they are: what is in them
+    /// is written out when it is checked, by when it is known which of the
+    /// names something in between has taken.
+    fn written_out(&self, declaration: &Declaration) -> Option<Declaration> {
+        let vars = &self.loop_vars[..];
+        if vars.is_empty() {
+            return None;
+        }
+        Some(match declaration {
+            Declaration::Let(d) => Declaration::Let(LetDecl { expr: write_out(&d.expr, vars), ..d.clone() }),
+            Declaration::Operation(op) => Declaration::Operation(match op {
+                Operation::Store(op) => Operation::Store(write_out_store(op, vars)),
+                Operation::Retrieve(op) => Operation::Retrieve(write_out_retrieve(op, vars)),
+                Operation::Delete(op) => Operation::Delete(write_out_delete(op, vars)),
+                Operation::Assert(op) => Operation::Assert(AssertOp { condition: write_out(&op.condition, vars), ..op.clone() }),
+                // Its two paths are string literals, never a loop variable.
+                Operation::Decode(op) => Operation::Decode(op.clone()),
+            }),
+            // Its files are always quoted; its pools are names like any other.
+            Declaration::Pipeline(d) => Declaration::Pipeline(PipelineDecl {
+                steps: d
+                    .steps
+                    .iter()
+                    .map(|step| match step {
+                        PipelineStep::Store { pool } => PipelineStep::Store { pool: write_out_name(pool, vars) },
+                        step => step.clone(),
+                    })
+                    .collect(),
+                ..d.clone()
+            }),
+            Declaration::If(d) => Declaration::If(IfDecl { condition: write_out(&d.condition, vars), ..d.clone() }),
+            // An unquoted item naming an outer loop's variable takes on the
+            // outer item, quoted or not; a quoted one is never a variable.
+            Declaration::For(d) => {
+                let is_quoted = |i: usize| d.literal_items.get(i).copied().unwrap_or(false);
+                let items = d.items.iter().enumerate().map(|(i, item)| match loop_var(item, vars) {
+                    Some(var) if !is_quoted(i) => (var.item.clone(), var.quoted),
+                    _ => (item.clone(), is_quoted(i)),
+                });
+                let (items, literal_items) = items.unzip();
+                Declaration::For(ForDecl { items, literal_items, files_of: d.files_of.as_ref().map(|pool| write_out_name(pool, vars)), ..d.clone() })
+            }
+            Declaration::Test(_)
+            | Declaration::Import(_)
+            | Declaration::Pool(_)
+            | Declaration::Strand(_)
+            | Declaration::Sequence(_)
+            | Declaration::Function(_)
+            | Declaration::Enum(_) => return None,
+        })
     }
 
     /// `for f in files of pool { ... }`, which runs once per file the pool
@@ -583,27 +769,31 @@ impl TypeChecker {
                 for_decl.binding, pool, did_you_mean(self.suggest_pool_name(pool))
             ));
         }
-        let outside = self.scope.clone();
-        let hidden = self.hide_name(&for_decl.binding);
+        let outside = self.clone();
+        self.hide_name(&for_decl.binding);
         self.bindings.insert(for_decl.binding.clone(), LetDecl {
             name: for_decl.binding.clone(),
             annotation: TypeExpr::File,
             expr: Expr::Variable(for_decl.binding.clone()),
             span: for_decl.span,
         });
-        self.scope.bind_value(&for_decl.binding, Some(&TypeExpr::File));
+        self.scope.bind_value(&for_decl.binding, &TypeExpr::File);
         let mut body = Vec::new();
         for decl in &for_decl.body {
             body.extend(self.check_declaration_single(decl));
         }
-        for decl in &for_decl.body {
-            if let Declaration::Let(binding) = decl {
-                self.forget_binding(&binding.name);
-            }
-        }
-        self.scope = outside;
-        self.restore_name(&for_decl.binding, hidden);
+        // Every name is what it was before the loop, those a `let` in the
+        // body took included.
+        let inside = std::mem::replace(self, outside);
+        self.report = inside.report;
+        self.nested_functions = inside.nested_functions;
         vec![Declaration::For(ForDecl { body, ..for_decl.clone() })]
+    }
+
+    /// Whether a `let` cannot take `name`: a pool, a `Result` or a closure
+    /// has it.
+    fn is_taken(&self, name: &str) -> bool {
+        self.pool_bindings.contains_key(name) || self.pools.contains_key(name) || self.result_bindings.contains_key(name) || self.closures.contains_key(name)
     }
 
     /// Remove `name` from every binding scope map, so it can be bound again.
@@ -631,6 +821,11 @@ impl TypeChecker {
             strand: self.strands.remove(name),
             sequence: self.sequences.remove(name),
             does: self.scope.set(name, None),
+            loop_vars: {
+                let before = self.loop_vars.clone();
+                self.loop_vars.iter_mut().for_each(|var| var.hide(name));
+                before
+            },
         }
     }
 
@@ -650,6 +845,7 @@ impl TypeChecker {
         put(&mut self.strands, name, hidden.strand);
         put(&mut self.sequences, name, hidden.sequence);
         self.scope.set(name, hidden.does);
+        self.loop_vars = hidden.loop_vars;
     }
 
     /// Resolves a numeric operand in an `if`/`assert` condition: either a
@@ -814,11 +1010,7 @@ impl TypeChecker {
     }
 
     fn check_let_resolved(&mut self, binding: &LetDecl) {
-        if self.pool_bindings.contains_key(&binding.name)
-            || self.pools.contains_key(&binding.name)
-            || self.result_bindings.contains_key(&binding.name)
-            || self.closures.contains_key(&binding.name)
-        {
+        if self.is_taken(&binding.name) {
             self.report.error(binding.span, "E-BINDING-DUPLICATE", format!("binding '{}' is declared more than once", binding.name));
             return;
         }
@@ -831,7 +1023,7 @@ impl TypeChecker {
         // before this check would silently skip confirmation checking for
         // exactly that case.
         let (does, bound) = self.effects.let_binding(binding, &self.scope);
-        if !does.confirmed {
+        if !does.confirmed() {
             self.report.error(binding.span, "E-SYNTHESIS-UNCONFIRMED", format!(
                 "binding '{}' has {} effect and requires explicit hardware confirmation",
                 binding.name, does.effects.worst()
@@ -1026,7 +1218,7 @@ impl TypeChecker {
             // never leaks into whatever's checked next.
             let pre_registered = if let TypeExpr::Fn(param_types, ret, _) = &binding.annotation {
                 self.closures.insert(binding.name.clone(), (type_params.clone(), param_types.clone(), (**ret).clone()));
-                self.closure_decls.insert(binding.name.clone(), (next_closure_number(), FunctionDecl {
+                self.closure_decls.insert(binding.name.clone(), (next_number(), FunctionDecl {
                     name: binding.name.clone(),
                     type_params: type_params.clone(),
                     params: params.clone(),
@@ -1062,6 +1254,13 @@ impl TypeChecker {
                 Some(closure_ty) if closure_ty == annotation_erased => {
                     if let TypeExpr::Fn(param_types, ret, _) = closure_ty {
                         self.check_fn_effect_compatibility(declared_effect, &binding.expr, binding.span);
+                        // A later check of a generic one's body starts from
+                        // the body that runs: the variables of the loops
+                        // around it mean nothing outside them.
+                        let resolved = self.resolved_closures.get(&(body.as_ptr() as usize));
+                        if let (Some(resolved), Some((_, decl))) = (resolved, self.closure_decls.get_mut(&binding.name)) {
+                            decl.body = resolved.clone();
+                        }
                         self.closures.insert(binding.name.clone(), (type_params.clone(), param_types, *ret));
                         self.bindings.insert(binding.name.clone(), binding.clone());
                     }
@@ -1517,7 +1716,7 @@ impl TypeChecker {
             _ => self.bind_param(&FnParam { name: name.to_string(), ty: ty.clone() }, span),
         }
         // As a value from out of sight, not as a parameter a caller fills.
-        self.scope.bind_value(name, Some(ty));
+        self.scope.bind_value(name, ty);
         hidden
     }
 
@@ -2542,7 +2741,6 @@ impl TypeChecker {
             sequences: self.sequences.clone(),
             functions: self.functions.clone(),
             enums: self.enums.clone(),
-            enum_bindings: self.enum_bindings.clone(),
             effects: self.effects.clone(),
             instances: self.instances.clone(),
             in_callable: true,
@@ -2572,6 +2770,7 @@ impl TypeChecker {
             instances: self.instances.clone(),
             type_substitution: self.type_substitution.clone(),
             nested_functions: self.nested_functions.clone(),
+            loop_vars: self.loop_vars.clone(),
             in_callable: true,
             ..Default::default()
         }
@@ -2618,7 +2817,9 @@ impl TypeChecker {
             return;
         }
         let mut path = vec![Step::Call { instance, call: span }];
-        let mut found = Instance { key, callee: callee.clone(), substitution: substitution.clone(), scope: make_checker(self), path: Vec::new() };
+        // The body has any loop variables written out already.
+        let scope = TypeChecker { loop_vars: Vec::new(), ..make_checker(self) };
+        let mut found = Instance { key, callee: callee.clone(), substitution: substitution.clone(), scope, path: Vec::new() };
         if let Some(waiting) = &self.instances.waiting {
             path.extend((0..self.instances.untaken).map(|_| Step::Untaken));
             found.path = path;
@@ -2709,7 +2910,7 @@ impl TypeChecker {
                 self.nested_functions.insert(func.name.clone());
             } else {
                 Rc::make_mut(&mut self.functions).insert(func.name.clone(), func.clone());
-                self.effects = Rc::new(self.effects.with_functions(&self.functions));
+                self.effects = Rc::new(self.effects.with_function(func));
             }
         }
 
@@ -3095,184 +3296,149 @@ pub(crate) fn did_you_mean(suggestion: Option<String>) -> String {
     }
 }
 
-/// Substitutes every bare occurrence of `binding` (a pool name, file
-/// variable, or `Expr::Variable`) with `value` inside a single `for`-loop
-/// body declaration -- how `TypeChecker::check_for` "unrolls" a loop: one
-/// substituted copy per item, each checked independently as if
-/// hand-written. Declarations that carry no identifier fields at all
-/// (`Import`/`Pool`/`Strand`/`Sequence`/`Function`) pass through unchanged
-/// -- a loop is only useful for repeating operations/bindings that
-/// reference the loop variable, and those are the variants handled below.
-fn substitute_declaration(decl: &Declaration, binding: &str, value: &str, literal: bool) -> Declaration {
-    let sub = |s: &str| -> String { if s == binding { value.to_string() } else { s.to_string() } };
-    let quoted = |d: &ForDecl, i: usize| d.literal_items.get(i).copied().unwrap_or(false);
-    match decl {
-        Declaration::Let(d) => Declaration::Let(LetDecl {
-            name: d.name.clone(),
-            annotation: d.annotation.clone(),
-            expr: substitute_expr(&d.expr, binding, value, literal),
-            span: d.span,
-        }),
-        Declaration::Operation(Operation::Store(op)) => Declaration::Operation(Operation::Store(substitute_store(op, binding, value, literal))),
-        Declaration::Operation(Operation::Retrieve(op)) => Declaration::Operation(Operation::Retrieve(RetrieveOp {
-            pool: sub(&op.pool),
-            query: op.query.clone(),
-            span: op.span,
-        })),
-        Declaration::Operation(Operation::Delete(op)) => Declaration::Operation(Operation::Delete(substitute_delete(op, binding, value, literal))),
-        Declaration::Operation(Operation::Assert(op)) => Declaration::Operation(Operation::Assert(AssertOp {
-            condition: substitute_expr(&op.condition, binding, value, literal),
-            message: op.message.clone(),
-            span: op.span,
-        })),
-        // Its files are always quoted; its pools are names like any other.
-        Declaration::Pipeline(d) => Declaration::Pipeline(PipelineDecl {
-            steps: d
-                .steps
-                .iter()
-                .map(|step| match step {
-                    PipelineStep::Store { pool } => PipelineStep::Store { pool: sub(pool) },
-                    step => step.clone(),
-                })
-                .collect(),
-            ..d.clone()
-        }),
-        Declaration::If(d) => Declaration::If(IfDecl {
-            condition: substitute_expr(&d.condition, binding, value, literal),
-            then_branch: substitute_block(&d.then_branch, binding, value, literal),
-            else_branch: d.else_branch.as_ref().map(|branch| substitute_block(branch, binding, value, literal)),
-            span: d.span,
-        }),
-        Declaration::For(d) => Declaration::For(ForDecl {
-            binding: d.binding.clone(),
-            // An unquoted item naming the outer loop variable takes on the
-            // outer item, quoted or not; a quoted one is never a variable.
-            items: d.items.iter().enumerate().map(|(i, item)| if quoted(d, i) { item.clone() } else { sub(item) }).collect(),
-            literal_items: d.items.iter().enumerate().map(|(i, item)| quoted(d, i) || (item == binding && literal)).collect(),
-            files_of: d.files_of.as_ref().map(|pool| sub(pool)),
-            // An inner loop reusing the same binding name shadows the
-            // outer one within its own body, matching ordinary lexical
-            // scoping -- don't substitute through it.
-            body: if d.binding == binding { d.body.clone() } else { substitute_block(&d.body, binding, value, literal) },
-            span: d.span,
-        }),
-        // `test`'s `name` is just a description string, not a binding
-        // that could shadow the loop variable (unlike `ForDecl.binding`
-        // above) -- always substitute through its body.
-        Declaration::Test(d) => Declaration::Test(TestDecl {
-            name: d.name.clone(),
-            body: substitute_block(&d.body, binding, value, literal),
-            span: d.span,
-        }),
-        // Its two paths are string literals, never a loop variable.
-        Declaration::Operation(Operation::Decode(_))
-        | Declaration::Import(_)
-        | Declaration::Pool(_)
-        | Declaration::Strand(_)
-        | Declaration::Sequence(_)
-        | Declaration::Function(_)
-        | Declaration::Enum(_) => decl.clone(),
-    }
+/// The loop variable `name` stands for here, if it does.
+fn loop_var<'a>(name: &str, vars: &'a [LoopVar]) -> Option<&'a LoopVar> {
+    vars.iter().rev().find(|var| var.name == name).filter(|var| !var.hidden)
 }
 
-/// `substitute_declaration` over a block, up to a `let` that gives the
-/// loop variable's name to something else: from there on the name is that.
-pub(crate) fn substitute_block(body: &[Declaration], binding: &str, value: &str, literal: bool) -> Vec<Declaration> {
-    let rebound = body.iter().position(|decl| matches!(decl, Declaration::Let(d) if d.name == binding)).map_or(body.len(), |at| at + 1);
-    let (before, after) = body.split_at(rebound);
-    before.iter().map(|decl| substitute_declaration(decl, binding, value, literal)).chain(after.iter().cloned()).collect()
+fn write_out_name(name: &str, vars: &[LoopVar]) -> String {
+    loop_var(name, vars).map_or(name, |var| &var.item).to_string()
 }
 
-/// A quoted file name is never the loop variable, whatever it says.
-fn substitute_file(file: &FileArg, binding: &str, value: &str, literal: bool) -> FileArg {
+/// A quoted file name is never a loop variable, whatever it says.
+fn write_out_file(file: &FileArg, vars: &[LoopVar]) -> FileArg {
     match file {
-        FileArg::Name(name) if name == binding && literal => FileArg::Quoted(value.to_string()),
-        FileArg::Name(name) if name == binding => FileArg::Name(value.to_string()),
-        _ => file.clone(),
+        FileArg::Name(name) => match loop_var(name, vars) {
+            Some(var) if var.quoted => FileArg::Quoted(var.item.clone()),
+            Some(var) => FileArg::Name(var.item.clone()),
+            None => file.clone(),
+        },
+        FileArg::Quoted(_) => file.clone(),
     }
 }
 
-fn substitute_store(op: &StoreOp, binding: &str, value: &str, literal: bool) -> StoreOp {
-    let pool = if op.pool == binding { value.to_string() } else { op.pool.clone() };
-    StoreOp { file: substitute_file(&op.file, binding, value, literal), pool, ..op.clone() }
+fn write_out_store(op: &StoreOp, vars: &[LoopVar]) -> StoreOp {
+    StoreOp { file: write_out_file(&op.file, vars), pool: write_out_name(&op.pool, vars), ..op.clone() }
 }
 
-fn substitute_delete(op: &DeleteOp, binding: &str, value: &str, literal: bool) -> DeleteOp {
-    let pool = if op.pool == binding { value.to_string() } else { op.pool.clone() };
-    DeleteOp { file: substitute_file(&op.file, binding, value, literal), pool, ..op.clone() }
+fn write_out_delete(op: &DeleteOp, vars: &[LoopVar]) -> DeleteOp {
+    DeleteOp { file: write_out_file(&op.file, vars), pool: write_out_name(&op.pool, vars), ..op.clone() }
 }
 
-fn substitute_expr(expr: &Expr, binding: &str, value: &str, literal: bool) -> Expr {
-    let sub = |s: &str| -> String { if s == binding { value.to_string() } else { s.to_string() } };
+fn write_out_retrieve(op: &RetrieveOp, vars: &[LoopVar]) -> RetrieveOp {
+    RetrieveOp { pool: write_out_name(&op.pool, vars), ..op.clone() }
+}
+
+/// `expr` with loop variables written out as the items they stand for; see
+/// `TypeChecker::written_out`.
+fn write_out(expr: &Expr, vars: &[LoopVar]) -> Expr {
+    let within = |inner: &Expr| Box::new(write_out(inner, vars));
     match expr {
-        Expr::SimulatePool { pool, profile } => Expr::SimulatePool { pool: sub(pool), profile: *profile },
+        Expr::SimulatePool { pool, profile } => Expr::SimulatePool { pool: write_out_name(pool, vars), profile: *profile },
         Expr::SynthesizePool { source, profile, confirmed } => {
-            Expr::SynthesizePool { source: sub(source), profile: *profile, confirmed: *confirmed }
+            Expr::SynthesizePool { source: write_out_name(source, vars), profile: *profile, confirmed: *confirmed }
         }
         Expr::SequencePool { source, profile, confirmed } => {
-            Expr::SequencePool { source: sub(source), profile: *profile, confirmed: *confirmed }
+            Expr::SequencePool { source: write_out_name(source, vars), profile: *profile, confirmed: *confirmed }
         }
         Expr::FunctionCall { name, args, explicit_type_args } => Expr::FunctionCall {
-            name: name.clone(),
-            args: args.iter().map(|arg| substitute_expr(arg, binding, value, literal)).collect(),
+            name: loop_var(name, vars).filter(|var| var.callable).map_or(name, |var| &var.item).clone(),
+            args: args.iter().map(|arg| write_out(arg, vars)).collect(),
             explicit_type_args: explicit_type_args.clone(),
         },
         // A string-literal item (`for f in ["a.txt"]`) becomes a string
         // value wherever the loop variable is used as an expression.
-        Expr::Variable(name) if name == binding && literal => Expr::StringLiteral(value.to_string()),
-        Expr::Variable(name) => Expr::Variable(sub(name)),
-        Expr::StringLiteral(s) => Expr::StringLiteral(s.clone()),
-        Expr::Number(n) => Expr::Number(*n),
-        Expr::BinaryOp { op, left, right } => Expr::BinaryOp {
-            op: *op,
-            left: Box::new(substitute_expr(left, binding, value, literal)),
-            right: Box::new(substitute_expr(right, binding, value, literal)),
+        Expr::Variable(name) => match loop_var(name, vars) {
+            Some(var) if var.quoted => Expr::StringLiteral(var.item.clone()),
+            Some(var) => Expr::Variable(var.item.clone()),
+            None => expr.clone(),
         },
-        Expr::Not(inner) => Expr::Not(Box::new(substitute_expr(inner, binding, value, literal))),
-        Expr::Try(inner) => Expr::Try(Box::new(substitute_expr(inner, binding, value, literal))),
-        // The statement forms of these, in substitute_declaration above,
-        // wrap the identical StoreOp/RetrieveOp/DeleteOp struct.
-        Expr::StoreExpr(op) => Expr::StoreExpr(substitute_store(op, binding, value, literal)),
-        Expr::RetrieveExpr(op) => Expr::RetrieveExpr(RetrieveOp {
-            pool: sub(&op.pool),
-            query: op.query.clone(),
-            span: op.span,
-        }),
-        Expr::DeleteExpr(op) => Expr::DeleteExpr(substitute_delete(op, binding, value, literal)),
-        // Only the scrutinee and the arm bodies can reference the loop
-        // variable, and an arm whose pattern takes its name hides it.
+        Expr::BinaryOp { op, left, right } => Expr::BinaryOp { op: *op, left: within(left), right: within(right) },
+        Expr::Not(inner) => Expr::Not(within(inner)),
+        Expr::Try(inner) => Expr::Try(within(inner)),
+        Expr::Ok(inner) => Expr::Ok(within(inner)),
+        Expr::Err(inner) => Expr::Err(within(inner)),
+        Expr::StoreExpr(op) => Expr::StoreExpr(write_out_store(op, vars)),
+        Expr::RetrieveExpr(op) => Expr::RetrieveExpr(write_out_retrieve(op, vars)),
+        Expr::DeleteExpr(op) => Expr::DeleteExpr(write_out_delete(op, vars)),
+        // An arm whose pattern takes a name hides it there.
         Expr::Match { scrutinee, arms } => Expr::Match {
-            scrutinee: Box::new(substitute_expr(scrutinee, binding, value, literal)),
+            scrutinee: within(scrutinee),
             arms: arms
                 .iter()
-                .map(|arm| MatchArm {
-                    variant: arm.variant.clone(),
-                    binding: arm.binding.clone(),
-                    body: if arm.binding.as_deref() == Some(binding) {
-                        arm.body.clone()
-                    } else {
-                        Box::new(substitute_expr(&arm.body, binding, value, literal))
-                    },
-                    span: arm.span,
+                .map(|arm| {
+                    let mut inside = vars.to_vec();
+                    if let Some(name) = &arm.binding {
+                        inside.iter_mut().for_each(|var| var.hide(name));
+                    }
+                    MatchArm { body: Box::new(write_out(&arm.body, &inside)), ..arm.clone() }
                 })
                 .collect(),
         },
-        // A parameter with the loop variable's name hides it in the body.
-        Expr::Closure { type_params, params, return_type, body, span } => Expr::Closure {
-            type_params: type_params.clone(),
-            params: params.clone(),
-            return_type: return_type.clone(),
-            body: if params.iter().any(|param| param.name == binding) { body.clone() } else { substitute_block(body, binding, value, literal) },
-            span: *span,
-        },
-        Expr::Ok(inner) => Expr::Ok(Box::new(substitute_expr(inner, binding, value, literal))),
-        Expr::Err(inner) => Expr::Err(Box::new(substitute_expr(inner, binding, value, literal))),
-        Expr::EnumConstruct { enum_name, variant, payload } => Expr::EnumConstruct {
-            enum_name: enum_name.clone(),
-            variant: variant.clone(),
-            payload: payload.as_ref().map(|inner| Box::new(substitute_expr(inner, binding, value, literal))),
-        },
+        Expr::EnumConstruct { enum_name, variant, payload } => {
+            Expr::EnumConstruct { enum_name: enum_name.clone(), variant: variant.clone(), payload: payload.as_deref().map(within) }
+        }
+        // `TypeChecker::check_closure_expr` writes out a closure's body.
+        Expr::Closure { .. } | Expr::StringLiteral(_) | Expr::Number(_) => expr.clone(),
     }
+}
+
+/// Whether anything in `body` binds `name`: a `let`, a closure's parameter,
+/// a pattern or a loop.
+fn takes_name(body: &[Declaration], name: &str) -> bool {
+    finds(
+        body,
+        &|decl| match decl {
+            Declaration::Let(binding) => binding.name == name,
+            Declaration::For(d) => d.binding == name,
+            _ => false,
+        },
+        &|expr| match expr {
+            Expr::Closure { params, .. } => params.iter().any(|param| param.name == name),
+            Expr::Match { arms, .. } => arms.iter().any(|arm| arm.binding.as_deref() == Some(name)),
+            _ => false,
+        },
+    )
+}
+
+/// Whether some declaration or expression in `body` is one `in_decl` or
+/// `in_expr` looks for, closures' bodies included and functions' left out.
+fn finds(body: &[Declaration], in_decl: &dyn Fn(&Declaration) -> bool, in_expr: &dyn Fn(&Expr) -> bool) -> bool {
+    fn within(expr: &Expr, in_decl: &dyn Fn(&Declaration) -> bool, in_expr: &dyn Fn(&Expr) -> bool) -> bool {
+        let inside = |inner: &Expr| within(inner, in_decl, in_expr);
+        in_expr(expr) || match expr {
+            Expr::Closure { body, .. } => finds(body, in_decl, in_expr),
+            Expr::Match { scrutinee, arms } => inside(scrutinee) || arms.iter().any(|arm| inside(&arm.body)),
+            Expr::FunctionCall { args, .. } => args.iter().any(inside),
+            Expr::BinaryOp { left, right, .. } => inside(left) || inside(right),
+            Expr::Not(inner) | Expr::Try(inner) | Expr::Ok(inner) | Expr::Err(inner) => inside(inner),
+            Expr::EnumConstruct { payload, .. } => payload.as_deref().is_some_and(inside),
+            Expr::SimulatePool { .. }
+            | Expr::SynthesizePool { .. }
+            | Expr::SequencePool { .. }
+            | Expr::Variable(_)
+            | Expr::StringLiteral(_)
+            | Expr::Number(_)
+            | Expr::StoreExpr(_)
+            | Expr::RetrieveExpr(_)
+            | Expr::DeleteExpr(_) => false,
+        }
+    }
+    let inside = |body: &[Declaration]| finds(body, in_decl, in_expr);
+    body.iter().any(|decl| in_decl(decl) || match decl {
+        Declaration::Let(binding) => within(&binding.expr, in_decl, in_expr),
+        Declaration::If(d) => inside(&d.then_branch) || d.else_branch.as_deref().is_some_and(inside),
+        Declaration::For(d) => inside(&d.body),
+        Declaration::Test(d) => inside(&d.body),
+        Declaration::Operation(_)
+        | Declaration::Pipeline(_)
+        | Declaration::Function(_)
+        | Declaration::Import(_)
+        | Declaration::Pool(_)
+        | Declaration::Strand(_)
+        | Declaration::Sequence(_)
+        | Declaration::Enum(_) => false,
+    })
 }
 
 /// `expr` with each closure literal's body replaced by the one `resolved`

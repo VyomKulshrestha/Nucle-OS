@@ -110,7 +110,7 @@ mod tests {
         };
         let does = effects.expr(&call, &Scope::default());
         assert_eq!(does.effects.worst(), crate::ast::Effect::Pure);
-        assert!(does.confirmed);
+        assert!(does.confirmed());
 
         let call = Expr::FunctionCall {
             name: "protect".to_string(),
@@ -119,6 +119,6 @@ mod tests {
         };
         let does = effects.expr(&call, &Scope::default());
         assert_eq!(does.effects.worst(), crate::ast::Effect::Pure);
-        assert!(does.confirmed);
+        assert!(does.confirmed());
     }
 }

@@ -18,6 +18,7 @@
 use crate::ast::*;
 use crate::effects::{effect_satisfies_annotation, function_table, FunctionTable};
 use crate::middle::{lower_pipeline, redundancy_written, MirOp};
+use crate::names::{self, Callee, Held};
 use crate::stored_name::{pool_path, stored_name};
 use crate::typeck::TypeReport;
 use crate::value::{Closure, EvalOutcome, Value};
@@ -394,16 +395,14 @@ fn eval_call(
             err @ EvalOutcome::Err(_) => return err,
         }
     }
-    // Closures resolve first, same priority `typeck::TypeChecker` already
-    // validated the program against (a closure-bound name shadows a
-    // same-named global function) -- see `infer_expr`'s own `FunctionCall`
-    // arm comment for why.
-    if let Some(Value::Closure(closure)) = env.get(name) {
-        return call_closure(name, closure, arg_values, funcs, pools, os, base_dir, steps, calling);
-    }
-    match funcs.get(name) {
-        Some(func) => call_user_function(func, arg_values, funcs, pools, os, base_dir, steps, calling),
-        None => {
+    let held = match env.get(name) {
+        Some(Value::Closure(closure)) => Held::Closure(closure),
+        _ => Held::NoClosure,
+    };
+    match names::callee(name, held, funcs) {
+        Callee::Closure(closure) | Callee::Either(closure, _) => call_closure(name, closure, arg_values, funcs, pools, os, base_dir, steps, calling),
+        Callee::Function(func) => call_user_function(func, arg_values, funcs, pools, os, base_dir, steps, calling),
+        Callee::Nothing => {
             fault(format!("call to '{}', which names no function or closure in scope", name));
             EvalOutcome::Err(format!("internal error: undeclared function '{}' reached execution", name))
         }
@@ -445,11 +444,7 @@ fn run_match_arm(
         fault(format!("`match` has no arm for variant '{}'", variant));
         return EvalOutcome::Err(format!("internal error: no match arm for variant '{}' reached execution", variant));
     };
-    let mut arm_env = env.clone();
-    if let (Some(binding), Some(value)) = (&arm.binding, payload) {
-        arm_env.insert(binding.clone(), value);
-    }
-    eval_expr(&arm.body, &arm_env, funcs, pools, os, base_dir, steps, calling)
+    eval_expr(&arm.body, &names::in_arm(env, arm, payload), funcs, pools, os, base_dir, steps, calling)
 }
 
 /// The declared pool `pool` names here: the one the caller passed, for a
@@ -819,11 +814,11 @@ fn call_user_function(
             func.name, MAX_CALL_DEPTH
         ));
     };
-    let mut env: HashMap<String, Value> = HashMap::new();
-    for (param, arg) in func.params.iter().zip(args) {
+    let passed = func.params.iter().zip(args).map(|(param, arg)| {
         check_conforms(&arg, &param.ty, pools, || format!("argument '{}' of '{}'", param.name, func.name));
-        env.insert(param.name.clone(), bound_into(arg, &param.ty));
-    }
+        bound_into(arg, &param.ty)
+    });
+    let mut env = names::in_function(&func.params, passed);
     let outcome = exec_function_body(&func.body, &mut env, funcs, pools, os, base_dir, steps, calling);
 
     // A `?` inside this function's own body resolves entirely within
@@ -886,14 +881,12 @@ fn call_closure(
         ));
     };
     let Closure { own_name, params, return_type, body, captured_env, ceilings } = closure;
-    let mut env = captured_env.clone();
-    if let Some(own_name) = own_name {
-        env.insert(own_name.clone(), Value::Closure(Box::new(closure.clone())));
-    }
-    for (param, arg) in params.iter().zip(args) {
+    let own = own_name.as_deref().map(|own_name| (own_name, Value::Closure(Box::new(closure.clone()))));
+    let passed = params.iter().zip(args).map(|(param, arg)| {
         check_conforms(&arg, &param.ty, pools, || format!("argument '{}' of closure '{}'", param.name, name));
-        env.insert(param.name.clone(), bound_into(arg, &param.ty));
-    }
+        bound_into(arg, &param.ty)
+    });
+    let mut env = names::in_closure(captured_env, own, params, passed);
     CEILINGS.with(|c| c.borrow_mut().extend_from_slice(ceilings));
     let outcome = exec_function_body(body, &mut env, funcs, pools, os, base_dir, steps, calling);
     CEILINGS.with(|c| {
@@ -1062,8 +1055,7 @@ fn run_files_loop(
     names.dedup();
     steps.push(format!("for {} in files of {pool}: {} file(s)", for_decl.binding, names.len()));
     for filename in names {
-        let mut scope = env.clone();
-        scope.insert(for_decl.binding.clone(), Value::DnaFile { filename, pool: pool.clone() });
+        let mut scope = names::in_pass(env, &for_decl.binding, Value::DnaFile { filename, pool: pool.clone() });
         exec_function_body(&for_decl.body, &mut scope, funcs, pools, os, base_dir, steps, calling).into_value()?;
     }
     Ok(())

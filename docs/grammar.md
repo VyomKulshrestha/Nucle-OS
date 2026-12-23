@@ -511,14 +511,16 @@ for target in [archive] {
   the case where that branch runs.
 - **`for`** always iterates a literal, statically-known list of identifiers
   and/or string literals -- never an open-ended `while` or a runtime
-  collection. Each iteration is unrolled by substituting the loop binding
-  with that iteration's value in a fresh copy of the body, and each copy is
-  type-checked independently. A string-literal item is a string value
+  collection. Each iteration is a fresh copy of the body in which the loop
+  binding stands for that iteration's item, and each copy is type-checked
+  independently. A string-literal item is a string value
   wherever the binding appears as an expression (`put(f)` with
   `for f in ["a.txt", "b.txt"]` passes each file name); an identifier item
-  (a pool name) stays a name. A `let` in the body is rebound on every
-  iteration, and the last iteration's value is visible after the loop. A
-  parameter, a pattern or a `let` in the body that takes the loop
+  (a pool name, a file variable) means what it means before the loop, even
+  where something in the body has the same name. Over closures (`for step in
+  [first, second]`), `step()` calls the item. A `let` in the body is rebound
+  on every iteration, and the last iteration's value is visible after the
+  loop. A parameter, a pattern or a `let` in the body that takes the loop
   variable's name hides it, and quoted text is never the loop variable.
 - **`for f in files of pool`** is the one loop that runs. It visits the
   files `pool` holds when the program reaches it, in name order, with `f`

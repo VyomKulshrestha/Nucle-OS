@@ -2,7 +2,8 @@
 //!
 //! The type checker settles what type each name has. Two mistakes need
 //! more than the type, so this pass walks the checked program once more,
-//! keeping the scope the interpreter will have at each point:
+//! keeping the scope the interpreter will have at each point (both by the
+//! rules in `names`):
 //!
 //! - **A file name that is no variable.** `store genmoe into hot`, where
 //!   the variable is `genome`, stores the file called `genmoe`. Programs
@@ -17,6 +18,7 @@
 //!   those fail when they do.
 
 use crate::ast::*;
+use crate::names::{self, Callee, Names};
 use crate::typeck::{did_you_mean, suggest_name, TypeReport};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -64,6 +66,8 @@ enum Held {
     File,
     Pool(PoolKind),
     Closure(Rc<Literal>),
+    /// A closure whose body is out of sight.
+    UnseenClosure,
     /// Something no store or delete can use as a file, by its type.
     Other(String),
     /// A `match` pattern's name, or a value this pass does not follow.
@@ -74,13 +78,15 @@ enum Held {
 struct Literal {
     /// Tells it from the others, to remember what calls to it do.
     id: usize,
+    /// The name of the `let` it is written in.
+    own: Option<String>,
     params: Vec<FnParam>,
     return_type: TypeExpr,
     body: Vec<Declaration>,
     scope: Scope,
 }
 
-type Scope = HashMap<String, Held>;
+type Scope = Names<Held>;
 
 #[derive(PartialEq)]
 enum Finding {
@@ -127,7 +133,10 @@ impl Walk {
                     self.pools.insert(pool.name.clone());
                 }
                 Declaration::Let(binding) => {
-                    let value = self.expr(&binding.expr, scope, binding.span);
+                    let value = match &binding.expr {
+                        Expr::Closure { params, return_type, body, .. } => self.closure(Some(&binding.name), params, return_type, body, scope),
+                        expr => self.expr(expr, scope, binding.span),
+                    };
                     last = bound(&binding.annotation, value);
                     if let (Held::Pool(_), false) = (&last, self.in_function) {
                         self.outer_pools.insert(binding.name.clone(), Held::Pool(PoolKind::Simulated));
@@ -143,10 +152,13 @@ impl Walk {
                         }
                     }
                 }
-                Declaration::Function(f) => self.callable(&f.params, &f.body, self.outer_pools.clone()),
+                Declaration::Function(f) => {
+                    let mut inside = self.outer_pools.clone();
+                    inside.extend(names::in_function(&f.params, anything(&f.params)));
+                    self.callable(&f.body, inside);
+                }
                 Declaration::For(for_decl) => {
-                    let mut inner = scope.clone();
-                    inner.insert(for_decl.binding.clone(), Held::File);
+                    let mut inner = names::in_pass(scope, &for_decl.binding, Held::File);
                     let outer = std::mem::replace(&mut self.uncertain, true);
                     self.block(&for_decl.body, &mut inner);
                     self.uncertain = outer;
@@ -169,10 +181,25 @@ impl Walk {
         last
     }
 
-    /// Walks the body of a function or closure by itself, with parameters
-    /// that could be anything of their type.
-    fn callable(&mut self, params: &[FnParam], body: &[Declaration], mut scope: Scope) {
-        scope.extend(params.iter().map(|p| (p.name.clone(), bound(&p.ty, Held::Unknown))));
+    /// A closure written in `scope`, `own` being the name a `let` gives it.
+    fn closure(&mut self, own: Option<&str>, params: &[FnParam], return_type: &TypeExpr, body: &[Declaration], scope: &Scope) -> Held {
+        if self.following.is_none() {
+            let itself = own.map(|own| (own, Held::UnseenClosure));
+            self.callable(body, names::in_closure(scope, itself, params, anything(params)));
+        }
+        self.literals += 1;
+        Held::Closure(Rc::new(Literal {
+            id: self.literals,
+            own: own.map(str::to_string),
+            params: params.to_vec(),
+            return_type: return_type.clone(),
+            body: body.to_vec(),
+            scope: scope.clone(),
+        }))
+    }
+
+    /// Walks the body of a function or closure by itself, in `scope`.
+    fn callable(&mut self, body: &[Declaration], mut scope: Scope) {
         let outer = (std::mem::replace(&mut self.in_function, true), std::mem::take(&mut self.uncertain));
         self.block(body, &mut scope);
         (self.in_function, self.uncertain) = outer;
@@ -188,23 +215,14 @@ impl Walk {
                 None => Held::Unknown,
             },
             Expr::StringLiteral(_) => Held::File,
-            Expr::Closure { params, return_type, body, .. } => {
-                if self.following.is_none() {
-                    self.callable(params, body, scope.clone());
-                }
-                self.literals += 1;
-                Held::Closure(Rc::new(Literal { id: self.literals, params: params.clone(), return_type: return_type.clone(), body: body.clone(), scope: scope.clone() }))
-            }
+            Expr::Closure { params, return_type, body, .. } => self.closure(None, params, return_type, body, scope),
             Expr::FunctionCall { name, args, .. } => self.call(name, args, scope, span),
             Expr::Match { scrutinee, arms } => {
                 self.expr(scrutinee, scope, span);
                 let outer = std::mem::replace(&mut self.uncertain, true);
                 let mut held = Vec::new();
                 for arm in arms {
-                    let mut inner = scope.clone();
-                    if let Some(name) = &arm.binding {
-                        inner.insert(name.clone(), Held::Unknown);
-                    }
+                    let inner = names::in_arm(scope, arm, Some(Held::Unknown));
                     held.push(self.expr(&arm.body, &inner, span));
                 }
                 self.uncertain = outer;
@@ -245,14 +263,25 @@ impl Walk {
     fn call(&mut self, name: &str, args: &[Expr], scope: &Scope, span: Span) -> Held {
         let passed: Vec<Held> = args.iter().map(|arg| self.expr(arg, scope, span)).collect();
         let kinds: Vec<Option<PoolKind>> = passed.iter().map(|held| if let Held::Pool(kind) = held { Some(*kind) } else { None }).collect();
-        let (key, params, body, inner, return_type) = match scope.get(name) {
-            Some(Held::Closure(literal)) => (format!("#{}", literal.id), literal.params.clone(), literal.body.clone(), literal.scope.clone(), literal.return_type.clone()),
-            Some(_) => return Held::Unknown,
-            None => match self.functions.get(name).cloned() {
-                Some(f) => (f.name.clone(), f.params.clone(), f.body.clone(), self.outer_pools.clone(), f.return_type.clone()),
-                None if name == "consensus_vote" => return Held::Pool(PoolKind::Simulated),
-                None => return Held::Unknown,
-            },
+        let held = match scope.get(name) {
+            Some(Held::Closure(literal)) => names::Held::Closure(literal),
+            // Perhaps a closure, but not one whose body can be followed.
+            Some(Held::UnseenClosure | Held::Unknown) => return Held::Unknown,
+            Some(Held::File | Held::Pool(_) | Held::Other(_)) | None => names::Held::NoClosure,
+        };
+        let (key, body, inner, return_type) = match names::callee(name, held, &self.functions) {
+            Callee::Closure(literal) | Callee::Either(literal, _) => {
+                let itself = literal.own.as_deref().map(|own| (own, Held::Closure(literal.clone())));
+                let inner = names::in_closure(&literal.scope, itself, &literal.params, passed_as(&literal.params, &kinds));
+                (format!("#{}", literal.id), literal.body.clone(), inner, literal.return_type.clone())
+            }
+            Callee::Function(f) => {
+                let mut inner = self.outer_pools.clone();
+                inner.extend(names::in_function(&f.params, passed_as(&f.params, &kinds)));
+                (f.name.clone(), f.body.clone(), inner, f.return_type.clone())
+            }
+            Callee::Nothing if name == "consensus_vote" => return Held::Pool(PoolKind::Simulated),
+            Callee::Nothing => return Held::Unknown,
         };
         // Following a call is only worth it for the pools it is passed and
         // the pool it gives back.
@@ -260,7 +289,7 @@ impl Walk {
         if !passes && !matches!(return_type, TypeExpr::Pool(_)) {
             return Held::Unknown;
         }
-        let followed = self.follow(key, &params, &body, inner, &kinds);
+        let followed = self.follow(key, &body, inner, &kinds);
         let from_caller = kinds.contains(&Some(PoolKind::Passed));
         if followed.stores && !self.uncertain {
             match &mut self.following {
@@ -289,8 +318,8 @@ impl Walk {
         }
     }
 
-    /// Follows a call into `body` with the pools it is passed.
-    fn follow(&mut self, callee: String, params: &[FnParam], body: &[Declaration], mut scope: Scope, kinds: &[Option<PoolKind>]) -> Followed {
+    /// Follows a call into `body`, whose scope holds the pools it is passed.
+    fn follow(&mut self, callee: String, body: &[Declaration], mut scope: Scope, kinds: &[Option<PoolKind>]) -> Followed {
         const NOTHING: Followed = Followed { returns: PoolKind::Unknown, stores: false };
         let key = (callee, kinds.to_vec());
         if let Some(known) = self.followed.get(&key) {
@@ -298,14 +327,6 @@ impl Walk {
             return known.unwrap_or(NOTHING);
         }
         self.followed.insert((key.0.clone(), key.1.clone()), None);
-        for (param, kind) in params.iter().zip(kinds) {
-            let held = match kind {
-                Some(kind) if kind.holds_no_files() => Held::Pool(PoolKind::Passed),
-                Some(kind) => Held::Pool(*kind),
-                None => Held::Unknown,
-            };
-            scope.insert(param.name.clone(), bound(&param.ty, held));
-        }
         let outer = (self.following.replace(false), std::mem::take(&mut self.uncertain), std::mem::replace(&mut self.in_function, true));
         let last = self.block(body, &mut scope);
         let stores = self.following == Some(true);
@@ -337,7 +358,7 @@ impl Walk {
             Some(Held::File | Held::Unknown) => return,
             Some(Held::Other(ty)) => format!("'{name}' is a {ty}, not a file"),
             Some(Held::Pool(_)) => format!("'{name}' is a pool, not a file"),
-            Some(Held::Closure(_)) => format!("'{name}' is a closure, not a file"),
+            Some(Held::Closure(_) | Held::UnseenClosure) => format!("'{name}' is a closure, not a file"),
             None => {
                 let files: Vec<String> = scope.iter().filter(|(_, held)| matches!(held, Held::File)).map(|(name, _)| name.clone()).collect();
                 format!("there is no variable '{name}' here{}", did_you_mean(suggest_name(name, &files)))
@@ -355,6 +376,21 @@ impl Walk {
     }
 }
 
+/// What parameters hold in a body nobody has called: anything of their type.
+fn anything(params: &[FnParam]) -> Vec<Held> {
+    params.iter().map(|param| bound(&param.ty, Held::Unknown)).collect()
+}
+
+/// What parameters hold in a body called with these pools.
+fn passed_as(params: &[FnParam], kinds: &[Option<PoolKind>]) -> Vec<Held> {
+    let held = |kind: &Option<PoolKind>| match kind {
+        Some(kind) if kind.holds_no_files() => Held::Pool(PoolKind::Passed),
+        Some(kind) => Held::Pool(*kind),
+        None => Held::Unknown,
+    };
+    params.iter().zip(kinds).map(|(param, kind)| bound(&param.ty, held(kind))).collect()
+}
+
 /// What a name of type `ty` holds once bound to `value`.
 fn bound(ty: &TypeExpr, value: Held) -> Held {
     match (ty, value) {
@@ -362,7 +398,7 @@ fn bound(ty: &TypeExpr, value: Held) -> Held {
         (TypeExpr::Pool(_), Held::Pool(kind)) => Held::Pool(kind),
         (TypeExpr::Pool(_), _) => Held::Pool(PoolKind::Unknown),
         (TypeExpr::Fn(..), closure @ Held::Closure(_)) => closure,
-        (TypeExpr::Fn(..), _) => Held::Other("closure".to_string()),
+        (TypeExpr::Fn(..), _) => Held::UnseenClosure,
         (ty, _) => Held::Other(crate::docgen::render_type(ty)),
     }
 }

@@ -1,8 +1,10 @@
 //! Effect classification and confirmation checks for NucleScript.
 
 use crate::ast::{
-    DeleteOp, Declaration, Effect, EnumDecl, Expr, FnEffectAnnotation, FnParam, FunctionDecl, LetDecl, MatchArm, Operation, PipelineStep, Program, TypeExpr,
+    DeleteOp, Declaration, Effect, EnumDecl, Expr, FnEffectAnnotation, FnParam, ForDecl, FunctionDecl, LetDecl, MatchArm, Operation, PipelineStep, Program,
+    TypeExpr,
 };
+use crate::names::{self, Callee, Held, Names};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -179,9 +181,9 @@ pub fn join_effects(a: Effect, b: Effect) -> Effect {
 pub struct Does {
     /// The effects of its own operations and of everything it calls.
     pub effects: EffectSet,
-    /// Whether every operation those effects come from carries its
-    /// confirmation.
-    pub confirmed: bool,
+    /// The effects among those of operations that lack the confirmation they
+    /// need.
+    pub unconfirmed: EffectSet,
     /// The `Fn` parameters without a ceiling it may call, by the number
     /// `Scope::bind_param` gave each. What such a parameter holds is not
     /// known where it is called, so `effects` leaves it out, and each call
@@ -192,16 +194,28 @@ pub struct Does {
 
 impl Does {
     fn nothing() -> Self {
-        Does { effects: EffectSet::default(), confirmed: true, calls: BTreeSet::new() }
+        Self::anything_in(EffectSet::default())
+    }
+
+    /// Any of `effects`, all confirmed.
+    fn anything_in(effects: EffectSet) -> Self {
+        Does { effects, unconfirmed: EffectSet::default(), calls: BTreeSet::new() }
     }
 
     fn operation(effect: Effect, confirmed: bool) -> Self {
-        Does { effects: EffectSet::of(effect), confirmed, calls: BTreeSet::new() }
+        let effects = EffectSet::of(effect);
+        Does { effects, unconfirmed: if confirmed { EffectSet::default() } else { effects }, calls: BTreeSet::new() }
+    }
+
+    /// Whether every operation the effects come from carries its
+    /// confirmation.
+    pub fn confirmed(&self) -> bool {
+        self.unconfirmed.is_empty()
     }
 
     fn add(&mut self, other: Does) {
         self.effects = self.effects.union(other.effects);
-        self.confirmed &= other.confirmed;
+        self.unconfirmed = self.unconfirmed.union(other.unconfirmed);
         self.calls.extend(other.calls);
     }
 
@@ -259,7 +273,7 @@ impl Callable {
     /// their confirmations where they were written.
     fn untraced() -> Self {
         Callable {
-            does: Does { effects: EffectSet::all(), confirmed: true, calls: BTreeSet::new() },
+            does: Does::anything_in(EffectSet::all()),
             calls_own: false,
             takes: Takes::Anything,
         }
@@ -269,7 +283,7 @@ impl Callable {
     /// bound (see `typeck::TypeChecker::check_fn_effect_compatibility`).
     fn held_to(ceiling: FnEffectAnnotation) -> Self {
         Callable {
-            does: Does { effects: ceiling.allowed(), confirmed: true, calls: BTreeSet::new() },
+            does: Does::anything_in(ceiling.allowed()),
             calls_own: false,
             takes: Takes::Nothing,
         }
@@ -278,7 +292,7 @@ impl Callable {
     /// Whatever closure the parameter without a ceiling numbered `id` holds.
     fn parameter(id: u32) -> Self {
         Callable {
-            does: Does { effects: EffectSet::default(), confirmed: true, calls: BTreeSet::from([id]) },
+            does: Does { calls: BTreeSet::from([id]), ..Does::nothing() },
             calls_own: false,
             takes: Takes::Anything,
         }
@@ -324,7 +338,7 @@ impl Callable {
 
     /// Whether every operation a call may run carries its confirmation.
     pub fn confirmed(&self) -> bool {
-        self.does.confirmed
+        self.does.confirmed()
     }
 
     /// The effects a call may have as a ceiling must see them. Reporting
@@ -353,29 +367,60 @@ pub struct Bound {
     /// The type its declaration gives it; `None` for a pattern whose
     /// scrutinee's type the walk does not know.
     ty: Option<TypeExpr>,
-    /// What calling it does, when it holds a closure.
+    /// What a call through the name does, if it holds a closure.
     closure: Option<Callable>,
-    /// Whether a call through the name may reach the top-level function of
-    /// that name instead: when it holds no closure, or may hold none.
-    or_function: bool,
+    /// Whether it is certain to hold that closure. An annotation does not
+    /// make it so, and neither does a branch that may not be taken: a run
+    /// goes by the value it finds behind the name, and where that is no
+    /// closure, the call is to the function of the name.
+    certain: bool,
 }
 
 impl Bound {
-    fn new(ty: Option<TypeExpr>, closure: Option<Callable>) -> Rc<Self> {
-        let or_function = ty.is_none() || closure.is_none();
-        Rc::new(Bound { ty, closure, or_function })
+    /// A name of type `ty` whose value fits it: a parameter, whose argument
+    /// was checked, or what a pattern takes out of a checked value.
+    fn of_type(ty: &TypeExpr) -> Rc<Self> {
+        Rc::new(Bound { ty: Some(ty.clone()), closure: Callable::of_type(ty), certain: true })
+    }
+
+    /// A name that may hold anything.
+    fn unknown() -> Rc<Self> {
+        Rc::new(Bound { ty: None, closure: Some(Callable::untraced()), certain: false })
+    }
+
+    fn held(&self) -> Held<&Callable> {
+        match &self.closure {
+            Some(closure) if self.certain => Held::Closure(closure),
+            Some(closure) => Held::PerhapsClosure(closure),
+            None => Held::NoClosure,
+        }
+    }
+
+    /// Either of two meanings, `None` being a name that is not bound.
+    fn either(one: Option<Rc<Bound>>, other: Option<Rc<Bound>>) -> Option<Rc<Bound>> {
+        match (one, other) {
+            (Some(one), Some(other)) if Rc::ptr_eq(&one, &other) => Some(one),
+            (Some(one), Some(other)) => Some(Rc::new(Bound {
+                ty: if one.ty == other.ty { one.ty.clone() } else { None },
+                closure: match (&one.closure, &other.closure) {
+                    (Some(a), Some(b)) => Some(a.clone().or(b.clone())),
+                    (a, b) => a.clone().or_else(|| b.clone()),
+                },
+                certain: one.certain && other.certain && one.closure.is_some() && other.closure.is_some(),
+            })),
+            (Some(bound), None) | (None, Some(bound)) => Some(Rc::new(Bound { certain: false, ..(*bound).clone() })),
+            (None, None) => None,
+        }
     }
 }
 
-/// The names in scope at a point of a program and what each means there,
-/// the innermost binding of a name hiding the others, as in the interpreter
-/// (`codegen::eval_expr`): a call runs the closure its name holds, and a
-/// name that is not bound, or holds something else, calls the top-level
-/// function of that name. A function's body starts from an empty scope, a
-/// closure's from the scope it is written in.
+/// The names in scope at a point of a program and what each means there. How
+/// scopes open and what a call through a name reaches are the interpreter's
+/// own rules, in [`crate::names`]; only what stands behind a name is the
+/// walk's.
 #[derive(Debug, Clone, Default)]
 pub struct Scope {
-    names: HashMap<Rc<str>, Rc<Bound>>,
+    names: Names<Rc<Bound>>,
     /// The number the next parameter without a ceiling gets. Two parameters
     /// that are in scope together never share one, whatever their names.
     next_param: u32,
@@ -386,56 +431,89 @@ impl Scope {
     /// `None` leaves it to the function of that name, if there is one.
     pub fn set(&mut self, name: &str, bound: Option<Rc<Bound>>) -> Option<Rc<Bound>> {
         match bound {
-            Some(bound) => self.names.insert(name.into(), bound),
+            Some(bound) => self.names.insert(name.to_string(), bound),
             None => self.names.remove(name),
+        }
+    }
+
+    pub fn get(&self, name: &str) -> Option<Rc<Bound>> {
+        self.names.get(name).cloned()
+    }
+
+    /// What a function's or closure's own parameter of type `ty` holds.
+    fn parameter(&mut self, ty: &TypeExpr) -> Rc<Bound> {
+        match ty {
+            TypeExpr::Fn(_, _, None) => {
+                self.next_param += 1;
+                Rc::new(Bound { ty: Some(ty.clone()), closure: Some(Callable::parameter(self.next_param - 1)), certain: true })
+            }
+            _ => Bound::of_type(ty),
         }
     }
 
     /// Binds a function's or closure's own parameter.
     pub fn bind_param(&mut self, name: &str, ty: &TypeExpr) {
-        let closure = match ty {
-            TypeExpr::Fn(_, _, None) => {
-                self.next_param += 1;
-                Some(Callable::parameter(self.next_param - 1))
-            }
-            _ => Callable::of_type(ty),
-        };
-        self.set(name, Some(Bound::new(Some(ty.clone()), closure)));
+        let bound = self.parameter(ty);
+        self.set(name, Some(bound));
     }
 
-    /// Binds a name to a value taken from out of sight: what a `match`
-    /// pattern takes out of its scrutinee, or a loop's file. Without a type
-    /// it may be a closure.
-    pub fn bind_value(&mut self, name: &str, ty: Option<&TypeExpr>) {
-        let closure = match ty {
-            Some(ty) => Callable::of_type(ty),
-            None => Some(Callable::untraced()),
+    /// Binds a name to a value of type `ty` taken from out of sight: what a
+    /// `match` pattern takes out of its scrutinee, or a loop's file.
+    pub fn bind_value(&mut self, name: &str, ty: &TypeExpr) {
+        self.set(name, Some(Bound::of_type(ty)));
+    }
+
+    /// What a quoted item of a loop over a list stands for: a file's name.
+    pub fn quoted_item() -> Rc<Bound> {
+        Bound::of_type(&TypeExpr::Str)
+    }
+
+    /// Binds the variable of a loop over a list for one copy of the body.
+    /// It has the item's value, and a call through it runs the closure the
+    /// item holds; if that is none, the call is to whatever `variable` means
+    /// `without` the loop. The checker writes the item's name in the
+    /// variable's place, and the interpreter never sees the variable (see
+    /// `typeck::TypeChecker::written_out`), which is why it is not simply
+    /// the innermost binding here.
+    pub fn bind_item(&mut self, variable: &str, item: Option<Rc<Bound>>, without: Option<&Rc<Bound>>) -> Rc<Bound> {
+        let bound = match &item {
+            Some(bound) if matches!(bound.held(), Held::Closure(_)) => bound.clone(),
+            Some(bound) if matches!(bound.held(), Held::PerhapsClosure(_)) => {
+                Bound::either(item, without.cloned()).expect("`item` is bound")
+            }
+            _ => Rc::new(Bound {
+                ty: item.and_then(|bound| bound.ty.clone()),
+                closure: without.and_then(|bound| bound.closure.clone()),
+                certain: without.is_some_and(|bound| bound.certain),
+            }),
         };
-        self.set(name, Some(Bound::new(ty.cloned(), closure)));
+        self.set(variable, Some(bound.clone()));
+        bound
+    }
+
+    /// The scope a function's body starts in.
+    fn in_function(params: &[FnParam]) -> Scope {
+        let mut scope = Scope::default();
+        let passed: Vec<_> = params.iter().map(|param| scope.parameter(&param.ty)).collect();
+        Scope { names: names::in_function(params, passed), ..scope }
+    }
+
+    /// The scope the body of a closure written in this one starts in.
+    fn in_closure(&self, own: Option<(&str, Rc<Bound>)>, params: &[FnParam]) -> Scope {
+        let mut scope = Scope { names: Names::new(), next_param: self.next_param };
+        let passed: Vec<_> = params.iter().map(|param| scope.parameter(&param.ty)).collect();
+        Scope { names: names::in_closure(&self.names, own, params, passed), ..scope }
     }
 
     /// The scope after an `if`, whose branches' names stay in scope after
     /// it: a name the two leave with different meanings may have either.
-    /// Only the branch taken is type-checked with what follows, so a name
-    /// one branch leaves unbound is the other's, or a function's.
-    fn either(self, other: Scope) -> Scope {
-        let mut names = other.names;
-        for (name, bound) in self.names {
-            let joined = match names.remove(&name) {
-                Some(theirs) if Rc::ptr_eq(&theirs, &bound) => bound,
-                Some(theirs) => Rc::new(Bound {
-                    ty: if theirs.ty == bound.ty { bound.ty.clone() } else { None },
-                    closure: match (&bound.closure, &theirs.closure) {
-                        (Some(a), Some(b)) => Some(a.clone().or(b.clone())),
-                        (a, b) => a.clone().or_else(|| b.clone()),
-                    },
-                    or_function: bound.or_function || theirs.or_function,
-                }),
-                None => Rc::new(Bound { or_function: true, ..(*bound).clone() }),
-            };
-            names.insert(name, joined);
-        }
-        Scope { names, next_param: self.next_param.max(other.next_param) }
+    fn either(mut self, mut other: Scope) -> Scope {
+        let bound: BTreeSet<String> = self.names.keys().chain(other.names.keys()).cloned().collect();
+        let names = bound.into_iter().filter_map(|name| {
+            let either = Bound::either(self.names.remove(&name), other.names.remove(&name));
+            either.map(|bound| (name, bound))
+        });
+        Scope { names: names.collect(), next_param: self.next_param.max(other.next_param) }
     }
 }
 
@@ -446,13 +524,15 @@ struct Walked {
     ty: Option<TypeExpr>,
     /// What calling its value does, when that is a closure.
     closure: Option<Callable>,
+    /// Whether it is certain to be that closure.
+    certain: bool,
 }
 
 impl Walked {
     /// A value of type `ty`, and what it takes to get it.
     fn value(does: Does, ty: Option<TypeExpr>) -> Self {
         let closure = ty.as_ref().and_then(Callable::of_type);
-        Walked { does, ty, closure }
+        Walked { does, ty, closure, certain: true }
     }
 }
 
@@ -465,6 +545,8 @@ fn result_of(ok: TypeExpr) -> TypeExpr {
 /// declaration of the program does in a given [`Scope`].
 #[derive(Debug, Clone, Default)]
 pub struct ProgramEffects {
+    /// The functions as they were given.
+    declared: FunctionTable,
     functions: HashMap<String, Function>,
     /// Each enum's variants with their payload types, for `match` patterns.
     enums: HashMap<String, HashMap<String, Option<TypeExpr>>>,
@@ -480,18 +562,26 @@ impl ProgramEffects {
     /// The effects of `program`, its imported functions and enums included.
     pub fn of(program: &Program) -> Self {
         let expanded = crate::imports::expand_imports(program);
-        let enums = expanded.declarations.iter().filter_map(|decl| if let Declaration::Enum(e) = decl { Some(e) } else { None });
-        Self::new(&function_table(program), enums)
+        Self::new(&function_table(program), enums_in(&expanded.declarations))
     }
 
     /// The effects of `functions`, and the built-in ones they do not
     /// redeclare, in a program with these enums.
     pub fn new<'a>(functions: &FunctionTable, enums: impl IntoIterator<Item = &'a EnumDecl>) -> Self {
         let enums = enums.into_iter().map(|e| (e.name.clone(), e.variants.iter().map(|v| (v.name.clone(), v.payload.clone())).collect()));
-        ProgramEffects { functions: HashMap::new(), enums: enums.collect() }.with_functions(functions)
+        let mut declared = crate::stdlib::builtin_functions();
+        declared.extend(functions.iter().map(|(name, func)| (name.clone(), func.clone())));
+        ProgramEffects::worked_out(declared, enums.collect())
     }
 
-    /// The same program with `functions` for its functions. They may call
+    /// The same program with one function more.
+    pub fn with_function(&self, func: &FunctionDecl) -> Self {
+        let mut declared = self.declared.clone();
+        declared.insert(func.name.clone(), func.clone());
+        ProgramEffects::worked_out(declared, self.enums.clone())
+    }
+
+    /// The effects of the functions `declared`. They may call
     /// one another, however recursively: their effects are the least ones
     /// that agree with every body. Each function starts out doing nothing,
     /// and one whose callee turns out to do more is looked at again, so a
@@ -499,24 +589,23 @@ impl ProgramEffects {
     /// functions reach still counts. A function's effects can only grow, by
     /// three effects and one lost confirmation, so this ends after a few
     /// looks at each body, not one for every path of calls that leads to it.
-    pub fn with_functions(&self, functions: &FunctionTable) -> Self {
-        let builtin = crate::stdlib::builtin_functions();
-        let functions: HashMap<&str, &FunctionDecl> = builtin.iter().chain(functions).map(|(name, func)| (name.as_str(), func)).collect();
+    fn worked_out(declared: FunctionTable, enums: HashMap<String, HashMap<String, Option<TypeExpr>>>) -> Self {
         let mut effects = ProgramEffects {
-            functions: functions
+            declared: FunctionTable::new(),
+            functions: declared
                 .iter()
-                .map(|(name, func)| (name.to_string(), Function { call: Callable::unseen(&func.params), returns: func.return_type.clone() }))
+                .map(|(name, func)| (name.clone(), Function { call: Callable::unseen(&func.params), returns: func.return_type.clone() }))
                 .collect(),
-            enums: self.enums.clone(),
+            enums,
         };
-        let mut queue: VecDeque<&str> = functions.keys().copied().collect();
+        let mut queue: VecDeque<&str> = declared.keys().map(String::as_str).collect();
         queue.make_contiguous().sort_unstable();
         let mut queued: HashSet<&str> = queue.iter().copied().collect();
         let mut callers: HashMap<String, BTreeSet<&str>> = HashMap::new();
         while let Some(name) = queue.pop_front() {
             queued.remove(name);
             let walk = Walk { program: &effects, called: RefCell::default() };
-            let call = walk.callable(&functions[name].params, &functions[name].body, &Scope::default());
+            let call = walk.function(&declared[name]);
             for callee in walk.called.into_inner() {
                 callers.entry(callee).or_default().insert(name);
             }
@@ -530,6 +619,7 @@ impl ProgramEffects {
                 }
             }
         }
+        effects.declared = declared;
         effects
     }
 
@@ -586,7 +676,7 @@ impl ProgramEffects {
             effect,
             effects: does.effects,
             confirmation_required: effect != Effect::Pure,
-            confirmed: does.confirmed,
+            confirmed: does.confirmed(),
         }
     }
 }
@@ -606,33 +696,22 @@ impl Walk<'_> {
     /// (`E-FUNCTION-UNDECLARED`); here it may do anything.
     fn callee(&self, name: &str, scope: &Scope) -> (Callable, Option<TypeExpr>) {
         let bound = scope.names.get(name);
-        let closure = bound.and_then(|b| b.closure.clone());
-        let mut returns = match bound.and_then(|b| b.ty.as_ref()) {
+        let held = bound.map_or(Held::NoClosure, |bound| bound.held());
+        if !matches!(held, Held::Closure(_)) {
+            self.called.borrow_mut().insert(name.to_string());
+        }
+        let returned_by_closure = || match bound.and_then(|bound| bound.ty.as_ref()) {
             Some(TypeExpr::Fn(_, returns, _)) => Some((**returns).clone()),
             _ => None,
         };
-        let function = match bound {
-            Some(b) if !b.or_function => None,
-            _ => {
-                self.called.borrow_mut().insert(name.to_string());
-                self.program.functions.get(name)
+        match names::callee(name, held, &self.program.functions) {
+            Callee::Closure(closure) => (closure.clone(), returned_by_closure()),
+            Callee::Function(function) => (function.call.clone(), Some(function.returns.clone())),
+            Callee::Either(closure, function) => {
+                (closure.clone().or(function.call.clone()), returned_by_closure().filter(|returns| *returns == function.returns))
             }
-        };
-        let callable = match (closure, function) {
-            (Some(closure), None) => closure,
-            (None, Some(function)) => {
-                returns = Some(function.returns.clone());
-                function.call.clone()
-            }
-            (Some(closure), Some(function)) => {
-                if returns.as_ref() != Some(&function.returns) {
-                    returns = None;
-                }
-                closure.or(function.call.clone())
-            }
-            (None, None) => Callable::untraced(),
-        };
-        (callable, returns)
+            Callee::Nothing => (Callable::untraced(), None),
+        }
     }
 
     fn expr(&self, expr: &Expr, scope: &Scope) -> Walked {
@@ -649,8 +728,13 @@ impl Walk<'_> {
             Expr::RetrieveExpr(_) => Walked::value(Does::nothing(), None),
             Expr::DeleteExpr(op) => Walked::value(Does::operation(Effect::Destructive, op.confirmed), Some(result_of(TypeExpr::Void))),
             Expr::Variable(name) => {
-                let bound = scope.names.get(name.as_str());
-                Walked { does: Does::nothing(), ty: bound.and_then(|b| b.ty.clone()), closure: bound.and_then(|b| b.closure.clone()) }
+                let Some(bound) = scope.names.get(name) else { return Walked::value(Does::nothing(), None) };
+                match &bound.ty {
+                    // What a call through a loop variable reaches is not
+                    // always its value (see `Walk::list_loop`).
+                    Some(ty) if !matches!(ty, TypeExpr::Fn(..)) => Walked::value(Does::nothing(), Some(ty.clone())),
+                    ty => Walked { does: Does::nothing(), ty: ty.clone(), closure: bound.closure.clone(), certain: bound.certain },
+                }
             }
             // A call evaluates its arguments, then runs its callee, which
             // may run the closures among them (see `Takes`).
@@ -682,7 +766,8 @@ impl Walk<'_> {
             Expr::Closure { type_params: _, params, return_type, body, span: _ } => Walked {
                 does: Does::nothing(),
                 ty: Some(TypeExpr::Fn(params.iter().map(|p| p.ty.clone()).collect(), Box::new(return_type.clone()), None)),
-                closure: Some(self.callable(params, body, scope)),
+                closure: Some(self.closure(None, params, body, scope)),
+                certain: true,
             },
             Expr::BinaryOp { op: _, left, right } => {
                 Walked::value(self.expr(left, scope).does.and(self.expr(right, scope).does), None)
@@ -711,10 +796,9 @@ impl Walk<'_> {
                 let scrutinee = self.expr(scrutinee, scope);
                 let (mut does, mut ty) = (scrutinee.does, None);
                 for arm in arms {
-                    let body = match self.arm_scope(arm, scrutinee.ty.as_ref(), scope) {
-                        Some(inner) => self.expr(&arm.body, &inner),
-                        None => self.expr(&arm.body, scope),
-                    };
+                    let payload = self.payload(arm, scrutinee.ty.as_ref());
+                    let inner = Scope { names: names::in_arm(&scope.names, arm, payload), ..*scope };
+                    let body = self.expr(&arm.body, &inner);
                     does.add(body.does);
                     // The arms agree on their type; the first that says
                     // what it is will do.
@@ -725,38 +809,36 @@ impl Walk<'_> {
         }
     }
 
-    /// The scope of a `match` arm that binds a name, given the type of what
-    /// is matched on. `None` when it binds nothing: a wildcard, or a variant
-    /// without a payload, for which a run leaves the pattern's name alone.
-    fn arm_scope(&self, arm: &MatchArm, matched: Option<&TypeExpr>, scope: &Scope) -> Option<Scope> {
-        let (variant, name) = (arm.variant.as_ref()?, arm.binding.as_ref()?);
-        let payload = match matched {
-            Some(TypeExpr::Result(ok, _)) if variant == "Ok" => Some(&**ok),
-            Some(TypeExpr::Result(_, err)) if variant == "Err" => Some(&**err),
+    /// What the variant a `match` arm names carries, given the type of what
+    /// is matched on. `None` when it carries nothing.
+    fn payload(&self, arm: &MatchArm, matched: Option<&TypeExpr>) -> Option<Rc<Bound>> {
+        let variant = arm.variant.as_ref()?;
+        match matched {
+            Some(TypeExpr::Result(ok, _)) if variant == "Ok" => Some(Bound::of_type(ok)),
+            Some(TypeExpr::Result(_, err)) if variant == "Err" => Some(Bound::of_type(err)),
             Some(TypeExpr::Enum(e)) => match self.program.enums.get(e).and_then(|variants| variants.get(variant)) {
-                Some(Some(payload)) => Some(payload),
-                Some(None) => return None,
-                None => None,
+                Some(payload) => payload.as_ref().map(Bound::of_type),
+                None => Some(Bound::unknown()),
             },
-            _ => None,
-        };
-        let mut inner = scope.clone();
-        inner.bind_value(name, payload);
-        Some(inner)
+            _ => Some(Bound::unknown()),
+        }
     }
 
-    /// What calling a function or closure with this body does, `scope`
-    /// being the scope it is written in.
-    fn callable(&self, params: &[FnParam], body: &[Declaration], scope: &Scope) -> Callable {
-        let mut inner = scope.clone();
-        for param in params {
-            inner.bind_param(&param.name, &param.ty);
-        }
-        let mut does = self.block(body, &mut inner);
+    /// What calling a closure written in `scope` does, `own` being the name
+    /// a `let` binds it by.
+    fn closure(&self, own: Option<(&str, Rc<Bound>)>, params: &[FnParam], body: &[Declaration], scope: &Scope) -> Callable {
+        let mut does = self.block(body, &mut scope.in_closure(own, params));
         // Its own parameters are filled by each call to it, so they are not
         // among the ones it leaves to the calls around it.
         let own = does.calls.split_off(&scope.next_param);
         Callable { does, calls_own: !own.is_empty(), ..Callable::unseen(params) }
+    }
+
+    /// What calling a function does.
+    fn function(&self, func: &FunctionDecl) -> Callable {
+        let mut does = self.block(&func.body, &mut Scope::in_function(&func.params));
+        let own = std::mem::take(&mut does.calls);
+        Callable { does, calls_own: !own.is_empty(), ..Callable::unseen(&func.params) }
     }
 
     /// Every declaration of a block in turn, each in the scope the ones
@@ -796,7 +878,7 @@ impl Walk<'_> {
             // A function sees none of the names around it. A top-level
             // one's calls resolve through the program's functions; what
             // one declared in a body does counts where it is declared.
-            Declaration::Function(func) => self.callable(&func.params, &func.body, &Scope::default()).does,
+            Declaration::Function(func) => self.function(func).does,
             // `if` and list `for` are resolved while checking
             // (`typeck::check_and_desugar`), but the program as written
             // still has them, as `nucle explain` and the body of a function
@@ -810,57 +892,110 @@ impl Walk<'_> {
                 *scope = then_scope.either(else_scope);
                 does
             }
-            // Unrolled as the checker unrolls it: one copy of the body per
-            // item, one after another in the same scope.
-            Declaration::For(for_decl) if for_decl.files_of.is_none() && !for_decl.items.is_empty() => {
-                let mut does = Does::nothing();
-                for (i, item) in for_decl.items.iter().enumerate() {
-                    let literal = for_decl.literal_items.get(i).copied().unwrap_or(false);
-                    for decl in crate::typeck::substitute_block(&for_decl.body, &for_decl.binding, item, literal) {
-                        does.add(self.declaration(&decl, scope));
-                    }
-                }
-                does
-            }
+            Declaration::For(for_decl) if for_decl.files_of.is_none() && !for_decl.items.is_empty() => self.list_loop(for_decl, scope),
             // A loop over a pool's files runs its body zero times or more;
             // the names it binds end with it. (So does a list with nothing
             // in it, whose body still counts.)
             Declaration::For(for_decl) => {
-                let mut inner = scope.clone();
-                inner.bind_value(&for_decl.binding, Some(&TypeExpr::File));
-                self.block(&for_decl.body, &mut inner)
+                let file = Bound::of_type(&TypeExpr::File);
+                self.block(&for_decl.body, &mut Scope { names: names::in_pass(&scope.names, &for_decl.binding, file), ..*scope })
             }
             Declaration::Test(test) => self.block(&test.body, &mut scope.clone()),
         }
     }
 
+    /// `for item in [a, b] { ... }`, which the checker writes out as one
+    /// copy of the body per item, one after another in the scope around it
+    /// (`typeck::TypeChecker::check_for`). See `Scope::bind_item` for what
+    /// the loop variable means in a copy.
+    fn list_loop(&self, for_decl: &ForDecl, scope: &mut Scope) -> Does {
+        let mut does = Does::nothing();
+        let items: Vec<Option<Rc<Bound>>> = for_decl
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| if for_decl.literal_items.get(i) == Some(&true) { Some(Scope::quoted_item()) } else { scope.get(item) })
+            .collect();
+        let mut without = scope.get(&for_decl.binding);
+        for item in items {
+            let variable = scope.bind_item(&for_decl.binding, item, without.as_ref());
+            does.add(self.block(&for_decl.body, scope));
+            // A `let` in the body can take the variable's name, and then
+            // keeps it when the copy ends. One inside an `if` may have.
+            let after = scope.get(&for_decl.binding);
+            if for_decl.body.iter().any(|decl| matches!(decl, Declaration::Let(binding) if binding.name == for_decl.binding)) {
+                without = after;
+            } else if !after.as_ref().is_some_and(|after| Rc::ptr_eq(after, &variable)) {
+                without = Bound::either(without, after);
+            }
+        }
+        scope.set(&for_decl.binding, without);
+        does
+    }
+
     /// `let name: T = expr`. A closure literal, or another name for a
     /// closure in scope, stands for exactly what that closure does, whatever
-    /// ceiling `T` names; any other closure is known by `T` alone.
+    /// ceiling `T` names; any other closure is known by the type of `expr`.
+    /// `T` alone is a claim about the value, which the checker does not hold
+    /// every expression to, so where the walk cannot tell that `expr` gives
+    /// a closure, the name may hold anything.
     fn let_binding(&self, binding: &LetDecl, scope: &Scope) -> (Does, Rc<Bound>) {
         let LetDecl { name, annotation, expr, span: _ } = binding;
-        let walked = match expr {
+        let ty = Some(annotation.clone());
+        if let Expr::Closure { params, body, .. } = expr {
             // A closure bound by `let` can call itself. As for a function,
             // the call adds nothing to what the rest of the body does.
-            Expr::Closure { params, .. } => {
-                let mut inner = scope.clone();
-                inner.set(name, Some(Bound::new(Some(annotation.clone()), Some(Callable::unseen(params)))));
-                self.expr(expr, &inner)
-            }
-            _ => self.expr(expr, scope),
+            let itself = Rc::new(Bound { ty: ty.clone(), closure: Some(Callable::unseen(params)), certain: true });
+            let closure = self.closure(Some((name, itself)), params, body, scope);
+            return (Does::nothing(), Rc::new(Bound { ty, closure: Some(closure), certain: true }));
+        }
+        let walked = self.expr(expr, scope);
+        let bound = match (annotation, walked.closure) {
+            (TypeExpr::Fn(..), Some(closure)) => Bound { ty, closure: Some(closure), certain: walked.certain },
+            (TypeExpr::Fn(..), None) => Bound { ty, closure: Some(Callable::untraced()), certain: false },
+            _ => Bound { ty, closure: None, certain: true },
         };
-        let closure = match expr {
-            Expr::Closure { .. } | Expr::Variable(_) if walked.closure.is_some() => walked.closure,
-            _ => Callable::of_type(annotation),
-        };
-        (walked.does, Bound::new(Some(annotation.clone()), closure))
+        (walked.does, Rc::new(bound))
     }
+}
+
+/// The enums a program declares at its top level, there or in an `if` or a
+/// loop. Of two that share a name (in the two branches of an `if`), a walk
+/// that does not know which is meant keeps neither.
+pub fn enums_in(declarations: &[Declaration]) -> Vec<&EnumDecl> {
+    fn collect<'a>(declarations: &'a [Declaration], found: &mut Vec<&'a EnumDecl>) {
+        for decl in declarations {
+            match decl {
+                Declaration::Enum(e) => found.push(e),
+                Declaration::If(d) => {
+                    collect(&d.then_branch, found);
+                    collect(d.else_branch.as_deref().unwrap_or_default(), found);
+                }
+                Declaration::For(d) => collect(&d.body, found),
+                _ => {}
+            }
+        }
+    }
+    let mut found = Vec::new();
+    collect(declarations, &mut found);
+    let shared = |e: &EnumDecl| found.iter().filter(|other| other.name == e.name).count() > 1;
+    found.iter().filter(|e| !shared(e)).copied().collect()
 }
 
 pub fn effect_summary(program: &Program) -> EffectSummary {
     let effects = ProgramEffects::of(program);
     let mut scope = Scope::default();
-    EffectSummary { declarations: program.declarations.iter().map(|decl| effects.declaration(decl, &mut scope)).collect() }
+    let mut written = program.declarations.iter().peekable();
+    let mut declarations = Vec::new();
+    // What an `import` brings in is in scope after it, and is not one of
+    // the program's own declarations to report.
+    for decl in &crate::imports::expand_imports(program).declarations {
+        let effect = effects.declaration(decl, &mut scope);
+        if written.next_if(|next| *next == decl).is_some() {
+            declarations.push(effect);
+        }
+    }
+    EffectSummary { declarations }
 }
 
 #[cfg(test)]
@@ -877,7 +1012,7 @@ mod tests {
     }
 
     fn confirmed(call: &Expr, funcs: &FunctionTable) -> bool {
-        effect_in(call, funcs, &Scope::default()).confirmed
+        effect_in(call, funcs, &Scope::default()).confirmed()
     }
 
     fn destructive_delete_fn(name: &str, confirmed: bool) -> FunctionDecl {
@@ -1038,7 +1173,7 @@ mod tests {
         // `typeck::TypeChecker::check_fn_effect_compatibility`).
         let does = effect_in(&call, &funcs, &scope);
         assert_eq!(does.effects.worst(), Effect::Destructive);
-        assert!(does.confirmed);
+        assert!(does.confirmed());
     }
 
     #[test]
