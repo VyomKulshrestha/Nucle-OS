@@ -319,6 +319,12 @@ impl<'p> Walk<'p> {
                 }
                 Held::Unknown
             }
+            Expr::Chain { terms, .. } => {
+                terms.iter().for_each(|term| {
+                    self.expr(term, scope, span);
+                });
+                Held::Unknown
+            }
             Expr::BinaryOp { left, right, .. } => {
                 self.expr(left, scope, span);
                 self.expr(right, scope, span);

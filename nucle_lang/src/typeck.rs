@@ -517,6 +517,7 @@ fn each_closure(expr: &mut Expr, f: &mut dyn FnMut(&mut Vec<Declaration>)) {
     match expr {
         Expr::Closure { body, .. } => f(body),
         Expr::FunctionCall { args, .. } => args.iter_mut().for_each(|arg| each_closure(arg, f)),
+        Expr::Chain { terms, .. } => terms.iter_mut().for_each(|term| each_closure(term, f)),
         Expr::BinaryOp { left, right, .. } => {
             each_closure(left, f);
             each_closure(right, f);
@@ -784,6 +785,7 @@ impl TypeChecker {
                     *expr = if var.quoted { Expr::StringLiteral(var.item.clone()) } else { Expr::Variable(var.item.clone()) };
                 }
             }
+            Expr::Chain { terms, .. } => terms.iter_mut().for_each(|term| self.write_out(term, vars)),
             Expr::BinaryOp { left, right, .. } => {
                 self.write_out(left, vars);
                 self.write_out(right, vars);
@@ -832,6 +834,7 @@ impl TypeChecker {
                 *body = self.check_closure_body(params, return_type, std::mem::take(body), *span);
             }
             Expr::FunctionCall { name: _, args, explicit_type_args: _ } => args.iter_mut().for_each(|arg| self.check_closures(arg, span)),
+            Expr::Chain { op: _, terms } => terms.iter_mut().for_each(|term| self.check_closures(term, span)),
             Expr::BinaryOp { op: _, left, right } => {
                 self.check_closures(left, span);
                 self.check_closures(right, span);
@@ -954,6 +957,16 @@ impl TypeChecker {
                 None => vec![],
             },
             Expr::BinaryOp { left, right, .. } => [self.rates_in(left), self.rates_in(right)].concat(),
+            Expr::Chain { terms, .. } => {
+                let mut rates: Vec<String> = Vec::new();
+                // A few of them say enough.
+                for rate in terms.iter().flat_map(|term| self.rates_in(term)) {
+                    if rates.len() < 4 && !rates.contains(&rate) {
+                        rates.push(rate);
+                    }
+                }
+                rates
+            }
             Expr::Not(inner) => self.rates_in(inner),
             _ => vec![],
         }
@@ -1227,15 +1240,16 @@ impl TypeChecker {
     /// evaluation to.
     fn eval_condition(&mut self, expr: &Expr, span: Span, context: &str) -> Option<Verdict> {
         match expr {
-            Expr::BinaryOp { op: BinOp::And, left, right } => {
-                let left = self.eval_condition(left, span, context);
-                let right = self.eval_condition(right, span, context);
-                Some(left?.and(right?))
-            }
-            Expr::BinaryOp { op: BinOp::Or, left, right } => {
-                let left = self.eval_condition(left, span, context);
-                let right = self.eval_condition(right, span, context);
-                Some(left?.not().and(right?.not()).not())
+            // Every term is looked at, whatever the first ones come to, so
+            // that what is wrong in any of them is reported.
+            Expr::Chain { op, terms } => {
+                let verdicts: Vec<Option<Verdict>> = terms.iter().map(|term| self.eval_condition(term, span, context)).collect();
+                let verdicts: Vec<Verdict> = verdicts.into_iter().collect::<Option<_>>()?;
+                let all = |verdicts: Vec<Verdict>| verdicts.into_iter().reduce(Verdict::and);
+                match op {
+                    ChainOp::And => all(verdicts),
+                    ChainOp::Or => all(verdicts.into_iter().map(Verdict::not).collect()).map(Verdict::not),
+                }
             }
             Expr::BinaryOp { op, left, right } => {
                 let left = self.eval_numeric(left, span, context);
@@ -1248,7 +1262,6 @@ impl TypeChecker {
                     BinOp::Gt => left > right,
                     BinOp::Le => left <= right,
                     BinOp::Ge => left >= right,
-                    BinOp::And | BinOp::Or => unreachable!("handled above"),
                 };
                 Some(Verdict { holds: left.value.zip(right.value).map(|(left, right)| compare(left, right)), held_in_1_0: compare(left.in_1_0, right.in_1_0) })
             }
@@ -1418,6 +1431,7 @@ impl TypeChecker {
             // checks declaration by declaration.
             Expr::Closure { .. } => {}
             Expr::FunctionCall { name: _, args, explicit_type_args: _ } => args.iter().for_each(|arg| self.check_operations(arg)),
+            Expr::Chain { op: _, terms } => terms.iter().for_each(|term| self.check_operations(term)),
             Expr::BinaryOp { op: _, left, right } => {
                 self.check_operations(left);
                 self.check_operations(right);
@@ -1753,7 +1767,7 @@ impl TypeChecker {
                     TypeExpr::Str
                 }
             }
-            Expr::Number(_) | Expr::BinaryOp { .. } | Expr::Not(_) => {
+            Expr::Number(_) | Expr::BinaryOp { .. } | Expr::Chain { .. } | Expr::Not(_) => {
                 self.report.error(binding.span, "E-BINDING-TYPE-MISMATCH", format!(
                     "binding '{}' uses a condition-only numeric/boolean expression, which is not a storable NucleScript value",
                     binding.name
@@ -3086,7 +3100,7 @@ impl TypeChecker {
             // appear as the plain string/boolean/numeric operands of an
             // `if` condition (see `eval_condition`/`eval_numeric`), which
             // is evaluated separately and doesn't route through here.
-            Expr::StringLiteral(_) | Expr::Number(_) | Expr::BinaryOp { .. } | Expr::Not(_) => None,
+            Expr::StringLiteral(_) | Expr::Number(_) | Expr::BinaryOp { .. } | Expr::Chain { .. } | Expr::Not(_) => None,
             // Result<T,E>-shaped, not Pool<...>-shaped -- see
             // `infer_result_expr` for their actual (Ok, Err) inference.
             // `Match` can (rarely) itself be Pool-shaped -- see
@@ -3915,6 +3929,7 @@ fn has_closure(expr: &Expr) -> bool {
         Expr::Closure { .. } => true,
         Expr::FunctionCall { args, .. } => args.iter().any(has_closure),
         Expr::BinaryOp { left, right, .. } => has_closure(left) || has_closure(right),
+        Expr::Chain { terms, .. } => terms.iter().any(has_closure),
         Expr::Not(inner) | Expr::Try(inner) | Expr::Ok(inner) | Expr::Err(inner) => has_closure(inner),
         Expr::EnumConstruct { payload, .. } => payload.as_deref().is_some_and(has_closure),
         Expr::Match { scrutinee, arms } => has_closure(scrutinee) || arms.iter().any(|arm| has_closure(&arm.body)),
@@ -3941,6 +3956,7 @@ fn takes_name(body: &[Declaration], name: &str) -> bool {
             }
             Expr::FunctionCall { args, .. } => args.iter().any(|arg| within(arg, name)),
             Expr::BinaryOp { left, right, .. } => within(left, name) || within(right, name),
+            Expr::Chain { terms, .. } => terms.iter().any(|term| within(term, name)),
             Expr::Not(inner) | Expr::Try(inner) | Expr::Ok(inner) | Expr::Err(inner) => within(inner, name),
             Expr::EnumConstruct { payload, .. } => payload.as_deref().is_some_and(|inner| within(inner, name)),
             Expr::SimulatePool { .. }

@@ -18,7 +18,7 @@ Codes are grouped by which declaration/operation they check, matching
 | Code | Level | Meaning |
 |------|-------|---------|
 | `E-LEX-ERROR` | error | Tokenizing failed — e.g. an unterminated string literal. The message wraps the lexer's own error text. |
-| `E-PARSE-ERROR` | error | The token stream doesn't match any known grammar production — e.g. a missing keyword (`into`, `from`), unbalanced braces, or a malformed declaration. Also one nested too deep: at most 128 expressions, blocks and types inside one another, and at most 256 with the operators of a chain such as `a && b && c` counted too. The message wraps the parser's own error text. |
+| `E-PARSE-ERROR` | error | The token stream doesn't match any known grammar production — e.g. a missing keyword (`into`, `from`), unbalanced braces, or a malformed declaration. Also one nested too deep: at most 128 expressions, blocks and types inside one another, where a closure counts twice, and at most 256 with every `!` and `?` counted too. The message wraps the parser's own error text. |
 
 **Fix:** both point at the exact token where lexing/parsing gave up — check the source line the span underlines for a typo, missing keyword, or unclosed quote/brace.
 

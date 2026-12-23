@@ -14,8 +14,8 @@ use std::fmt;
 /// inlined, each would add its variables to every level.
 pub const MAX_NESTING: usize = 128;
 
-/// The same with the operators of a chain, `a && b && c` or `x??`, counted
-/// too. It nests nothing, but its tree is higher with each one.
+/// The same with operators that pile up on one expression counted too, as in
+/// `!!a` or `x??`. The terms of `a && b && c` are a list and count for nothing.
 pub const MAX_HEIGHT: usize = 256;
 
 pub struct Parser {
@@ -68,18 +68,20 @@ impl Parser {
         self.tallest = tallest_before.max(self.tallest + 1);
     }
 
-    /// Puts one more operator around what has been parsed of a chain.
+    /// Puts one more operator around what has just been parsed.
     fn link(&mut self) -> Result<(), ParseError> {
         self.tallest += 1;
         if self.depth + self.tallest > MAX_HEIGHT {
-            return Err(self.error_here(format!("there are more than {MAX_HEIGHT} operators and levels of nesting on top of each other here; split this up")));
+            return Err(self.error_here(format!("there are more than {MAX_HEIGHT} operators and levels of nesting on top of one expression here; split this up")));
         }
         Ok(())
     }
 
     #[cold]
     fn too_deep(&self) -> ParseError {
-        self.error_here(format!("this is nested more than {MAX_NESTING} deep; give a part of it a name with `let`, or put it in a function"))
+        self.error_here(format!(
+            "this is nested more than {MAX_NESTING} deep, where a closure counts twice, for itself and for the statement in it; give a part of it a name with `let`, or put it in a function"
+        ))
     }
 
     fn parse_declaration(&mut self) -> Result<Declaration, ParseError> {
@@ -682,34 +684,54 @@ impl Parser {
     }
 
     /// `||` over `&&`, in one function: a level of nesting costs the stack a
-    /// frame for each function on the way to the next.
+    /// frame for each function on the way to the next. The terms of a chain
+    /// are a list, however many there are.
     #[inline(never)]
     fn parse_or_expr(&mut self) -> Result<Expr, ParseError> {
-        let mut any: Option<Box<Expr>> = None;
+        let mut any = Vec::new();
         loop {
+            // What is piled up on one term is not on the next.
+            let tallest_before = std::mem::take(&mut self.tallest);
             let mut all = self.parse_not_expr()?;
-            while self.check(TokenKind::AndAnd) {
-                self.advance();
-                let right = self.parse_not_expr()?;
-                self.link()?;
-                all = Expr::BinaryOp { op: BinOp::And, left: Box::new(all), right: Box::new(right) };
+            if self.check(TokenKind::AndAnd) {
+                let mut terms = vec![all];
+                while self.check(TokenKind::AndAnd) {
+                    self.advance();
+                    terms.push(self.parse_not_expr()?);
+                }
+                all = self.chain(ChainOp::And, terms)?;
             }
-            if let Some(left) = any {
-                self.link()?;
-                all = Expr::BinaryOp { op: BinOp::Or, left, right: Box::new(all) };
-            }
+            self.tallest = self.tallest.max(tallest_before);
             if !self.check(TokenKind::OrOr) {
-                return Ok(all);
+                if any.is_empty() {
+                    return Ok(all);
+                }
+                any.push(all);
+                return self.chain(ChainOp::Or, any);
             }
             self.advance();
-            any = Some(Box::new(all));
+            any.push(all);
         }
+    }
+
+    /// `(a && b) && c` is the chain of three it is without the parentheses.
+    #[inline(never)]
+    fn chain(&mut self, op: ChainOp, mut terms: Vec<Expr>) -> Result<Expr, ParseError> {
+        if matches!(&terms[0], Expr::Chain { op: inner, .. } if *inner == op) {
+            let Expr::Chain { terms: mut first, .. } = terms.remove(0) else { unreachable!("just looked at") };
+            first.append(&mut terms);
+            terms = first;
+        } else {
+            self.link()?;
+        }
+        Ok(Expr::Chain { op, terms })
     }
 
     /// Any number of `!`s, and what they stand before: a comparison, or an
     /// expression that is none.
     #[inline(never)]
     fn parse_not_expr(&mut self) -> Result<Expr, ParseError> {
+        let tallest_before = std::mem::take(&mut self.tallest);
         let mut nots = 0;
         while self.check(TokenKind::Bang) {
             self.advance();
@@ -725,6 +747,7 @@ impl Parser {
             self.link()?;
             expr = Expr::Not(Box::new(expr));
         }
+        self.tallest = self.tallest.max(tallest_before);
         Ok(expr)
     }
 

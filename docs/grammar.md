@@ -287,9 +287,11 @@ YearsLiteral        ::= [0-9]+ ( '.' [0-9]+ )? 'y'
 Expressions, the declarations in a block and types can be nested up to 128
 deep in one another, whichever of them it is: a parenthesis, an argument, an
 arm of a `match`, a statement in an `if` and a type inside `Fn(...)` or
-`Result<...>` each go one deeper. The operators of a chain (`a && b && c`,
-`x??`) nest nothing, but add to a height that ends at 256. Past either,
-`E-PARSE-ERROR` says so.
+`Result<...>` each go one deeper. A closure takes two levels, one for itself
+and one for the statement in it, so about 64 fit in one another. `!` and `?`
+nest nothing but pile up on one expression, up to 256 with the levels above it
+counted. Past either, `E-PARSE-ERROR` says so. The terms of `a && b && c` are a
+list, which can be of any length.
 
 ## Storage codecs and pipeline execution
 

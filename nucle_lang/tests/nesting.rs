@@ -20,13 +20,10 @@ fn run(k: Fn() -> Void) returns Void { let x: Void = k() }
 type Form = (&'static str, usize, Box<dyn Fn(usize) -> String>);
 
 /// Ways to nest something `n` times, with how much deeper each time goes, or
-/// 0 for an operator, which only makes a chain longer.
+/// 0 for an operator, which piles up on one expression without nesting it.
 fn forms() -> Vec<Form> {
     fn wrapped(before: &'static str, open: &'static str, middle: &'static str, close: &'static str, after: &'static str) -> Box<dyn Fn(usize) -> String> {
         Box::new(move |n| format!("{before}{}{middle}{}{after}\n", open.repeat(n), close.repeat(n)))
-    }
-    fn chained(before: &'static str, link: &'static str, last: &'static str, after: &'static str) -> Box<dyn Fn(usize) -> String> {
-        Box::new(move |n| format!("{before}{}{last}{after}\n", link.repeat(n)))
     }
     vec![
         ("parentheses", 1, wrapped("let t: Void = ", "(", "quiet()", ")", "")),
@@ -37,8 +34,7 @@ fn forms() -> Vec<Form> {
         ("matches on matches", 1, wrapped("let t: M = ", "match ", "M::Two", " { One(a) => a, Two => M::Two }", "")),
         ("closures in calls", 3, wrapped("let t: Void = ", "run(fn() -> Void { let a: Void = ", "quiet()", " })", "")),
         ("nots", 0, wrapped("if ", "!", "1 < 2", "", " { }")),
-        ("ands", 0, chained("if ", "1 < 2 && ", "1 < 2", " { }")),
-        ("ors", 0, chained("if ", "1 > 2 || ", "1 < 2", " { }")),
+        ("ands in brackets", 1, wrapped("if ", "(1 < 2 || ", "1 < 2", ")", " { }")),
         ("question marks", 0, wrapped("fn f() returns Result<Void, Str> {\n    let t: Void = note(quiet())", "?", "", "", "\n}")),
         ("ifs", 1, wrapped("", "if 1 < 2 {\n", "", "}\n", "")),
         ("elses", 1, wrapped("", "if 1 > 2 { } else {\n", "", "}\n", "")),
@@ -79,13 +75,63 @@ fn nesting_without_end_is_an_ordinary_error() {
         let source = if open.starts_with("if") { open.repeat(100_000) } else { format!("let t: Void = {}", open.repeat(100_000)) };
         assert!(says(&parse(&source).unwrap_err()), "{open}");
     }
-    // A chain of chains is as high as both together.
-    let ands = |inner: &str| format!("({inner}{})", " && 1 < 2".repeat(100));
-    let mut condition = "1 < 2".to_string();
-    for _ in 0..100 {
-        condition = ands(&condition);
-    }
+    // Both together are as high as one on top of the other.
+    let nots = |inner: &str| format!("({}{inner} < 2)", "!".repeat(100));
+    let condition = (0..100).fold("1".to_string(), |condition, _| nots(&condition));
     assert!(says(&parse(&format!("if {condition} {{ }}")).unwrap_err()));
+}
+
+/// The terms of a chain are a list and nest nothing, so a program that another
+/// one writes can have as many as it likes, in no more stack than two.
+#[test]
+fn a_chain_can_have_thousands_of_terms() {
+    in_a_stack_of(1, || {
+        let terms = |link: &str, term: &str| vec![term; 5_000].join(link);
+        let store = "store \"Cargo.toml\" into archive";
+        for (condition, holds) in [
+            (terms(" && ", "1 < 2"), true),
+            (format!("{} && 1 > 2", terms(" && ", "1 < 2")), false),
+            (terms(" || ", "1 > 2"), false),
+            (format!("{} || 1 < 2", terms(" || ", "1 > 2")), true),
+            (terms(" || ", "1 < 2 && 2 > 1"), true),
+            (terms(" && ", "noisy < 1.0"), true),
+            (format!("!({})", terms(" && ", "(1 < 2 || noisy > 1.0)")), false),
+        ] {
+            let noisy = "let noisy: Pool<Illumina> = simulate archive under Illumina\n";
+            let source = format!("{PRELUDE}{noisy}if {condition} {{ {store} }}\nassert {}{condition}{}\n", if holds { "" } else { "!(" }, if holds { "" } else { ")" });
+            let found = check_source(&source);
+            assert!(found.ok, "{:?}", found.diagnostics.first());
+            assert_eq!(analyze(&source).report.diagnostics, found.diagnostics);
+            assert!(analyze_source(&source).ok);
+            let program = parse(&source).unwrap();
+            assert_eq!(program.clone(), program);
+            effect_summary(&program);
+            generate_docs(&program);
+            serde_json::to_string(&program).unwrap();
+            let formatted = format_source(&source).unwrap();
+            assert_eq!(parse(&formatted).unwrap().declarations.len(), program.declarations.len());
+            let stores = |plan: nucle_lang::SimulationPlan| plan.steps.iter().filter(|step| matches!(step, nucle_lang::SimulationStep::Store { .. })).count();
+            assert_eq!(stores(compile_for_simulation(&source).unwrap()), usize::from(holds));
+            execute_program(&mut NucleOS::new(1), &mut compile(&source).unwrap(), std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+            assert_eq!(nucle_lang::take_run_trace().effects.len(), usize::from(holds));
+        }
+    });
+}
+
+/// `(a && b) && c` is the chain of three it reads as, and other brackets stay.
+#[test]
+fn a_chain_is_the_same_with_brackets_around_its_start() {
+    let condition = |source: &str| {
+        let program = parse(&format!("if {source} {{ }}\n")).unwrap();
+        let Declaration::If(decl) = &program.declarations[0] else { panic!("{source}") };
+        decl.condition.clone()
+    };
+    assert_eq!(condition("(1 < 2 && 2 < 3) && 3 < 4"), condition("1 < 2 && 2 < 3 && 3 < 4"));
+    assert_eq!(condition("(1 < 2 || 2 < 3) || 3 < 4"), condition("1 < 2 || 2 < 3 || 3 < 4"));
+    assert_eq!(condition("1 < 2 || (2 < 3 && 3 < 4)"), condition("1 < 2 || 2 < 3 && 3 < 4"));
+    for (one, other) in [("1 < 2 && (2 < 3 && 3 < 4)", "1 < 2 && 2 < 3 && 3 < 4"), ("(1 < 2 || 2 < 3) && 3 < 4", "1 < 2 || 2 < 3 && 3 < 4")] {
+        assert_ne!(condition(one), condition(other));
+    }
 }
 
 /// The deepest program the parser takes, in each form, through every pass.

@@ -281,6 +281,7 @@ fn used_in(expr: &Expr, name: &str) -> bool {
         Expr::FunctionCall { name: callee, args, .. } => callee == name || args.iter().any(|arg| used_in(arg, name)),
         Expr::Closure { body, .. } => used_in_block(body, name),
         Expr::BinaryOp { left, right, .. } => used_in(left, name) || used_in(right, name),
+        Expr::Chain { terms, .. } => terms.iter().any(|term| used_in(term, name)),
         Expr::Not(inner) | Expr::Try(inner) | Expr::Ok(inner) | Expr::Err(inner) => used_in(inner, name),
         Expr::EnumConstruct { payload, .. } => payload.as_deref().is_some_and(|inner| used_in(inner, name)),
         Expr::Match { scrutinee, arms } => used_in(scrutinee, name) || arms.iter().any(|arm| used_in(&arm.body, name)),
@@ -396,6 +397,7 @@ fn height_of(expr: &Expr) -> usize {
     let tallest = |exprs: &[Expr]| exprs.iter().map(height_of).max().unwrap_or(0);
     1 + match expr {
         Expr::FunctionCall { args, .. } => tallest(args),
+        Expr::Chain { terms, .. } => tallest(terms),
         Expr::Closure { body, .. } => height(body),
         Expr::BinaryOp { left, right, .. } => height_of(left).max(height_of(right)),
         Expr::Not(inner) | Expr::Try(inner) | Expr::Ok(inner) | Expr::Err(inner) => height_of(inner),

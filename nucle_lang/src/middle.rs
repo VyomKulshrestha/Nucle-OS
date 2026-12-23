@@ -256,6 +256,7 @@ fn infer_binding(
         | Expr::StringLiteral(_)
         | Expr::Number(_)
         | Expr::BinaryOp { .. }
+        | Expr::Chain { .. }
         | Expr::Not(_)
         | Expr::Try(_)
         | Expr::StoreExpr(_)

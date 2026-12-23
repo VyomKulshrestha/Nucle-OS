@@ -148,6 +148,11 @@ pub enum BinOp {
     Gt,
     Le,
     Ge,
+}
+
+/// What joins the terms of an [`Expr::Chain`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChainOp {
     And,
     Or,
 }
@@ -421,6 +426,10 @@ pub enum Expr {
     /// (`3x`, `99.5%`, `10MB`) -- this is a plain, suffix-free number.
     Number(f64),
     BinaryOp { op: BinOp, left: Box<Expr>, right: Box<Expr> },
+    /// `a && b && c` or `a || b || c`: two terms or more, in one list. A
+    /// condition a program writes for another can have thousands, and a tree
+    /// of them would be as deep.
+    Chain { op: ChainOp, terms: Vec<Expr> },
     Not(Box<Expr>),
     /// `expr?` -- unwraps a `Result<T,E>`-shaped `expr` to its `Ok(T)`
     /// value, or short-circuits the enclosing function with its `Err(E)`.

@@ -512,6 +512,7 @@ impl Enums {
             match expr {
                 Expr::Closure { body, .. } => collect(body, all),
                 Expr::FunctionCall { args, .. } => args.iter().for_each(|arg| in_expr(arg, all)),
+                Expr::Chain { terms, .. } => terms.iter().for_each(|term| in_expr(term, all)),
                 Expr::BinaryOp { left, right, .. } => {
                     in_expr(left, all);
                     in_expr(right, all);
@@ -1394,6 +1395,11 @@ impl Walk<'_> {
                 certain: true,
                 unclear: None,
             },
+            Expr::Chain { op: _, terms } => {
+                let mut does = Does::nothing();
+                terms.iter().for_each(|term| does.add(self.expr(term, scope, span).does));
+                Walked::value(does, None)
+            }
             Expr::BinaryOp { op: _, left, right } => {
                 Walked::value(self.expr(left, scope, span).does.and(self.expr(right, scope, span).does), None)
             }

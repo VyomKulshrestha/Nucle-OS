@@ -255,6 +255,12 @@ impl<'p> Planner<'p> {
                 let passed: Vec<Held> = args.iter().map(|arg| self.expr(arg, scope)).collect();
                 self.call(name, passed, scope)
             }
+            Expr::Chain { terms, .. } => {
+                terms.iter().for_each(|term| {
+                    self.expr(term, scope);
+                });
+                Held::Unknown
+            }
             Expr::BinaryOp { left, right, .. } => {
                 self.expr(left, scope);
                 self.expr(right, scope);
