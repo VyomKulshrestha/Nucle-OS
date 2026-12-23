@@ -4,6 +4,7 @@
 
 mod bootstrap_cli;
 mod cost_cli;
+mod export_strands;
 mod hardware_cli;
 mod order_cli;
 mod parity_cli;
@@ -598,7 +599,7 @@ enum HardwareSubcommand {
         source: Vec<String>,
         /// Output path for the exported JSON batch file (used by the
         /// file-export provider). With multiple sources, each gets its own
-        /// path (an index is inserted before the extension).
+        /// path (an index is inserted before the extension)
         #[arg(short, long, default_value = "batch.json")]
         output: String,
         /// Provider: file-export (default), mock, mock-delayed, twist, idt,
@@ -623,6 +624,8 @@ enum HardwareSubcommand {
         /// '--provider mock-delayed'.
         #[arg(long, default_value_t = 500)]
         simulated_delay_ms: u64,
+        #[command(flatten)]
+        pool: order_cli::PoolArgs,
     },
     /// Write the strands a program stores as an oligo-pool order sheet for
     /// Twist (.fasta or .csv) or IDT (.csv to paste into its Excel
@@ -636,24 +639,8 @@ enum HardwareSubcommand {
         /// Sheet to write; the extension picks the format
         #[arg(short, long)]
         out: String,
-        /// Primer pair to add to both ends of every oligo, as FORWARD,REVERSE
-        /// (5' to 3'), so the whole pool amplifies with one PCR
-        #[arg(long)]
-        flank: Option<String>,
-        /// What the tube these strands go into already holds: an earlier
-        /// order sheet or a pool directory. Repeat it for each. The order
-        /// takes the primer pairs after the ones they use
-        #[arg(long, value_name = "SHEET|POOL")]
-        in_tube: Vec<String>,
-        /// Number of the first primer pair to use, when the tube holds files
-        /// no sheet or pool directory can name
-        #[arg(long, value_name = "NUMBER")]
-        first_primer: Option<usize>,
-        /// Write the sheet although some oligos are past what the vendor
-        /// says it can make well (GC content, runs of one base).
-        /// Those oligos are named `..._over-limits` on the sheet
-        #[arg(long)]
-        allow_difficult: bool,
+        #[command(flatten)]
+        pool: order_cli::PoolArgs,
     },
     /// Poll vendor jobs previously submitted by `hardware export`.
     Status {
@@ -2731,21 +2718,54 @@ fn cmd_package(action: PackageAction, json: bool) {
     }
 }
 
+/// What an export does, beside the sources it is of.
+struct ExportTo<'a> {
+    /// Gives one source's requests, with the strands of those for synthesis.
+    compile: &'a dyn Fn(&str) -> Result<Compiled, String>,
+    /// Where a file-export provider writes. With several sources, each gets
+    /// its own path (an index before the extension).
+    output: &'a str,
+    provider: &'a str,
+    confirm: bool,
+    /// Latency of `mock-delayed` only.
+    simulated_delay_ms: u64,
+    pool_dir: &'a std::path::Path,
+    json: bool,
+}
+
+/// One source's hardware requests, with the strands of those for synthesis.
+struct Compiled {
+    requests: Vec<nucle_lang::hardware::HardwareRequest>,
+    strands: export_strands::Strands,
+}
+
 /// Compiles one NucleScript source file down to its hardware requests —
 /// shared by both the single- and multi-source export paths so the
 /// compile/collect sequence (in particular, the typecheck confirm-gate: a
 /// program missing `confirm hardware`/`confirm physical_key` in source must
 /// never reach the export step) can't silently diverge between them. What
 /// the batch leaves out goes to stderr.
-fn compile_source(source: &str) -> Result<Vec<nucle_lang::hardware::HardwareRequest>, String> {
+fn compile_source(source: &str, pool: &order_cli::PoolArgs, passphrase: Option<&str>) -> Result<Compiled, String> {
     let content = fs::read_to_string(source).map_err(|e| format!("Error reading source file '{}': {}", source, e))?;
     let mut plan = nucle_lang::compile(&content).map_err(|e| format!("NucleScript {}", e))?;
     let base_dir = std::path::Path::new(source).parent().unwrap_or_else(|| std::path::Path::new("."));
     let batch = nucle_lang::hardware::requests_of_program(&mut plan, base_dir)?;
-    for note in &batch.notes {
+    let mut requests = batch.requests;
+    let strands = export_strands::add_strands(&mut requests, source, pool, passphrase)?;
+    let mut notes = batch.notes;
+    notes.extend(strands.notes.iter().filter(|note| !notes.contains(note)).cloned().collect::<Vec<_>>());
+    for note in &notes {
         eprintln!("Note: {}: {}", source, note);
     }
-    Ok(batch.requests)
+    Ok(Compiled { requests, strands })
+}
+
+/// Says that a batch names what to make without holding the strands. A
+/// vendor is not sent such a batch; one for a person to act on is written.
+fn note_missing_strands(source: &str, strands: &export_strands::Strands) {
+    if let Some(why) = &strands.missing {
+        eprintln!("Note: {source}: the batch names what to synthesize and does not hold all of the strands: {why}");
+    }
 }
 
 /// Inserts `_<index>` before a path's extension, so multiple concurrent
@@ -2768,8 +2788,8 @@ fn indexed_output_path(base: &str, index: usize) -> String {
 fn cmd_hardware(subcommand: HardwareSubcommand, pool_dir: &std::path::Path, passphrase: Option<&str>, json: bool) {
     match subcommand {
         HardwareSubcommand::Capabilities { provider } => cmd_hardware_capabilities(provider.as_deref(), json),
-        HardwareSubcommand::Order { source, vendor, out, flank, in_tube, first_primer, allow_difficult } => {
-            order_cli::cmd_order(order_cli::OrderArgs { source, vendor, out, flank, in_tube, first_primer, allow_difficult }, passphrase, json)
+        HardwareSubcommand::Order { source, vendor, out, pool } => {
+            order_cli::cmd_order(order_cli::OrderArgs { source, vendor, out, pool }, passphrase, json)
         }
         HardwareSubcommand::Export {
             source,
@@ -2779,7 +2799,10 @@ fn cmd_hardware(subcommand: HardwareSubcommand, pool_dir: &std::path::Path, pass
             job_file,
             confirm,
             simulated_delay_ms,
+            pool,
         } => {
+            let compile = |source: &str| compile_source(source, &pool, passphrase);
+            let to = ExportTo { compile: &compile, output: &output, provider: &provider, confirm, simulated_delay_ms, pool_dir, json };
             if let Err(error) = validate_cli_provider(&provider) {
                 eprintln!("{}", error);
                 std::process::exit(1);
@@ -2789,22 +2812,14 @@ fn cmd_hardware(subcommand: HardwareSubcommand, pool_dir: &std::path::Path, pass
                     eprintln!("provider '{}' requires --config <vendor-config.json>", provider);
                     std::process::exit(1);
                 };
-                export_vendor(
-                    &source,
-                    &provider,
-                    std::path::Path::new(&config),
-                    std::path::Path::new(&job_file),
-                    confirm,
-                    pool_dir,
-                    json,
-                );
+                export_vendor(&source, std::path::Path::new(&config), std::path::Path::new(&job_file), to);
             } else if config.is_some() {
                 eprintln!("--config is only valid with twist, idt, illumina, or nanopore");
                 std::process::exit(1);
             } else if source.len() == 1 {
-                export_single(&source[0], &output, &provider, confirm, simulated_delay_ms, pool_dir, json);
+                export_single(&source[0], to);
             } else {
-                export_multiple(&source, &output, &provider, confirm, simulated_delay_ms, pool_dir, json);
+                export_multiple(&source, to);
             }
         }
         HardwareSubcommand::Status { job_file, config } => vendor_status(
@@ -2861,19 +2876,12 @@ fn validate_cli_provider(provider: &str) -> Result<(), String> {
     }
 }
 
-fn export_vendor(
-    sources: &[String],
-    provider_name: &str,
-    config_path: &std::path::Path,
-    job_file: &std::path::Path,
-    confirm: bool,
-    pool_dir: &std::path::Path,
-    json: bool,
-) {
+fn export_vendor(sources: &[String], config_path: &std::path::Path, job_file: &std::path::Path, to: ExportTo) {
+    let ExportTo { compile, provider: provider_name, confirm, pool_dir, json, .. } = to;
     let mut submissions = Vec::new();
     for source in sources {
-        let requests = match compile_source(source) {
-            Ok(requests) => requests,
+        let Compiled { requests, strands } = match compile(source) {
+            Ok(compiled) => compiled,
             Err(error) => {
                 eprintln!("Failed to compile '{}': {}", source, error);
                 std::process::exit(1);
@@ -2883,6 +2891,7 @@ fn export_vendor(
             source: source.clone(),
             output_path: String::new(),
             requests,
+            strands,
         });
     }
 
@@ -2910,8 +2919,15 @@ fn export_vendor(
     for submission in &submissions {
         if let Err(error) = provider.validate_batch(&submission.requests) {
             eprintln!("Refusing to submit '{}': {}", submission.source, error);
+            if let Some(why) = &submission.strands.missing {
+                eprintln!("  {why}");
+            }
             std::process::exit(1);
         }
+    }
+    if let Err(error) = hardware_cli::check_order_format(config_path) {
+        eprintln!("Refusing to submit: {}", error);
+        std::process::exit(1);
     }
     let mut job_writer = match hardware_cli::JobWriter::create(job_file, provider_name) {
         Ok(writer) => writer,
@@ -2947,6 +2963,8 @@ fn export_vendor(
             resume_token,
             requests_count: submission.requests.len(),
             effectful_requests_confirmed: nucle_hardware::count_effectful(&submission.requests) > 0,
+            oligos: (submission.strands.oligos > 0).then_some(submission.strands.oligos),
+            strands_sha256: export_strands::sha256(&submission.requests),
         };
         if let Err(error) = job_writer.append(&entry) {
             eprintln!(
@@ -2969,6 +2987,9 @@ fn export_vendor(
                     "job_file": job_file,
                     "requests_count": entry.requests_count,
                     "effectful_requests_confirmed": entry.effectful_requests_confirmed,
+                    "oligos": entry.oligos,
+                    "strands_sha256": entry.strands_sha256,
+                    "primers": submissions.iter().find(|s| s.source == entry.source).map(|s| s.strands.primers_json()),
                 })
             })
             .collect();
@@ -2978,6 +2999,9 @@ fn export_vendor(
             println!("{}", serde_json::to_string_pretty(&jobs).unwrap());
         }
     } else {
+        for submission in &submissions {
+            submission.strands.print();
+        }
         for entry in &submitted {
             println!(
                 "✓ [{}] Submitted to {}; resume with: nucle hardware status {} --config {}",
@@ -3065,14 +3089,16 @@ fn vendor_status(job_file: &std::path::Path, config_path: &std::path::Path, json
 /// The original, single-file export path — unchanged output shape (a flat
 /// JSON object on success) so no existing consumer of `nucle hardware
 /// export <file>` breaks.
-fn export_single(source: &str, output: &str, provider: &str, confirm: bool, simulated_delay_ms: u64, pool_dir: &std::path::Path, json: bool) {
-    let requests = match compile_source(source) {
-        Ok(r) => r,
+fn export_single(source: &str, to: ExportTo) {
+    let ExportTo { compile, output, provider, confirm, simulated_delay_ms, pool_dir, json } = to;
+    let Compiled { requests, strands } = match compile(source) {
+        Ok(compiled) => compiled,
         Err(e) => {
             eprintln!("{}", e);
             std::process::exit(1);
         }
     };
+    note_missing_strands(source, &strands);
     let effectful_count = nucle_hardware::count_effectful(&requests);
     let delay = std::time::Duration::from_millis(simulated_delay_ms);
 
@@ -3114,9 +3140,12 @@ fn export_single(source: &str, output: &str, provider: &str, confirm: bool, simu
                     "exported_file": output,
                     "requests_count": requests.len(),
                     "effectful_requests_confirmed": effectful_count > 0,
+                    "oligos": strands.oligos,
+                    "primers": strands.primers_json(),
                 });
                 println!("{}", serde_json::to_string_pretty(&json_val).unwrap());
             } else {
+                strands.print();
                 println!("✓ {}", msg);
             }
         }
@@ -3133,6 +3162,7 @@ struct PendingSource {
     source: String,
     output_path: String,
     requests: Vec<nucle_lang::hardware::HardwareRequest>,
+    strands: export_strands::Strands,
 }
 
 /// The new concurrent path for 2+ sources in one invocation: compiles every
@@ -3142,20 +3172,23 @@ struct PendingSource {
 /// submissions never block on each other, even against `mock-delayed`'s real
 /// background-thread latency — and finally waits on all of them and reports
 /// per-source success/failure.
-fn export_multiple(sources: &[String], output: &str, provider: &str, confirm: bool, simulated_delay_ms: u64, pool_dir: &std::path::Path, json: bool) {
+fn export_multiple(sources: &[String], to: ExportTo) {
+    let ExportTo { compile, output, provider, confirm, simulated_delay_ms, pool_dir, json } = to;
     let mut submissions = Vec::new();
     for (i, src) in sources.iter().enumerate() {
-        let requests = match compile_source(src) {
-            Ok(r) => r,
+        let Compiled { requests, strands } = match compile(src) {
+            Ok(compiled) => compiled,
             Err(e) => {
                 eprintln!("Failed to compile '{}': {}", src, e);
                 std::process::exit(1);
             }
         };
+        note_missing_strands(src, &strands);
         submissions.push(PendingSource {
             source: src.clone(),
             output_path: indexed_output_path(output, i + 1),
             requests,
+            strands,
         });
     }
 
@@ -3239,6 +3272,8 @@ fn export_multiple(sources: &[String], output: &str, provider: &str, confirm: bo
                     "exported_file": sub.output_path,
                     "requests_count": sub.requests.len(),
                     "effectful_requests_confirmed": nucle_hardware::count_effectful(&sub.requests) > 0,
+                    "oligos": sub.strands.oligos,
+                    "primers": sub.strands.primers_json(),
                 }),
                 Err(e) => serde_json::json!({
                     "source": sub.source,

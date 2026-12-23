@@ -37,8 +37,21 @@ pub use twist::{TwistConfig, TwistProvider};
 /// on a real `.nsl` compile — used across confirm/mock/file_export tests.
 #[cfg(test)]
 pub(crate) mod fixtures {
-    use nucle_lang::hardware::{HardwareRequest, RequestType};
+    use nucle_lang::hardware::{HardwareRequest, Oligo, RequestType};
     use nucle_lang::Effect;
+
+    /// A synthesis request that holds two strands to make.
+    pub fn strands_request(file: &str, profile: &str) -> HardwareRequest {
+        let sequences = ["ACGTTGCATCAGGTACCATGTTAGCCATGACTGGATCCTAAC", "TGCATTCAGGCATAACGTGACTTGACCAGTATCGCAGTTGA"];
+        let strands = sequences.iter().enumerate().map(|(i, s)| Oligo { name: format!("{file}_d{i}"), sequence: s.to_string() }).collect();
+        HardwareRequest {
+            effect: Effect::Synthesis,
+            target: file.to_string(),
+            profile: Some(profile.to_string()),
+            confirmation: "hardware".to_string(),
+            detail: RequestType::Synthesis { file_name: file.to_string(), profile: profile.to_string(), strands },
+        }
+    }
 
     pub fn synthesis_request(file: &str) -> HardwareRequest {
         HardwareRequest {
@@ -46,7 +59,7 @@ pub(crate) mod fixtures {
             target: file.to_string(),
             profile: Some("Twist".to_string()),
             confirmation: "hardware".to_string(),
-            detail: RequestType::Synthesis { file_name: file.to_string(), profile: "Twist".to_string() },
+            detail: RequestType::Synthesis { file_name: file.to_string(), profile: "Twist".to_string(), strands: Vec::new() },
         }
     }
 
@@ -80,7 +93,7 @@ pub(crate) mod fixtures {
             target: file.to_string(),
             profile: None,
             confirmation: String::new(),
-            detail: RequestType::Synthesis { file_name: file.to_string(), profile: "n/a".to_string() },
+            detail: RequestType::Synthesis { file_name: file.to_string(), profile: "n/a".to_string(), strands: Vec::new() },
         }
     }
 

@@ -16,12 +16,17 @@
 //! exact order-submission endpoint path and JSON schema. `IdtConfig`
 //! requires those explicitly rather than guessing at defaults.
 //!
+//! The published Swagger and Postman descriptions of the API have no request
+//! that places an order, so the CLI does not send this one to IDT's own
+//! hosts: see docs/hardware-providers.md.
+//!
 //! Untested against a live IDT account -- there are no SciTools Plus
 //! credentials available in this project's development environment -- but
 //! every request below, including the token exchange, is a genuine HTTP
 //! call, not a mock.
 
-use crate::provider::{ImmediateJobHandle, JobHandle, JobStatus, Provider, ProviderCapabilities, IDT_CAPABILITIES};
+use crate::order_sheet::Vendor;
+use crate::provider::{check_capabilities, strands_to_order, ImmediateJobHandle, JobHandle, JobStatus, Provider, ProviderCapabilities, IDT_CAPABILITIES};
 use base64::Engine;
 use nucle_lang::hardware::HardwareRequest;
 use serde::{Deserialize, Serialize};
@@ -72,12 +77,15 @@ struct IdtTokenResponse {
 #[derive(Serialize)]
 struct IdtOrderRequest {
     name: String,
+    /// Says that the items are oligos of one pool, not single oligos.
+    product: &'static str,
     items: Vec<IdtOrderItem>,
 }
 
 #[derive(Serialize)]
 struct IdtOrderItem {
     name: String,
+    sequence: String,
 }
 
 #[derive(Deserialize)]
@@ -187,11 +195,17 @@ impl Provider for IdtProvider {
 
     fn capabilities(&self) -> ProviderCapabilities { IDT_CAPABILITIES }
 
+    fn validate_batch(&self, batch: &[HardwareRequest]) -> Result<(), String> {
+        check_capabilities(self.capabilities(), batch)?;
+        strands_to_order(Vendor::Idt, batch).map(|_| ())
+    }
+
     fn submit(&self, batch: &[HardwareRequest]) -> Box<dyn JobHandle> {
         let outcome = (|| -> Result<String, String> {
+            let strands = strands_to_order(Vendor::Idt, batch)?;
             let access_token = fetch_access_token(&self.agent, &self.config)?;
-            let items = batch.iter().map(|request| IdtOrderItem { name: request.target.clone() }).collect();
-            let body = IdtOrderRequest { name: format!("NucleOS batch ({} items)", batch.len()), items };
+            let items: Vec<IdtOrderItem> = strands.into_iter().map(|oligo| IdtOrderItem { name: oligo.name.clone(), sequence: oligo.sequence.clone() }).collect();
+            let body = IdtOrderRequest { name: format!("NucleOS oligo pool ({} oligos)", items.len()), product: "oligo pool", items };
 
             let url = format!("{}{}", self.config.api_base_url, self.config.order_path);
             let order = self
@@ -253,7 +267,7 @@ impl JobHandle for IdtJobHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::synthesis_request;
+    use crate::fixtures::{strands_request, synthesis_request};
     use std::sync::{Arc, Mutex};
 
     fn test_config(api_base_url: String, token_url: String) -> IdtConfig {
@@ -302,7 +316,7 @@ mod tests {
         let (base_url, paths_seen) = spawn_fake_idt("order-abc", "in_progress");
         let provider = IdtProvider::new(test_config(base_url.clone(), format!("{base_url}/Identityserver/connect/token")));
 
-        let handle = provider.submit(&[synthesis_request("oligo_a.fasta")]);
+        let handle = provider.submit(&[strands_request("oligo_a.fasta", "IDT")]);
         let status = handle.status();
 
         assert_eq!(status, JobStatus::Running);
@@ -315,14 +329,27 @@ mod tests {
     fn completed_status_is_classified_as_complete() {
         let (base_url, _) = spawn_fake_idt("order-def", "shipped");
         let provider = IdtProvider::new(test_config(base_url.clone(), format!("{base_url}/Identityserver/connect/token")));
-        let handle = provider.submit(&[synthesis_request("oligo_b.fasta")]);
+        let handle = provider.submit(&[strands_request("oligo_b.fasta", "IDT")]);
         assert!(matches!(handle.status(), JobStatus::Complete(_)));
+    }
+
+    /// Reaches no server: nothing listens on this port.
+    #[test]
+    fn a_pool_idt_does_not_make_is_not_submitted() {
+        let provider = IdtProvider::new(test_config("http://127.0.0.1:1".to_string(), "http://127.0.0.1:1/token".to_string()));
+        let mut request = strands_request("a.bin", "IDT");
+        assert_eq!(provider.validate_batch(std::slice::from_ref(&request)), Ok(()));
+        if let nucle_lang::hardware::RequestType::Synthesis { strands, .. } = &mut request.detail {
+            strands[0].sequence.truncate(39);
+        }
+        let batch = [request, synthesis_request("b.bin")];
+        assert!(matches!(provider.submit(&batch[..1]).status(), JobStatus::Failed(why) if why.contains("39 nt; IDT makes 40-350")));
     }
 
     #[test]
     fn unreachable_token_endpoint_fails_submit_cleanly() {
         let provider = IdtProvider::new(test_config("http://127.0.0.1:1".to_string(), "http://127.0.0.1:1/token".to_string()));
-        let handle = provider.submit(&[synthesis_request("oligo_c.fasta")]);
+        let handle = provider.submit(&[strands_request("oligo_c.fasta", "IDT")]);
         assert!(matches!(handle.status(), JobStatus::Failed(_)));
     }
 

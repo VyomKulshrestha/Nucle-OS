@@ -7,11 +7,23 @@ use crate::middle::{lower_program, MirOp};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
+/// One oligo to synthesize.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Oligo {
+    pub name: String,
+    pub sequence: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RequestType {
     Synthesis {
         file_name: String,
         profile: String,
+        /// The strands to make, primers included. A request read off a
+        /// program names a file and has none; whoever submits it works them
+        /// out from the file.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        strands: Vec<Oligo>,
     },
     Sequencing {
         file_name: String,
@@ -80,6 +92,7 @@ pub fn collect_hardware_requests(program: &Program) -> Vec<HardwareRequest> {
                             RequestType::Synthesis {
                                 file_name: name.clone(),
                                 profile: state.to_string(),
+                                strands: Vec::new(),
                             }
                         } else {
                             RequestType::Sequencing {
@@ -126,6 +139,7 @@ pub fn collect_hardware_requests(program: &Program) -> Vec<HardwareRequest> {
                     detail: RequestType::Synthesis {
                         file_name: file,
                         profile: profile.to_string(),
+                        strands: Vec::new(),
                     },
                 }],
                 // A `pipeline { ..., verify roundtrip }` stage is a
@@ -302,7 +316,7 @@ pub fn requests_of_program(plan: &mut crate::codegen::CompiledPlan, base_dir: &s
             target: file.clone(),
             profile: Some(profile.clone()),
             confirmation: "hardware".into(),
-            detail: RequestType::Synthesis { file_name, profile },
+            detail: RequestType::Synthesis { file_name, profile, strands: Vec::new() },
         });
     }
     batch.requests = requests;

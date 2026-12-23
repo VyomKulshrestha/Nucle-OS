@@ -3,6 +3,7 @@
 //! it needs primer pairs, file names and an archive header that none of
 //! them has.
 
+use crate::order_cli::Made;
 use nucle_codec::base::DnaStrand;
 use nucle_codec::bootstrap::ArchiveHeader;
 use nucle_ecc::realdata::parse_sequences;
@@ -59,6 +60,20 @@ impl Tube {
             )),
             None => Ok(tube),
         }
+    }
+
+    /// Counts an order from `label` as in the tube too.
+    pub fn add(&mut self, label: &str, order: &Made) {
+        let strands: Vec<DnaStrand> = order.strands.iter().map(|(_, strand)| strand.clone()).collect();
+        self.parts.push(Part {
+            label: label.to_string(),
+            pairs: order.files.iter().map(|file| file.pair).collect(),
+            files: order.files.iter().map(|file| file.name.clone()).collect(),
+            header_sizes: ArchiveHeader::sector_one_counts(&strands),
+            unread_header: None,
+            strands: order.strands.clone(),
+            unknown: 0,
+        });
     }
 
     /// The first primer pair after every one the tube holds.

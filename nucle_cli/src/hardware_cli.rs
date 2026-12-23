@@ -74,6 +74,10 @@ struct TwistFileConfig {
     auth_header_name: String,
     #[serde(default = "default_twist_email_header")]
     email_header_name: String,
+    /// The account's own documentation shows that `order_path` takes the
+    /// request as it is sent: see [`check_order_format`].
+    #[serde(default)]
+    order_format_confirmed: bool,
 }
 
 #[derive(Deserialize)]
@@ -88,6 +92,9 @@ struct IdtFileConfig {
     api_base_url: String,
     order_path: String,
     status_path_template: String,
+    /// As for Twist.
+    #[serde(default)]
+    order_format_confirmed: bool,
 }
 
 #[derive(Deserialize)]
@@ -263,6 +270,35 @@ pub fn load_vendor_config(
         ));
     }
     Ok(provider)
+}
+
+/// Whether the order request can be what the configured host takes. It holds
+/// everything to be made, but its form is this project's own, for a service of
+/// the lab's that passes orders on. As far as is public, neither vendor's own
+/// hosts take it: IDT's API has no request that places an order, and Twist's
+/// places one in four, for genes.
+pub fn check_order_format(config_path: &Path) -> Result<(), String> {
+    let bytes = fs::read(config_path).map_err(|e| format!("failed to read vendor config '{}': {e}", config_path.display()))?;
+    let config = serde_json::from_slice(&bytes).map_err(|e| format!("invalid vendor config '{}': {e}", config_path.display()))?;
+    let (url, confirmed, why) = match config {
+        VendorConfigFile::Twist(c) => (c.base_url, c.order_format_confirmed, "Twist's API places an order in four requests (constructs, their scores, a quote, the order), and the ones known are for genes and fragments, not oligo pools"),
+        VendorConfigFile::Idt(c) => (c.api_base_url, c.order_format_confirmed, "IDT's published API reads orders and has no request that places one"),
+        VendorConfigFile::Illumina(_) | VendorConfigFile::Nanopore(_) => return Ok(()),
+    };
+    if confirmed || !is_vendor_host(&url) {
+        return Ok(());
+    }
+    Err(format!(
+        "{why}, so this order would make nothing or something else. Write a sheet to upload with `nucle hardware order`. If your account's documentation shows that this host takes the request (docs/hardware-providers.md gives its form), set \"order_format_confirmed\": true in '{}'",
+        config_path.display()
+    ))
+}
+
+/// Whether `url` is on a host of Twist's or IDT's own.
+fn is_vendor_host(url: &str) -> bool {
+    let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host = after_scheme.split(['/', ':', '?', '#']).next().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase();
+    ["twistdna.com", "twistbioscience.com", "twistbioscience-staging.com", "idtdna.com"].iter().any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
 }
 
 fn load_secret(env_name: &str, field: &str) -> Result<String, String> {
@@ -465,6 +501,9 @@ fn read_private_key(base_dir: &Path, path: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// Version 2 records what a synthesis job ordered; version 1 is read too.
+const JOB_FILE_VERSION: u8 = 2;
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct JobHeader {
@@ -480,6 +519,14 @@ pub struct JobEntry {
     pub resume_token: String,
     pub requests_count: usize,
     pub effectful_requests_confirmed: bool,
+    /// How many oligos were ordered, for a synthesis job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oligos: Option<usize>,
+    /// SHA-256 of what was ordered, one `name,sequence` line per oligo. The
+    /// source can change after the order; this says whether it still gives
+    /// the same strands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strands_sha256: Option<String>,
 }
 
 pub struct JobWriter {
@@ -501,7 +548,7 @@ impl JobWriter {
         }
         let header = JobHeader {
             format: "nucle-hardware-job".to_string(),
-            version: 1,
+            version: JOB_FILE_VERSION,
             provider: provider.to_string(),
         };
         let mut line = serde_json::to_vec(&header).map_err(|e| format!("failed to serialize job header: {e}"))?;
@@ -572,7 +619,7 @@ pub fn load_job_file(path: &Path) -> Result<JobFile, String> {
     let header: JobHeader = serde_json::from_str(header_line)
         .map_err(|e| format!("invalid job-file header '{}': {e}", path.display()))?;
     if header.format != "nucle-hardware-job"
-        || header.version != 1
+        || !(1..=JOB_FILE_VERSION).contains(&header.version)
         || !is_vendor_provider(&header.provider)
     {
         return Err(format!(
@@ -647,6 +694,8 @@ mod tests {
             resume_token: format!("token-{n}"),
             requests_count: 1,
             effectful_requests_confirmed: true,
+            oligos: Some(23),
+            strands_sha256: Some("f".repeat(64)),
         }
     }
 
@@ -684,5 +733,31 @@ mod tests {
         fs::write(&path, String::from_utf8(good).unwrap().replacen("token-1\"", "token-1", 1)).unwrap();
         assert!(load_job_file(&path).is_err());
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_vendors_own_hosts_are_known() {
+        for url in ["https://www.idtdna.com", "https://twist-api.twistdna.com", "https://api.twistbioscience.com/v1", "https://IDTDNA.com:443/x", "https://twist-api.twistbioscience-staging.com."] {
+            assert!(is_vendor_host(url), "{url}");
+        }
+        for url in ["http://127.0.0.1:8080", "https://orders.example.org/idtdna.com", "https://notidtdna.com", "https://idtdna.com.example.org"] {
+            assert!(!is_vendor_host(url), "{url}");
+        }
+    }
+
+    /// Checked without a request to anyone.
+    #[test]
+    fn an_order_in_a_form_the_vendor_does_not_take_is_refused() {
+        let dir = std::env::temp_dir().join(format!("nucle_order_format_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let config = |name: &str, base: &str, more: &str| {
+            let path = dir.join(name);
+            fs::write(&path, format!(r#"{{"provider":"twist","base_url":"{base}","order_path":"/orders","status_path_template":"/orders/{{id}}","email_env":"E","api_token_env":"T"{more}}}"#)).unwrap();
+            path
+        };
+        let refused = check_order_format(&config("twist.json", "https://twist-api.twistdna.com", "")).unwrap_err();
+        assert!(refused.contains("nucle hardware order") && refused.contains("order_format_confirmed"), "{refused}");
+        assert_eq!(check_order_format(&config("confirmed.json", "https://twist-api.twistdna.com", r#","order_format_confirmed":true"#)), Ok(()));
+        assert_eq!(check_order_format(&config("own.json", "https://orders.example.org", "")), Ok(()));
     }
 }

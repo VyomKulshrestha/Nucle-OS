@@ -13,15 +13,36 @@ use nucle_vfs::file::DnaFile;
 use nucle_vfs::restore::restore_from_reads;
 use nucle_vfs::syscall::{CodecKind, NucleOS};
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::Path;
 
 pub struct OrderArgs {
     pub source: String,
     pub vendor: String,
     pub out: String,
+    pub pool: PoolArgs,
+}
+
+/// How the strands of an order go into its tube.
+#[derive(clap::Args, Debug, Clone, Default)]
+pub struct PoolArgs {
+    /// Primer pair to add to both ends of every oligo, as FORWARD,REVERSE
+    /// (5' to 3'), so the whole pool amplifies with one PCR
+    #[arg(long)]
     pub flank: Option<String>,
+    /// What the tube these strands go into already holds: an earlier
+    /// order sheet or a pool directory. Repeat it for each. The order
+    /// takes the primer pairs after the ones they use
+    #[arg(long, value_name = "SHEET|POOL")]
     pub in_tube: Vec<String>,
+    /// Number of the first primer pair to use, when the tube holds files
+    /// no sheet or pool directory can name
+    #[arg(long, value_name = "NUMBER")]
     pub first_primer: Option<usize>,
+    /// Order although some oligos are past what the vendor says it can
+    /// make well (GC content, runs of one base). Those oligos are named
+    /// `..._over-limits`
+    #[arg(long)]
     pub allow_difficult: bool,
 }
 
@@ -38,68 +59,101 @@ pub fn cmd_order(args: OrderArgs, passphrase: Option<&str>, json: bool) {
 /// A sheet that was written, and what there is to say about it.
 struct Order {
     vendor: Vendor,
-    flanks: Option<Flanks>,
-    files: Vec<OrderedFile>,
-    notes: Vec<String>,
+    made: Made,
     report: OrderCheck,
+    notes: Vec<String>,
 }
 
-/// A file on the sheet, with the primer pair its strands carry.
-struct OrderedFile {
-    name: String,
-    bytes: usize,
+/// The oligos of one order, as they will be made.
+pub struct Made {
+    /// The archive header's, then each file's.
+    pub oligos: Vec<Oligo>,
+    pub files: Vec<OrderedFile>,
+    /// The oligos' strands without outer primers, each with the number of
+    /// its primer pair.
+    pub strands: Vec<(Option<usize>, DnaStrand)>,
+    flanks: Option<Flanks>,
+}
+
+/// A file of an order, with the primer pair its strands carry.
+pub struct OrderedFile {
+    pub name: String,
+    pub bytes: usize,
     /// The pair's number in the primer library.
-    pair: usize,
-    primers: PrimerPair,
+    pub pair: usize,
+    pub primers: PrimerPair,
+    /// Its oligos among the order's.
+    pub oligos: Range<usize>,
 }
 
 fn order(args: &OrderArgs, passphrase: Option<&str>) -> Result<Order, String> {
     let vendor = Vendor::parse(&args.vendor).ok_or_else(|| format!("unknown vendor '{}'; expected twist or idt", args.vendor))?;
     let format = vendor.format_for(&args.out)?;
-    let flanks = args.flank.as_deref().map(Flanks::parse).transpose()?;
-    if args.in_tube.iter().any(|path| same_file(path, &args.out)) {
+    if args.pool.in_tube.iter().any(|path| same_file(path, &args.out)) {
         return Err(format!("'{}' says what the tube already holds; write the new sheet beside it, not over it", args.out));
     }
-    let tube = Tube::read(&args.in_tube, passphrase)?;
-    let Stored { files, mut notes } = files_left_stored(&args.source, vendor)?;
-    let first = first_primer(args.first_primer, files.len(), &tube, &mut notes)?;
+    let tube = Tube::read(&args.pool.in_tube, passphrase)?;
+    let Stored { files, mut notes } = files_left_stored(&args.source)?;
+    let mut named = HashSet::new();
+    for file in &files {
+        let pool = file.name.split('/').next().unwrap_or_default();
+        if let Some(other) = Vendor::parse(&file.profile).filter(|&other| other != vendor && named.insert(pool)) {
+            notes.push(format!("the program declares pool '{pool}' for {}, and its files are on this sheet for {}", other.name(), vendor.name()));
+        }
+    }
+    let written = |e: String| format!("{e}\nNo sheet was written.");
+    let mut made = make(&files, Some(vendor), &args.pool, &tube, &mut notes).map_err(written)?;
+    let report = review(&mut made.oligos, vendor, args.pool.allow_difficult, &mut notes).map_err(written)?;
+    if let Err(e) = nucle_durable::write_atomic(args.out.as_ref(), render(format, &made.oligos).as_ref()) {
+        return Err(format!("Error writing '{}': {e}", args.out));
+    }
+    Ok(Order { vendor, made, report, notes })
+}
 
+/// The oligos of an order for `files`, into a tube that holds `tube`, or why
+/// they would not do there. What is worth knowing and stops nothing goes to
+/// `notes`. `vendor` is who is to make them, if that is known;
+/// [`review`] says whether it would.
+pub fn make(files: &[StoredFile], vendor: Option<Vendor>, args: &PoolArgs, tube: &Tube, notes: &mut Vec<String>) -> Result<Made, String> {
+    let flanks = args.flank.as_deref().map(Flanks::parse).transpose()?;
+    let first = first_primer(args.first_primer, files.len(), tube, notes)?;
     // The header can be written in several ways; one the vendor can make.
     let fine = |strand: &DnaStrand| {
         let oligo = Oligo { name: String::new(), sequence: strand.to_string() };
         let made = flanks.as_ref().map_or(oligo.sequence.clone(), |f| f.wrap(&oligo).sequence);
-        vendor.difficulties(&made).is_empty()
+        vendor.is_none_or(|vendor| vendor.difficulties(&made).is_empty())
     };
-    let Sheet { mut oligos, strands, files: ordered } = strands_of(&files, first, &tube, &fine)?;
-    notes.extend(stray_primer_sites(&ordered, &oligos, &strands, &tube));
-    notes.extend(not_rebuilt(&ordered, &strands, &tube)?);
+    let mut made = strands_of(files, first, tube, &fine)?;
+    notes.extend(stray_primer_sites(&made, tube));
+    notes.extend(not_rebuilt(&made, tube)?);
     if let Some(flanks) = &flanks {
         let mut problems = flanks.problems();
         if problems.is_empty() {
-            let (flanked, screen) = flanks.apply(&oligos);
+            let (flanked, screen) = flanks.apply(&made.oligos);
             problems = screen;
-            oligos = flanked;
+            made.oligos = flanked;
         }
         if !problems.is_empty() {
-            return Err(format!("these primers would not suit this order; no sheet written:\n  {}", problems.join("\n  ")));
+            return Err(format!("these primers would not suit this order:\n  {}", problems.join("\n  ")));
         }
     }
-    let report = check(vendor, &oligos);
+    made.flanks = flanks;
+    Ok(made)
+}
+
+/// Whether `vendor` would take `oligos` and make them well, or why not. With
+/// `allow_difficult` those it says it has trouble with are renamed to say so.
+pub fn review(oligos: &mut [Oligo], vendor: Vendor, allow_difficult: bool, notes: &mut Vec<String>) -> Result<OrderCheck, String> {
+    let report = check(vendor, oligos);
     if !report.problems.is_empty() {
-        return Err(format!("{} would not take this order; no sheet written:\n  {}", vendor.name(), report.problems.join("\n  ")));
+        return Err(format!("{} would not take this order:\n  {}", vendor.name(), report.problems.join("\n  ")));
     }
     if !report.difficult.is_empty() {
-        if !args.allow_difficult {
-            return Err(format!(
-                "{} of {} oligos are past {}'s limits; no sheet written:\n{}\n{} To order these all the same, pass --allow-difficult.",
-                report.difficult.len(),
-                report.oligos,
-                vendor.name(),
-                listed(&report.difficult),
-                how_to_avoid(&report.difficult)
-            ));
+        let past = format!("{} of {} oligos are past {}'s limits", report.difficult.len(), report.oligos, vendor.name());
+        if !allow_difficult {
+            return Err(format!("{past}:\n{}\n{} To order these all the same, pass --allow-difficult.", listed(&report.difficult), how_to_avoid(&report.difficult)));
         }
-        notes.push(format!("{} of {} oligos are past {}'s limits and are named {OVER_LIMITS} on the sheet:\n{}", report.difficult.len(), report.oligos, vendor.name(), listed(&report.difficult)));
+        notes.push(format!("{past} and are named {OVER_LIMITS}:\n{}", listed(&report.difficult)));
         let over: HashSet<&str> = report.difficult.iter().map(|d| d.oligo.as_str()).collect();
         for oligo in oligos.iter_mut().filter(|o| over.contains(o.name.as_str())) {
             oligo.name.push_str(OVER_LIMITS);
@@ -126,10 +180,7 @@ fn order(args: &OrderArgs, passphrase: Option<&str>) -> Result<Order, String> {
             report.beyond_practice, report.oligos
         ));
     }
-    if let Err(e) = nucle_durable::write_atomic(args.out.as_ref(), render(format, &oligos).as_ref()) {
-        return Err(format!("Error writing '{}': {e}", args.out));
-    }
-    Ok(Order { vendor, flanks, files: ordered, notes, report })
+    Ok(report)
 }
 
 /// The archive header's strands are named this and their number.
@@ -211,12 +262,29 @@ fn first_primer(asked: Option<usize>, files: usize, tube: &Tube, notes: &mut Vec
     Ok(first)
 }
 
+impl OrderedFile {
+    pub fn primers_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "file": self.name,
+            "pair": self.primers.id,
+            "forward": self.primers.forward.to_string(),
+            "reverse": self.primers.reverse.to_string(),
+        })
+    }
+}
+
+impl std::fmt::Display for OrderedFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({} bytes), primers {}: {} and {}", self.name, self.bytes, self.primers.id, self.primers.forward, self.primers.reverse)
+    }
+}
+
 impl Order {
     fn print(&self, out: &str, json: bool) {
         for note in &self.notes {
             eprintln!("Note: {note}");
         }
-        let Order { vendor, flanks, files, notes, report } = self;
+        let Order { vendor, made: Made { flanks, files, .. }, notes, report } = self;
         if json {
             println!(
                 "{}",
@@ -224,12 +292,7 @@ impl Order {
                     "vendor": vendor.name(),
                     "out": out,
                     "files": files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
-                    "primers": files.iter().map(|f| serde_json::json!({
-                        "file": f.name,
-                        "pair": f.primers.id,
-                        "forward": f.primers.forward.to_string(),
-                        "reverse": f.primers.reverse.to_string(),
-                    })).collect::<Vec<_>>(),
+                    "primers": files.iter().map(OrderedFile::primers_json).collect::<Vec<_>>(),
                     "over_limits": report.difficult.iter().map(|d| serde_json::json!({ "oligo": format!("{}{OVER_LIMITS}", d.oligo), "reasons": d.reasons })).collect::<Vec<_>>(),
                     "copies": report.copies,
                     "folding": report.folding,
@@ -252,7 +315,7 @@ impl Order {
         }
         println!("Wrote {} oligos ({}-{} nt) for {} to {}.", report.oligos, report.shortest, report.longest, vendor.name(), out);
         for file in files {
-            println!("  {} ({} bytes), primers {}: {} and {}", file.name, file.bytes, file.primers.id, file.primers.forward, file.primers.reverse);
+            println!("  {file}");
         }
         if let Some(f) = flanks {
             println!(
@@ -275,9 +338,11 @@ impl Order {
 }
 
 /// One file to synthesize.
-struct StoredFile {
+pub struct StoredFile {
     /// `<pool>/<name>`, as the program's pools hold it.
-    name: String,
+    pub name: String,
+    /// The profile its pool is declared with.
+    pub profile: String,
     bytes: Vec<u8>,
     codec: CodecKind,
     /// Reed-Solomon parity strands per stripe.
@@ -285,18 +350,18 @@ struct StoredFile {
 }
 
 /// What a run of a program leaves to synthesize.
-struct Stored {
+pub struct Stored {
     /// In the order the program stored them.
-    files: Vec<StoredFile>,
-    /// What the run did that the sheet does not hold.
-    notes: Vec<String>,
+    pub files: Vec<StoredFile>,
+    /// What the run did that leaves no file to order.
+    pub notes: Vec<String>,
 }
 
 /// Runs the program at `path` as `nucle run` does, against pools in memory,
 /// and gives back the files stored for real when it ends. However a file got
 /// there (a statement, a `let`, a function, a closure, a loop, a pipeline)
 /// and whatever happened to it afterwards, the pools have it or they do not.
-fn files_left_stored(path: &str, vendor: Vendor) -> Result<Stored, String> {
+pub fn files_left_stored(path: &str) -> Result<Stored, String> {
     let source = std::fs::read_to_string(path).map_err(|e| format!("Error reading source file '{path}': {e}"))?;
     let mut plan = nucle_lang::compile(&source).map_err(|e| e.to_string())?;
     let mut notes = Vec::new();
@@ -307,7 +372,7 @@ fn files_left_stored(path: &str, vendor: Vendor) -> Result<Stored, String> {
 
     let base = Path::new(path).parent().unwrap_or_else(|| Path::new("."));
     let mut os = NucleOS::new(100);
-    let run = nucle_lang::execute_program(&mut os, &mut plan, base).map_err(|e| format!("the program stops before its end, so no sheet was written: {e}"))?;
+    let run = nucle_lang::execute_program(&mut os, &mut plan, base).map_err(|e| format!("the program stops before its end, so what it would store is not known: {e}"))?;
     notes.extend(run.steps.iter().filter(|step| step.starts_with('✗')).map(|step| format!("failed in the run: {}", step.trim_start_matches('✗').trim())));
 
     // A real store must be on the sheet, deleted, or named above.
@@ -323,7 +388,7 @@ fn files_left_stored(path: &str, vendor: Vendor) -> Result<Stored, String> {
     for file in current {
         let Some(real) = newest_real_version(&os.catalog, file) else {
             if last_effect.get(&file.filename) == Some(&Effect::Synthesis) {
-                return Err(format!("'{}' was stored through simulated noise, so its strands are not the ones to order; no sheet was written", file.filename));
+                return Err(format!("'{}' was stored through simulated noise, so its strands are not the ones to order", file.filename));
             }
             continue;
         };
@@ -335,7 +400,13 @@ fn files_left_stored(path: &str, vendor: Vendor) -> Result<Stored, String> {
     }
     let mut files = Vec::new();
     for file in wanted {
+        let pool = file.filename.split('/').next().unwrap_or_default();
+        let profile = plan.program.declarations.iter().find_map(|d| match d {
+            Declaration::Pool(p) if p.name == pool => Some(p.profile.to_string()),
+            _ => None,
+        });
         files.push(StoredFile {
+            profile: profile.ok_or_else(|| format!("'{}' was stored into a pool the program does not declare", file.filename))?,
             bytes: os.dna_read_version(&file.filename, file.version)?,
             codec: CodecKind::from_codec_name(&file.codec).ok_or_else(|| format!("'{}' is in a codec this version does not write: {}", file.filename, file.codec))?,
             parity: file.rs_parity_per_stripe,
@@ -344,14 +415,6 @@ fn files_left_stored(path: &str, vendor: Vendor) -> Result<Stored, String> {
     }
     if files.is_empty() {
         return Err("the program stores nothing to synthesize: no real file is left in its pools when it ends".to_string());
-    }
-    for declaration in &plan.program.declarations {
-        let Declaration::Pool(pool) = declaration else { continue };
-        let other = Vendor::parse(&pool.profile.to_string()).filter(|&other| other != vendor);
-        let holds_a_file = files.iter().any(|file| file.name.split('/').next() == Some(pool.name.as_str()));
-        if let Some(other) = other.filter(|_| holds_a_file) {
-            notes.push(format!("the program declares pool '{}' for {}, and its files are on this sheet for {}", pool.name, other.name(), vendor.name()));
-        }
     }
     Ok(Stored { files, notes })
 }
@@ -365,15 +428,6 @@ fn is_real(file: &DnaFile) -> bool {
     file.manifest.as_ref().is_none_or(|m| m.simulation_assumptions.is_none())
 }
 
-/// What synthesis has to make, before any outer primers go on.
-struct Sheet {
-    oligos: Vec<Oligo>,
-    /// The oligos' strands in the same order, each with the number of its
-    /// primer pair; the header's have none.
-    strands: Vec<(Option<usize>, DnaStrand)>,
-    files: Vec<OrderedFile>,
-}
-
 /// The archive header's strands, then each file's data and parity strands
 /// with their primers. The files go into a pool of their own, from primer
 /// pair number `first` on, so the sheet uses one pair per file however many
@@ -381,7 +435,7 @@ struct Sheet {
 ///
 /// `fine` says whether the vendor can make a strand, once it is on the
 /// sheet.
-fn strands_of(files: &[StoredFile], first: usize, tube: &Tube, fine: &dyn Fn(&DnaStrand) -> bool) -> Result<Sheet, String> {
+fn strands_of(files: &[StoredFile], first: usize, tube: &Tube, fine: &dyn Fn(&DnaStrand) -> bool) -> Result<Made, String> {
     let mut os = NucleOS::new(first + files.len());
     os.skip_primers(first);
     for file in files {
@@ -391,21 +445,23 @@ fn strands_of(files: &[StoredFile], first: usize, tube: &Tube, fine: &dyn Fn(&Dn
         os.dna_write_with_codec(&file.name, &file.bytes, file.parity, file.codec)?;
     }
     let header = header_strands(&os, tube, fine)?;
-    let mut sheet = Sheet {
+    let mut sheet = Made {
         oligos: header.iter().enumerate().map(|(i, s)| Oligo { name: format!("{HEADER_NAME}{i}"), sequence: s.to_string() }).collect(),
         strands: header.into_iter().map(|s| (None, s)).collect(),
         files: Vec::new(),
+        flanks: None,
     };
     let labels = labels(files);
     for ((file, label), pair) in files.iter().zip(labels).zip(first..) {
         let lost = || format!("'{}' did not reach the sheet", file.name);
         let stored = os.catalog.get_by_name(&file.name).ok_or_else(lost)?;
+        let start = sheet.oligos.len();
         for entry in os.pool.get_file_strands(&stored.file_id) {
             let kind = if entry.is_parity { "p" } else { "d" };
             sheet.oligos.push(Oligo { name: format!("{label}_{kind}{}", entry.strand_index), sequence: entry.strand.to_string() });
             sheet.strands.push((Some(pair), entry.strand.clone()));
         }
-        sheet.files.push(OrderedFile { name: file.name.clone(), bytes: file.bytes.len(), pair, primers: os.primers.get(&stored.primer_id).ok_or_else(lost)?.clone() });
+        sheet.files.push(OrderedFile { name: file.name.clone(), bytes: file.bytes.len(), pair, primers: os.primers.get(&stored.primer_id).ok_or_else(lost)?.clone(), oligos: start..sheet.oligos.len() });
     }
     match share_primers(&sheet.files) {
         Some(clash) => Err(clash),
@@ -444,7 +500,8 @@ fn share_primers(files: &[OrderedFile]) -> Option<String> {
 /// strand that holds the last bases of one, on either strand. Extension
 /// starts from those bases, so fetching that file would copy this strand
 /// too, or part of one.
-fn stray_primer_sites(files: &[OrderedFile], oligos: &[Oligo], strands: &[(Option<usize>, DnaStrand)], tube: &Tube) -> Option<String> {
+fn stray_primer_sites(made: &Made, tube: &Tube) -> Option<String> {
+    let Made { files, oligos, strands, .. } = made;
     let mut ends: HashMap<String, usize> = HashMap::new();
     for (i, file) in files.iter().enumerate() {
         for primer in [&file.primers.forward, &file.primers.reverse] {
@@ -474,10 +531,11 @@ fn stray_primer_sites(files: &[OrderedFile], oligos: &[Oligo], strands: &[(Optio
 
 /// The files `nucle restore` would not give back from reads of this sheet's
 /// strands and those already in the tube, tried on the strands themselves.
-fn not_rebuilt(files: &[OrderedFile], strands: &[(Option<usize>, DnaStrand)], tube: &Tube) -> Result<Vec<String>, String> {
+fn not_rebuilt(made: &Made, tube: &Tube) -> Result<Vec<String>, String> {
+    let Made { files, strands, .. } = made;
     let in_tube = tube.parts.iter().flat_map(|part| &part.strands);
     let reads: Vec<DnaStrand> = strands.iter().chain(in_tube).map(|(_, strand)| strand.clone()).collect();
-    let report = restore_from_reads(&reads, None).map_err(|e| format!("the sheet does not read back, so it was not written: {e}"))?;
+    let report = restore_from_reads(&reads, None).map_err(|e| format!("the order does not read back: {e}"))?;
     let missing = |file: &&OrderedFile| !report.files.iter().any(|r| r.name == file.name && r.bytes.is_some());
     Ok(files
         .iter()
@@ -521,7 +579,7 @@ mod tests {
 
     fn file(name: &str, pair: usize) -> OrderedFile {
         let primers = NucleOS::new(4).primers.primers[pair].clone();
-        OrderedFile { name: name.into(), bytes: 1, pair, primers }
+        OrderedFile { name: name.into(), bytes: 1, pair, primers, oligos: 0..0 }
     }
 
     #[test]
@@ -561,14 +619,19 @@ mod tests {
     #[test]
     fn a_primer_site_inside_another_strand_is_found() {
         let files = [file("a", 0), file("b", 1)];
+        let made = |strands: &[(Option<usize>, DnaStrand)]| Made {
+            oligos: ["a_d0", "b_d0"].map(|name| Oligo { name: name.into(), sequence: String::new() }).to_vec(),
+            files: vec![file("a", 0), file("b", 1)],
+            strands: strands.to_vec(),
+            flanks: None,
+        };
         let tagged = |f: &OrderedFile, payload: &DnaStrand| (Some(f.pair), f.primers.tag_strand(payload));
         let plain = DnaStrand::from_str(&"ACGTCA".repeat(10)).unwrap();
         let end = DnaStrand::new(files[1].primers.reverse.bases()[8..].to_vec()).reverse_complement();
-        let oligos = ["a_d0", "b_d0"].map(|name| Oligo { name: name.into(), sequence: String::new() });
         let clean = [tagged(&files[0], &plain), tagged(&files[1], &plain)];
-        assert_eq!(stray_primer_sites(&files, &oligos, &clean, &Tube::default()), None);
+        assert_eq!(stray_primer_sites(&made(&clean), &Tube::default()), None);
         let holding = [tagged(&files[0], &end), clean[1].clone()];
-        let found = stray_primer_sites(&files, &oligos, &holding, &Tube::default()).unwrap();
+        let found = stray_primer_sites(&made(&holding), &Tube::default()).unwrap();
         assert!(found.starts_with("1 strand(s)") && found.contains("a_d0 holds the end of a primer of b (P0001)"), "{found}");
     }
 }

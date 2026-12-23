@@ -14,14 +14,8 @@
 //! What a sequence may look like is in [`Vendor::chemistry`], with the page
 //! each number is from and the product it was written for.
 
+pub use nucle_lang::hardware::Oligo;
 use std::collections::{HashMap, HashSet};
-
-/// One oligo to synthesize.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Oligo {
-    pub name: String,
-    pub sequence: String,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Vendor {

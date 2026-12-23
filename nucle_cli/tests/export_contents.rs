@@ -25,7 +25,7 @@ fn export(dir: &Path, files: &[&str], program: &str) -> Output {
 fn batch(dir: &Path) -> Vec<String> {
     let text = std::fs::read_to_string(dir.join("batch.json")).unwrap();
     let requests: serde_json::Value = serde_json::from_str(&text).unwrap();
-    let mut batch: Vec<String> = requests.as_array().unwrap().iter().map(|r| format!("{} {}", r["effect"].as_str().unwrap(), r["target"].as_str().unwrap())).collect();
+    let mut batch: Vec<String> = requests.as_array().unwrap().iter().filter(|r| r["target"] != "archive header").map(|r| format!("{} {}", r["effect"].as_str().unwrap(), r["target"].as_str().unwrap())).collect();
     batch.sort();
     batch
 }
@@ -110,4 +110,46 @@ fn a_request_names_the_pool_its_file_is_in() {
         assert!(out.status.success(), "{}", stderr(&out));
         assert_eq!(batch(&dir), ["Destructive hot/a.txt", "Synthesis cold/a.txt"]);
     }
+}
+
+/// A batch file is for a lab to act on, so it holds the strands: the same as
+/// an order sheet, each file's with its request.
+#[test]
+fn a_batch_file_holds_the_strands_to_make() {
+    let dir = scratch("strands");
+    let program = "pool spare: DnaPool { codec: Hedges, redundancy: 3x, profile: IDT }\nstore \"a.txt\" into cold\nstore \"b.txt\" into spare\n";
+    let out = export(&dir, &["a.txt", "b.txt"], program);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let read = || std::fs::read_to_string(dir.join("batch.json")).unwrap();
+    let requests: serde_json::Value = serde_json::from_str(&read()).unwrap();
+    let strands = |r: &serde_json::Value| r["detail"]["Synthesis"]["strands"].as_array().unwrap().len();
+    let summary: Vec<_> = requests.as_array().unwrap().iter().map(|r| (r["target"].as_str().unwrap(), r["profile"].as_str().unwrap(), strands(r))).collect();
+    // Two vendors, two tubes, a header for each and no two alike.
+    assert_eq!(summary, [("cold/a.txt", "Twist", 4), ("spare/b.txt", "IDT", 4), ("archive header", "Twist", 3), ("archive header", "IDT", 4)]);
+    let mut sequences = std::collections::HashSet::new();
+    let all = requests.as_array().unwrap().iter().flat_map(|r| r["detail"]["Synthesis"]["strands"].as_array().unwrap());
+    assert!(all.clone().all(|s| sequences.insert(s["sequence"].as_str().unwrap())));
+
+    // Both tubes mixed still give both files back.
+    let fasta: String = all.map(|s| format!(">{}\n{}\n", s["name"].as_str().unwrap(), s["sequence"].as_str().unwrap())).collect();
+    std::fs::write(dir.join("mixture.fasta"), fasta).unwrap();
+    let restored = Command::new(env!("CARGO_BIN_EXE_nucle-cli")).args(["restore", "mixture.fasta", "--out", "restored"]).current_dir(&dir).output().unwrap();
+    assert!(restored.status.success(), "{}{}", String::from_utf8_lossy(&restored.stdout), stderr(&restored));
+    assert_eq!(std::fs::read_to_string(dir.join("restored/spare/b.txt")).unwrap(), "b.txt");
+
+    // The same every time.
+    let first = read();
+    assert!(export(&dir, &["a.txt", "b.txt"], program).status.success());
+    assert_eq!(read(), first);
+}
+
+/// Where the program cannot run, the batch still says what to do, and that it
+/// does not say what to make.
+#[test]
+fn a_batch_without_strands_says_so() {
+    let dir = scratch("nostrands");
+    let out = export(&dir, &[], "store \"a.txt\" into cold\ndelete \"older.bin\" from cold confirm physical_key\n");
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(batch(&dir), ["Destructive cold/older.bin", "Synthesis cold/a.txt"]);
+    assert!(stderr(&out).contains("does not hold all of the strands"), "{}", stderr(&out));
 }

@@ -17,11 +17,17 @@
 //! defaults reflecting TAPI's documented email+token model but are
 //! overridable in case the real names differ.
 //!
+//! Public clients of TAPI show an order placed in four requests (constructs,
+//! scores, a quote, the order) for genes and gene fragments. The one request
+//! here, which holds every oligo of a pool, is not among them, so the CLI
+//! does not send it to Twist's own hosts: see docs/hardware-providers.md.
+//!
 //! Untested against a live Twist account -- there are no TAPI credentials
 //! available in this project's development environment -- but every
 //! request below is a genuine HTTP call, not a mock.
 
-use crate::provider::{ImmediateJobHandle, JobHandle, JobStatus, Provider, ProviderCapabilities, TWIST_CAPABILITIES};
+use crate::order_sheet::Vendor;
+use crate::provider::{check_capabilities, strands_to_order, ImmediateJobHandle, JobHandle, JobStatus, Provider, ProviderCapabilities, TWIST_CAPABILITIES};
 use nucle_lang::hardware::HardwareRequest;
 use serde::{Deserialize, Serialize};
 
@@ -66,12 +72,19 @@ impl TwistConfig {
 #[derive(Serialize)]
 struct TwistOrderRequest {
     name: String,
+    /// Says that the constructs are oligos of one pool: the construct types
+    /// public clients of TAPI use are all double-stranded genes and
+    /// fragments.
+    product: &'static str,
     constructs: Vec<TwistConstruct>,
 }
 
+/// `name` and `sequences` are the fields public clients of TAPI give a
+/// construct.
 #[derive(Serialize)]
 struct TwistConstruct {
     name: String,
+    sequences: [String; 1],
 }
 
 #[derive(Deserialize)]
@@ -144,12 +157,18 @@ impl Provider for TwistProvider {
 
     fn capabilities(&self) -> ProviderCapabilities { TWIST_CAPABILITIES }
 
+    fn validate_batch(&self, batch: &[HardwareRequest]) -> Result<(), String> {
+        check_capabilities(self.capabilities(), batch)?;
+        strands_to_order(Vendor::Twist, batch).map(|_| ())
+    }
+
     fn submit(&self, batch: &[HardwareRequest]) -> Box<dyn JobHandle> {
-        let constructs = batch
-            .iter()
-            .map(|request| TwistConstruct { name: request.target.clone() })
-            .collect();
-        let body = TwistOrderRequest { name: format!("NucleOS batch ({} constructs)", batch.len()), constructs };
+        let strands = match strands_to_order(Vendor::Twist, batch) {
+            Ok(strands) => strands,
+            Err(e) => return Box::new(ImmediateJobHandle::new(Err(e))),
+        };
+        let constructs: Vec<TwistConstruct> = strands.into_iter().map(|oligo| TwistConstruct { name: oligo.name.clone(), sequences: [oligo.sequence.clone()] }).collect();
+        let body = TwistOrderRequest { name: format!("NucleOS oligo pool ({} oligos)", constructs.len()), product: "oligo pool", constructs };
 
         let url = format!("{}{}", self.config.base_url, self.config.order_path);
         let result = self
@@ -215,7 +234,7 @@ impl JobHandle for TwistJobHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::synthesis_request;
+    use crate::fixtures::{strands_request, synthesis_request};
 
     fn test_config(base_url: String) -> TwistConfig {
         TwistConfig::new(base_url, "/orders", "/orders/{id}", "lab@example.com", "test-token")
@@ -263,7 +282,7 @@ mod tests {
         handle_one_order_then_one_status(server, "order-123", "in_progress", headers.clone());
 
         let provider = TwistProvider::new(test_config(base_url));
-        let handle = provider.submit(&[synthesis_request("gene_a.fasta")]);
+        let handle = provider.submit(&[strands_request("gene_a.fasta", "Twist")]);
         let status = handle.status();
 
         assert_eq!(status, JobStatus::Running);
@@ -278,7 +297,7 @@ mod tests {
         handle_one_order_then_one_status(server, "order-456", "shipped", std::sync::Arc::new(std::sync::Mutex::new(Vec::new())));
 
         let provider = TwistProvider::new(test_config(base_url));
-        let handle = provider.submit(&[synthesis_request("gene_b.fasta")]);
+        let handle = provider.submit(&[strands_request("gene_b.fasta", "Twist")]);
         assert!(matches!(handle.status(), JobStatus::Complete(_)));
     }
 
@@ -288,14 +307,24 @@ mod tests {
         handle_one_order_then_one_status(server, "order-789", "cancelled", std::sync::Arc::new(std::sync::Mutex::new(Vec::new())));
 
         let provider = TwistProvider::new(test_config(base_url));
-        let handle = provider.submit(&[synthesis_request("gene_c.fasta")]);
+        let handle = provider.submit(&[strands_request("gene_c.fasta", "Twist")]);
         assert!(matches!(handle.status(), JobStatus::Failed(_)));
+    }
+
+    /// Reaches no server: nothing listens on this port.
+    #[test]
+    fn a_name_without_strands_is_not_submitted() {
+        let provider = TwistProvider::new(test_config("http://127.0.0.1:1".to_string()));
+        let batch = [strands_request("a.bin", "Twist"), synthesis_request("b.bin")];
+        assert!(provider.validate_batch(&batch).unwrap_err().contains("'b.bin' holds no strands"));
+        assert!(matches!(provider.submit(&batch).status(), JobStatus::Failed(why) if why.contains("holds no strands")));
+        assert_eq!(provider.validate_batch(&batch[..1]), Ok(()));
     }
 
     #[test]
     fn unreachable_base_url_fails_submit_cleanly() {
         let provider = TwistProvider::new(test_config("http://127.0.0.1:1".to_string()));
-        let handle = provider.submit(&[synthesis_request("gene_d.fasta")]);
+        let handle = provider.submit(&[strands_request("gene_d.fasta", "Twist")]);
         assert!(matches!(handle.status(), JobStatus::Failed(_)));
     }
 

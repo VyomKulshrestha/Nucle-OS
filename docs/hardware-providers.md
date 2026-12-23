@@ -52,6 +52,19 @@ lab with the files the program ends with, whatever the lab held before:
 - A file the program deletes again is not synthesized. The last delete of a
   name is always asked for, since the lab may hold that file from before.
 
+Each request for synthesis holds the strands to make, primers included, as
+`nucle hardware order` writes them, and one more holds the archive header's.
+The whole is one tube. Pools the program declares for Twist and for IDT are
+two tubes, each with its own header, that share no primers. A pool declared
+for a sequencer's profile is checked against no vendor's limits. `--flank`,
+`--in-tube`, `--first-primer` and `--allow-difficult` mean what they mean for
+[order sheets](#order-sheets). `let s = synthesise archive via Twist` asks for
+what `archive` holds, which the requests for its files already do, so it is
+left out. If the program does not run here, because a file is not at hand or
+it deletes one it did not store, the batch names what to do and the command
+says that the strands are missing; `twist` and `idt` are not sent such a
+batch.
+
 `nucle_lang/tests/export_model.rs` carries the batches of random programs out
 on a model of a lab and compares. Stores that fail in the run are named, and
 so is a `let` that sequences through a function: write `sequence ... confirm
@@ -79,6 +92,10 @@ hardware` at the top level to have it in the batch.
   submitted, so an earlier accepted job remains resumable if a later source
   fails. If the last record was cut short by a crash, `status` leaves it out
   with a warning and reads the others.
+  A synthesis job's record also has the number of oligos ordered and
+  the SHA-256 of their `name,sequence` lines, so it can be told later whether
+  the program still gives what was ordered. Job files are in version 2 for
+  this; version 1 is read as before, and earlier releases refuse version 2.
 - A successful vendor export means `Submitted`, not `Complete`. Use
   `hardware status` until the provider reports a terminal state. A polling or
   transport error exits non-zero but does not remove the job file; retrying the
@@ -259,9 +276,35 @@ check the sheet against the vendor's current page before uploading it.
 }
 ```
 
-`base_url`, both endpoint paths, and—where necessary—the two header names must
-be verified against the account-gated TAPI reference for the account. The CLI
-does not guess them.
+The order is one `POST` to `order_path`:
+
+```json
+{
+  "name": "NucleOS oligo pool (23 oligos)",
+  "product": "oligo pool",
+  "constructs": [
+    { "name": "pilot_pilot.txt_d0", "sequences": ["GGACAGGAGACG..."] }
+  ]
+}
+```
+
+It is sent only if every request in the batch has strands and Twist's limits
+allow them. The answer must hold the order's `id`.
+
+**Twist's own API does not take this request, as far as is public**, so the
+command refuses to send it to a Twist host. TAPI's reference needs an
+account. Its public clients
+([DNA-scanner](https://github.com/Global-Biofoundries-Alliance/DNA-scanner/blob/master/Backend/Pinger/Twist.py),
+[freegenes-python](https://github.com/vsoch/freegenes-python/blob/master/freegenes/main/twist.py),
+read on 24 December 2026) place an order in four requests under
+`/v1/users/<email>/`: constructs, their scores, a quote with a delivery
+address, and the order with the quote's number and a payment method. They
+send `Authorization: JWT <token>` and `X-End-User-Token`, and their
+construct types are cloned genes and gene fragments, not oligos of a pool.
+Use `nucle hardware order` and Twist's ordering page, or put a service of
+your own at `base_url` that passes the order on. If your account's reference
+shows that a Twist host takes the request as it is, set
+`"order_format_confirmed": true`.
 
 ## IDT
 
@@ -279,8 +322,27 @@ does not guess them.
 }
 ```
 
-`token_url` defaults to the value shown. The order host and paths must be
-copied from the account's SciTools Plus documentation.
+`token_url` defaults to the value shown. The order is one `POST` to
+`order_path`:
+
+```json
+{
+  "name": "NucleOS oligo pool (23 oligos)",
+  "product": "oligo pool",
+  "items": [
+    { "name": "pilot_pilot.txt_d0", "sequence": "GGACAGGAGACG..." }
+  ]
+}
+```
+
+**IDT's published API has no request that places an order.** Its
+[Swagger](https://www.idtdna.com/restapi/swagger/ui/index) and Postman
+descriptions, read on 24 December 2026, analyse oligos and read orders,
+shipments and invoices; IDT's page on the API names cXML for placing them.
+The command refuses to send the order to an IDT host unless the config says
+`"order_format_confirmed": true`. Use `nucle hardware order` and the oPools
+page, or a service of your own at `api_base_url`. The request does not hold
+the scale: the sheet command lists the ones that take the pool.
 
 ## Illumina
 

@@ -1,6 +1,7 @@
 //! Provider trait: the sole execution-side interface for submitting
 //! hardware requests. See `nucle_lang::hardware` for the request types.
 
+use crate::order_sheet::{check, Oligo, Vendor};
 use nucle_lang::hardware::{HardwareRequest, RequestType};
 use std::time::{Duration, Instant};
 
@@ -209,6 +210,75 @@ impl JobHandle for ImmediateJobHandle {
     }
 }
 
+/// Whether every request in `batch` is of a kind and for a profile that
+/// `capabilities` takes.
+pub(crate) fn check_capabilities(capabilities: ProviderCapabilities, batch: &[HardwareRequest]) -> Result<(), String> {
+    if capabilities.requires_nonempty && batch.is_empty() {
+        return Err(format!(
+            "provider '{}' requires at least one compatible hardware request",
+            capabilities.name
+        ));
+    }
+    for request in batch {
+        let kind = RequestKind::from_request(&request.detail);
+        if !capabilities.request_kinds.contains(&kind) {
+            return Err(format!(
+                "provider '{}' cannot safely execute request type '{}'; supported request types: {}",
+                capabilities.name,
+                kind.as_str(),
+                capabilities.request_kinds.iter().map(|kind| kind.as_str()).collect::<Vec<_>>().join(", ")
+            ));
+        }
+        if !capabilities.profiles.is_empty() {
+            let detail_profile = match &request.detail {
+                RequestType::Synthesis { profile, .. }
+                | RequestType::Sequencing { profile, .. } => Some(profile.as_str()),
+                _ => None,
+            };
+            if request.profile.as_deref() != detail_profile {
+                return Err(format!(
+                    "provider '{}' received inconsistent request profile metadata",
+                    capabilities.name
+                ));
+            }
+            let profile = detail_profile.ok_or_else(|| format!(
+                "provider '{}' requires a hardware profile for request type '{}'",
+                capabilities.name,
+                kind.as_str()
+            ))?;
+            if !capabilities.profiles.contains(&profile) {
+                return Err(format!(
+                    "provider '{}' does not accept profile '{}'; supported profiles: {}",
+                    capabilities.name,
+                    profile,
+                    capabilities.profiles.join(", ")
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The strands `batch` orders from `vendor`, in the order of its requests.
+/// An error if a request names something to make and does not say what: the
+/// vendor would be sent a name, and make nothing or something else.
+pub(crate) fn strands_to_order(vendor: Vendor, batch: &[HardwareRequest]) -> Result<Vec<&Oligo>, String> {
+    let mut strands = Vec::new();
+    for request in batch {
+        let RequestType::Synthesis { strands: of_request, .. } = &request.detail else { continue };
+        if of_request.is_empty() {
+            return Err(format!("the request to synthesize '{}' holds no strands, so {} would be sent a name and nothing to make", request.target, vendor.name()));
+        }
+        strands.extend(of_request);
+    }
+    let oligos: Vec<Oligo> = strands.iter().map(|&oligo| oligo.clone()).collect();
+    let report = check(vendor, &oligos);
+    if !report.problems.is_empty() {
+        return Err(format!("{} would not take this order:\n  {}", vendor.name(), report.problems.join("\n  ")));
+    }
+    Ok(strands)
+}
+
 /// Common interface for physical DNA synthesis/sequencing hardware adapters.
 pub trait Provider {
     /// Friendly name of the provider.
@@ -220,51 +290,7 @@ pub trait Provider {
     /// Reject an incompatible batch before any network or filesystem side
     /// effect occurs.
     fn validate_batch(&self, batch: &[HardwareRequest]) -> Result<(), String> {
-        let capabilities = self.capabilities();
-        if capabilities.requires_nonempty && batch.is_empty() {
-            return Err(format!(
-                "provider '{}' requires at least one compatible hardware request",
-                capabilities.name
-            ));
-        }
-        for request in batch {
-            let kind = RequestKind::from_request(&request.detail);
-            if !capabilities.request_kinds.contains(&kind) {
-                return Err(format!(
-                    "provider '{}' cannot safely execute request type '{}'; supported request types: {}",
-                    capabilities.name,
-                    kind.as_str(),
-                    capabilities.request_kinds.iter().map(|kind| kind.as_str()).collect::<Vec<_>>().join(", ")
-                ));
-            }
-            if !capabilities.profiles.is_empty() {
-                let detail_profile = match &request.detail {
-                    RequestType::Synthesis { profile, .. }
-                    | RequestType::Sequencing { profile, .. } => Some(profile.as_str()),
-                    _ => None,
-                };
-                if request.profile.as_deref() != detail_profile {
-                    return Err(format!(
-                        "provider '{}' received inconsistent request profile metadata",
-                        capabilities.name
-                    ));
-                }
-                let profile = detail_profile.ok_or_else(|| format!(
-                    "provider '{}' requires a hardware profile for request type '{}'",
-                    capabilities.name,
-                    kind.as_str()
-                ))?;
-                if !capabilities.profiles.contains(&profile) {
-                    return Err(format!(
-                        "provider '{}' does not accept profile '{}'; supported profiles: {}",
-                        capabilities.name,
-                        profile,
-                        capabilities.profiles.join(", ")
-                    ));
-                }
-            }
-        }
-        Ok(())
+        check_capabilities(self.capabilities(), batch)
     }
 
     /// Submit a batch of hardware requests, returning immediately with a

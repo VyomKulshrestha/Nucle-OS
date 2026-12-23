@@ -52,15 +52,40 @@ fn run_export(
     command.output().expect("failed to spawn nucle-cli export")
 }
 
+/// A program that stores one file into a pool for `profile` and asks for the
+/// pool's synthesis.
 fn write_synthesis_program(dir: &Path, profile: &str) -> PathBuf {
     let path = dir.join("synthesis.nsl");
     let error_rate = if profile == "IDT" { "0.05%" } else { "0.03%" };
+    std::fs::write(dir.join("records.csv"), "id,value\n1,42\n2,43\n").unwrap();
     std::fs::write(
         &path,
-        format!("pool archive: DnaPool {{ codec: Ternary, redundancy: 3x, profile: {profile} }}\nlet strands: Pool<{profile}, {error_rate}> = synthesise archive via {profile} confirm hardware\n"),
+        format!("pool archive: DnaPool {{ codec: Hedges, redundancy: 3x, profile: {profile} }}\nstore \"records.csv\" into archive\nlet strands: Pool<{profile}, {error_rate}> = synthesise archive via {profile} confirm hardware\n"),
     )
     .unwrap();
     path
+}
+
+/// The oligos `nucle hardware order` writes for `source`, as name and
+/// sequence.
+fn sheet(source: &Path, vendor: &str) -> Vec<(String, String)> {
+    let out = source.with_file_name("sheet.csv");
+    let ordered = Command::new(nucle_cli_bin()).args(["hardware", "order"]).arg(source).args(["--vendor", vendor, "--out"]).arg(&out).output().unwrap();
+    assert!(ordered.status.success(), "{}", String::from_utf8_lossy(&ordered.stderr));
+    let text = std::fs::read_to_string(out).unwrap();
+    text.lines().skip(1).map(|l| l.split_once(',').map(|(n, s)| (n.to_string(), s.to_string())).unwrap()).collect()
+}
+
+/// The oligos in an order's request body, whose list is `list` and whose
+/// entries hold their bases in `bases`; the header's come last in a batch and
+/// first on a sheet.
+fn ordered(body: &str, list: &str, bases: &str) -> Vec<(String, String)> {
+    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(body["product"], "oligo pool");
+    let sequence = |item: &serde_json::Value| item[bases].as_str().or(item[bases][0].as_str()).unwrap().to_string();
+    let mut oligos: Vec<_> = body[list].as_array().unwrap().iter().map(|item| (item["name"].as_str().unwrap().to_string(), sequence(item))).collect();
+    oligos.sort_by_key(|(name, _)| !name.starts_with("header_"));
+    oligos
 }
 
 fn write_sequencing_program(dir: &Path, profile: &str) -> PathBuf {
@@ -273,8 +298,11 @@ fn mixed_vendor_batch_is_rejected_before_job_creation_or_network_access() {
 
 #[test]
 fn twist_export_and_status_resume_against_a_loopback_server() {
-    let base_url = spawn_json_server(2, |url, _| {
+    let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = bodies.clone();
+    let base_url = spawn_json_server(2, move |url, body| {
         if url == "/orders" {
+            seen.lock().unwrap().push(body.to_string());
             r#"{"id":"twist-123"}"#.to_string()
         } else {
             r#"{"status":"complete"}"#.to_string()
@@ -309,9 +337,16 @@ fn twist_export_and_status_resume_against_a_loopback_server() {
         String::from_utf8_lossy(&submitted.stderr)
     );
     assert!(job.exists());
-    assert!(!std::fs::read_to_string(&job)
-        .unwrap()
-        .contains("dummy-token"));
+    let record = std::fs::read_to_string(&job).unwrap();
+    assert!(!record.contains("dummy-token"));
+
+    // What was sent is what a sheet for the same program holds.
+    let sheet = sheet(&source, "twist");
+    assert_eq!(ordered(&bodies.lock().unwrap()[0], "constructs", "sequences"), sheet);
+    // And the job file says what that was.
+    let entry: serde_json::Value = serde_json::from_str(record.lines().nth(1).unwrap()).unwrap();
+    assert_eq!(entry["oligos"], sheet.len());
+    assert_eq!(entry["strands_sha256"].as_str().unwrap().len(), 64);
 
     let status = run_status(&config, &job, &credentials);
     assert!(
@@ -324,10 +359,13 @@ fn twist_export_and_status_resume_against_a_loopback_server() {
 
 #[test]
 fn idt_export_and_status_resume_against_a_loopback_server() {
-    let base_url = spawn_json_server(4, |url, body| {
+    let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = bodies.clone();
+    let base_url = spawn_json_server(4, move |url, body| {
         if url == "/token" {
             r#"{"access_token":"fake-bearer"}"#.to_string()
         } else if body.contains("items") {
+            seen.lock().unwrap().push(body.to_string());
             r#"{"id":"idt-456"}"#.to_string()
         } else {
             r#"{"status":"shipped"}"#.to_string()
@@ -366,6 +404,7 @@ fn idt_export_and_status_resume_against_a_loopback_server() {
         "{}",
         String::from_utf8_lossy(&submitted.stderr)
     );
+    assert_eq!(ordered(&bodies.lock().unwrap()[0], "items", "sequence"), sheet(&source, "idt"));
     let status = run_status(&config, &job, &credentials);
     assert!(
         status.status.success(),
@@ -455,4 +494,42 @@ fn nanopore_missing_credential_fails_closed_before_connecting() {
         "credential validation must finish before job-file creation"
     );
     assert!(String::from_utf8_lossy(&output.stderr).contains("is not set"));
+}
+
+/// Orders that would make nothing, or not what the program stores, stop
+/// before anything is sent: the server counts what reaches it.
+#[test]
+fn an_order_with_nothing_to_make_is_not_sent() {
+    let dir = scratch_dir("nothing");
+    let reached = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = reached.clone();
+    let base_url = spawn_json_server(8, move |_, _| {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        r#"{"id":"never"}"#.to_string()
+    });
+    let config = dir.join("config.json");
+    let template = serde_json::json!({
+        "provider": "twist", "base_url": base_url, "order_path": "/orders", "status_path_template": "/orders/{id}",
+        "email_env": "TEST_TWIST_EMAIL", "api_token_env": "TEST_TWIST_TOKEN"
+    });
+    std::fs::write(&config, template.to_string()).unwrap();
+    std::fs::write(dir.join("zeros.bin"), [0; 400]).unwrap();
+    let pool = |codec: &str| format!("pool archive: DnaPool {{ codec: {codec}, redundancy: 3x, profile: Twist }}\n");
+    let cases = [
+        // The pool is empty: this used to order the word "strands".
+        ("empty.nsl", pool("Hedges") + "let strands: Pool<Twist, 0.03%> = synthesise archive via Twist confirm hardware\n", "stores nothing to synthesize"),
+        ("missing.nsl", pool("Hedges") + "store \"missing.csv\" into archive\n", "missing.csv"),
+        ("hard.nsl", pool("YinYang") + "store \"zeros.bin\" into archive\n", "past Twist's limits"),
+    ];
+    for (name, program, why) in cases {
+        let source = dir.join(name);
+        std::fs::write(&source, program).unwrap();
+        let job = dir.join(format!("{name}.jsonl"));
+        let out = run_export(&source, "twist", &config, &job, &[("TEST_TWIST_EMAIL", "lab@example.com"), ("TEST_TWIST_TOKEN", "dummy")], true);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{name} was sent");
+        assert!(stderr.contains(why), "{name}: {stderr}");
+        assert!(!job.exists(), "{name}");
+    }
+    assert_eq!(reached.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
