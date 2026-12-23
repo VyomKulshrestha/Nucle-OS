@@ -12,18 +12,26 @@ the core holds and what it leaves out.
 | `program_effects_sound` | no operation has an effect the rules did not report |
 | `program_ceilings_sound` | no operation runs inside a closure call whose ceiling it exceeds |
 | `program_shapes_sound` | a shaped program never reaches a call it cannot make, a value that breaks its declared type, or a `?` or `match` that meets a value it cannot take |
+| `program_progress` | a shaped program, whatever choices its run makes, has after any number of statements ended or is still running |
 
 The first three are about `Run`, a run so far: ended, or cut at any point.
 They hold of a program that never ends. `Eval` is a run that ended, and
 `eval_iff_run` proves the `Eval`s are exactly the `Run`s that ended, so the
 theorems hold of each `Eval` too.
 
+`Interpreter.lean` runs a statement on a given amount of fuel, with the
+choices a run may make read from a list, and answers ended, stuck or still
+running. `interp_means` proves every answer right, so `Stuck`, the list of
+ways to fail that `program_shapes_sound` is about, misses none.
+`interp_ended_iff`, `interp_running_iff` and `interp_stuck_iff` prove that
+some choices reach every run.
+
 `Checker.lean` turns the rules into a checker Lean can run. `check`
 computes a statement's effects, or rejects it, and `check_sound` proves its
 answer is a derivation of the rules, so `accept_effects_sound`,
 `accept_ceilings_sound` and `accept_confirmed` hold for every program it
-accepts; `shapedB` does the same for shapes (`accept_shapes_sound`).
-These theorems need the list of functions that was
+accepts; `shapedB` does the same for shapes (`accept_shapes_sound`,
+`accept_progress`). These theorems need the list of functions that was
 checked to be complete; `programOf_covers` proves it is for a program built
 from a list, as `nsl-check` builds its own. The file ends with a program
 that deletes for ever: the checker accepts it, it has no `Eval`, and it has

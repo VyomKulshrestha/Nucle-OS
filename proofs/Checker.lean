@@ -1,4 +1,4 @@
-import NucleScriptCore
+import Interpreter
 
 /-!
 # A checker Lean can run
@@ -873,6 +873,14 @@ theorem accept_shapes_sound {P : Program} {En : Enums} {fs : List Name} {s : Stm
     (hcover : ∀ f d, P f = some d → f ∈ fs) (hok : programShapedB P En fs = true)
     (hs : shapedB P En [] s = true) : ¬ Stuck P [] s :=
   program_shapes_sound (programShapedB_sound hcover hok) (shapedB_sound hs)
+
+/-- Run on any fuel with any choices, it ends or is still running. -/
+theorem accept_progress {P : Program} {En : Enums} {fs : List Name} {s : Stmt}
+    (hcover : ∀ f d, P f = some d → f ∈ fs) (hok : programShapedB P En fs = true)
+    (hs : shapedB P En [] s = true) (n : Nat) (ch : List Bool) :
+    (∃ t b left ch', interp P n ch [] [] s = .ended t b left ch' ∧ Eval P [] [] s t b) ∨
+    (∃ t, interp P n ch [] [] s = .running t ∧ Run P [] [] s n t .cut) :=
+  program_progress (programShapedB_sound hcover hok) (shapedB_sound hs) n ch
 
 /-! ## Signatures -/
 

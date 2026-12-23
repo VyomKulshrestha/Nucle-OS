@@ -36,7 +36,8 @@ program whose functions they accept:
 
 A fourth, `program_shapes_sound`, says a shaped program never reaches a
 call it cannot make, a value that breaks its declared type, or a `?` or
-`match` meeting a value it cannot take.
+`match` meeting a value it cannot take. `Interpreter.lean` shows that this
+list of failures is complete.
 -/
 
 namespace NucleScript
@@ -1960,7 +1961,9 @@ to something other than a closure, or to a closure of another type than
 the call says; arguments that do not conform to their parameters' types;
 an unknown function; a value that does not conform to the type declared
 for it; a `?` on something other than a `Result`; a `match` on something
-other than an enum or a `Result`, or one no arm of which matches. -/
+other than an enum or a `Result`, or one no arm of which matches.
+`Interpreter.lean` proves that nothing is missing here (`interp_means`) and
+that each of these can happen (`interp_stuck_iff`). -/
 inductive Stuck (P : Program) : Env → Stmt → Prop
   | callUnbound {ρ x args pks} : lookup ρ x = none → Stuck P ρ (.callClosure x args pks)
   | callNotClosure {ρ x args pks v} : lookup ρ x = some v →

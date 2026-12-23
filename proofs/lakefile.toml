@@ -1,8 +1,11 @@
 name = "nucle_proofs"
-defaultTargets = ["NucleScriptCore", "Checker", "nsl-check"]
+defaultTargets = ["NucleScriptCore", "Interpreter", "Checker", "nsl-check"]
 
 [[lean_lib]]
 name = "NucleScriptCore"
+
+[[lean_lib]]
+name = "Interpreter"
 
 [[lean_lib]]
 name = "Checker"

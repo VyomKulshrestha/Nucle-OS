@@ -316,6 +316,7 @@ its body's R fits in; the least fixed point the checker computes is one.
 | `program_effects_sound` | 2: the effect of every operation a run has performed so far is in R |
 | `program_ceilings_sound` | 3: every operation a run has performed so far is allowed by the ceiling of each closure call it ran inside |
 | `program_shapes_sound` | 4: no run reaches a call it cannot make, a value that breaks its declared type, or a `?` or `match` that meets a value it cannot take |
+| `program_progress` | 4: whatever choices a run makes, after any number of statements it has ended or is still running |
 
 A value's shape is its type: for a closure, the ceilings of the closures
 it takes; for a pool, its profile; for a `Result` or an enum value, the
@@ -334,6 +335,23 @@ to, a `?` on something other than a `Result`, or a `match` none of whose
 arms fits. A generic function's body is checked once, with `P` abstract,
 and the proof covers it for every profile a call gives `P`: the call
 carries the profiles the checker inferred.
+
+`program_shapes_sound` says a run reaches none of the failures on a list,
+`Stuck`, and a list can miss one. `proofs/Interpreter.lean` proves that this
+one does not. Its `interp` runs a statement on a given amount of fuel, one
+unit for each statement it begins, and reads from a list the choices a run
+may make: which side of a branch it takes, whether a loop goes round again,
+whether a store or delete works. Whatever the statement, it has to answer:
+the run ended, it is stuck, or it was still running when the fuel ran out.
+`interp_means` proves the answers right. A run that ended is an `Eval`, one
+that is stuck is a `Stuck`, and one still running has begun exactly as many
+statements as it had fuel, so a statement that can do nothing cannot pass
+for one that is taking its time; in each case the operations performed so
+far are a `Run`'s. The converse holds as well: some choices reach every
+`Eval`, every cut `Run` and every `Stuck` (`interp_ended_iff`,
+`interp_running_iff`, `interp_stuck_iff`), so `interp` leaves no run out. For
+a shaped program that gives `program_progress`: for any fuel and any
+choices it ends or is still running.
 
 The effect rules see a function's parameter whose type is not a closure's
 as doing nothing. That is sound because a run checks what each call
@@ -360,7 +378,7 @@ something Lean can run: `check` computes a statement's R and U, or rejects
 it, and `check_sound` proves that its answer is a derivation of the rules,
 so the theorems hold for every program it accepts
 (`accept_effects_sound`, `accept_ceilings_sound`, `accept_confirmed`, and
-for shapes `accept_shapes_sound`). Each of these asks
+for shapes `accept_shapes_sound` and `accept_progress`). Each of these asks
 for the list of functions that was checked to be complete, since a function
 missing from it would go unchecked. `nsl-check` makes its program out of the
 list it read, and `programOf_covers` proves that such a program has no
