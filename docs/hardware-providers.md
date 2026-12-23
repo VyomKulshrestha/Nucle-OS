@@ -80,6 +80,17 @@ hardware` at the top level to have it in the batch.
   created.
 - Credential-bearing HTTP calls require HTTPS. Plain HTTP is accepted only
   for an explicit `localhost`, `127.0.0.1`, or `[::1]` test server.
+- An order, or a launch at Illumina, is not sent to a host of Twist's, IDT's
+  or Illumina's own unless the config says `"order_format_confirmed": true`,
+  since its form is NucleOS's own: see [Twist](#twist), [IDT](#idt) and
+  [Illumina](#illumina). The hosts go by name: `twistbioscience`,
+  `twistbioscience-staging`, `twistdna`, `idtdna` and `illumina`, any
+  subdomain of them, under any ending. Illumina's
+  [list of endpoints](https://www.illumina.com/content/dam/illumina-support/documents/product-security/documentation-section/regional-instrument-endpoints/200070476_00_Regional_and_Instrument_Specific_Network_Endpoints_for_Illumina_Cloud_Services.pdf)
+  (read on 24 December 2026) has `illumina.com` and, for China,
+  `illumina.com.cn`; no other domain was found for the two vendors of DNA,
+  whose regional sites are subdomains or paths. An address that leads to a
+  vendor under another name is not recognised.
 - Vendor endpoint paths must remain on the configured host. Status templates
   contain exactly one `{id}` placeholder, and returned job IDs are validated
   and percent-encoded before use in a URL.
@@ -303,8 +314,8 @@ It is sent only if every request in the batch has strands and Twist's limits
 allow them. The answer must hold the order's `id`.
 
 **Twist's own API does not take this request, as far as is public**, so the
-command refuses to send it to a Twist host. TAPI's reference needs an
-account. Its public clients
+command refuses to send it to a [Twist host](#safety-behavior). TAPI's
+reference needs an account. Its public clients
 ([DNA-scanner](https://github.com/Global-Biofoundries-Alliance/DNA-scanner/blob/master/Backend/Pinger/Twist.py),
 [freegenes-python](https://github.com/vsoch/freegenes-python/blob/master/freegenes/main/twist.py),
 read on 24 December 2026) place an order in four requests under
@@ -333,7 +344,9 @@ shows that a Twist host takes the request as it is, set
 }
 ```
 
-`token_url` defaults to the value shown. The order is one `POST` to
+`token_url` defaults to the value shown, so the account's name and password go
+to IDT for a token even if `api_base_url` is a service of your own; name that
+service's address for tokens if it gives its own. The order is one `POST` to
 `order_path`:
 
 ```json

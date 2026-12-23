@@ -299,11 +299,19 @@ pub fn check_order_format(config_path: &Path) -> Result<(), String> {
     ))
 }
 
-/// Whether `url` is on a host of Twist's, IDT's or Illumina's own.
+/// Whether `url` is on a host of Twist's, IDT's or Illumina's own. Illumina
+/// uses `illumina.com` and, in China, `illumina.com.cn`; the others are only
+/// known to use `.com`. A name of theirs counts under any ending, since the
+/// next country's is not known here.
 fn is_vendor_host(url: &str) -> bool {
     let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
     let host = after_scheme.split(['/', ':', '?', '#']).next().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase();
-    ["twistdna.com", "twistbioscience.com", "twistbioscience-staging.com", "idtdna.com", "illumina.com"].iter().any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
+    let name = match host.rsplit('.').collect::<Vec<_>>()[..] {
+        [country, "com" | "co" | "net" | "org", name, ..] if country.len() == 2 => name,
+        [_, name, ..] => name,
+        _ => return false,
+    };
+    ["twistdna", "twistbioscience", "twistbioscience-staging", "idtdna", "illumina"].contains(&name)
 }
 
 fn load_secret(env_name: &str, field: &str) -> Result<String, String> {
@@ -742,10 +750,10 @@ mod tests {
 
     #[test]
     fn the_vendors_own_hosts_are_known() {
-        for url in ["https://www.idtdna.com", "https://twist-api.twistdna.com", "https://api.twistbioscience.com/v1", "https://IDTDNA.com:443/x", "https://twist-api.twistbioscience-staging.com.", "https://api.basespace.illumina.com/v2"] {
+        for url in ["https://www.idtdna.com", "https://twist-api.twistdna.com", "https://api.twistbioscience.com/v1", "https://IDTDNA.com:443/x", "https://twist-api.twistbioscience-staging.com.", "https://api.basespace.illumina.com/v2", "https://api.cnn1.sh.basespace.illumina.com.cn/v2", "https://illumina.com.cn", "https://www.idtdna.co.jp", "https://twistbioscience.cn"] {
             assert!(is_vendor_host(url), "{url}");
         }
-        for url in ["http://127.0.0.1:8080", "https://orders.example.org/idtdna.com", "https://notidtdna.com", "https://idtdna.com.example.org"] {
+        for url in ["http://127.0.0.1:8080", "https://orders.example.org/idtdna.com", "https://notidtdna.com", "https://idtdna.com.example.org", "https://orders.com.cn", "https://illumina.lab.example.co.uk", "https://localhost"] {
             assert!(!is_vendor_host(url), "{url}");
         }
     }
