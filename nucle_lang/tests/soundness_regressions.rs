@@ -591,6 +591,9 @@ fn a_let_in_a_block_of_a_closure_is_made_when_the_closure_runs() {
     keeps_its_word("in both branches", &format!("let c: Fn() -> Void = fn() -> Void {{\n    {in_if}\n}}\nlet t: Void = c()\n"), "t", Effect::Pure, 0);
     keeps_its_word("in an inline closure", &format!("let t: Void = apply(fn() -> Void {{\n    {in_if}\n}})\n"), "t", Effect::Pure, 0);
     keeps_its_word("under a ceiling", &format!("let t: Void = run(fn() -> Void {{\n    {in_loop}\n}})\n"), "t", Effect::Synthesis, 0);
+    // One branch is enough, if it is the one that is taken.
+    let taken = format!("if 1 < 2 {{\n        {quiet}\n    }}\n    let u: Void = wipe()");
+    keeps_its_word("in the branch that is taken", &format!("let t: Void = run(fn() -> Void {{\n    {taken}\n}})\n"), "t", Effect::Synthesis, 0);
     keeps_its_word(
         "in an enum's closure with a ceiling",
         &format!(
@@ -715,6 +718,22 @@ fn a_call_through_a_loops_variable_runs_the_item() {
     let summary = effect_summary(&parse(&format!("{POOL}{WIPE}{program}")));
     let first = summary.declarations.iter().find(|d| d.kind == "for").unwrap();
     assert_eq!(first.effect, Effect::Pure, "the item hides the function");
+}
+
+/// Of the two branches of an `if` only the one that is taken is in the
+/// program that runs, so a ceiling looks at that one. What is wrong in the
+/// other is a warning, as it is at the top level.
+#[test]
+fn a_ceiling_looks_at_the_branch_that_is_taken() {
+    let program = |condition: &str, confirm: &str| {
+        format!("fn work() returns Void {{\n    if {condition} {{\n        delete \"a.txt\" from archive{confirm}\n    }}\n}}\nlet t: Void = run(fn() -> Void {{\n    let u: Void = work()\n}})\n")
+    };
+    keeps_its_word("the delete does not run", &program("1 > 2", " confirm physical_key"), "t", Effect::Synthesis, 0);
+    keeps_its_word("nor does an unconfirmed one", &program("1 > 2", ""), "t", Effect::Synthesis, 0);
+    let codes = diagnostic_codes(&format!("{POOL}{WIPE}{}", program("1 > 2", "")));
+    assert!(codes.contains(&"E-IF-UNTAKEN-BRANCH".to_string()), "{codes:?}");
+    let codes = diagnostic_codes(&format!("{POOL}{WIPE}{}", program("1 < 2", " confirm physical_key")));
+    assert!(codes.contains(&"E-FN-EFFECT-ARG-MISMATCH".to_string()), "{codes:?}");
 }
 
 /// An imported function is a function like any other: a closure of its name

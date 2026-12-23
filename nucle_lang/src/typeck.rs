@@ -389,7 +389,21 @@ impl TypeChecker {
         let program = &expanded;
         NEXT_NUMBER.with(|n| n.set(0));
         self.predeclare_functions(program);
-        self.effects = Rc::new(ProgramEffects::new(&self.functions, enums_in(&program.declarations)));
+        let enums = enums_in(&program.declarations);
+        self.effects = Rc::new(ProgramEffects::new(&self.functions, enums.iter().copied()));
+        // What a function does is what its body does once its blocks are
+        // resolved. Which branch an `if` takes does not depend on effects,
+        // so a first look at the program resolves them, and what it
+        // complains about is left for the second to say.
+        if self.functions.values().any(|func| has_blocks(&func.body)) {
+            let resolved: HashMap<String, FunctionDecl> = self
+                .clone()
+                .check_declarations(program)
+                .into_iter()
+                .filter_map(|decl| if let Declaration::Function(func) = decl { Some((func.name.clone(), func)) } else { None })
+                .collect();
+            self.effects = Rc::new(ProgramEffects::new(&resolved, enums));
+        }
         let checked = Program { declarations: self.check_declarations(program) };
         self.functions_predeclared = false;
         crate::operands::check(&checked, &mut self.report);
@@ -1022,25 +1036,37 @@ impl TypeChecker {
         // common shape for a side-effecting function. Bailing out on `None`
         // before this check would silently skip confirmation checking for
         // exactly that case.
-        let (does, bound) = self.effects.let_binding(binding, &self.scope);
-        if !does.confirmed() {
-            self.report.error(binding.span, "E-SYNTHESIS-UNCONFIRMED", format!(
-                "binding '{}' has {} effect and requires explicit hardware confirmation",
-                binding.name, does.effects.worst()
-            ));
-        }
+        let first_complaint = self.report.diagnostics.len();
         self.check_operations(&binding.expr);
 
-        // What the name does from here on. A closure literal's own body can
-        // call it by that name, so for one the name is bound before the body
-        // is checked; anywhere else the expression still sees whatever the
-        // name meant before.
+        // A closure literal's own body can call it by the name this binds,
+        // so for one the name is bound before the body is checked, as far as
+        // the body says what it does before its blocks are resolved;
+        // anywhere else the expression still sees whatever the name meant
+        // before.
+        let before = self.scope.get(&binding.name);
         if matches!(binding.expr, Expr::Closure { .. }) {
-            self.scope.set(&binding.name, Some(bound));
-            self.check_binding_type(binding);
-        } else {
-            self.check_binding_type(binding);
-            self.scope.set(&binding.name, Some(bound));
+            let (_, itself) = self.effects.let_binding(binding, &self.scope);
+            self.scope.set(&binding.name, Some(itself));
+        }
+        self.check_binding_type(binding);
+        self.scope.set(&binding.name, before);
+
+        // What it does, and what the name does from here on, by the bodies
+        // that will run.
+        let resolved = LetDecl { expr: with_resolved_closures(&binding.expr, &self.resolved_closures), ..binding.clone() };
+        let (does, bound) = self.effects.let_binding(&resolved, &self.scope);
+        self.scope.set(&binding.name, Some(bound));
+        if !does.confirmed() {
+            self.report.diagnostics.insert(first_complaint, Diagnostic {
+                level: DiagnosticLevel::Error,
+                code: "E-SYNTHESIS-UNCONFIRMED".to_string(),
+                message: format!(
+                    "binding '{}' has {} effect and requires explicit hardware confirmation",
+                    binding.name, does.effects.worst()
+                ),
+                span: binding.span,
+            });
         }
         // The name may have stood for an enum value before.
         if !matches!(binding.annotation, TypeExpr::Enum(_)) {
@@ -2331,7 +2357,7 @@ impl TypeChecker {
     /// (`Callable::under_ceiling`).
     fn check_fn_effect_compatibility(&mut self, expected: Option<FnEffectAnnotation>, expr: &Expr, span: Span) {
         let Some(expected) = expected else { return };
-        let Some(closure) = self.effects.closure(expr, &self.scope) else { return };
+        let Some(closure) = self.effects.closure(&with_resolved_closures(expr, &self.resolved_closures), &self.scope) else { return };
         let actual = closure.under_ceiling();
         match expr {
             Expr::Variable(name) if !closure.is_traced() => {
@@ -3399,6 +3425,12 @@ fn takes_name(body: &[Declaration], name: &str) -> bool {
             _ => false,
         },
     )
+}
+
+/// Whether `body` holds an `if` or a loop over a list, which the checker
+/// resolves, in it or in a closure.
+fn has_blocks(body: &[Declaration]) -> bool {
+    finds(body, &|decl| matches!(decl, Declaration::If(_)) || matches!(decl, Declaration::For(d) if d.files_of.is_none()), &|_| false)
 }
 
 /// Whether some declaration or expression in `body` is one `in_decl` or

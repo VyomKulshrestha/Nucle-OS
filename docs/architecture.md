@@ -208,6 +208,11 @@ function. The interpreter, the effect walk and `operands::check` each keep
 something else behind a name (a value, a type and what a call does, a pool),
 and pass it to the same functions.
 
+An `if` or a loop inside a function is resolved before the function's effects
+are worked out: `check_and_desugar` looks at the program once to resolve
+them, and then checks it with what the resolved bodies do. `nucle explain`
+goes by the program as written.
+
 Types do not say everything a `store` needs to know about its two names, so
 `operands::check` walks the desugared program after type checking with the
 scope the interpreter will have at each point. It warns about an unquoted
