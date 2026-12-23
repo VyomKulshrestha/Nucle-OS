@@ -1,0 +1,407 @@
+//! # Files whose loss costs data
+//!
+//! Pool state, pool keys, block-device images and job records are written
+//! here, so that "saved" means the bytes are on the disk and a file damaged
+//! later is noticed and has a copy to go back to.
+//!
+//! - [`write_atomic`] writes a new file beside the old one, flushes it, and
+//!   renames it over the old one. Renaming without the flush is what a power
+//!   cut punishes: the name can reach the disk before the bytes, and the
+//!   file comes back as zeros.
+//! - [`save`] does the same and keeps the file it replaces as
+//!   `<name>.previous`.
+//! - [`seal`] puts a SHA-256 of a JSON document into it, and [`check_seal`]
+//!   compares. A document without one, from before there were seals, passes.
+//! - [`load`] reads a saved file, or the previous copy when the current one
+//!   is missing or damaged, or a damaged one that can still be read when
+//!   there is nothing better, saying which and why.
+//! - [`locked`] runs a function while holding a lock file, so that a
+//!   read-change-write by one process is not interleaved with another's.
+
+use sha2::{Digest, Sha256};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind, Write};
+use std::path::{Path, PathBuf};
+
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
+/// The copy [`save`] keeps of the file it replaced.
+pub fn previous_path(path: &Path) -> PathBuf {
+    beside(path, ".previous")
+}
+
+/// Where [`save`] moves a current file that turned out to be damaged.
+pub fn damaged_path(path: &Path) -> PathBuf {
+    beside(path, ".damaged")
+}
+
+/// Flushes the directory `path` is in, so a rename in it is on the disk too.
+/// Windows has no such call for a directory; NTFS journals the rename, and
+/// the bytes it points at were flushed before it.
+fn sync_directory_of(path: &Path) {
+    #[cfg(unix)]
+    {
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        // Some file systems refuse to flush a directory; the file itself is
+        // flushed either way.
+        let _ = File::open(parent).and_then(|dir| dir.sync_all());
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// Writes `bytes` to a new file beside `path` and flushes them.
+fn write_beside(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    let tmp = beside(path, ".tmp");
+    let written = File::create(&tmp).and_then(|mut file| {
+        file.write_all(bytes)?;
+        file.sync_all()
+    });
+    match written {
+        Ok(()) => Ok(tmp),
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
+/// Replaces `path` with `bytes`. When this returns, the bytes are on the
+/// disk; until then, and if it fails, the old file is untouched. A path that
+/// is something other than a file, such as `/dev/stdout`, is written to as
+/// it is, and a symbolic link keeps pointing where it did.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let target = match fs::metadata(path) {
+        Ok(existing) if !existing.is_file() => return fs::write(path, bytes),
+        Ok(_) => fs::canonicalize(path)?,
+        Err(_) => path.to_path_buf(),
+    };
+    let tmp = write_beside(&target, bytes)?;
+    let replaced = fs::metadata(&target)
+        .map_or(Ok(()), |old| fs::set_permissions(&tmp, old.permissions()))
+        .and_then(|()| fs::rename(&tmp, &target));
+    if replaced.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    replaced?;
+    sync_directory_of(&target);
+    Ok(())
+}
+
+/// Writes `bytes` to a file that must not exist yet, flushed.
+pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(e);
+    }
+    sync_directory_of(path);
+    Ok(())
+}
+
+/// Whether the file [`save`] is about to replace should be kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Current {
+    /// It was read and is whole: it becomes the previous copy.
+    Good,
+    /// It is damaged: it is moved to `<name>.damaged`, and the previous copy
+    /// stays the last good one.
+    Damaged,
+}
+
+/// Like [`write_atomic`], keeping the file it replaces. At no point is there
+/// no good file: the previous copy is in place before the new one takes the
+/// current one's name.
+pub fn save(path: &Path, bytes: &[u8], current: Current) -> io::Result<()> {
+    let tmp = write_beside(path, bytes)?;
+    if path.exists() {
+        match current {
+            Current::Good => {
+                // A second name for the same file costs nothing and leaves
+                // the current one in place. Where there are no hard links
+                // the file is moved, and for an instant only the previous
+                // copy is there.
+                let link = beside(path, ".previous.tmp");
+                let _ = fs::remove_file(&link);
+                let kept = fs::hard_link(path, &link).and_then(|()| fs::rename(&link, previous_path(path)));
+                let _ = fs::remove_file(&link);
+                if kept.is_err() {
+                    fs::rename(path, previous_path(path))?;
+                }
+            }
+            Current::Damaged => fs::rename(path, damaged_path(path))?,
+        }
+        sync_directory_of(path);
+    }
+    fs::rename(&tmp, path)?;
+    sync_directory_of(path);
+    Ok(())
+}
+
+const SEAL_START: &str = "{\n  \"sha256\": \"";
+const SEAL_END: &str = "\",\n";
+
+/// `json`, a pretty-printed object, with the SHA-256 of itself as its first
+/// field. Readers that do not know the field skip it.
+pub fn seal(json: &str) -> Vec<u8> {
+    let Some(fields) = json.strip_prefix("{\n") else { return json.as_bytes().to_vec() };
+    format!("{SEAL_START}{}{SEAL_END}{fields}", hash(&[json.as_bytes()])).into_bytes()
+}
+
+fn hash(parts: &[&[u8]]) -> String {
+    let mut hasher = Sha256::new();
+    parts.iter().for_each(|part| hasher.update(part));
+    hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Whether a document [`seal`] made is still what it was. One without a seal
+/// passes: there is nothing to hold it to.
+pub fn check_seal(bytes: &[u8]) -> Result<(), String> {
+    if bytes.is_empty() {
+        return Err("it is empty".into());
+    }
+    if bytes.iter().all(|&b| b == 0) {
+        return Err(format!("it is {} zero bytes", bytes.len()));
+    }
+    let Some(rest) = bytes.strip_prefix(SEAL_START.as_bytes()) else { return Ok(()) };
+    let fields = rest.get(64..).and_then(|rest| rest.strip_prefix(SEAL_END.as_bytes()));
+    match fields {
+        Some(fields) if hash(&[b"{\n", fields]).as_bytes() == &rest[..64] => Ok(()),
+        _ => Err("its contents do not match its checksum".into()),
+    }
+}
+
+/// Why [`load`] did not simply return the current file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Problem {
+    /// The current file is missing or damaged, as said here, and this is the
+    /// previous copy.
+    Previous(String),
+    /// The current file does not match its checksum, as said here, and there
+    /// is no good copy of it. It can still be read, so this is it.
+    Unverified(String),
+}
+
+/// A file [`load`] read.
+#[derive(Debug)]
+pub struct Loaded<T> {
+    pub value: T,
+    pub problem: Option<Problem>,
+}
+
+impl<T> Loaded<T> {
+    /// What [`save`] should do with the current file.
+    pub fn current(&self) -> Current {
+        if self.problem.is_some() { Current::Damaged } else { Current::Good }
+    }
+}
+
+/// Reads `path` with `parse`, or the previous copy when the current one is
+/// missing, fails its checksum or does not parse. `None` when there is
+/// neither. A file that fails its checksum and still parses is better than
+/// no file, so it is used when there is no good previous copy. An error
+/// reading a file that is there, such as a missing permission, is an error
+/// and not a reason to use older data.
+pub fn load<T>(path: &Path, parse: impl Fn(&[u8]) -> Result<T, String>) -> Result<Option<Loaded<T>>, String> {
+    let read = |path: &Path| -> Result<Option<Vec<u8>>, String> {
+        match fs::read(path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("failed to read '{}': {e}", path.display())),
+        }
+    };
+    let whole = |bytes: &[u8]| check_seal(bytes).and_then(|()| parse(bytes));
+    let current = read(path)?;
+    let why = match &current {
+        Some(bytes) => match whole(bytes) {
+            Ok(value) => return Ok(Some(Loaded { value, problem: None })),
+            Err(why) => format!("'{}' is damaged: {why}", path.display()),
+        },
+        None => format!("'{}' is missing", path.display()),
+    };
+    let previous = previous_path(path);
+    let older = match read(&previous)? {
+        Some(bytes) => match whole(&bytes) {
+            Ok(value) => return Ok(Some(Loaded { value, problem: Some(Problem::Previous(why)) })),
+            Err(older) => format!("so is the previous copy '{}': {older}", previous.display()),
+        },
+        None => "there is no previous copy".to_string(),
+    };
+    match current.map(|bytes| parse(&bytes)) {
+        None if !previous.exists() => Ok(None),
+        Some(Ok(value)) => Ok(Some(Loaded { value, problem: Some(Problem::Unverified(why)) })),
+        _ => Err(format!("{why}, and {older}")),
+    }
+}
+
+/// Runs `f` while holding an exclusive lock on `lock_file`, waiting for any
+/// other process that holds it. The file is created and stays: removing it
+/// would let two processes lock two different files of one name.
+pub fn locked<T>(lock_file: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock_file)
+        .map_err(|e| format!("failed to open lock file '{}': {e}", lock_file.display()))?;
+    let mut lock = fd_lock::RwLock::new(file);
+    let _guard = lock.write().map_err(|e| format!("failed to acquire the lock '{}': {e}", lock_file.display()))?;
+    f()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("nucle_durable_{name}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn text(bytes: &[u8]) -> Result<String, String> {
+        let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
+        if text.ends_with('}') { Ok(text.to_string()) } else { Err("cut short".into()) }
+    }
+
+    const ONE: &str = "{\n  \"n\": 1\n}";
+    const TWO: &str = "{\n  \"n\": 2\n}";
+
+    #[test]
+    fn a_seal_notices_every_changed_byte_and_old_documents_pass() {
+        let sealed = seal(ONE);
+        check_seal(&sealed).unwrap();
+        for i in 0..sealed.len() {
+            let mut damaged = sealed.clone();
+            damaged[i] ^= 1;
+            // Inside the opening of the document the seal is no longer
+            // recognised, and the JSON is no longer JSON or no longer ours.
+            assert!(i < SEAL_START.len() || check_seal(&damaged).is_err(), "byte {i}");
+        }
+        assert!(check_seal(&sealed[..sealed.len() - 3]).is_err());
+        assert!(check_seal(&sealed[..40]).is_err());
+        assert!(check_seal(b"").is_err() && check_seal(&[0; 900]).unwrap_err().contains("900 zero bytes"));
+        check_seal(ONE.as_bytes()).unwrap();
+    }
+
+    /// Every state a crash can leave the pair of files in.
+    #[test]
+    fn a_damaged_or_missing_current_file_falls_back_to_the_previous_one() {
+        let path = scratch("fallback").join("state.json");
+        assert!(load(&path, text).unwrap().is_none());
+        save(&path, &seal(ONE), Current::Good).unwrap();
+        assert!(!previous_path(&path).exists());
+        save(&path, &seal(TWO), Current::Good).unwrap();
+        let good = fs::read(&path).unwrap();
+        let loaded = load(&path, text).unwrap().unwrap();
+        assert!(loaded.value.contains("\"n\": 2") && loaded.problem.is_none());
+
+        let half = good[..good.len() / 2].to_vec();
+        let zeros = vec![0; good.len()];
+        let mut torn = good.clone();
+        let len = torn.len();
+        torn[len - 6..].fill(0);
+        for (damage, why) in [(half, "checksum"), (zeros, "zero bytes"), (torn, "checksum"), (Vec::new(), "empty")] {
+            fs::write(&path, &damage).unwrap();
+            let loaded = load(&path, text).unwrap().unwrap();
+            assert!(loaded.value.contains("\"n\": 1"));
+            assert!(matches!(&loaded.problem, Some(Problem::Previous(said)) if said.contains(why)), "{:?}", loaded.problem);
+            assert_eq!(loaded.current(), Current::Damaged);
+        }
+        fs::remove_file(&path).unwrap();
+        assert!(matches!(load(&path, text).unwrap().unwrap().problem, Some(Problem::Previous(said)) if said.contains("is missing")));
+        fs::write(previous_path(&path), b"\0\0").unwrap();
+        assert!(load(&path, text).unwrap_err().contains("so is the previous copy"));
+        fs::write(&path, b"").unwrap();
+        fs::remove_file(previous_path(&path)).unwrap();
+        assert!(load(&path, text).unwrap_err().contains("no previous copy"));
+    }
+
+    /// One wrong byte and nothing to go back to: what can be read is better
+    /// than nothing.
+    #[test]
+    fn a_readable_file_that_fails_its_checksum_is_the_last_resort() {
+        let path = scratch("unverified").join("state.json");
+        let mut damaged = seal(TWO);
+        let digit = damaged.len() - 3;
+        damaged[digit] = b'7';
+        fs::write(&path, &damaged).unwrap();
+        for previous in [None, Some(&b"\0\0"[..])] {
+            if let Some(bytes) = previous {
+                fs::write(previous_path(&path), bytes).unwrap();
+            }
+            let loaded = load(&path, text).unwrap().unwrap();
+            assert!(loaded.value.contains("\"n\": 7"));
+            assert!(matches!(&loaded.problem, Some(Problem::Unverified(said)) if said.contains("checksum")), "{:?}", loaded.problem);
+            assert_eq!(loaded.current(), Current::Damaged);
+        }
+        fs::write(previous_path(&path), seal(ONE)).unwrap();
+        assert!(load(&path, text).unwrap().unwrap().value.contains("\"n\": 1"));
+    }
+
+    #[test]
+    fn a_damaged_file_never_becomes_the_previous_copy() {
+        let path = scratch("damaged").join("state.json");
+        save(&path, &seal(ONE), Current::Good).unwrap();
+        save(&path, &seal(ONE), Current::Good).unwrap();
+        fs::write(&path, [0; 50]).unwrap();
+        save(&path, &seal(TWO), Current::Damaged).unwrap();
+        assert_eq!(fs::read(previous_path(&path)).unwrap(), seal(ONE));
+        assert_eq!(fs::read(damaged_path(&path)).unwrap(), [0; 50]);
+        assert_eq!(fs::read(&path).unwrap(), seal(TWO));
+    }
+
+    /// A save that stopped after writing its new file, or after renewing the
+    /// previous copy, leaves the current file as it was.
+    #[test]
+    fn an_interrupted_save_leaves_the_current_file() {
+        let path = scratch("interrupted").join("state.json");
+        save(&path, &seal(ONE), Current::Good).unwrap();
+        write_beside(&path, &seal(TWO)).unwrap();
+        fs::hard_link(&path, previous_path(&path)).unwrap();
+        assert!(load(&path, text).unwrap().unwrap().value.contains("\"n\": 1"));
+        save(&path, &seal(TWO), Current::Good).unwrap();
+        assert!(load(&path, text).unwrap().unwrap().value.contains("\"n\": 2"));
+        assert_eq!(fs::read(previous_path(&path)).unwrap(), seal(ONE));
+    }
+
+    #[test]
+    fn write_atomic_replaces_and_write_new_refuses() {
+        let dir = scratch("write");
+        let path = dir.join("out.bin");
+        write_new(&path, b"first").unwrap();
+        assert_eq!(write_new(&path, b"second").unwrap_err().kind(), ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&path).unwrap(), b"first");
+        write_atomic(&path, b"second").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"second");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "nothing is left beside it");
+        assert!(write_atomic(&dir.join("no/such/dir"), b"x").is_err());
+    }
+
+    #[test]
+    fn a_lock_keeps_two_threads_apart() {
+        let dir = scratch("lock");
+        let (lock, counter) = (dir.join(".lock"), dir.join("n"));
+        fs::write(&counter, "0").unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..10 {
+                        locked(&lock, || {
+                            let n: u32 = fs::read_to_string(&counter).unwrap().parse().unwrap();
+                            fs::write(&counter, (n + 1).to_string()).map_err(|e| e.to_string())
+                        })
+                        .unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(fs::read_to_string(&counter).unwrap(), "40");
+    }
+}

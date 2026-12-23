@@ -11,6 +11,14 @@ the project-local `.nucleos/`. `--tenant` or `NUCLEOS_TENANT` adds an isolated
 lock and guarded by an optimistic version counter, so a stale process refuses
 to overwrite a newer state.
 
+A command that says a file is stored has flushed it to the disk. The state
+before the last save is kept as `state.json.previous`. If a crash or a bad disk
+leaves `state.json` missing or damaged, the next command opens the previous
+state and warns, naming the changes that went with the last save; store those
+files again. The damaged file is kept as `state.json.damaged`. To start a pool
+over, delete the pool directory: deleting `state.json` alone brings the
+previous state back.
+
 ```bash
 nucle --pool-dir ./archive store report.bin -r 4 --codec ternary
 nucle --pool-dir ./archive retrieve report.bin
@@ -154,7 +162,9 @@ Capacity is measured from the final encoded and parity-protected nucleotide
 footprint. Scans execute the real recovery pipeline and persist recovery
 manifests. Encryption protects `state.json` with a random ChaCha20-Poly1305
 data key wrapped by an Argon2id-derived passphrase key; audit/config metadata
-remains plaintext. The metrics exporter binds to localhost by default and
+remains plaintext. The audit log records a store, rename or delete once the
+pool is saved, with the pool version it is in, and as failed when saving was
+refused. The metrics exporter binds to localhost by default and
 reopens the pool on every scrape.
 
 ## Persistent molecular block-device images

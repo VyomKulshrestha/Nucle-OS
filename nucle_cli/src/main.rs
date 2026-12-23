@@ -992,7 +992,12 @@ fn open_pool(pool_dir: &std::path::Path, passphrase: Option<&str>) -> NucleOS {
         None => NucleOS::open(pool_dir, 100),
     };
     match result {
-        Ok(os) => os,
+        Ok(os) => {
+            if let Some(notice) = os.recovery_notice() {
+                eprintln!("Warning: {}", notice);
+            }
+            os
+        }
         Err(e) => {
             eprintln!("Failed to open pool at '{}': {}", pool_dir.display(), e);
             std::process::exit(1);

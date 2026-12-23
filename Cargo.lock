@@ -1289,6 +1289,7 @@ dependencies = [
  "nucle_agent",
  "nucle_blockdev",
  "nucle_codec",
+ "nucle_durable",
  "nucle_ecc",
  "nucle_hardware",
  "nucle_index",
@@ -1319,6 +1320,7 @@ name = "nucle_blockdev"
 version = "0.1.0"
 dependencies = [
  "nucle_codec",
+ "nucle_durable",
  "nucle_ecc",
  "nucle_synth",
  "serde",
@@ -1350,6 +1352,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nucle_durable"
+version = "0.1.0"
+dependencies = [
+ "fd-lock",
+ "sha2",
+]
+
+[[package]]
 name = "nucle_ecc"
 version = "0.1.0"
 dependencies = [
@@ -1367,6 +1377,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "log",
+ "nucle_durable",
  "nucle_lang",
  "prost",
  "prost-types",
@@ -1454,10 +1465,10 @@ dependencies = [
  "chacha20poly1305",
  "chrono",
  "env_logger",
- "fd-lock",
  "log",
  "nucle_agent",
  "nucle_codec",
+ "nucle_durable",
  "nucle_ecc",
  "nucle_index",
  "nucle_synth",

@@ -150,6 +150,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let mut os = NucleOS::open(&dir, 10).unwrap();
         os.dna_write("a.txt", b"hello metrics", 1).unwrap();
+        os.persist(&dir).unwrap();
 
         let metrics = collect(&os, &dir).unwrap();
         assert_eq!(metrics.file_count, 1);
@@ -169,6 +170,7 @@ mod tests {
         let mut os = NucleOS::open(&dir, 10).unwrap();
         os.dna_write("a.txt", b"data", 0).unwrap();
         assert!(os.dna_read("does_not_exist.txt").is_err());
+        os.persist(&dir).unwrap();
 
         let metrics = collect(&os, &dir).unwrap();
         let write_ok = metrics.audit_event_counts.iter().find(|c| c.operation == "write" && c.success).unwrap();
@@ -186,6 +188,7 @@ mod tests {
         let mut os = NucleOS::open(&dir, 10).unwrap();
         os.dna_write("a.txt", b"data", 1).unwrap();
         os.set_max_nucleotides(Some(1_000_000));
+        os.persist(&dir).unwrap();
 
         let text = collect(&os, &dir).unwrap().to_prometheus_text();
         for name in [

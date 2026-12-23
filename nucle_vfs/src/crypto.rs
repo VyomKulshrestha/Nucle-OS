@@ -55,7 +55,8 @@ struct KeyFile {
 /// A pool with no key file is a plain, unencrypted pool -- today's
 /// unchanged default behavior.
 pub fn is_encrypted(pool_dir: &Path) -> bool {
-    pool_dir.join(KEY_FILE_NAME).exists()
+    let path = pool_dir.join(KEY_FILE_NAME);
+    path.exists() || nucle_durable::previous_path(&path).exists()
 }
 
 fn derive_wrapping_key(passphrase: &str, salt: &[u8]) -> Result<Key, String> {
@@ -95,14 +96,17 @@ pub fn create_key_file(pool_dir: &Path, passphrase: &str) -> Result<Dek, String>
     Ok(dek)
 }
 
+/// Writes the key file, flushed, and a second copy beside it. Everything in
+/// the pool is unreadable without it and it never changes, so the previous
+/// copy is the same key.
 fn write_key_file(pool_dir: &Path, key_file: &KeyFile) -> Result<(), String> {
     let json = serde_json::to_string_pretty(key_file)
         .map_err(|e| format!("failed to serialize key file: {}", e))?;
-    let tmp_path = pool_dir.join(format!("{}.tmp", KEY_FILE_NAME));
-    std::fs::write(&tmp_path, &json)
-        .map_err(|e| format!("failed to write key file to '{}': {}", tmp_path.display(), e))?;
-    std::fs::rename(&tmp_path, pool_dir.join(KEY_FILE_NAME))
-        .map_err(|e| format!("failed to finalize key file: {}", e))
+    let path = pool_dir.join(KEY_FILE_NAME);
+    let bytes = nucle_durable::seal(&json);
+    nucle_durable::write_atomic(&nucle_durable::previous_path(&path), &bytes)
+        .and_then(|()| nucle_durable::write_atomic(&path, &bytes))
+        .map_err(|e| format!("failed to write key file '{}': {}", path.display(), e))
 }
 
 /// Reads `pool_dir/key.json` and unwraps the DEK using `passphrase`. A
@@ -111,10 +115,10 @@ fn write_key_file(pool_dir: &Path, key_file: &KeyFile) -> Result<(), String> {
 /// module's own doc comment for why that's deliberate, not an omission.
 pub fn unlock_key_file(pool_dir: &Path, passphrase: &str) -> Result<Dek, String> {
     let path = pool_dir.join(KEY_FILE_NAME);
-    let json = std::fs::read_to_string(&path)
-        .map_err(|e| format!("failed to read key file at '{}': {}", path.display(), e))?;
-    let key_file: KeyFile = serde_json::from_str(&json)
-        .map_err(|e| format!("failed to parse key file at '{}': {}", path.display(), e))?;
+    let key_file: KeyFile = nucle_durable::load(&path, |bytes| serde_json::from_slice(bytes).map_err(|e| format!("it does not parse as a key file: {e}")))
+        .map_err(|e| format!("failed to read the pool's key: {e}"))?
+        .ok_or_else(|| format!("failed to read the pool's key: there is no '{}'", path.display()))?
+        .value;
 
     let wrapping_key = derive_wrapping_key(passphrase, &key_file.salt)?;
     let cipher = ChaCha20Poly1305::new(&wrapping_key);
@@ -132,9 +136,13 @@ pub fn unlock_key_file(pool_dir: &Path, passphrase: &str) -> Result<Dek, String>
 /// A missing key file is not an error -- encryption is already off.
 pub fn remove_key_file(pool_dir: &Path) -> Result<(), String> {
     let path = pool_dir.join(KEY_FILE_NAME);
-    if path.exists() {
-        std::fs::remove_file(&path)
-            .map_err(|e| format!("failed to remove key file at '{}': {}", path.display(), e))?;
+    for copy in [nucle_durable::previous_path(&path), path] {
+        match std::fs::remove_file(&copy) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("failed to remove key file at '{}': {}", copy.display(), e));
+            }
+            _ => {}
+        }
     }
     Ok(())
 }

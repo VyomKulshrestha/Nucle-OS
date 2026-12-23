@@ -8,6 +8,7 @@ description = "Virtual file system for DNA storage — syscall-style API abstrac
 
 [dependencies]
 nucle_codec = { path = "../nucle_codec" }
+nucle_durable = { path = "../nucle_durable" }
 nucle_synth = { path = "../nucle_synth" }
 nucle_ecc = { path = "../nucle_ecc" }
 nucle_index = { path = "../nucle_index" }
@@ -17,7 +18,6 @@ thiserror = { workspace = true }
 log = { workspace = true }
 chrono = { workspace = true }
 sha2 = { workspace = true }
-fd-lock = { workspace = true }
 argon2 = { workspace = true }
 chacha20poly1305 = { workspace = true }
 

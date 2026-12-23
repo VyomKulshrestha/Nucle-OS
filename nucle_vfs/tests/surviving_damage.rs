@@ -1,0 +1,156 @@
+//! What a pool directory looks like after a power cut, and what is left of
+//! the pool: the current state damaged or gone in every way a file can be.
+
+use nucle_vfs::syscall::{NucleOS, STATE_FILE_NAME};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("nucle_vfs_damage_{name}_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    dir
+}
+
+fn store(os: &mut NucleOS, dir: &Path, name: &str, data: &[u8]) {
+    os.dna_write(name, data, 2).unwrap();
+    os.persist(dir).unwrap();
+}
+
+/// A pool holding `kept.txt`, then saved again with `last.txt` as well.
+fn two_saves(name: &str) -> PathBuf {
+    let dir = scratch(name);
+    let mut os = NucleOS::open(&dir, 10).unwrap();
+    store(&mut os, &dir, "kept.txt", b"in both saves");
+    store(&mut os, &dir, "last.txt", b"only in the last save");
+    dir
+}
+
+/// Every way the current state can be left, with the good bytes to hand.
+fn damages(good: &[u8]) -> Vec<(&'static str, Option<Vec<u8>>)> {
+    let half = good.len() / 2;
+    let mut zero_tail = good.to_vec();
+    zero_tail[half..].fill(0);
+    // Still JSON, and one base of one strand is another.
+    let text = String::from_utf8(good.to_vec()).unwrap();
+    let at = half + text[half..].find("\"A\"").unwrap();
+    let mut one_base = good.to_vec();
+    one_base[at + 1] = b'C';
+    vec![
+        ("zeros", Some(vec![0; good.len()])),
+        ("cut short", Some(good[..half].to_vec())),
+        ("empty", Some(Vec::new())),
+        ("half zeros", Some(zero_tail)),
+        ("one base changed", Some(one_base)),
+        ("missing", None),
+    ]
+}
+
+#[test]
+fn a_damaged_state_file_costs_the_last_save_and_not_the_pool() {
+    let dir = two_saves("fallback");
+    let state = dir.join(STATE_FILE_NAME);
+    let good = fs::read(&state).unwrap();
+    let previous = fs::read(nucle_durable::previous_path(&state)).unwrap();
+    for (what, damage) in damages(&good) {
+        match damage {
+            Some(bytes) => fs::write(&state, bytes).unwrap(),
+            None => fs::remove_file(&state).unwrap(),
+        }
+        let mut os = NucleOS::open(&dir, 10).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(os.dna_read("kept.txt").unwrap(), b"in both saves", "{what}");
+        assert!(os.dna_read("last.txt").is_err(), "{what}");
+        let notice = os.recovery_notice().unwrap_or_else(|| panic!("{what}: said nothing"));
+        assert!(notice.contains("state.json") && notice.contains("write 'last.txt'"), "{what}: {notice}");
+        assert!(!notice.contains("write 'kept.txt'"), "{what}: {notice}");
+
+        // The pool goes on from there, and the damaged file does not become
+        // the copy to fall back on.
+        store(&mut os, &dir, "after.txt", b"written after the damage");
+        assert_eq!(fs::read(nucle_durable::previous_path(&state)).unwrap(), previous, "{what}");
+        let mut again = NucleOS::open(&dir, 10).unwrap();
+        assert!(again.recovery_notice().is_none(), "{what}");
+        assert_eq!(again.dna_read("after.txt").unwrap(), b"written after the damage");
+        fs::write(&state, &good).unwrap();
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_pool_with_neither_copy_left_is_an_error_that_names_both() {
+    let dir = two_saves("neither");
+    let state = dir.join(STATE_FILE_NAME);
+    fs::write(&state, [0; 100]).unwrap();
+    fs::write(nucle_durable::previous_path(&state), b"{").unwrap();
+    let err = NucleOS::open(&dir, 10).err().expect("nothing to open");
+    assert!(err.contains("100 zero bytes") && err.contains("state.json.previous"), "{err}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Saved once, so there is no copy, and one base has changed since. The
+/// parity mends it.
+#[test]
+fn a_changed_base_with_no_copy_to_go_back_to_does_not_cost_the_pool() {
+    let dir = scratch("one_save");
+    let mut os = NucleOS::open(&dir, 10).unwrap();
+    store(&mut os, &dir, "only.txt", b"saved once");
+    let state = dir.join(STATE_FILE_NAME);
+    let good = fs::read(&state).unwrap();
+    let changed = damages(&good).into_iter().find(|(what, _)| *what == "one base changed").and_then(|(_, bytes)| bytes).unwrap();
+    fs::write(&state, changed).unwrap();
+    let mut os = NucleOS::open(&dir, 10).unwrap();
+    assert!(os.recovery_notice().unwrap().contains("opened as it is"), "{:?}", os.recovery_notice());
+    assert_eq!(os.dna_read("only.txt").unwrap(), b"saved once");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A pool from before there were checksums or previous copies.
+#[test]
+fn a_pool_saved_without_a_checksum_still_opens_and_gains_one() {
+    let dir = two_saves("old");
+    let state = dir.join(STATE_FILE_NAME);
+    let text = fs::read_to_string(&state).unwrap();
+    let old: String = text.lines().filter(|l| !l.starts_with("  \"sha256\"")).map(|l| format!("{l}\n")).collect();
+    assert!(old.trim_end() != text, "there was no checksum to take out");
+    fs::write(&state, old.trim_end()).unwrap();
+    fs::remove_file(nucle_durable::previous_path(&state)).unwrap();
+    let mut os = NucleOS::open(&dir, 10).unwrap();
+    assert!(os.recovery_notice().is_none());
+    assert_eq!(os.dna_read("last.txt").unwrap(), b"only in the last save");
+    os.persist(&dir).unwrap();
+    assert_eq!(fs::read(nucle_durable::previous_path(&state)).unwrap(), old.trim_end().as_bytes());
+    assert!(fs::read_to_string(&state).unwrap().contains("\"sha256\""));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The previous copy must not be where the plain text of an encrypted pool
+/// stays behind.
+#[test]
+fn encrypting_a_pool_leaves_no_plain_copy_and_both_copies_can_be_opened() {
+    let dir = two_saves("encrypted");
+    NucleOS::open(&dir, 10).unwrap().enable_encryption(&dir, "a passphrase").unwrap();
+    for entry in fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let bytes = fs::read(&path).unwrap();
+        let leaks = bytes.windows(8).any(|w| w == b"kept.txt");
+        assert!(!leaks || path.ends_with("audit.log"), "{} holds a file name", path.display());
+    }
+    for name in [STATE_FILE_NAME, "key.json"] {
+        let path = dir.join(name);
+        let good = fs::read(&path).unwrap();
+        for damage in [vec![0; good.len()], good[..good.len() / 2].to_vec()] {
+            fs::write(&path, damage).unwrap();
+            let mut os = NucleOS::open_encrypted(&dir, 10, "a passphrase").unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(os.dna_read("kept.txt").unwrap(), b"in both saves");
+        }
+        fs::remove_file(&path).unwrap();
+        assert!(NucleOS::open(&dir, 10).is_err(), "without {name} the pool is still encrypted");
+        assert!(NucleOS::open_encrypted(&dir, 10, "a passphrase").is_ok(), "{name}");
+        assert!(NucleOS::open_encrypted(&dir, 10, "another").is_err(), "{name}");
+        fs::write(&path, good).unwrap();
+    }
+    let mut os = NucleOS::open_encrypted(&dir, 10, "a passphrase").unwrap();
+    os.disable_encryption(&dir).unwrap();
+    fs::write(dir.join(STATE_FILE_NAME), b"").unwrap();
+    assert_eq!(NucleOS::open(&dir, 10).unwrap().dna_read("last.txt").unwrap(), b"only in the last save");
+    let _ = fs::remove_dir_all(&dir);
+}

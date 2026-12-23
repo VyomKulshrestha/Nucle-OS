@@ -9,22 +9,25 @@ Nucle-OS follows the same bottom-up layered architecture as [FerrumOS](https://g
 ```text
 nucle-cli
 ├── nucle_agent ───────────────→ nucle_vfs
-├── nucle_blockdev ────────────→ nucle_codec, nucle_ecc, nucle_synth
-├── nucle_hardware ────────────→ nucle_lang
+├── nucle_blockdev ────────────→ nucle_codec, nucle_ecc, nucle_synth,
+│                                nucle_durable
+├── nucle_hardware ────────────→ nucle_lang, nucle_durable
 ├── nucle_lang ────────────────→ nucle_vfs, nucle_codec, nucle_synth
 └── direct core dependencies ──→ nucle_codec, nucle_ecc, nucle_index,
-                                 nucle_synth, nucle_vfs
+                                 nucle_synth, nucle_vfs, nucle_durable
 
 nucle_lsp ─────────────────────→ nucle_lang
 nucle_playground ──────────────→ nucle_demo_core, nucle_lang
 nucle_wasm ────────────────────→ nucle_demo_core, nucle_lang
 nucle_demo_core ───────────────→ nucle_codec, nucle_ecc, nucle_synth
 
-nucle_vfs ─────────────────────→ nucle_index, nucle_ecc, nucle_codec, nucle_synth
+nucle_vfs ─────────────────────→ nucle_index, nucle_ecc, nucle_codec, nucle_synth,
+                                 nucle_durable
 nucle_index ───────────────────→ nucle_ecc, nucle_codec, nucle_synth
 nucle_ecc ─────────────────────→ nucle_codec, nucle_synth
 nucle_synth ───────────────────→ nucle_codec
 nucle_codec                     (foundation)
+nucle_durable                   (foundation: files, no DNA)
 ```
 
 This graph reflects normal (non-dev) dependencies from `cargo metadata`.
@@ -1851,13 +1854,49 @@ fn dna_delete(name: &str) -> Result<()>;
 
 ### Durable, cross-process persistence
 
-`NucleOS::new(max_files)` is still purely in-memory (used for short-lived/scratch instances — benchmarks, `nucle doctor`'s roundtrip probe). For a real, durable pool, `NucleOS::open(pool_dir, max_files)` loads whatever a prior `NucleOS::persist(pool_dir)` call wrote to `pool_dir/state.json` (or initializes fresh state if the directory is new), and `persist` writes back atomically (a temp file, then `fs::rename`d over the real path, so a process killed mid-write never corrupts the last good state). Only `pool`/`catalog`/the primer-index counter are actually persisted. Primers regenerate from a fixed seed, but the persisted `primers_used` counter now overrides a too-small reopen hint so every historical address remains resolvable; when writes consume the current library, it doubles deterministically and keeps the old sequence as an exact prefix. `search` is rebuilt by replaying every current catalog entry, so neither primers nor search need their own on-disk copy. `nucle_cli` resolves where a pool lives via (in priority order) an explicit `--pool-dir` flag, `NUCLEOS_POOL_DIR`, or a project-local `.nucleos/` directory created on first use (see `resolve_pool_dir`/`open_pool`/`persist_pool` in `nucle_cli/src/main.rs`). This is what makes `nucle store` in one process visible to a `nucle retrieve` in a later, separate one.
+`NucleOS::new(max_files)` is still purely in-memory (used for short-lived/scratch instances — benchmarks, `nucle doctor`'s roundtrip probe). For a real, durable pool, `NucleOS::open(pool_dir, max_files)` loads whatever a prior `NucleOS::persist(pool_dir)` call wrote to `pool_dir/state.json` (or initializes fresh state if the directory is new), and `persist` writes back atomically and keeps the state it replaces (see [Files that survive a crash](#files-that-survive-a-crash)). Only `pool`/`catalog`/the primer-index counter are actually persisted. Primers regenerate from a fixed seed, but the persisted `primers_used` counter now overrides a too-small reopen hint so every historical address remains resolvable; when writes consume the current library, it doubles deterministically and keeps the old sequence as an exact prefix. `search` is rebuilt by replaying every current catalog entry, so neither primers nor search need their own on-disk copy. `nucle_cli` resolves where a pool lives via (in priority order) an explicit `--pool-dir` flag, `NUCLEOS_POOL_DIR`, or a project-local `.nucleos/` directory created on first use (see `resolve_pool_dir`/`open_pool`/`persist_pool` in `nucle_cli/src/main.rs`). This is what makes `nucle store` in one process visible to a `nucle retrieve` in a later, separate one.
+
+#### Files that survive a crash
+
+A file that is renamed into place without being flushed can come back from a
+power cut as zeros: the new name reached the disk and the bytes did not. That
+happened to a pool of 134 files, whose `state.json` was 2.4 MB of zero bytes
+after the PC went down 20 seconds after a store, with no earlier copy.
+
+`nucle_durable` writes every file whose loss costs data:
+
+- **Flushed, then renamed.** The new contents go to `<name>.tmp`, are flushed
+  to the disk, and only then take the file's name. On Unix the directory is
+  flushed too. Windows has no such call; NTFS journals the rename.
+- **A checksum.** Pool state, pool keys and block-device images carry the
+  SHA-256 of the rest of the document in a `sha256` field. Older releases
+  skip the field, and a file without one, written by them, still opens.
+- **The last good copy.** A save keeps the file it replaces as
+  `<name>.previous`. When the current file is missing or fails its checksum,
+  the previous one is opened, with a warning on standard error that says what
+  is wrong with the file and, from the audit log, which stores, renames and
+  deletes went with it. The next save moves the damaged file to
+  `<name>.damaged` and leaves the good copy where it is. With no good copy, a
+  file that fails its checksum and still parses is opened with a warning:
+  parity can mend the bases of a strand, and every file in a pool is checked
+  against its hash when it is read. If nothing can be read, opening is an
+  error that names both files.
+
+So a crash costs at most the save that was under way, and damage found later
+the last save. A pool takes twice the disk space for it. Turning encryption on
+or off rewrites the previous copy as well, so that no plain text stays behind;
+the key, which never changes, is kept twice. `config.json`, the list of users
+who may confirm, is flushed but has no copy to go back to: an older list could
+let in a user since taken off it.
+
+Tests put every one of these files through zeros, a cut in the middle, zeros
+from the middle on, an empty file, one changed base and no file at all.
 
 **Concurrency safety.** Two processes racing on the same `pool_dir` is a real scenario now that pools persist. `PersistedState` carries a `version` counter; `persist()` refuses with a clear "changed by another process... retry the command" error if the on-disk version has moved past what this instance last loaded, rather than silently overwriting a concurrent write. That check alone isn't atomic, though — two processes could both observe "no conflict" a moment before either one's `rename()` lands, and the second write would then clobber the first (confirmed empirically via repeated real-process stress testing, not just reasoned about). `persist()` holds an exclusive `fd-lock` on `pool_dir/.lock` for its whole check-then-write sequence to close that window — the one new dependency this plan justified in advance, once the no-new-dependency version genuinely proved too rough in practice.
 
 **Capacity limits.** `PersistedState`/`NucleOS` carry an optional `max_nucleotides` (`None` by default — unbounded, matching earlier behavior). `nucle capacity [max] [--unlimited]` reports current usage/limit when called with neither argument, or sets/clears the limit (persisting it so later invocations against the same `pool_dir` enforce it too — the limit is pool-level configuration, not a per-invocation flag). `dna_write` checks the incoming file's real, final strand-and-parity nucleotide count — computed *after* codec/ECC encoding, not estimated from raw input size — against `used + incoming` before touching the pool at all, so a refused write leaves no partial strands, no catalog entry, and does not consume a primer address.
 
-**Audit log.** `NucleOS` carries an optional `pool_dir` (set by `open()`, left `None` for an ephemeral `NucleOS::new()` instance) so `dna_write`/`dna_read`/`dna_delete`/`dna_rename` can append one JSON line to `pool_dir/audit.log` per call, success or failure — an append-only file (`nucle_vfs::audit`), never rewritten, so a crash immediately after an operation can at worst leave one truncated trailing line, never corrupt an earlier entry (a line that fails to parse on read is skipped, not fatal). Each event carries a timestamp, operation, filename, resolved archive ID, success flag, and detail. Migration is a version-preserving `dna_read` + `dna_write`, so it produces those two underlying events and never deletes the old content chain. An audit-log write failure does not fail the underlying operation: this is an observability trail, not a durability guarantee. `nucle audit [--tail N]` reads the log back, oldest first (or only the most recent N).
+**Audit log.** `NucleOS` carries an optional `pool_dir` (set by `open()`, left `None` for an ephemeral `NucleOS::new()` instance) so `dna_write`/`dna_read`/`dna_delete`/`dna_rename` can append one JSON line to `pool_dir/audit.log` per call, success or failure. A change is only in memory until the pool is saved, so its line waits for that (`audit::Trail`): when `persist` succeeds it is logged with the pool version it is in (`saved_as`), when `persist` is refused it is logged as a failure with the reason, and when the pool is closed without saving it is logged as never saved. The log used to say `success` before the save, so of 12 parallel stores, 7 of them refused, it listed 12. The log is an append-only file (`nucle_vfs::audit`), never rewritten, so a crash immediately after an operation can at worst leave one truncated trailing line, never corrupt an earlier entry (a line that fails to parse on read is skipped, not fatal, and the next event starts a line of its own). Each event carries a timestamp, operation, filename, resolved archive ID, success flag, and detail. Migration is a version-preserving `dna_read` + `dna_write`, so it produces those two underlying events and never deletes the old content chain. An audit-log write failure does not fail the underlying operation: this is an observability trail, not a durability guarantee. `nucle audit [--tail N]` reads the log back, oldest first (or only the most recent N).
 
 **Encryption at rest.** `pool_dir/state.json` — the file holding every stored file's actual DNA strands and catalog — can optionally be encrypted, protected by a passphrase. This is envelope encryption, not direct passphrase encryption: a random 256-bit data-encryption key (DEK) encrypts `state.json` itself (ChaCha20-Poly1305, a fresh random nonce per write), while the DEK is wrapped by a key derived from the passphrase via Argon2id (a deliberately slow, memory-hard KDF) and stored in `pool_dir/key.json`. The split matters beyond taste: Argon2id only runs once, when a pool is unlocked (`NucleOS::open_encrypted`), not on every single `persist()` call a `store`/`retrieve`/`migrate` triggers — direct passphrase encryption would add real per-command latency instead. `nucle encrypt-pool`/`decrypt-pool` (both needing `--pool-key`/`NUCLEOS_POOL_PASSPHRASE`) call `NucleOS::enable_encryption`/`disable_encryption`, which reuse `persist()`'s own atomic-write-plus-lock machinery rather than a separate code path — turning encryption on or off is just "read the current state under the *old* key assumption, write it back under the *new* one," a deliberate split inside `persist_inner` between the key used to verify the existing on-disk version (always `self.dek`) and the key used to encode the new write (an explicit `write_dek` override, only ever different from `self.dek` during this one-time transition). That, plus `read_persisted_state`'s tolerant fallback (try the expected encoding, fall back to the other one), is what makes a crash mid-transition self-healing rather than a stuck, unrecoverable state. Deliberately scoped to just `state.json`: `audit.log` and `config.json` stay plaintext (operation metadata/filenames, not file content) — a real, documented limitation, not a silent gap. Also honest about what this doesn't protect against: forgetting the passphrase means permanent, by-design data loss (no recovery mechanism — one would be a backdoor), and a wrong passphrase vs. a corrupted key file deliberately produce the same generic error, since distinguishing them would leak information a real system shouldn't.
 

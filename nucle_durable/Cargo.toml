@@ -1,0 +1,11 @@
+[package]
+name = "nucle_durable"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Files that survive a crash or a power cut: flushed, checksummed, and kept with their last good copy"
+
+[dependencies]
+fd-lock = { workspace = true }
+sha2 = { workspace = true }

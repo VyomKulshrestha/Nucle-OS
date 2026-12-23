@@ -7,7 +7,12 @@
 //! there's no "current state" here to atomically replace, only a
 //! sequence of things that happened, so the log is opened in append mode
 //! and never rewritten — a crash immediately after a write can at worst
-//! leave one trailing malformed line, never corrupt an earlier entry.
+//! leave one trailing malformed line, never corrupt an earlier entry, and
+//! the next entry starts a line of its own after it.
+//!
+//! A change to the pool is only in memory until the pool is saved, so its
+//! entry waits for that ([`Trail`]) and says what came of it: saved, with
+//! the version of the pool it is in (`saved_as`), or not saved and why.
 //!
 //! A migration (`migrate::migrate_object`) doesn't get its own event
 //! kind: it's implemented as a `dna_read` + versioned `dna_write` against
@@ -15,8 +20,8 @@
 //! content remains readable as a prior version rather than being deleted.
 
 use serde::{Deserialize, Serialize};
-use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const AUDIT_LOG_NAME: &str = "audit.log";
@@ -32,6 +37,11 @@ pub struct AuditEvent {
     pub archive_id: Option<String>,
     pub success: bool,
     pub detail: String,
+    /// The version of the pool state a change was saved in. `None` for a
+    /// read, for a change that failed or was not saved, and for entries from
+    /// before this was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_as: Option<u64>,
 }
 
 impl AuditEvent {
@@ -46,55 +56,129 @@ impl AuditEvent {
             archive_id,
             success,
             detail,
+            saved_as: None,
         }
     }
 }
 
-/// Appends one event to `pool_dir/audit.log`, creating the pool directory
-/// and/or the log itself if either doesn't exist yet.
+/// One open pool's entries on their way to its log.
+///
+/// While a change waits to be saved, the entries after it wait behind it, so
+/// the log keeps the order things happened in. If the pool is dropped with
+/// changes still waiting, they are logged as never saved.
+#[derive(Debug)]
+pub struct Trail {
+    pool_dir: PathBuf,
+    waiting: Vec<Waiting>,
+}
+
+#[derive(Debug)]
+struct Waiting {
+    event: AuditEvent,
+    /// Whether it changed the pool, and so has to be saved to be true.
+    changes: bool,
+}
+
+impl Trail {
+    pub fn new(pool_dir: &Path) -> Self {
+        Self { pool_dir: pool_dir.to_path_buf(), waiting: Vec::new() }
+    }
+
+    /// Logs `event` now, or when the changes before it are saved.
+    pub fn record(&mut self, event: AuditEvent, changes: bool) {
+        self.waiting.push(Waiting { event, changes });
+        if !self.waiting.iter().any(|w| w.changes) {
+            self.write(|event, _| event);
+        }
+    }
+
+    /// Everything waiting is in the pool state of this version.
+    pub fn saved(&mut self, version: u64) {
+        self.write(|event, changes| AuditEvent { saved_as: changes.then_some(version), ..event });
+    }
+
+    /// The pool could not be saved, so the changes waiting did not happen as
+    /// far as anyone else can see.
+    pub fn not_saved(&mut self, why: &str) {
+        self.write(|event, changes| {
+            if !changes {
+                return event;
+            }
+            let detail = format!("not saved: {why} ({})", event.detail);
+            AuditEvent { success: false, detail, ..event }
+        });
+    }
+
+    fn write(&mut self, as_logged: impl Fn(AuditEvent, bool) -> AuditEvent) {
+        let events: Vec<AuditEvent> = self.waiting.drain(..).map(|w| as_logged(w.event, w.changes)).collect();
+        let _ = append_all(&self.pool_dir, &events);
+    }
+}
+
+impl Drop for Trail {
+    fn drop(&mut self) {
+        if !self.waiting.is_empty() {
+            self.not_saved("the pool was closed first");
+        }
+    }
+}
+
+/// Appends `event` as one JSON line to `pool_dir/audit.log`, creating the
+/// file (and `pool_dir` itself) if this is the first event ever logged there.
 pub fn append(pool_dir: &Path, event: &AuditEvent) -> Result<(), String> {
+    append_all(pool_dir, std::slice::from_ref(event))
+}
+
+/// Appends `events` in order and flushes them to the disk.
+pub fn append_all(pool_dir: &Path, events: &[AuditEvent]) -> Result<(), String> {
+    if events.is_empty() {
+        return Ok(());
+    }
     std::fs::create_dir_all(pool_dir)
         .map_err(|e| format!("failed to create pool directory '{}': {}", pool_dir.display(), e))?;
 
-    let line = serde_json::to_string(event)
-        .map_err(|e| format!("failed to serialize audit event: {}", e))?;
-
     let mut file = std::fs::OpenOptions::new()
         .create(true)
+        .read(true)
         .append(true)
         .open(pool_dir.join(AUDIT_LOG_NAME))
         .map_err(|e| format!("failed to open audit log at '{}': {}", pool_dir.display(), e))?;
 
-    writeln!(file, "{}", line)
+    let mut lines = String::new();
+    if ends_mid_line(&mut file).unwrap_or(false) {
+        lines.push('\n');
+    }
+    for event in events {
+        lines.push_str(&serde_json::to_string(event).map_err(|e| format!("failed to serialize audit event: {}", e))?);
+        lines.push('\n');
+    }
+    file.write_all(lines.as_bytes())
+        .and_then(|()| file.sync_data())
         .map_err(|e| format!("failed to append to audit log at '{}': {}", pool_dir.display(), e))
 }
 
-/// Reads every event in `pool_dir/audit.log`, oldest first, or an empty
-/// list if the log doesn't exist yet (a pool that's never had a mutating
-/// operation run against it). A line that fails to parse as JSON is
-/// skipped rather than failing the whole read — the one shape of
-/// corruption an append-only log can suffer is a truncated trailing line
-/// from a crash mid-write, and that shouldn't hide every entry before it.
+/// Whether a crash cut the log's last line short.
+fn ends_mid_line(file: &mut std::fs::File) -> std::io::Result<bool> {
+    if file.seek(SeekFrom::End(0))? == 0 {
+        return Ok(false);
+    }
+    file.seek(SeekFrom::End(-1))?;
+    let mut last = [0];
+    file.read_exact(&mut last)?;
+    Ok(last != *b"\n")
+}
+
+/// Reads every event logged for `pool_dir`, oldest first, skipping any
+/// line that doesn't parse (e.g. a truncated trailing line left by a crash
+/// mid-append) rather than failing the whole read over it.
 pub fn read_events(pool_dir: &Path) -> Result<Vec<AuditEvent>, String> {
     let path = pool_dir.join(AUDIT_LOG_NAME);
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-
-    let file = std::fs::File::open(&path)
-        .map_err(|e| format!("failed to open audit log at '{}': {}", path.display(), e))?;
-
-    let mut events = Vec::new();
-    for line in BufReader::new(file).lines() {
-        let line = line.map_err(|e| format!("failed to read audit log at '{}': {}", path.display(), e))?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        if let Ok(event) = serde_json::from_str::<AuditEvent>(&line) {
-            events.push(event);
-        }
-    }
-    Ok(events)
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("failed to read audit log at '{}': {}", path.display(), e)),
+    };
+    Ok(bytes.split(|&b| b == b'\n').filter_map(|line| serde_json::from_slice(line).ok()).collect())
 }
 
 #[cfg(test)]

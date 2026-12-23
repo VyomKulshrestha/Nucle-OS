@@ -54,9 +54,11 @@ pub fn load(pool_dir: &Path) -> Result<ConfirmPolicy, String> {
 }
 
 /// Writes `policy` to `pool_dir/config.json` atomically (temp file, then
-/// rename over the real path), matching `NucleOS::persist`'s convention
-/// for pool_dir-scoped files so a process killed mid-write never leaves a
-/// half-written config behind.
+/// rename over the real path), flushed to the disk first, so neither a
+/// process killed mid-write nor a power cut leaves a half-written config
+/// behind. No earlier copy is kept to go back to: that could let a user
+/// confirm who has since been taken off the list. A damaged config refuses
+/// everyone until it is written again.
 pub fn save(pool_dir: &Path, policy: &ConfirmPolicy) -> Result<(), String> {
     std::fs::create_dir_all(pool_dir)
         .map_err(|e| format!("failed to create pool directory '{}': {}", pool_dir.display(), e))?;
@@ -64,11 +66,9 @@ pub fn save(pool_dir: &Path, policy: &ConfirmPolicy) -> Result<(), String> {
     let json = serde_json::to_string_pretty(policy)
         .map_err(|e| format!("failed to serialize pool config: {}", e))?;
 
-    let tmp_path = pool_dir.join(format!("{}.tmp", CONFIG_FILE_NAME));
-    std::fs::write(&tmp_path, &json)
-        .map_err(|e| format!("failed to write pool config to '{}': {}", tmp_path.display(), e))?;
-    std::fs::rename(&tmp_path, pool_dir.join(CONFIG_FILE_NAME))
-        .map_err(|e| format!("failed to finalize pool config: {}", e))
+    let path = pool_dir.join(CONFIG_FILE_NAME);
+    nucle_durable::write_atomic(&path, json.as_bytes())
+        .map_err(|e| format!("failed to write pool config to '{}': {}", path.display(), e))
 }
 
 /// True if `user` may pass `--confirm` under `policy` — an empty

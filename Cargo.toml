@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "nucle_durable",
     "nucle_codec",
     "nucle_synth",
     "nucle_ecc",
