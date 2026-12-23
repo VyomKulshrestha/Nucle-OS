@@ -134,6 +134,31 @@ fn a_chain_is_the_same_with_brackets_around_its_start() {
     }
 }
 
+/// A plan and the error rates of calls go into function after function, each
+/// of which can be as deep as the parser takes.
+#[test]
+fn calls_from_the_bottom_of_deep_expressions_are_followed_only_so_far() {
+    in_a_stack_of(if cfg!(debug_assertions) { 8 } else { 1 }, || {
+        let deep = |inner: &str| format!("{}{inner}{}", "match m { One(a) => quiet(), Two => ".repeat(115), " }".repeat(115));
+        let mut source = PRELUDE.to_string();
+        for i in 0..40 {
+            source += &format!("fn f{i}(m: M) returns Void {{\n    let t: Void = {}\n}}\n", deep(&format!("f{}(m)", i + 1)));
+        }
+        source += "fn f40(m: M) returns Void {\n    store \"Cargo.toml\" into archive\n}\nlet t: Void = f0(M::Two)\n";
+        assert!(analyze_source(&source).ok);
+        let plan = compile_for_simulation(&source).unwrap();
+        assert!(plan.optimiser_notes.iter().any(|note| note.contains("expressions deep")), "{:?}", plan.optimiser_notes);
+
+        let deep = |inner: &str| format!("{}{inner}{}", "match m { One(a) => consensus_vote(p, coverage: 2x), Two => ".repeat(115), " }".repeat(115));
+        let mut source = PRELUDE.to_string();
+        for i in 0..40 {
+            source += &format!("fn f{i}(m: M, p: Pool<Illumina>) returns Pool<Recovered> {{\n    let t: Pool<Recovered> = {}\n}}\n", deep(&format!("f{}(m, p)", i + 1)));
+        }
+        source += "fn f40(m: M, p: Pool<Illumina>) returns Pool<Recovered> {\n    let t: Pool<Recovered> = consensus_vote(p, coverage: 2x)\n}\nlet t: Pool<Recovered> = f0(M::Two, archive)\n";
+        assert!(check_source(&source).ok);
+    });
+}
+
 /// The deepest program the parser takes, in each form, through every pass.
 #[test]
 fn a_program_within_the_limit_goes_through_everything() {

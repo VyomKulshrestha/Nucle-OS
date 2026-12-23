@@ -133,19 +133,56 @@ pub struct SymbolTable {
     pub enums: HashMap<String, EnumDecl>,
 }
 
-/// How many calls deep `TypeChecker::rate_given_back` follows a pool through
-/// functions. Each one is on the stack, and one further down is not known.
-const MAX_RATE_DEPTH: usize = 16;
+/// How far `TypeChecker::rate_given_back` follows a pool through functions (see
+/// `names::Followed`). What it comes to further down is not known.
+const MAX_RATE_DEPTH: usize = 96;
+
+/// A function or a closure that is called: what tells it from every other, and
+/// a checker with what its body sees.
+struct Body {
+    place: String,
+    decl: Rc<FunctionDecl>,
+    scope: Box<TypeChecker>,
+}
+
+#[inline(never)]
+fn closure_body(name: &str, closure: &Rc<GenericClosure>) -> Body {
+    let mut scope = Box::new(closure.scope.clone());
+    scope.closure_bodies.insert(name, closure.clone());
+    Body { place: format!("closure {}", closure.number), decl: closure.decl.clone(), scope }
+}
+
+impl Body {
+    /// A checker for one time through the body, with its parameters as they
+    /// are declared. On the heap, and made in a function of its own, since
+    /// `rate_given_back` has it on hand while it goes into the next body.
+    #[inline(never)]
+    fn checker(&self, rates: &Rc<RefCell<Rates>>) -> Box<TypeChecker> {
+        let mut checker = self.scope.clone();
+        checker.rates = rates.clone();
+        checker.instances = Instances { noting: Some(Rc::default()), ..Instances::default() };
+        if let TypeExpr::Result(ok, err) = &self.decl.return_type {
+            checker.enclosing_result_return = Some(((**ok).clone(), (**err).clone()));
+        }
+        self.decl.params.iter().for_each(|param| checker.bind_param(param, self.decl.span));
+        checker
+    }
+}
 
 /// What `TypeChecker::rate_given_back` has worked out.
-#[derive(Debug, Default)]
 struct Rates {
     /// By function and pools passed.
-    known: HashMap<String, Option<f64>>,
+    followed: names::Followed<String, Option<f64>>,
     /// Bodies with their `if`s resolved, by function.
     bodies: HashMap<String, Rc<Vec<Declaration>>>,
-    /// The functions being worked out, outermost first.
+    /// The bodies being worked out, outermost first.
     within: Vec<String>,
+}
+
+impl Default for Rates {
+    fn default() -> Self {
+        Rates { followed: names::Followed::up_to(MAX_RATE_DEPTH), bodies: HashMap::new(), within: Vec::new() }
+    }
 }
 
 /// A side of a comparison, and what NucleScript 1.0 took it for (see
@@ -197,6 +234,10 @@ struct TypeChecker {
     /// The enums the program declares at its top level, those further down
     /// than what is being checked included.
     program_enums: Rc<HashSet<String>>,
+    /// What the function called last gives back, with the error rate its body
+    /// comes to: `infer_expr` only gives back a pool, and this is for a
+    /// `Result` that has one in it.
+    call_gave: Option<TypeExpr>,
     /// The annotation of the `let` whose value the `match` about to be checked
     /// is. Its arms can leave out what this says.
     expected: Option<TypeExpr>,
@@ -223,6 +264,10 @@ struct TypeChecker {
     /// check its body again with the call's profiles
     /// (`check_instantiation`).
     generic_closures: Names<Rc<GenericClosure>>,
+    /// The closures in scope that give back a pool and whose body is known: a
+    /// literal bound by `let`, or another name for one. What a call to any
+    /// other gives back is only what its type says.
+    closure_bodies: Names<Rc<GenericClosure>>,
     /// The `(Ok, Err)` pair of the function/closure currently being
     /// type-checked, if it declares a `Result<...>` return type -- `None`
     /// at top level (a `?` outside any function) and for a non-`Result`-
@@ -297,8 +342,8 @@ struct Constants {
     sequences: Names<Span>,
 }
 
-/// A generic closure as it was written, and a checker holding the scope it
-/// was written in: its names mean there what they mean here, whatever they
+/// A closure as it was written, and a checker holding the scope it was
+/// written in: its names mean there what they mean here, whatever they
 /// stand for where it is called.
 struct GenericClosure {
     /// Tells it from others with its name.
@@ -326,6 +371,7 @@ struct InScope {
     result_bindings: Names<(TypeExpr, TypeExpr)>,
     closures: Names<(Vec<String>, Vec<TypeExpr>, TypeExpr)>,
     generic_closures: Names<Rc<GenericClosure>>,
+    closure_bodies: Names<Rc<GenericClosure>>,
     enum_bindings: Names<String>,
     loop_vars: Vec<LoopVar>,
 }
@@ -900,6 +946,7 @@ impl TypeChecker {
             result_bindings: self.result_bindings.clone(),
             closures: self.closures.clone(),
             generic_closures: self.generic_closures.clone(),
+            closure_bodies: self.closure_bodies.clone(),
             enum_bindings: self.enum_bindings.clone(),
             loop_vars: self.loop_vars.clone(),
         }
@@ -915,6 +962,7 @@ impl TypeChecker {
         self.result_bindings = earlier.result_bindings;
         self.closures = earlier.closures;
         self.generic_closures = earlier.generic_closures;
+        self.closure_bodies = earlier.closure_bodies;
         self.enum_bindings = earlier.enum_bindings;
         self.loop_vars = earlier.loop_vars;
     }
@@ -1143,6 +1191,7 @@ impl TypeChecker {
         copy(&mut self.enum_bindings, item, &name);
         copy(&mut self.closures, item, &name);
         copy(&mut self.generic_closures, item, &name);
+        copy(&mut self.closure_bodies, item, &name);
         copy(&mut self.strands, item, &name);
         copy(&mut self.sequences, item, &name);
         let alias = annotation.map(|annotation| LetDecl { name: name.clone(), annotation, expr: Expr::Variable(item.to_string()), span });
@@ -1188,6 +1237,7 @@ impl TypeChecker {
         self.enum_bindings.remove(name);
         self.closures.remove(name);
         self.generic_closures.remove(name);
+        self.closure_bodies.remove(name);
     }
 
     /// Takes `name` out of every table, for an inner binding of it that is
@@ -1459,14 +1509,14 @@ impl TypeChecker {
         // whatever T is.
         if let Expr::Try(inner) = &binding.expr {
             if let Some(ok_ty) = self.check_try(inner, binding.span) {
-                if !agrees(&binding.annotation, &ok_ty) {
+                if !same_but_rates(&binding.annotation, &ok_ty) {
                     self.report.error(binding.span, "E-BINDING-TYPE-MISMATCH", format!(
                         "binding '{}' is annotated as {} but '?' unwraps to {}",
                         binding.name, crate::docgen::render_type(&binding.annotation), crate::docgen::render_type(&ok_ty)
                     ));
                 } else {
-                    let pool = if let TypeExpr::Pool(ty) = &ok_ty { Some(ProbPoolType::of_type(ty)) } else { None };
-                    self.bind_value(binding, pool);
+                    self.check_rate_inside(binding, &ok_ty);
+                    self.bind_value(binding, None, &ok_ty);
                 }
             }
             return;
@@ -1485,18 +1535,19 @@ impl TypeChecker {
                     // like any other, so conditions and return checks
                     // can read its (joined, worst-case) error rate.
                     let in_1_0 = self.rate_in_1_0(&binding.expr);
-                    let mut pool = ProbPoolType { rate_in_1_0: in_1_0.unwrap_or(f64::NAN), ..ProbPoolType::of_type(matched) };
+                    let pool = ProbPoolType { state: matched.state.clone(), error_rate_percent: matched.error_rate_percent, rate_in_1_0: in_1_0.unwrap_or(f64::NAN) };
                     if let Some(expected) = expected.error_rate_percent {
-                        self.check_binding_rate(binding, expected, &mut pool, "E-BINDING-TYPE-MISMATCH");
+                        self.check_binding_rate(binding, expected, &pool, "E-BINDING-TYPE-MISMATCH");
                     }
-                    self.bind_value(binding, Some(pool));
-                } else if !agrees(&binding.annotation, &matched_ty) {
+                    self.bind_value(binding, Some(pool), &matched_ty);
+                } else if !same_but_rates(&binding.annotation, &matched_ty) {
                     self.report.error(binding.span, "E-BINDING-TYPE-MISMATCH", format!(
                         "binding '{}' is annotated as {} but 'match' produces {}",
                         binding.name, crate::docgen::render_type(&binding.annotation), crate::docgen::render_type(&matched_ty)
                     ));
                 } else {
-                    self.bind_value(binding, None);
+                    self.check_rate_inside(binding, &matched_ty);
+                    self.bind_value(binding, None, &matched_ty);
                 }
             }
             return;
@@ -1510,13 +1561,14 @@ impl TypeChecker {
         if let Expr::Ok(inner) = &binding.expr {
             if let Some((ok, err)) = self.check_ok_expr(inner, Some(&binding.annotation), binding.span) {
                 let constructed = TypeExpr::Result(Box::new(ok.clone()), Box::new(err.clone()));
-                if !agrees(&binding.annotation, &constructed) {
+                if !same_but_rates(&binding.annotation, &constructed) {
                     self.report.error(binding.span, "E-BINDING-TYPE-MISMATCH", format!(
                         "binding '{}' is annotated as {} but Ok(...) produces {}",
                         binding.name, crate::docgen::render_type(&binding.annotation), crate::docgen::render_type(&constructed)
                     ));
                 } else {
-                    self.bind_value(binding, None);
+                    self.check_rate_inside(binding, &constructed);
+                    self.bind_value(binding, None, &constructed);
                 }
             }
             return;
@@ -1587,7 +1639,9 @@ impl TypeChecker {
             self.closures.insert(&binding.name, (type_params.clone(), taken, return_type.clone()));
             self.bindings.insert(&binding.name, self.as_bound(binding));
             self.generic_closures.remove(&binding.name);
-            if !type_params.is_empty() {
+            self.closure_bodies.remove(&binding.name);
+            let gives_a_pool = given_pool(return_type).is_some();
+            if !type_params.is_empty() || gives_a_pool {
                 let mut scope = self.closure_body_checker();
                 scope.loop_vars.iter_mut().for_each(|var| var.hidden |= var.name == binding.name);
                 let decl = Rc::new(FunctionDecl {
@@ -1599,7 +1653,13 @@ impl TypeChecker {
                     span: *span,
                     doc: None,
                 });
-                self.generic_closures.insert(&binding.name, Rc::new(GenericClosure { number: next_number(), decl, scope }));
+                let closure = Rc::new(GenericClosure { number: next_number(), decl, scope });
+                if gives_a_pool {
+                    self.closure_bodies.insert(&binding.name, closure.clone());
+                }
+                if !type_params.is_empty() {
+                    self.generic_closures.insert(&binding.name, closure);
+                }
             }
             return;
         }
@@ -1613,7 +1673,7 @@ impl TypeChecker {
         if let Some((ok, err)) = self.infer_result_expr(&binding.expr, binding.span) {
             match &binding.annotation {
                 TypeExpr::Result(expected_ok, expected_err) => {
-                    if !agrees(expected_ok, &ok) || !agrees(expected_err, &err) {
+                    if !same_but_rates(expected_ok, &ok) || !same_but_rates(expected_err, &err) {
                         self.report.error(binding.span, "E-BINDING-RESULT-TYPE-MISMATCH", format!(
                             "binding '{}' is annotated as Result<{}, {}> but expression produces Result<{}, {}>",
                             binding.name,
@@ -1621,8 +1681,9 @@ impl TypeChecker {
                             crate::docgen::render_type(&ok), crate::docgen::render_type(&err),
                         ));
                     } else {
-                        self.result_bindings.insert(binding.name.clone(), (ok, err));
-                        self.bindings.insert(&binding.name, self.as_bound(binding));
+                        let result = TypeExpr::Result(Box::new(ok), Box::new(err));
+                        self.check_rate_inside(binding, &result);
+                        self.bind_value(binding, None, &result);
                     }
                 }
                 _ => {
@@ -1661,12 +1722,12 @@ impl TypeChecker {
             }
             return;
         }
-        let Some(mut inferred) = inferred else {
+        let Some(inferred) = inferred else {
             // `retrieve` prints what it finds and gives nothing. 1.0 took a
             // name of any type for it, and dropped the name.
             if matches!(binding.expr, Expr::RetrieveExpr(_)) {
                 if binding.annotation == TypeExpr::Void {
-                    self.bind_value(binding, None);
+                    self.bind_value(binding, None, &TypeExpr::Void);
                 } else {
                     self.report.warning(binding.span, "E-BINDING-TYPE-MISMATCH", format!(
                         "binding '{}' is annotated as {} but `retrieve` gives no value; annotate it as Void",
@@ -1685,7 +1746,7 @@ impl TypeChecker {
                 ));
             }
             if let Some(expected) = expected.error_rate_percent {
-                self.check_binding_rate(binding, expected, &mut inferred, "E-BINDING-ERROR-RATE-MISMATCH");
+                self.check_binding_rate(binding, expected, &inferred, "E-BINDING-ERROR-RATE-MISMATCH");
             }
         }
 
@@ -1694,8 +1755,9 @@ impl TypeChecker {
     }
 
     /// Holds a binding annotated with an error rate to the one its expression
-    /// has. Where that is not known, the annotation is all there is to go by.
-    fn check_binding_rate(&mut self, binding: &LetDecl, expected: f64, inferred: &mut ProbPoolType, code: &'static str) {
+    /// has. Where that is not known, neither is it afterwards: an annotation is
+    /// a claim, and nothing has looked at this one.
+    fn check_binding_rate(&mut self, binding: &LetDecl, expected: f64, inferred: &ProbPoolType, code: &'static str) {
         let fits = |rate: f64| (expected - rate).abs() <= RATE_TOLERANCE_PERCENT;
         match inferred.error_rate_percent {
             Some(rate) if fits(rate) => {}
@@ -1713,8 +1775,18 @@ impl TypeChecker {
                 self.unknown_rate(binding.span, format!(
                     "binding '{}' is annotated with {}% error, but the error rate of its expression is not known", binding.name, percent(expected)
                 ));
-                inferred.error_rate_percent = Some(expected);
             }
+        }
+    }
+
+    /// The same for the pool in a `Result`, and one a `?` has unwrapped. All
+    /// 1.0 knew of either was the type it is written with, and it refused two
+    /// rates that differ there.
+    fn check_rate_inside(&mut self, binding: &LetDecl, value: &TypeExpr) {
+        if let (Some(PoolType { error_rate_percent: Some(expected), .. }), Some(pool)) = (given_pool(&binding.annotation), given_pool(value)) {
+            let in_1_0 = self.rate_written_for(&binding.expr).unwrap_or(*expected);
+            let pool = ProbPoolType { state: pool.state.clone(), error_rate_percent: pool.error_rate_percent, rate_in_1_0: in_1_0 };
+            self.check_binding_rate(binding, *expected, &pool, "E-BINDING-ERROR-RATE-MISMATCH");
         }
     }
 
@@ -1740,6 +1812,20 @@ impl TypeChecker {
             Expr::Match { arms, .. } => arms.iter().try_fold(0.0, |worst: f64, arm| Some(worst.max(self.rate_in_1_0(&arm.body)?))),
             _ => None,
         }
+    }
+
+    /// The error rate the types a program writes give the pool in `expr`.
+    fn rate_written_for(&self, expr: &Expr) -> Option<f64> {
+        let ty = match expr {
+            Expr::Try(inner) | Expr::Ok(inner) => return self.rate_written_for(inner),
+            Expr::Variable(name) => self.bindings.get(name)?.annotation.clone(),
+            Expr::FunctionCall { name, .. } => match self.closures.get(name) {
+                Some((_, _, returns)) => returns.clone(),
+                None => self.lookup_function(name)?.return_type.clone(),
+            },
+            _ => return None,
+        };
+        given_pool(&ty)?.error_rate_percent
     }
 
     /// `binding` as `bindings` keeps it. Its expression is only of interest
@@ -1818,7 +1904,7 @@ impl TypeChecker {
             _ => return false,
         };
 
-        if !agrees(&binding.annotation, &actual) {
+        if !same_but_rates(&binding.annotation, &actual) {
             self.report.error(binding.span, "E-BINDING-TYPE-MISMATCH", format!(
                 "binding '{}' is annotated as {} but the expression produces {}",
                 binding.name,
@@ -1826,7 +1912,7 @@ impl TypeChecker {
                 crate::docgen::render_type(&actual)
             ));
         } else {
-            self.bind_value(binding, None);
+            self.bind_value(binding, None, &actual);
         }
         true
     }
@@ -1849,18 +1935,21 @@ impl TypeChecker {
             if declared {
                 pool.rate_in_1_0 = expected;
             }
-            self.check_binding_rate(binding, expected, &mut pool, "E-BINDING-ERROR-RATE-MISMATCH");
+            self.check_binding_rate(binding, expected, &pool, "E-BINDING-ERROR-RATE-MISMATCH");
         }
-        self.bind_value(binding, Some(pool));
+        let ty = TypeExpr::Pool(pool.as_type());
+        self.bind_value(binding, Some(pool), &ty);
     }
 
     /// Puts a `let` whose value fits its annotation into every table that
     /// answers for a name of that type, whatever its value comes from.
-    /// `pool` is what is known of it if it is a pool.
-    fn bind_value(&mut self, binding: &LetDecl, pool: Option<ProbPoolType>) {
-        match &binding.annotation {
+    /// `value` is its own type, which says more of the error rates of pools
+    /// than the annotation may, and `pool` what else is known of one.
+    fn bind_value(&mut self, binding: &LetDecl, pool: Option<ProbPoolType>, value: &TypeExpr) {
+        match value {
             TypeExpr::Pool(ty) => {
-                self.pool_bindings.insert(binding.name.clone(), pool.unwrap_or_else(|| ProbPoolType::of_type(ty)));
+                let known = pool.unwrap_or_else(|| ProbPoolType { state: ty.state.clone(), error_rate_percent: ty.error_rate_percent, rate_in_1_0: ty.error_rate_percent.unwrap_or(0.0) });
+                self.pool_bindings.insert(binding.name.clone(), known);
             }
             TypeExpr::Result(ok, err) => {
                 self.result_bindings.insert(binding.name.clone(), ((**ok).clone(), (**err).clone()));
@@ -1880,6 +1969,15 @@ impl TypeChecker {
     fn bind_closure_value(&mut self, binding: &LetDecl) {
         if let TypeExpr::Fn(param_types, ret, _) = &binding.annotation {
             self.closures.insert(binding.name.clone(), (Vec::new(), param_types.clone(), (**ret).clone()));
+            let known = if let Expr::Variable(name) = &binding.expr { self.closure_bodies.get(name).cloned() } else { None };
+            match known {
+                Some(closure) => {
+                    self.closure_bodies.insert(&binding.name, closure);
+                }
+                None => {
+                    self.closure_bodies.remove(&binding.name);
+                }
+            }
         }
     }
 
@@ -1937,13 +2035,14 @@ impl TypeChecker {
                 if !matches!(func.return_type, TypeExpr::Result(_, _)) {
                     return None;
                 }
-                let return_type = func.return_type.clone();
                 // `infer_expr` is the authoritative call validator even
                 // when the call does not produce a Pool. Reusing it here
                 // closes the old Result-only shortcut around arity,
                 // generic unification, and ordinary argument checks.
+                self.call_gave = None;
                 let _ = self.infer_expr(expr, span);
-                match return_type {
+                // Where the call is refused, what it says it returns.
+                match self.call_gave.take().unwrap_or_else(|| func.return_type.clone()) {
                     TypeExpr::Result(ok, err) => Some((*ok, *err)),
                     _ => None,
                 }
@@ -2345,7 +2444,12 @@ impl TypeChecker {
                 Some(TypeExpr::Enum(enum_name.to_string()))
             }
             (Some(expected_ty), Some(payload_expr)) => match self.infer_payload_type(payload_expr, Some(expected_ty), span) {
-                Some(ref ty) if agrees(expected_ty, ty) => Some(TypeExpr::Enum(enum_name.to_string())),
+                Some(ref ty) if same_but_rates(expected_ty, ty) => {
+                    if let (TypeExpr::Pool(expected), TypeExpr::Pool(given)) = (expected_ty, ty) {
+                        self.check_argument_rate(expected, given.error_rate_percent, &format!("what '{enum_name}::{variant}' carries"), span);
+                    }
+                    Some(TypeExpr::Enum(enum_name.to_string()))
+                }
                 Some(ty) => {
                     self.report.error(span, "E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH", format!(
                         "'{}::{}' expects a payload of type {}, got {}",
@@ -2413,6 +2517,13 @@ impl TypeChecker {
         // expected, but wrong here where a `DnaFile`/`File`/`Str`-typed
         // variable (neither Pool- nor Result-shaped) is equally valid.
         if let Expr::Variable(name) = expr {
+            // With what is known of a pool's error rate, or a `Result`'s.
+            if let Some(pool) = self.pool_bindings.get(name) {
+                return Some(TypeExpr::Pool(pool.as_type()));
+            }
+            if let Some((ok, err)) = self.result_bindings.get(name) {
+                return Some(TypeExpr::Result(Box::new(ok.clone()), Box::new(err.clone())));
+            }
             return self.bindings.get(name).map(|b| b.annotation.clone());
         }
         if matches!(expr, Expr::Match { .. }) {
@@ -2526,7 +2637,7 @@ impl TypeChecker {
         }
 
         let desugared_body = closure_checker.check_block(body);
-        self.report.diagnostics.extend(closure_checker.report.diagnostics);
+        self.report.diagnostics.append(&mut closure_checker.report.diagnostics);
 
         // Mirrors `check_function`'s return validation, including the
         // "unwrapped tail auto-wraps at the boundary" rule for Result.
@@ -2536,26 +2647,18 @@ impl TypeChecker {
                     if matches!(last_binding.expr, Expr::Try(_))
                         || (matches!(last_binding.expr, Expr::Match { .. }) && !matches!(last_binding.annotation, TypeExpr::Result(_, _))) =>
                 {
-                    agrees(expected_ok, &last_binding.annotation)
+                    same_but_rates(expected_ok, &last_binding.annotation)
                 }
                 Some(Declaration::Let(last_binding)) => closure_checker
                     .result_bindings
                     .get(&last_binding.name)
-                    .is_some_and(|(ok, err)| agrees(expected_ok, ok) && agrees(expected_err, err)),
+                    .is_some_and(|(ok, err)| same_but_rates(expected_ok, ok) && same_but_rates(expected_err, err)),
                 _ => false,
             },
             TypeExpr::Pool(expected) => match last_that_runs(&desugared_body) {
-                Some(Declaration::Let(last_binding)) => closure_checker.pool_bindings.get(&last_binding.name).is_some_and(|actual| {
-                    if let (Some(limit), Some(rate)) = (expected.error_rate_percent, actual.error_rate_percent) {
-                        if actual.state == expected.state && rate > limit + RATE_TOLERANCE_PERCENT {
-                            self.report.warning(last_binding.span, "E-RETURN-RATE-MISMATCH", format!(
-                                "this closure is declared to return at most {}% error, but its body gives back {}%, and calls go by its type",
-                                percent(limit), percent(rate)
-                            ));
-                        }
-                    }
-                    actual.state == expected.state
-                }),
+                Some(Declaration::Let(last_binding)) => {
+                    closure_checker.pool_bindings.get(&last_binding.name).is_some_and(|actual| actual.state == expected.state)
+                }
                 _ => false,
             },
             TypeExpr::Void => true,
@@ -2565,6 +2668,7 @@ impl TypeChecker {
             }) == Some(expected),
         };
 
+        self.check_rate_given_back(return_type, &closure_checker, &desugared_body, "this closure");
         if !ok {
             self.report.error(span, "E-CLOSURE-RETURN-TYPE-MISMATCH", format!(
                 "this closure is declared to return {} but its body does not produce that",
@@ -2607,6 +2711,8 @@ impl TypeChecker {
             return None;
         }
         let mut substitution: HashMap<String, PoolState> = HashMap::new();
+        // The pools among the arguments, by position.
+        let mut passed: Vec<Option<ProbPoolType>> = Vec::new();
         for (expected, arg) in param_types.iter().zip(args.iter()) {
             match expected {
                 TypeExpr::Pool(expected_pool) => {
@@ -2637,7 +2743,9 @@ impl TypeChecker {
                             }
                         }
                     }
-                    self.check_argument_rate(expected_pool, &inferred_arg, &format!("an argument for '{name}'"), span);
+                    self.check_argument_rate(expected_pool, inferred_arg.error_rate_percent, &format!("an argument for '{name}'"), span);
+                    passed.push(Some(inferred_arg));
+                    continue;
                 }
                 TypeExpr::Fn(expected_params, expected_return, _) => {
                     self.check_fn_typed_arg(expected_params, expected_return, arg, name, span);
@@ -2645,6 +2753,7 @@ impl TypeChecker {
                 TypeExpr::Void => self.check_void_argument(arg, name, false, span),
                 _ => self.check_value_argument(expected, arg, name, span),
             }
+            passed.push(None);
         }
         for t in type_params {
             if !substitution.contains_key(t) {
@@ -2662,7 +2771,18 @@ impl TypeChecker {
                 self.check_instantiation(scope, &format!("closure {}", closure.number), &closure.decl, &substitution, span);
             }
         }
-        Some(substitute_pool_state(return_type, &substitution))
+        let returns = substitute_annotation(return_type, &substitution);
+        if given_pool(&returns).is_none() {
+            return Some(returns);
+        }
+        let Some(closure) = self.closure_bodies.get(name).cloned() else {
+            // Only its type is known, and nothing holds the closure to the
+            // rate in there. A pool straight from an instrument has that of
+            // its profile, whatever the type says.
+            return Some(with_given_pool(returns, |pool| ProbPoolType::of_type(&PoolType { state: pool.state.clone(), error_rate_percent: None }).as_type()));
+        };
+        let passed = closure.decl.params.iter().zip(passed).filter_map(|(param, pool)| Some((param.name.clone(), pool?))).collect();
+        Some(self.returned_type(&closure_body(name, &closure), returns, passed, span))
     }
 
     /// A rate that is not known where a type gives one.
@@ -2675,9 +2795,9 @@ impl TypeChecker {
     /// Complains if a pool with more errors than a parameter's type says goes
     /// into it. Fewer are fine: what the body does with the rate it was
     /// promised only gets better.
-    fn check_argument_rate(&mut self, expected: &PoolType, given: &ProbPoolType, what: &str, span: Span) {
+    fn check_argument_rate(&mut self, expected: &PoolType, given: Option<f64>, what: &str, span: Span) {
         let Some(limit) = expected.error_rate_percent else { return };
-        match given.error_rate_percent {
+        match given {
             Some(rate) if rate <= limit + RATE_TOLERANCE_PERCENT => {}
             Some(rate) => self.report.warning(span, "E-ARG-RATE-MISMATCH", format!(
                 "{what} may have {}% error, but this pool has {}%; what is decided by the rate there is decided for a better pool than this", percent(limit), percent(rate)
@@ -2686,84 +2806,108 @@ impl TypeChecker {
         }
     }
 
-    /// The pool a call gives back. A rate its type leaves out is the one its
-    /// body comes to with the pools passed to it, and one its type gives is
-    /// only believed if the body stays within it.
-    fn returned_pool(&mut self, func: &Rc<FunctionDecl>, returns: &PoolType, passed: HashMap<String, ProbPoolType>, span: Span) -> ProbPoolType {
-        let mut pool = ProbPoolType::of_type(returns);
-        if func.body.is_empty() || (returns.error_rate_percent.is_none() && pool.error_rate_percent.is_some()) {
-            return pool;
+    /// What a call gives back, `returns` being its declared type for this call.
+    /// An error rate that leaves out is the one the body comes to with the
+    /// pools passed to it, and one it gives is only believed if the body stays
+    /// within it.
+    fn returned_type(&mut self, body: &Body, returns: TypeExpr, passed: HashMap<String, ProbPoolType>, span: Span) -> TypeExpr {
+        let Some(declared) = given_pool(&returns).cloned() else { return returns };
+        let nominal = ProbPoolType::of_type(&PoolType { state: declared.state.clone(), error_rate_percent: None }).error_rate_percent;
+        if body.decl.body.is_empty() || (declared.error_rate_percent.is_none() && nominal.is_some()) {
+            return with_given_pool(returns, |pool| ProbPoolType::of_type(pool).as_type());
         }
-        let given = self.rate_given_back(func, &passed);
-        match (returns.error_rate_percent, given) {
-            (None, given) => pool.error_rate_percent = given,
+        let given = self.rate_given_back(body, &passed);
+        let error_rate_percent = match (declared.error_rate_percent, given) {
+            (None, given) => given,
             (Some(limit), Some(rate)) if rate > limit + RATE_TOLERANCE_PERCENT => {
                 // Where it is so for any pool, the function was complained of.
-                let of_types = func.params.iter().filter_map(|param| if let TypeExpr::Pool(ty) = &param.ty { Some((param.name.clone(), ProbPoolType::of_type(ty))) } else { None });
-                if self.rate_given_back(func, &of_types.collect()).is_none_or(|own| own <= limit + RATE_TOLERANCE_PERCENT) {
+                let of_types = body.decl.params.iter().filter_map(|param| if let TypeExpr::Pool(ty) = &param.ty { Some((param.name.clone(), ProbPoolType::of_type(ty))) } else { None });
+                if self.rate_given_back(body, &of_types.collect()).is_none_or(|own| own <= limit + RATE_TOLERANCE_PERCENT) {
                     self.report.warning(span, "E-RETURN-RATE-MISMATCH", format!(
-                        "'{}' is declared to return at most {}% error, but gives back {}% for the pools passed to it here", func.name, percent(limit), percent(rate)
+                        "'{}' is declared to return at most {}% error, but gives back {}% for the pools passed to it here", body.decl.name, percent(limit), percent(rate)
                     ));
                 }
-                pool.error_rate_percent = Some(rate);
+                Some(rate)
             }
-            (Some(limit), None) => self.unknown_rate(span, format!(
-                "'{}' is declared to return at most {}% error, which cannot be checked for the pools passed to it here", func.name, percent(limit)
-            )),
-            (Some(_), Some(_)) => {}
-        }
-        pool
+            (Some(limit), None) => {
+                self.unknown_rate(span, format!(
+                    "'{}' is declared to return at most {}% error, which cannot be checked for the pools passed to it here", body.decl.name, percent(limit)
+                ));
+                Some(limit)
+            }
+            (Some(limit), Some(_)) => Some(limit),
+        };
+        with_given_pool(returns, |pool| PoolType { state: pool.state.clone(), error_rate_percent })
     }
 
-    /// The error rate of the pool `func` ends on, given these pools for its
-    /// parameters. `None` if that is not known.
+    #[inline(never)]
+    fn function_body(&self, func: &Rc<FunctionDecl>) -> Body {
+        let scope = Box::new(self.function_body_checker(self.declared_with.get(&func.name).cloned().unwrap_or_else(|| self.constants())));
+        Body { place: format!("fn {} {}:{}", func.name, func.span.line, func.span.column), decl: func.clone(), scope }
+    }
+
+    /// The error rate of the pool a body ends on, by itself or in a `Result`,
+    /// given these pools for its parameters. `None` if that is not known.
     ///
-    /// Its body is worked out twice: first as declared, which is how the
+    /// The body is worked out twice: first as declared, which is how the
     /// program that runs chooses the branches of its `if`s, and then what is
     /// left of it with the pools given.
-    fn rate_given_back(&mut self, func: &Rc<FunctionDecl>, passed: &HashMap<String, ProbPoolType>) -> Option<f64> {
-        let place = format!("{} {}:{}", func.name, func.span.line, func.span.column);
+    fn rate_given_back(&mut self, called: &Body, passed: &HashMap<String, ProbPoolType>) -> Option<f64> {
+        let Body { place, decl, .. } = called;
         let mut key: Vec<String> = passed.iter().map(|(name, pool)| format!("{name} {} {:?}", pool.state, pool.error_rate_percent)).collect();
         key.sort();
         let key = format!("{place} {}", key.join(", "));
-        if let Some(known) = self.rates.borrow().known.get(&key) {
-            return *known;
+        let known = self.rates.borrow_mut().followed.known(&key);
+        if let Some(known) = known {
+            return known;
         }
-        if self.rates.borrow().within.contains(&place) {
+        if self.rates.borrow().within.contains(place) {
             // A call to itself on the way: it gives back what it says.
-            return if let TypeExpr::Pool(PoolType { error_rate_percent, .. }) = &func.return_type { *error_rate_percent } else { None };
+            return given_pool(&decl.return_type).and_then(|pool| pool.error_rate_percent);
         }
-        if self.rates.borrow().within.len() >= MAX_RATE_DEPTH {
-            return None;
-        }
+        let entered = self.rates.borrow_mut().followed.enter(&decl.body)?;
         self.rates.borrow_mut().within.push(place.clone());
-        let checker = |params: &dyn Fn(&mut TypeChecker)| {
-            let mut checker = self.function_body_checker(self.declared_with.get(&func.name).cloned().unwrap_or_else(|| self.constants()));
-            checker.instances = Instances { noting: Some(Rc::default()), ..Instances::default() };
-            func.params.iter().for_each(|param| checker.bind_param(param, func.span));
-            params(&mut checker);
-            checker
-        };
-        let known_body = self.rates.borrow().bodies.get(&place).cloned();
+        let known_body = self.rates.borrow().bodies.get(place).cloned();
         let body = known_body.unwrap_or_else(|| {
-            let body = Rc::new(checker(&|_| {}).check_block(func.body.clone()));
-            self.rates.borrow_mut().bodies.insert(place, body.clone());
+            let body = Rc::new(called.checker(&self.rates).check_block(decl.body.clone()));
+            self.rates.borrow_mut().bodies.insert(place.clone(), body.clone());
             body
         });
-        let mut with_these = checker(&|checker| {
-            for (name, pool) in passed {
-                checker.pool_bindings.insert(name, pool.clone());
-            }
-        });
+        let mut with_these = called.checker(&self.rates);
+        for (name, pool) in passed {
+            with_these.pool_bindings.insert(name, pool.clone());
+        }
         let ends = with_these.check_block((*body).clone());
-        let rate = match last_that_runs(&ends) {
-            Some(Declaration::Let(last)) => with_these.pool_bindings.get(&last.name).and_then(|pool| pool.error_rate_percent),
-            _ => None,
-        };
+        let rate = with_these.pool_at_the_end(&ends).and_then(|(pool, _)| pool.error_rate_percent);
         let mut rates = self.rates.borrow_mut();
         rates.within.pop();
-        rates.known.insert(key, rate);
+        rates.followed.leave(key, rate, entered);
         rate
+    }
+
+    /// The pool the last `let` of a body this checker has been through holds,
+    /// by itself or in a `Result`, and where that `let` is.
+    fn pool_at_the_end(&self, body: &[Declaration]) -> Option<(PoolType, Span)> {
+        let Some(Declaration::Let(last)) = last_that_runs(body) else { return None };
+        let pool = match (self.pool_bindings.get(&last.name), self.result_bindings.get(&last.name)) {
+            (Some(pool), _) => pool.as_type(),
+            (None, Some((TypeExpr::Pool(pool), _))) => pool.clone(),
+            _ => return None,
+        };
+        Some((pool, last.span))
+    }
+
+    /// Complains of a body, which `checker` has been through, that gives back
+    /// more errors than its type says. Where the rate is not known here, each
+    /// call is held to it (`returned_type`).
+    fn check_rate_given_back(&mut self, returns: &TypeExpr, checker: &TypeChecker, body: &[Declaration], what: &str) {
+        let Some(PoolType { state, error_rate_percent: Some(limit) }) = given_pool(returns) else { return };
+        let Some((PoolType { state: ends_on, error_rate_percent: Some(rate) }, span)) = checker.pool_at_the_end(body) else { return };
+        if *state == ends_on && rate > limit + RATE_TOLERANCE_PERCENT {
+            self.report.warning(span, "E-RETURN-RATE-MISMATCH", format!(
+                "{what} is declared to return at most {}% error, but its body gives back {}%; calls go by its body", percent(*limit), percent(rate)
+            ));
+        }
     }
 
     /// The pool type of an argument passed to a `Pool<...>` parameter: a
@@ -2791,7 +2935,7 @@ impl TypeChecker {
         // A `Recovery` guarantee is supplied as a recovered pool: the
         // `Pool<Recovered>` bindings packages export as recovery profiles.
         let compatible = actual.as_ref().is_some_and(|actual| {
-            actual == expected
+            same_but_rates(expected, actual)
                 || (matches!(expected, TypeExpr::File) && matches!(actual, TypeExpr::Str))
                 || (matches!(expected, TypeExpr::Recovery)
                     && matches!(actual, TypeExpr::Pool(p) if p.state == PoolState::Recovered))
@@ -2951,9 +3095,10 @@ impl TypeChecker {
                 // table falls through to the pre-existing
                 // `E-FUNCTION-UNDECLARED` below, completely unaffected.
                 if let Some((type_params, param_types, return_type)) = self.closures.get(name).cloned() {
+                    let in_1_0 = given_pool(&return_type).and_then(|pool| pool.error_rate_percent).unwrap_or(0.0);
                     let resolved_return = self.check_closure_call_args(name, &type_params, &param_types, &return_type, args, span);
                     return match resolved_return {
-                        Some(TypeExpr::Pool(pool_type)) => Some(ProbPoolType::of_type(&pool_type)),
+                        Some(TypeExpr::Pool(pool)) => Some(ProbPoolType { state: pool.state, error_rate_percent: pool.error_rate_percent, rate_in_1_0: in_1_0 }),
                         _ => None,
                     };
                 }
@@ -3034,7 +3179,7 @@ impl TypeChecker {
                                 }
                             }
                         }
-                        self.check_argument_rate(expected_pool, &inferred_arg, &format!("argument for parameter '{}' of '{}'", param.name, name), span);
+                        self.check_argument_rate(expected_pool, inferred_arg.error_rate_percent, &format!("argument for parameter '{}' of '{}'", param.name, name), span);
                         passed.insert(param.name.clone(), inferred_arg);
                     } else if let TypeExpr::Fn(expected_params, expected_return, _) = &param.ty {
                         self.check_fn_typed_arg(expected_params, expected_return, arg, &param.name, span);
@@ -3079,9 +3224,12 @@ impl TypeChecker {
                     self.check_instantiation(scope, "function", &func, &substitution, span);
                 }
 
-                let return_type = substitute_pool_state(&func.return_type, &substitution);
-                match &return_type {
-                    TypeExpr::Pool(pool_type) => Some(self.returned_pool(&func, pool_type, passed, span)),
+                let returns = substitute_annotation(&func.return_type, &substitution);
+                let in_1_0 = given_pool(&returns).and_then(|pool| pool.error_rate_percent).unwrap_or(0.0);
+                let returns = self.returned_type(&self.function_body(&func), returns, passed, span);
+                self.call_gave = Some(returns.clone());
+                match returns {
+                    TypeExpr::Pool(pool) => Some(ProbPoolType { state: pool.state, error_rate_percent: pool.error_rate_percent, rate_in_1_0: in_1_0 }),
                     _ => None,
                 }
             }
@@ -3322,6 +3470,7 @@ impl TypeChecker {
             sequences: self.sequences.clone(),
             closures: self.closures.clone(),
             generic_closures: self.generic_closures.clone(),
+            closure_bodies: self.closure_bodies.clone(),
             enums: self.enums.clone(),
             enum_bindings: self.enum_bindings.clone(),
             instances: self.instances.clone(),
@@ -3553,15 +3702,6 @@ impl TypeChecker {
                                     "function '{}' is declared to return Pool<{}> but its body produces Pool<{}>",
                                     func.name, expected.state, actual.state
                                 ));
-                            } else if let (Some(limit), Some(rate)) = (expected.error_rate_percent, actual.error_rate_percent) {
-                                // Where the rate is not known here, each
-                                // call is held to it (`returned_pool`).
-                                if rate > limit + RATE_TOLERANCE_PERCENT {
-                                    self.report.warning(last_binding.span, "E-RETURN-RATE-MISMATCH", format!(
-                                        "function '{}' is declared to return at most {}% error, but its body gives back {}%; calls go by its body",
-                                        func.name, percent(limit), percent(rate)
-                                    ));
-                                }
                             }
                         }
                         None => {
@@ -3580,6 +3720,8 @@ impl TypeChecker {
                 }
             }
         }
+
+        self.check_rate_given_back(&func.return_type, &body_checker, &desugared_body, &format!("function '{}'", func.name));
 
         // Same idea as the `Pool<...>` case above, extended to `Result<T,
         // E>`: the body's last `let` is the implicit return. Two valid
@@ -3610,7 +3752,7 @@ impl TypeChecker {
                     // (both arms still-wrapped) instead falls through to
                     // the generic arm below, since `check_let`'s `Match`
                     // branch already populated `result_bindings` for it.
-                    if !agrees(expected_ok, &last_binding.annotation) {
+                    if !same_but_rates(expected_ok, &last_binding.annotation) {
                         self.report.error(last_binding.span, "E-RETURN-TYPE-RESULT-MISMATCH", format!(
                             "function '{}' is declared to return Result<{}, {}> but its unwrapped tail produces {}",
                             func.name, crate::docgen::render_type(expected_ok), crate::docgen::render_type(expected_err),
@@ -3620,7 +3762,7 @@ impl TypeChecker {
                 }
                 Some(Declaration::Let(last_binding)) => match body_checker.result_bindings.get(&last_binding.name) {
                     Some((actual_ok, actual_err)) => {
-                        if !agrees(expected_ok, actual_ok) || !agrees(expected_err, actual_err) {
+                        if !same_but_rates(expected_ok, actual_ok) || !same_but_rates(expected_err, actual_err) {
                             self.report.error(last_binding.span, "E-RETURN-TYPE-RESULT-MISMATCH", format!(
                                 "function '{}' is declared to return Result<{}, {}> but its body produces Result<{}, {}>",
                                 func.name,
@@ -4063,34 +4205,45 @@ fn normalize_sequence_literal(sequence: &str) -> Result<String, String> {
 
 /// The type a `match` produces from two arm types: identical types join to
 /// themselves, and two pools in the same state join to that state at the
-/// higher of their error rates (unknown if either is unknown). Anything else
-/// does not join.
+/// higher of their error rates (unknown if either is unknown), in a `Result`
+/// too. Anything else does not join.
 fn join_arm_types(a: &TypeExpr, b: &TypeExpr) -> Option<TypeExpr> {
-    if a == b {
-        return Some(a.clone());
-    }
     match (a, b) {
         (TypeExpr::Pool(x), TypeExpr::Pool(y)) if x.state == y.state => {
-            let error_rate_percent = match (x.error_rate_percent, y.error_rate_percent) {
-                (Some(p), Some(q)) => Some(p.max(q)),
-                _ => None,
-            };
+            let error_rate_percent = x.error_rate_percent.zip(y.error_rate_percent).map(|(p, q)| p.max(q));
             Some(TypeExpr::Pool(PoolType { state: x.state.clone(), error_rate_percent }))
         }
+        (TypeExpr::Result(ok, err), TypeExpr::Result(other_ok, other_err)) => {
+            Some(TypeExpr::Result(Box::new(join_arm_types(ok, other_ok)?), Box::new(join_arm_types(err, other_err)?)))
+        }
+        _ => (a == b).then(|| a.clone()),
+    }
+}
+
+/// Whether two types are the same but for the error rates of pools.
+fn same_but_rates(one: &TypeExpr, other: &TypeExpr) -> bool {
+    match (one, other) {
+        (TypeExpr::Pool(one), TypeExpr::Pool(other)) => one.state == other.state,
+        (TypeExpr::Result(ok, err), TypeExpr::Result(other_ok, other_err)) => same_but_rates(ok, other_ok) && same_but_rates(err, other_err),
+        _ => one == other,
+    }
+}
+
+/// The pool in a value of this type, by itself or in a `Result`.
+fn given_pool(ty: &TypeExpr) -> Option<&PoolType> {
+    match ty {
+        TypeExpr::Pool(pool) => Some(pool),
+        TypeExpr::Result(ok, _) => if let TypeExpr::Pool(pool) = ok.as_ref() { Some(pool) } else { None },
         _ => None,
     }
 }
 
-/// Whether a value of type `inferred` can be bound under `annotation`: the
-/// same type, but for error rates that one of the two leaves out.
-fn agrees(annotation: &TypeExpr, inferred: &TypeExpr) -> bool {
-    match (annotation, inferred) {
-        (TypeExpr::Pool(want), TypeExpr::Pool(got)) => {
-            want.state == got.state
-                && want.error_rate_percent.zip(got.error_rate_percent).is_none_or(|(want, got)| (want - got).abs() <= RATE_TOLERANCE_PERCENT)
-        }
-        (TypeExpr::Result(ok, err), TypeExpr::Result(got_ok, got_err)) => agrees(ok, got_ok) && agrees(err, got_err),
-        _ => annotation == inferred,
+/// `ty` with that pool replaced.
+fn with_given_pool(ty: TypeExpr, replace: impl Fn(&PoolType) -> PoolType) -> TypeExpr {
+    match ty {
+        TypeExpr::Pool(pool) => TypeExpr::Pool(replace(&pool)),
+        TypeExpr::Result(ok, err) => TypeExpr::Result(Box::new(with_given_pool(*ok, replace)), err),
+        ty => ty,
     }
 }
 

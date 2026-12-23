@@ -716,8 +716,10 @@ assert clean < 0.2        // 0.18%, by the body of `vote`
   as every pool straight from that instrument is.
 - **A return type's rate is the most the body may give back**
   (`E-RETURN-RATE-MISMATCH`). Left out, it is worked out from the body for the
-  pools each call passes, following functions it calls up to 16 deep.
-  A closure's is only what its type says.
+  pools each call passes, following the functions it calls for some way. The
+  same holds of a closure bound by a `let`, and of a pool in a `Result`. Of a
+  closure that is a parameter, or that a call gave back, only the type is
+  known, so the rate of what it gives back is not.
 - **A rate that nothing gives is not known**, which is not 0%: that of a
   `Pool<Recovered>` parameter, for one. A condition or a type that needs it is
   `E-RATE-UNKNOWN`. Since the branch of an `if` is chosen when the program is
