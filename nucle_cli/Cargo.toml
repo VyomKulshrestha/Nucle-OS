@@ -26,4 +26,5 @@ log = { workspace = true }
 serde_json = { workspace = true }
 serde = { workspace = true }
 rand = { workspace = true }
+sha2 = { workspace = true }
 tiny_http.workspace = true

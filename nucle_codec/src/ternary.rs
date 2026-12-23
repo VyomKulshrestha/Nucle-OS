@@ -145,6 +145,11 @@ impl TernaryCodec {
         }
     }
 
+    /// Bases in every strand, its number included.
+    pub fn strand_len(&self) -> usize {
+        STRAND_INDEX_TRITS + self.config.strand_length
+    }
+
     /// Strands a file of `len` bytes takes.
     pub fn strands_for(&self, len: usize) -> usize {
         let trits = len.saturating_add(4).saturating_mul(TRITS_PER_BYTE);

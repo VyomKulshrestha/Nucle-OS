@@ -10,6 +10,7 @@ mod parity_cli;
 mod reads_cli;
 mod restore_cli;
 mod shelf_life_cli;
+mod strand_file;
 
 use clap::{Parser, Subcommand};
 use nucle_hardware::JobHandle;
@@ -86,7 +87,8 @@ enum Commands {
         /// Output file path
         #[arg(short, long)]
         output: Option<String>,
-        /// Original file size in bytes (required for decoding)
+        /// Size of the original file in bytes. A strand file without
+        /// checksums is refused if it holds another number of bytes
         #[arg(short, long)]
         size: usize,
     },
@@ -837,32 +839,20 @@ fn cmd_encode(file: &str, output: Option<&str>) {
         }
     };
 
-    let codec = TernaryCodec::new(TernaryConfig::no_overlap());
-    let encoded = match codec.encode(&data) {
-        Ok(e) => e,
+    let (result, strand_count) = match strand_file::write(file, &data) {
+        Ok(written) => written,
         Err(e) => {
             eprintln!("Encoding failed: {}", e);
             std::process::exit(1);
         }
     };
 
-    let mut result = String::new();
-    result.push_str("# NucleOS DNA Encoding\n");
-    result.push_str(&format!("# Source: {}\n", file));
-    result.push_str(&format!("# Size: {} bytes\n", data.len()));
-    result.push_str(&format!("# Strands: {}\n", encoded.strand_count()));
-    result.push_str("# Codec: ternary-rotating-cipher\n\n");
-
-    for (i, strand) in encoded.strands.iter().enumerate() {
-        result.push_str(&format!(">{:04}\n{}\n", i, strand));
-    }
-
     if let Some(out) = output {
         if let Err(e) = fs::write(out, &result) {
             eprintln!("Error writing '{}': {}", out, e);
             std::process::exit(1);
         }
-        println!("✓ Encoded {} → {} ({} strands)", file, out, encoded.strand_count());
+        println!("✓ Encoded {} → {} ({} strands)", file, out, strand_count);
     } else {
         print!("{}", result);
     }
@@ -877,26 +867,25 @@ fn cmd_decode(file: &str, output: Option<&str>, size: usize) {
         }
     };
 
-    // Parse FASTA-like format
-    let mut strands = Vec::new();
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('>') {
-            continue;
-        }
-        match nucle_codec::base::DnaStrand::from_str(trimmed) {
-            Ok(strand) => strands.push(strand),
-            Err(e) => {
-                eprintln!("Warning: skipping invalid strand: {}", e);
+    match strand_file::read(&content) {
+        Ok(strand_file::Decoded { data, verified, notes }) => {
+            for note in notes {
+                eprintln!("Warning: {}", note);
             }
-        }
-    }
-
-    let collection = nucle_codec::base::StrandCollection::from_strands(strands, size);
-    let codec = TernaryCodec::new(TernaryConfig::no_overlap());
-
-    match codec.decode(&collection) {
-        Ok(data) => {
+            if data.len() != size && verified {
+                // The checksum has settled what the file is.
+                eprintln!("Warning: --size says {} bytes, and the file is {}", size, data.len());
+            } else if data.len() != size {
+                // Here the size is the only thing the result can be held to.
+                eprintln!(
+                    "Decoding failed: the strands hold {} bytes and --size says {}. This file carries no checksum, so its size is all \
+                     there is to check it by; pass --size {} if that is what it should be",
+                    data.len(),
+                    size,
+                    data.len()
+                );
+                std::process::exit(1);
+            }
             if let Some(out) = output {
                 if let Err(e) = fs::write(out, &data) {
                     eprintln!("Error writing '{}': {}", out, e);

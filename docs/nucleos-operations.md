@@ -68,6 +68,49 @@ gets a warning naming what HEDGES would need instead. `nucle parity
 report.bin --codec hedges -p array-lofi --coverage 3` prints the same plan
 without storing anything.
 
+## Strand files
+
+`nucle encode` and `nucle decode` turn a file into a text list of ternary
+strands and back, without a pool.
+
+```bash
+nucle encode report.bin -o report.dna
+nucle decode report.dna -o report.bin -s 1024
+```
+
+The strand file has no parity. It carries the file's SHA-256 and, in each
+strand's label, the first eight digits of that, which name the file, and four
+bytes of the SHA-256 of the name and the strand:
+
+```
+# SHA-256: 340e085b1d8c...
+>0000 file=340e085b sha256=52c1d0aa
+```
+
+For a strand file with the `# SHA-256:` line, `decode` returns exactly the
+file that was encoded or exits with 1. What it does with damage:
+
+| Damage | Result |
+|---|---|
+| Strands out of order, or in several copies | the file |
+| One wrong, missing or extra base in a strand | the file, and a warning naming the strand; the checksum finds the edit |
+| A strand past repair, or of another file, beside all of this file's | the file, and a warning |
+| A strand missing, past repair, or replaced by another file's | exit 1, naming the strands |
+| Bytes that do not match the SHA-256 | exit 1 |
+| Labelled strands without the `# SHA-256:` line, or the lines of two files | exit 1 |
+
+A strand file written before there were checksums has no such line and no
+such labels. It still decodes, with a warning that the result cannot be
+verified: a wrong base or another file's strand that spells a valid file is
+not caught, so here `decode` can return bytes that are not the file.
+Missing strands, copies that disagree and bases no byte could have been
+written as are errors there too.
+
+`--size` is compared with the result. Where the SHA-256 has already settled
+what the file is, a different size is only a warning. Where there is no
+checksum the size is all the result can be held to, so a different one is an
+error that gives the size found.
+
 ## Version lifecycle
 
 Writing an existing name creates a new immutable content version. Each version
