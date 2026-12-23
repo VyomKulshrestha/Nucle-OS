@@ -2205,8 +2205,11 @@ each cluster's consensus. They are then voted and Reed-Solomon decoded as
 `dna_read` does, and a file is written only if it hashes to the header's
 record. Ternary, Yin-Yang and Fountain strands are listed but not rebuilt,
 since their order lives in the pool directory. `--flank` cuts the outer
-primer sites of a flanked order sheet off first, and a name in the header
-that would leave the output directory is refused, since it came from DNA.
+primer sites of a flanked order sheet off first. A file whose name in the
+header would leave the output directory is not written, since the name came
+from DNA, and neither is one that is already there, unless `--force` is given.
+Such a file is listed with the reason, the others are written, and the command
+exits with 1.
 
 ### Explicitly out of scope
 

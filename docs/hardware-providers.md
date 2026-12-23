@@ -249,7 +249,9 @@ rules of thumb; the sequencing lab's own pair is the one to use. `nucle
 bootstrap inspect order.fasta --flank FORWARD,REVERSE` strips the sites
 before reading the header, and `nucle restore reads.fastq --flank
 FORWARD,REVERSE --out restored` rebuilds the files from the sequencer's
-reads with no pool directory (HEDGES pools). [`scripts/pilot`](../scripts/pilot/README.md)
+reads with no pool directory (HEDGES pools). It leaves files that are already
+in `restored` alone, names them and exits with 1; `--force` replaces them.
+[`scripts/pilot`](../scripts/pilot/README.md)
 builds a whole pilot run on this: order sheets, a dry run on measured
 channels, and the program that scores the sequencer's reads.
 

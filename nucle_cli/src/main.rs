@@ -7,6 +7,7 @@ mod cost_cli;
 mod export_strands;
 mod hardware_cli;
 mod order_cli;
+mod output_file;
 mod parity_cli;
 mod reads_cli;
 mod restore_cli;
@@ -26,6 +27,7 @@ use nucle_codec::yinyang::{YinYangCodec, YinYangConfig};
 use nucle_codec::constraints::{ConstraintValidator, ConstraintConfig};
 use nucle_codec::benchmark::{benchmark_codec, BenchmarkResult, ComparisonReport};
 use nucle_vfs::update::{PoolAt, UpdateError};
+use output_file::OutputFile;
 use nucle_synth::noise::{NoiseEngine, SimulationConfig};
 use nucle_synth::profiles::HardwareProfile;
 use rand::rngs::StdRng;
@@ -92,7 +94,7 @@ enum Commands {
     Decode {
         /// Input file containing DNA strands
         file: String,
-        /// Output file path
+        /// Output file path; a file that is there is replaced
         #[arg(short, long)]
         output: Option<String>,
         /// Size of the original file in bytes. A strand file without
@@ -391,6 +393,9 @@ enum Commands {
         /// Directory to write the files into, by the names the header gives
         #[arg(short, long)]
         out: String,
+        /// Replace files that exist. Without it they are left alone and named
+        #[arg(long)]
+        force: bool,
         /// Primer pair the order was flanked with, as FORWARD,REVERSE
         #[arg(long)]
         flank: Option<String>,
@@ -716,6 +721,9 @@ enum BlockAction {
         lba: u64,
         #[arg(short, long)]
         output: String,
+        /// Replace the output file if it exists
+        #[arg(long)]
+        force: bool,
     },
 }
 
@@ -750,13 +758,16 @@ fn run() {
 
     match cli.command {
         Commands::Encode { file, output } => cmd_encode(&file, output.as_deref()),
-        Commands::Decode { file, output, size } => cmd_decode(&file, output.as_deref(), size),
+        Commands::Decode { file, output, size } => {
+            // The documented round trip ends on the file it started from.
+            cmd_decode(&file, output.as_deref().map(|path| OutputFile::new(path, true)), size)
+        }
         Commands::Store { file, redundancy, codec, channel, coverage, max_failure } => {
             let channel = channel.map(|profile| parity_cli::Channel { profile, coverage, max_failure });
             cmd_store(&file, redundancy, &codec, channel.as_ref(), &pool, cli.json)
         }
         Commands::Retrieve { name, version, output, force } => {
-            let to = output.as_deref().map(|path| (std::path::Path::new(path), force));
+            let to = output.as_deref().map(|path| OutputFile::new(path, force));
             cmd_retrieve(&name, version, to, &pool, cli.json)
         }
         Commands::History { name } => cmd_history(&name, &pool_dir, passphrase.as_deref(), cli.json),
@@ -819,7 +830,7 @@ fn run() {
             cli.json,
         ),
         Commands::Reads { centers, clusters, limit, blind } => reads_cli::cmd_reads(&centers, &clusters, limit, blind, cli.json),
-        Commands::Restore { reads, out, flank } => restore_cli::cmd_restore(&reads, &out, flank.as_deref(), cli.json),
+        Commands::Restore { reads, out, force, flank } => restore_cli::cmd_restore(&reads, &out, force, flank.as_deref(), cli.json),
         Commands::ShelfLife { medium, celsius, length, data, parity, copies, target, stored } => shelf_life_cli::cmd_shelf_life(
             shelf_life_cli::ShelfLifeArgs { medium, celsius, length, data, parity, copies, target_percent: target, stored },
             &pool_dir,
@@ -881,7 +892,14 @@ fn cmd_encode(file: &str, output: Option<&str>) {
     }
 }
 
-fn cmd_decode(file: &str, output: Option<&str>, size: usize) {
+fn cmd_decode(file: &str, output: Option<OutputFile>, size: usize) {
+    let failed = |why: String| -> ! {
+        eprintln!("Decoding failed: {why}");
+        std::process::exit(1);
+    };
+    if let Some(out) = output {
+        out.check().unwrap_or_else(|e| failed(e));
+    }
     let content = match fs::read_to_string(file) {
         Ok(c) => c,
         Err(e) => {
@@ -910,11 +928,8 @@ fn cmd_decode(file: &str, output: Option<&str>, size: usize) {
                 std::process::exit(1);
             }
             if let Some(out) = output {
-                if let Err(e) = nucle_durable::write_atomic(out.as_ref(), &data) {
-                    eprintln!("Error writing '{}': {}", out, e);
-                    std::process::exit(1);
-                }
-                println!("✓ Decoded {} → {} ({} bytes)", file, out, data.len());
+                out.write(&data).unwrap_or_else(|e| failed(e));
+                println!("✓ Decoded {} → {} ({} bytes)", file, out.path.display(), data.len());
             } else {
                 // Try printing as UTF-8, fall back to hex
                 match String::from_utf8(data.clone()) {
@@ -928,10 +943,7 @@ fn cmd_decode(file: &str, output: Option<&str>, size: usize) {
                 }
             }
         }
-        Err(e) => {
-            eprintln!("Decoding failed: {}", e);
-            std::process::exit(1);
-        }
+        Err(e) => failed(e.to_string()),
     }
 }
 
@@ -1147,20 +1159,13 @@ fn cmd_store(
     }
 }
 
-/// `to` is the file to write and whether it may replace one that is there.
-fn cmd_retrieve(name: &str, version: Option<u32>, to: Option<(&std::path::Path, bool)>, pool: &PoolAt, json: bool) {
-    let taken = |path: &std::path::Path| -> ! {
-        eprintln!("Retrieve failed: '{}' already exists; use --force to replace it", path.display());
+fn cmd_retrieve(name: &str, version: Option<u32>, to: Option<OutputFile>, pool: &PoolAt, json: bool) {
+    let failed = |why: String| -> ! {
+        eprintln!("Retrieve failed: {why}");
         std::process::exit(1);
     };
-    if let Some((path, replace)) = to {
-        if nucle_vfs::pool_files::is_pool_file(path) {
-            eprintln!("Retrieve failed: '{}' is one of the files a pool is kept in; write to another file", path.display());
-            std::process::exit(1);
-        }
-        if !replace && path.exists() {
-            taken(path);
-        }
+    if let Some(to) = to {
+        to.check().unwrap_or_else(|e| failed(e));
     }
     let mut os = open_pool(pool.dir, pool.passphrase);
     let result = match version {
@@ -1174,18 +1179,10 @@ fn cmd_retrieve(name: &str, version: Option<u32>, to: Option<(&std::path::Path, 
                 .and_then(|version| os.catalog.get_version(name, version))
                 .and_then(|f| f.manifest.as_ref())
                 .and_then(|m| m.recovery_manifest.clone());
-            if let Some((path, replace)) = to {
-                let written = if replace { nucle_durable::write_atomic(path, &data) } else { nucle_durable::write_new(path, &data) };
-                match written {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => taken(path),
-                    Err(e) => {
-                        eprintln!("Retrieve failed: '{}' was read but could not be written to '{}': {}", name, path.display(), e);
-                        std::process::exit(1);
-                    }
-                }
+            if let Some(to) = to {
+                to.write(&data).unwrap_or_else(|e| failed(format!("'{name}' was read, but {e}")));
             }
-            if let (true, Some((path, _))) = (json, to) {
+            if let (true, Some(OutputFile { path, .. })) = (json, to) {
                 let json_val = serde_json::json!({
                     "filename": name,
                     "version": selected_version,
@@ -1210,7 +1207,7 @@ fn cmd_retrieve(name: &str, version: Option<u32>, to: Option<(&std::path::Path, 
                 println!("{}", serde_json::to_string_pretty(&json_val).unwrap());
             } else {
                 match to {
-                    Some((path, _)) => println!("✓ Wrote '{}' ({} bytes) to '{}'", name, data.len(), path.display()),
+                    Some(OutputFile { path, .. }) => println!("✓ Wrote '{}' ({} bytes) to '{}'", name, data.len(), path.display()),
                     None => print_retrieved(&data),
                 }
                 if let Some(manifest) = manifest_opt {
@@ -1228,10 +1225,7 @@ fn cmd_retrieve(name: &str, version: Option<u32>, to: Option<(&std::path::Path, 
             }
             record_reads(pool, os);
         }
-        Err(e) => {
-            eprintln!("Retrieve failed: {}", e);
-            std::process::exit(1);
-        }
+        Err(e) => failed(e),
     }
 }
 
@@ -1655,6 +1649,11 @@ fn block_failure(message: impl std::fmt::Display) -> ! {
     std::process::exit(1);
 }
 
+/// Whether both paths lead to one file that exists.
+fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
 fn cmd_block(action: BlockAction, json: bool) {
     use nucle_blockdev::{ImageDevice, RewritableNanoporeBlockDevice, RewritableNanoporeConfig};
     use nucle_blockdev::{SynthesisArrayBlockDevice, SynthesisArrayConfig};
@@ -1769,8 +1768,13 @@ fn cmd_block(action: BlockAction, json: bool) {
                 println!("✓ Wrote {} bytes to block {} in '{}'", data.len(), lba, image);
             }
         }
-        BlockAction::Read { image, lba, output } => {
+        BlockAction::Read { image, lba, output, force } => {
             let path = std::path::Path::new(&image);
+            let to = OutputFile::new(&output, force);
+            to.check().unwrap_or_else(|e| block_failure(e));
+            if same_file(path, to.path) {
+                block_failure(format!("'{output}' is the image itself; write the block to another file"));
+            }
             let device = nucle_blockdev::open_image(path).unwrap_or_else(|e| block_failure(e));
             warn(device.as_ref());
             let data = device.read_block(lba).unwrap_or_else(|e| block_failure(e));
@@ -1781,8 +1785,7 @@ fn cmd_block(action: BlockAction, json: bool) {
                      the block again gives it one"
                 );
             }
-            nucle_durable::write_atomic(output.as_ref(), &data)
-                .unwrap_or_else(|e| block_failure(format!("failed to write '{}': {e}", output)));
+            to.write(&data).unwrap_or_else(|e| block_failure(e));
             if json {
                 println!("{}", serde_json::json!({"status": "read", "image": image, "lba": lba, "bytes": data.len(), "output": output, "verified": verified}));
             } else {

@@ -7,9 +7,10 @@ use nucle_ecc::realdata::parse_sequences;
 use nucle_hardware::order_sheet::Flanks;
 use nucle_index::primer::PrimerPair;
 use nucle_vfs::restore::restore_from_reads;
+use crate::output_file::OutputFile;
 use std::path::{Component, Path, PathBuf};
 
-pub fn cmd_restore(reads_path: &str, out: &str, flank: Option<&str>, json: bool) {
+pub fn cmd_restore(reads_path: &str, out: &str, force: bool, flank: Option<&str>, json: bool) {
     let fail = |message: String| -> ! {
         eprintln!("{message}");
         std::process::exit(1);
@@ -27,20 +28,18 @@ pub fn cmd_restore(reads_path: &str, out: &str, flank: Option<&str>, json: bool)
     // file; an older one gets its version after the name.
     let versions = &report.header.files;
     let newest = |name: &str| versions.iter().filter(|f| f.name == name).map(|f| f.version).max();
-    let mut written = Vec::new();
-    for (file, listed) in report.files.iter().zip(versions) {
-        let path = file.bytes.as_ref().map(|bytes| {
+    // One file that cannot be written says nothing about the next.
+    let written: Vec<Result<PathBuf, String>> = report
+        .files
+        .iter()
+        .zip(versions)
+        .map(|(file, listed)| {
+            let bytes = file.bytes.as_ref().ok_or_else(|| file.problem.clone().unwrap_or_else(|| "not rebuilt".into()))?;
             let name = if newest(&file.name) == Some(listed.version) { file.name.clone() } else { format!("{}.v{}", file.name, listed.version) };
-            let path = safe_path(Path::new(out), &name).unwrap_or_else(|| fail(format!("refusing to write '{}': the name leaves the output directory", file.name)));
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).unwrap_or_else(|e| fail(format!("Error creating '{}': {e}", parent.display())));
-            }
-            nucle_durable::write_atomic(&path, bytes).unwrap_or_else(|e| fail(format!("Error writing '{}': {e}", path.display())));
-            path
-        });
-        written.push(path);
-    }
-    let restored = written.iter().filter(|p| p.is_some()).count();
+            write_under(Path::new(out), &name, bytes, force).map_err(|e| format!("rebuilt, but not written: {e}"))
+        })
+        .collect();
+    let restored = written.iter().filter(|p| p.is_ok()).count();
 
     if json {
         let files: Vec<serde_json::Value> = report
@@ -55,9 +54,9 @@ pub fn cmd_restore(reads_path: &str, out: &str, flank: Option<&str>, json: bool)
                     "size": f.size,
                     "codec": f.codec,
                     "reads": f.reads,
-                    "restored": path.is_some(),
-                    "path": path.as_ref().map(|p| p.display().to_string()),
-                    "problem": f.problem,
+                    "restored": path.is_ok(),
+                    "path": path.as_ref().ok().map(|p| p.display().to_string()),
+                    "problem": path.as_ref().err().or(f.problem.as_ref()),
                 })
             })
             .collect();
@@ -78,14 +77,24 @@ pub fn cmd_restore(reads_path: &str, out: &str, flank: Option<&str>, json: bool)
         println!("The archive header lists {} file(s); {} rebuilt:", report.files.len(), restored);
         for (f, path) in report.files.iter().zip(&written) {
             match path {
-                Some(p) => println!("  ✓ {} ({} B, {}) from {} reads -> {}", f.name, f.size, f.codec, f.reads, p.display()),
-                None => println!("  ✗ {} ({} B, {}): {}", f.name, f.size, f.codec, f.problem.as_deref().unwrap_or("not rebuilt")),
+                Ok(p) => println!("  ✓ {} ({} B, {}) from {} reads -> {}", f.name, f.size, f.codec, f.reads, p.display()),
+                Err(why) => println!("  ✗ {} ({} B, {}): {}", f.name, f.size, f.codec, why),
             }
         }
     }
     if restored < report.files.len() {
         std::process::exit(1);
     }
+}
+
+/// Writes a restored file by its name under `root`.
+fn write_under(root: &Path, name: &str, bytes: &[u8], force: bool) -> Result<PathBuf, String> {
+    let path = safe_path(root, name).ok_or("the name leaves the output directory")?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("could not create '{}': {e}", parent.display()))?;
+    }
+    OutputFile { path: &path, force }.write(bytes)?;
+    Ok(path)
 }
 
 /// `name` under `root`, or `None` if it is absolute or climbs out with `..`:

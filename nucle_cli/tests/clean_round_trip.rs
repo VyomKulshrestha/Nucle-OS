@@ -273,3 +273,46 @@ fn retrieve_does_not_write_over_a_pools_own_files() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `block read` wrote over whatever was there.
+#[test]
+fn a_block_replaces_a_file_only_with_force() {
+    let dir = scratch("exists");
+    let (input, image, out) = (dir.join("in.bin"), dir.join("disk.dnaimg"), dir.join("mine.txt"));
+    let [input, image, out] = [&input, &image, &out].map(|p| p.to_str().unwrap());
+    std::fs::write(input, [7; 16]).unwrap();
+    for args in [
+        &["block", "create", image, "--backend", "synthesis-array", "--block-size", "16", "--capacity-blocks", "2", "--latency-ms", "0"][..],
+        &["block", "write", image, "0", input],
+    ] {
+        let done = nucle(args);
+        assert!(done.status.success(), "{args:?}: {}", text(&done));
+    }
+    std::fs::write(out, b"mine").unwrap();
+    let refused = nucle(&["block", "read", image, "0", "-o", out]);
+    assert!(!refused.status.success() && text(&refused).contains("already exists; use --force to replace it"), "{}", text(&refused));
+    assert_eq!(std::fs::read(out).unwrap(), b"mine");
+    let forced = nucle(&["block", "read", image, "0", "-o", out, "--force"]);
+    assert!(forced.status.success(), "{}", text(&forced));
+    assert_eq!(std::fs::read(out).unwrap(), [7; 16]);
+    // Over its own image it would be the end of the image.
+    let over_itself = nucle(&["block", "read", image, "0", "-o", image, "--force"]);
+    assert!(!over_itself.status.success() && text(&over_itself).contains("the image itself"), "{}", text(&over_itself));
+    assert!(nucle(&["block", "info", image]).status.success());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The round trip as the operations guide has it, back onto the file.
+#[test]
+fn decode_replaces_the_file_it_came_from() {
+    let dir = scratch("round_trip");
+    let (input, strands) = (dir.join("report.bin"), dir.join("report.dna"));
+    let [input, strands] = [&input, &strands].map(|p| p.to_str().unwrap());
+    std::fs::write(input, [9; 40]).unwrap();
+    assert!(nucle(&["encode", input, "-o", strands]).status.success());
+    std::fs::write(input, b"damaged since").unwrap();
+    let decoded = nucle(&["decode", strands, "-o", input, "-s", "40"]);
+    assert!(decoded.status.success(), "{}", text(&decoded));
+    assert_eq!(std::fs::read(input).unwrap(), [9; 40]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

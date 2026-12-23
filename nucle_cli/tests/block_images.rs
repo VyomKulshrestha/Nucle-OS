@@ -172,7 +172,7 @@ fn reading_a_block_without_a_checksum_warns_until_it_is_written_again() {
     let (dir, image) = image("unverified", "rewritable-nanopore");
     let out = dir.join("7.out");
     let read_7 = || {
-        let output = nucle(&["--json", "block", "read", image.to_str().unwrap(), "7", "--output", out.to_str().unwrap()]);
+        let output = nucle(&["--json", "block", "read", image.to_str().unwrap(), "7", "--output", out.to_str().unwrap(), "--force"]);
         assert!(output.status.success(), "{}", said(&output));
         assert_eq!(fs::read(&out).unwrap(), block(7));
         let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();

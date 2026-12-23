@@ -71,3 +71,66 @@ fn a_file_in_another_codec_is_named_but_not_written() {
     assert!(text.contains("lab/notes.txt") && text.contains("only HEDGES files are rebuilt"), "{text}");
     assert!(!dir.join("restored").join("lab").join("notes.txt").exists());
 }
+
+/// The strands of a pool that holds each of `names`, stored from the
+/// directory `work`, with its name as its content.
+fn exported(dir: &Path, names: &[&str]) -> PathBuf {
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let run = |args: &[&str]| {
+        let out = nucle().current_dir(&work).args(["--pool-dir", "../pool"]).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    for name in names {
+        std::fs::write(work.join(name), name).unwrap();
+        run(&["store", name, "-c", "hedges", "-r", "2"]);
+    }
+    run(&["bootstrap", "export", "../pool.fasta"]);
+    dir.join("pool.fasta")
+}
+
+fn restore(strands: &Path, out: &Path, more: &[&str]) -> (bool, serde_json::Value, String) {
+    let done = nucle().args(["--json", "restore"]).arg(strands).arg("--out").arg(out).args(more).output().unwrap();
+    let json = serde_json::from_slice(&done.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&done.stderr)));
+    (done.status.success(), json, String::from_utf8_lossy(&done.stderr).to_string())
+}
+
+fn entry<'a>(json: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
+    json["files"].as_array().unwrap().iter().find(|f| f["name"] == name).unwrap_or_else(|| panic!("no {name}: {json}"))
+}
+
+/// A name that leaves the output directory ended the command at that file:
+/// what came after it in the archive was not restored.
+#[test]
+fn a_name_that_leaves_the_directory_costs_that_file_only() {
+    let dir = scratch("leaves");
+    let names = ["a.txt", "b.txt", "../outside.txt", "y.txt", "z.txt"];
+    let strands = exported(&dir, &names);
+    let (ok, json, _) = restore(&strands, &dir.join("deep").join("restored"), &[]);
+    assert!(!ok);
+    for name in ["a.txt", "b.txt", "y.txt", "z.txt"] {
+        assert_eq!(entry(&json, name)["restored"], true, "{name}");
+        assert_eq!(std::fs::read_to_string(dir.join("deep").join("restored").join(name)).unwrap(), name);
+    }
+    let outside = entry(&json, "../outside.txt");
+    assert!(outside["restored"] == false && outside["problem"].as_str().unwrap().contains("leaves the output directory"), "{outside}");
+    assert!(!dir.join("deep").join("outside.txt").exists());
+}
+
+/// A file of the user's with a stored file's name was written over.
+#[test]
+fn restore_leaves_files_that_are_there_unless_told_to_replace_them() {
+    let dir = scratch("exists");
+    let strands = exported(&dir, &["a.txt", "b.txt"]);
+    let out = dir.join("restored");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("a.txt"), "mine").unwrap();
+    let (ok, json, _) = restore(&strands, &out, &[]);
+    assert!(!ok);
+    assert!(entry(&json, "a.txt")["problem"].as_str().unwrap().contains("--force"), "{json}");
+    assert_eq!(std::fs::read_to_string(out.join("a.txt")).unwrap(), "mine");
+    assert_eq!(std::fs::read_to_string(out.join("b.txt")).unwrap(), "b.txt");
+    let (ok, json, _) = restore(&strands, &out, &["--force"]);
+    assert!(ok, "{json}");
+    assert_eq!(std::fs::read_to_string(out.join("a.txt")).unwrap(), "a.txt");
+}

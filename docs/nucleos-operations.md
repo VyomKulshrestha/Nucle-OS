@@ -106,6 +106,8 @@ nucle encode report.bin -o report.dna
 nucle decode report.dna -o report.bin -s 1024
 ```
 
+`decode --output` replaces a file that is there, as in this round trip.
+
 The strand file has no parity. It carries the file's SHA-256 and, in each
 strand's label, the first eight digits of that, which name the file, and four
 bytes of the SHA-256 of the name and the strand:
@@ -214,7 +216,8 @@ opened with a warning if the image is missing or damaged. Processes writing to
 one image take turns. A write reads its block back and fails, leaving the block
 as it was, if it cannot. Releases up to v0.1.98 refuse an image once this one
 has written a block to it. A block they wrote is read with a warning that it
-has no checksum and cannot be verified; writing it again gives it one. Backend detection
+has no checksum and cannot be verified; writing it again gives it one. `block read`
+does not replace an existing output file without `--force`. Backend detection
 comes from the image header. Synthesis-array images are permanently write-once
 per LBA; rewritable-Nanopore images permit overwrite and persist both the read
 counter and per-block write generation so noise seeds never rewind after a
