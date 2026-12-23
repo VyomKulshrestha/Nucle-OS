@@ -69,6 +69,158 @@ program, is logged below and recorded by running the test with
 
 ## Log
 
+- **24 December 2026, NucleOS v0.1.99:** soundness fixes, which may reject
+  a program 1.0 accepted.
+  - An operation written inside an expression is held to the
+    rules it has as a statement. `note(delete "a.txt" from a)` was accepted
+    without `confirm physical_key`, reported Pure and ran; it is now
+    `E-DELETE-UNCONFIRMED`, and with the confirmation it is reported
+    Destructive and fits no `confirm hardware` ceiling. A store, synthesis or
+    call in an argument counts too, and a pool it names has to exist.
+  - Everything in an argument for a `Void` parameter is
+    checked, the closures in a call there included: `note(apply(fn() -> Void {
+    delete "a.txt" from a }))` deleted without a confirmation. A closure passed
+    as the argument itself, or to an enum variant that carries something else,
+    is rejected.
+  - The items of a `for` over a list mean what they mean where
+    the list is written. In 1.0 a call through the variable of a loop over
+    closures was refused or went to a function of that name; it runs the item
+    now, held to every ceiling around the call as the closure it is.
+  - A name used twice means its innermost binding everywhere. A
+    function or closure answered for a closure of the same name bound inside
+    it, so a delete could be reported Pure or pass a `confirm hardware` or
+    `confirm sequencing` ceiling; such programs are now reported as they are,
+    or rejected. A parameter, pattern or loop file hides a closure or a
+    constant pool of its name, so a program that went on using the outer one
+    through that name may be rejected. Programs 1.0 rejected are accepted: a
+    pattern's name as an argument or in an inner `match`, a closure bound from
+    `?` or a `match` and then called, and `consensus_vote` or `protect` in a
+    closure under a ceiling.
+  - A `let` whose type is a `Fn(...)` needs an expression that
+    gives a closure (`E-BINDING-TYPE-MISMATCH`). A pool there was accepted, and
+    a call through the name then failed, or ran a function of that name.
+  - A function declared in an `if` or a loop at top level no
+    longer replaces the program's function of the same name. One that did was
+    not checked, so an unconfirmed `delete` in it ran and was reported Pure.
+    Nothing can call one now. Declaring it is the warning `E-FUNCTION-NESTED`,
+    and so is each error in its body, as in a branch an `if` does not take: no
+    program 1.0 accepted is rejected for it.
+  - An enum is its declaration, not its name. Two functions can
+    each declare an `enum L` in the body, and a value of one `L` can be passed
+    to the other. A closure in it was then believed to have the ceiling the
+    second one names: a delete ran under `confirm hardware` and
+    `confirm sequencing`, reported as less. It now counts as every effect unless
+    every `L` it can be of names the ceiling. The checker cannot see which
+    closure the value holds, so it also rejects some programs that stayed
+    within their ceilings: of the programs `nucle_lang/tests/name_rules.rs`
+    writes with two such enums, 3,745 were accepted before and did nothing
+    wrong, and 158 of those are rejected. This is one, where `keep` takes a
+    closure `confirm hardware`:
+
+        fn make() returns L {
+            enum L { Run(Fn() -> Void), Skip }
+            let made: L = L::Run(fn() -> Void { store "a.txt" into archive })
+        }
+        fn use(job: L) returns Void {
+            enum L { Run(Fn() -> Void confirm hardware), Skip }
+            let done: Void = match job { Run(step) => keep(step), Skip => note("nothing") }
+        }
+
+    To fix it, declare the enum once, at the top level:
+    `enum L { Run(Fn() -> Void confirm hardware), Skip }`.
+- **24 December 2026, NucleOS v0.1.99:** run-time fixes to what a program
+  does. For all of them together: the checker's record of the 33 programs
+  in the 1.0 corpus is unchanged, that is, which it accepts, the codes it
+  reports and the effect of each declaration. What six of them do when
+  they run is not: they write 4 parity strands where they wrote 2 or 3
+  (the entry on parity below): closure_retry,
+  explicit_type_args_and_file_param, match_result_fallback, recovery_plan,
+  result_fallback_store and tiered_archive.
+  - A `match` that gets a value of another enum with the name of
+    its own stops the run if no arm takes the variant, or if the arm uses what
+    the variant carries and that is of another kind. The error names both enums
+    and the lines they are declared on. A run took a closure for a string, or
+    went on in the caller of a function returning a `Result`. An arm that does
+    not use what the variant carries runs as it did. The checker warns of every
+    such `match` (`E-ENUM-NAME-CLASH`).
+  - An `if` or a `for` over a list inside a closure runs. It
+    was checked and then skipped.
+  - A closure called through a parameter or a second name keeps
+    its own names. One that called the `action` around it, passed to a
+    function whose parameter is also `action`, called itself until the call
+    depth ran out. A closure that calls itself can be passed on or given a
+    second name.
+  - Names bound in a `for f in files of pool` body end with each
+    pass, and what they stood for outside is there again after the loop, where
+    the checker used to forget it.
+  - The items of a `for` over a list keep their meaning in the
+    body. A closure in it whose parameter had an item's name, or another loop
+    whose variable had, got that in place of the item.
+  - `nucle test` runs a test with the names it has where it is
+    written. A closure bound further down answered for a function the test
+    called.
+  - A top-level `let` runs what it calls whatever that returns.
+    A function returning a File, a pool, a strand, a sequence or a recovery
+    profile was never called, so its stores and deletes were lost; nor was a
+    closure with the name of such a function.
+  - A quoted file name is never a variable. `store "genome"`
+    stored what a variable `genome` held, and `delete "keep"` in a loop over
+    `keep` deleted the loop's item. A closure parameter, a `match` pattern or
+    a `let` that takes a loop variable's name now hides it.
+  - Statements after a pipeline without a store run in the
+    order they are written; each did the operation of the one after it.
+  - A pipeline runs every `store into` step, in order, where it
+    kept only the last, and `verify roundtrip` checks each. A pipeline inside
+    a function or closure runs, and one can store into a pool parameter or
+    variable, which 1.0 rejected.
+  - A `File` variable at top level and a `DnaFile` variable
+    anywhere can be stored and deleted: they stand for the file they hold,
+    not a file called like the variable. A `DnaFile`, and the variable of
+    `for f in files of pool`, is copied out of its pool and no longer read
+    from disk by its name.
+  - `simulate store` puts noise on its own strands only; it
+    left the noise on for every store after it.
+  - A store writes the same parity as a statement, in a `let`,
+    in a function and in a pipeline: what it asks for, raised to the least
+    its profile and coverage need. Only top-level statements were raised. Six
+    programs of the 1.0 corpus write 4 parity strands now where they wrote 2 or
+    3.
+  - A pool keeps a stored file's folders in its name, so
+    `2025/report.txt` and `2026/report.txt` are two files and not two
+    versions of `report.txt`. A path that leaves the program's folder is kept
+    under `_up`, `_root`, `_drive`, `_cwd` or `_unc`. `delete` with a file
+    name alone still finds the one file that ends in it. A file already in a
+    pool is still there under the file name alone, `report.txt`, and
+    only that name finds it: storing `2025/report.txt` again adds a new file
+    beside it instead of a new version, and `delete "2025/report.txt"` fails
+    with an error that says what the old one is called.
+- **24 December 2026, NucleOS v0.1.99:** checks that changed, with no
+  program rejected that ran before.
+  - A function or closure is held to its confirmations and ceilings by the
+    branch each `if` in it takes, since the other never runs. A closure whose
+    other branch deletes now fits a `confirm hardware` ceiling; what is wrong
+    in that branch is still an `E-IF-UNTAKEN-BRANCH` warning.
+  - A `let` in an `if` or a loop inside a loop's body can bind its name every
+    time round, as one in the body itself can. It was `E-BINDING-DUPLICATE`.
+  - `nucle check` prints the warnings of a program it accepts. It said "OK (no
+    errors or warnings)" whatever they were. The exit code and `--json` are
+    the same.
+  - `E-SYNTHESIS-UNCONFIRMED` says which confirmation is missing, and names
+    `confirm physical_key` for a delete. The code is the same.
+  - Checking takes time in proportion to the calls and closures in a program,
+    not the paths through the calls or the depth of the closures. A complaint
+    about a generic body that several paths of calls lead to is made once for
+    each call in the program, not once per path.
+  - Two kinds of program that always failed are rejected: a store into a pool
+    that `simulate`, `synthesise`, `sequence` or `consensus_vote` gave back,
+    also through a call certain to store into it (`E-STORE-POOL-SIMULATED`),
+    and a call to a function declared inside another
+    (`E-FUNCTION-UNDECLARED`).
+  - New warnings. `E-FILE-NAME-UNDECLARED`: an unquoted file name that is no
+    variable, which still means the file of that name.
+    `E-FUNCTION-NESTED`: a function declared where nothing can call it.
+    `E-ENUM-NAME-CLASH`: a `match` on a value that may be of either of two
+    different enums with one name.
 - **24 December 2026, NucleOS v0.1.99:** run-time fixes to keeping a file.
   - A saved pool is flushed to the disk, holds its own checksum and keeps
     the save before it. A damaged pool opens from that one, with a warning
