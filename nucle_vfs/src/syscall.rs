@@ -117,6 +117,22 @@ fn encode_for_pool(
     .map_err(|e| format!("encoding failed: {}", e))
 }
 
+/// Reads a file's tagged strands back as [`NucleOS::dna_read`] would with
+/// none lost and none damaged, and refuses the write if they do not give
+/// `data`. Whatever goes wrong between encoding and storing, a write that
+/// succeeds is one whose strands hold the file.
+fn check_strands_hold(data: &[u8], tagged: &[DnaStrand], pair: &PrimerPair, codec: &dyn DnaCodec) -> Result<(), String> {
+    let refused = |why: String| Err(format!("nothing was stored: the {} strands do not read back as the file ({why})", codec.name()));
+    let Some(strands) = parallel_map(tagged, |s| pair.untag_strand(s)).into_iter().collect::<Option<Vec<DnaStrand>>>() else {
+        return refused("a strand's primers were not found".into());
+    };
+    match codec.decode(&StrandCollection::from_strands(strands, data.len())) {
+        Ok(back) if back == data => Ok(()),
+        Ok(back) => refused(format!("{} of {} bytes came back, not all of them right", back.len(), data.len())),
+        Err(e) => refused(e.to_string()),
+    }
+}
+
 /// Optionally run strands through synthesis/sequencing noise, returning
 /// each surviving strand alongside the logical (pre-coverage-expansion)
 /// index of the strand it's a copy of.
@@ -325,7 +341,7 @@ fn parallel_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Ve
                 })
             })
             .collect();
-        handles.into_iter().flat_map(|h| h.join().expect("a HEDGES decoding thread panicked")).collect()
+        handles.into_iter().flat_map(|h| h.join().expect("a decoding thread panicked")).collect()
     });
     done.sort_unstable_by_key(|(i, _)| *i);
     done.into_iter().map(|(_, r)| r).collect()
@@ -991,6 +1007,12 @@ impl NucleOS {
 
         let data_strand_count = encoded.strands.len();
 
+        // ── Layer 4: Index ── tag each strand with primer pair
+        let tagged_data: Vec<DnaStrand> = encoded.strands.iter()
+            .map(|s| primer_pair.tag_strand(s))
+            .collect();
+        check_strands_hold(data, &tagged_data, &primer_pair, codec.as_ref())?;
+
         // ── Layer 3: ECC ── compute RS parity strands
         let mut parity_strands: Vec<DnaStrand> = Vec::new();
         if redundancy > 0 && codec_kind == CodecKind::Hedges {
@@ -1019,11 +1041,6 @@ impl NucleOS {
                 parity_strands.push(DnaStrand::from_packed_bytes(parity));
             }
         }
-
-        // ── Layer 4: Index ── tag each strand with primer pair
-        let tagged_data: Vec<DnaStrand> = encoded.strands.iter()
-            .map(|s| primer_pair.tag_strand(s))
-            .collect();
 
         let tagged_parity: Vec<DnaStrand> = parity_strands.iter()
             .map(|s| primer_pair.tag_strand(s))
@@ -1900,6 +1917,31 @@ mod tests {
     use super::*;
 
     // ── Basic roundtrip ──
+
+    /// Whatever the encoder gave, a write whose strands do not hold the file
+    /// is refused before the pool or the catalog changes.
+    #[test]
+    fn strands_that_do_not_hold_the_file_are_refused() {
+        let os = NucleOS::new(10);
+        let pair = os.primers.assign_next(0).unwrap();
+        for kind in [CodecKind::Ternary, CodecKind::Fountain, CodecKind::YinYang, CodecKind::Hedges] {
+            let config = (kind == CodecKind::Fountain).then(FountainConfig::default);
+            let codec = kind.to_boxed_with_fountain_config(config.clone());
+            let data = b"three strands or more, whichever codec writes them, so that one can go missing here".to_vec();
+            let encoded = encode_for_pool(&data, kind, config.as_ref(), 0, pair).unwrap();
+            let tagged: Vec<DnaStrand> = encoded.strands.iter().map(|s| pair.tag_strand(s)).collect();
+            check_strands_hold(&data, &tagged, pair, codec.as_ref()).unwrap();
+            // Fountain survives two losses, so take more than it can spare.
+            let kept = if kind == CodecKind::Fountain { 4 } else { tagged.len() - 1 };
+            let err = check_strands_hold(&data, &tagged[..kept], pair, codec.as_ref()).unwrap_err();
+            assert!(err.starts_with("nothing was stored"), "{err}");
+            let err = check_strands_hold(b"another file", &tagged, pair, codec.as_ref()).unwrap_err();
+            assert!(err.starts_with("nothing was stored"), "{err}");
+            let untagged = check_strands_hold(&data, &encoded.strands, pair, codec.as_ref()).unwrap_err();
+            assert!(untagged.contains("primers were not found"), "{untagged}");
+        }
+    }
+
     #[test]
     fn a_stored_fountain_file_survives_any_two_lost_droplets_without_parity() {
         for (k, size) in [1usize, 16, 40, 100].into_iter().enumerate() {

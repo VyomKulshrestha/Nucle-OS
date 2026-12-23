@@ -1420,6 +1420,13 @@ Each added one is a strand to synthesize, so the encoder holds out for those
 that mend at least half of what is left to mend. The margin costs a small
 file much and a large one little.
 
+**Every write is read back before it is stored.** `dna_write_with_codec`
+strips the primers off the tagged strands and decodes them, whichever codec
+wrote them, and refuses the write if the file does not come back. For a
+megabyte that adds 1 to 5 s. Simulated noise is added after that check,
+since losing a file to a noisy channel is what a simulation is there to
+show.
+
 Decode first tries belief-propagation peeling, then solves the same droplet
 equations over GF(2), removing the old “peeling happened to stall” failure for
 full-rank sets. Pre-whitening raw Fountain strands are attempted as a legacy

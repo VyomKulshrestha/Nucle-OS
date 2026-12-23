@@ -25,6 +25,17 @@ the decoder from that version's metadata. NucleScript uses the same path:
 `codec: Fountain` on a pool drives direct stores, and
 `encode "..." using Fountain` drives pipeline stores and roundtrip checks.
 
+Before a write touches the pool, the strands as encoded are decoded again and
+compared with the file, and a write whose strands do not give it back is
+refused. A pool with simulated noise adds the noise after that check, so what
+it holds can still be past recovery, as strands from a real channel can. A
+file with more
+strands than its codec can number is refused with the limit: 13,286,021
+bytes for ternary, 2,326,524 for Yin-Yang and 1,040,384 for HEDGES at the
+default parity (the table is in
+[architecture.md](architecture.md#largest-file-per-codec)). Reed-Solomon
+parity goes up to 255 strands per stripe.
+
 Fountain uses screened, deterministic rateless batches. Seed and payload
 whitening prevent binary headers or low-entropy content from defeating the DNA
 constraints; candidates must pass the persisted GC, local-GC, homopolymer,
