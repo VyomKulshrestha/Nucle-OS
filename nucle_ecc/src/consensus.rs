@@ -69,6 +69,10 @@ const MISMATCH: i64 = -1;
 // the strictly better choice whenever there is no genuine indel to correct.
 const GAP: i64 = -4;
 
+/// Where the budget of [`PoaGraph::align`] starts: enough for two
+/// substitutions, or for one inserted or missing base.
+const FIRST_BUDGET: u32 = 8;
+
 /// A partial-order alignment graph: a DAG of nucleotide nodes built up
 /// incrementally as reads are folded in.
 ///
@@ -130,7 +134,7 @@ struct PoaGraph {
 /// One node's worth of a read's realized path through the graph, produced
 /// by `align_and_merge`'s traceback and (for `Use`/`Skip`) subject to
 /// `PoaGraph::canonicalize_homopolymer_runs` before being folded in.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Step {
     Use(usize, Nucleotide),
     Skip(usize),
@@ -283,33 +287,25 @@ impl PoaGraph {
             };
 
             let run_base = self.bases[first_node];
-            let mut nodes = vec![first_node];
-            let mut skipped = vec![matches!(steps[i], Step::Skip(_))];
-            let mut next_backbone = self.column[first_node].0 + 1;
-            let mut j = i + 1;
-            while j < steps.len() {
-                match run_member(&steps[j]) {
-                    Some(node) if self.column[node] == (next_backbone, 0) && self.bases[node] == run_base => {
-                        nodes.push(node);
-                        skipped.push(matches!(steps[j], Step::Skip(_)));
-                        next_backbone += 1;
-                        j += 1;
-                    }
-                    _ => break,
-                }
-            }
-
-            if nodes.len() < 2 {
+            let first_backbone = self.column[first_node].0;
+            let end = (i + 1..steps.len())
+                .find(|&j| {
+                    let next = (first_backbone + j - i, 0);
+                    !run_member(&steps[j]).is_some_and(|node| self.column[node] == next && self.bases[node] == run_base)
+                })
+                .unwrap_or(steps.len());
+            let run = &steps[i..end];
+            if run.len() < 2 {
                 result.push(steps[i]);
                 i += 1;
                 continue;
             }
 
-            let use_count = skipped.iter().filter(|&&s| !s).count();
-            for (k, &node) in nodes.iter().enumerate() {
+            let use_count = run.iter().filter(|s| matches!(s, Step::Use(..))).count();
+            for (k, node) in run.iter().filter_map(run_member).enumerate() {
                 result.push(if k < use_count { Step::Use(node, run_base) } else { Step::Skip(node) });
             }
-            i = j;
+            i = end;
         }
         result
     }
@@ -381,22 +377,30 @@ impl PoaGraph {
     /// compute this fresh rather than assuming index order.
     fn topological_order(&self) -> Vec<usize> {
         let n = self.len();
-        let mut successors: Vec<Vec<usize>> = vec![Vec::new(); n];
+        // Successors of node v are successors[first[v]..first[v + 1]].
+        let mut first = vec![0usize; n + 2];
+        for &p in self.preds.iter().flatten() {
+            first[p + 2] += 1;
+        }
+        for v in 2..n + 2 {
+            first[v] += first[v - 1];
+        }
+        let mut successors = vec![0usize; first[n + 1]];
         for (node, preds) in self.preds.iter().enumerate() {
             for &p in preds {
-                successors[p].push(node);
+                successors[first[p + 1]] = node;
+                first[p + 1] += 1;
             }
         }
-        let mut in_degree: Vec<usize> = self.preds.iter().map(|p| p.len()).collect();
-        let mut queue: std::collections::VecDeque<usize> =
-            (0..n).filter(|&v| in_degree[v] == 0).collect();
-        let mut order = Vec::with_capacity(n);
-        while let Some(u) = queue.pop_front() {
-            order.push(u);
-            for &v in &successors[u] {
+        let mut in_degree: Vec<usize> = self.preds.iter().map(Vec::len).collect();
+        let mut order: Vec<usize> = (0..n).filter(|&v| in_degree[v] == 0).collect();
+        let mut next = 0;
+        while let Some(&u) = order.get(next) {
+            next += 1;
+            for &v in &successors[first[u]..first[u + 1]] {
                 in_degree[v] -= 1;
                 if in_degree[v] == 0 {
-                    queue.push_back(v);
+                    order.push(v);
                 }
             }
         }
@@ -406,16 +410,41 @@ impl PoaGraph {
 
     /// Align `read` against the graph built so far (Needleman-Wunsch
     /// generalized to a DAG: the "previous column" of the classic
-    /// recurrence becomes "any predecessor of this node") and fold it in,
-    /// creating new nodes for insertions and true mismatches while
-    /// reinforcing existing nodes wherever this read agrees with them.
-    fn align_and_merge(&mut self, read: &[Nucleotide]) {
-        let n = self.len();
-        let m = read.len();
-        if m == 0 {
-            return;
+    /// recurrence becomes "any predecessor of this node") and return the
+    /// best alignment's steps in order.
+    ///
+    /// A read that belongs here is close to some path through the graph, so
+    /// most of the table is never on the way to the best alignment. Counted
+    /// as what is lost against matching every base, a mismatch costs
+    /// `MATCH - MISMATCH`, an inserted base `MATCH - GAP` and a skipped node
+    /// `-GAP`, none of them negative, so a cell that has lost more than the
+    /// best whole alignment does cannot lead to it. [`Self::align_within`]
+    /// leaves out every cell past a budget; if any alignment fits the
+    /// budget, it finds the best one, choosing among equals exactly as the
+    /// full table would. If none does, the budget grows, so `budget` only
+    /// decides how long this takes. It is left a little above what the read
+    /// lost, which is about what it will lose in the next graph too.
+    fn align(&self, read: &[Nucleotide], budget: &mut u32) -> Vec<Step> {
+        let order = self.topological_order();
+        loop {
+            if let Some((steps, loss)) = self.align_within(read, &order, *budget) {
+                *budget = loss + FIRST_BUDGET;
+                return steps;
+            }
+            // Inserting the whole read always fits in the end.
+            *budget *= 2;
         }
+    }
 
+    /// The best alignment of `read` that loses at most `budget`, if any
+    /// does, and what it loses; see [`Self::align`].
+    fn align_within(&self, read: &[Nucleotide], order: &[usize], budget: u32) -> Option<(Vec<Step>, u32)> {
+        const MISMATCH_LOSS: u32 = (MATCH - MISMATCH) as u32;
+        const INSERT_LOSS: u32 = (MATCH - GAP) as u32;
+        const SKIP_LOSS: u32 = -GAP as u32;
+        const OUT: u32 = u32::MAX / 2;
+
+        /// How a cell was reached; the predecessor it was reached from.
         #[derive(Clone, Copy)]
         enum Move {
             Diag(usize),
@@ -425,103 +454,145 @@ impl PoaGraph {
             StartDel,
         }
 
-        // dp[i][j]: j == 0 is the graph's implicit start; j in 1..=n is
-        // real node (j - 1). Columns must be filled in topological order,
-        // not raw index order -- see `topological_order`'s doc comment.
-        let topo = self.topological_order();
-        let mut dp = vec![vec![i64::MIN / 2; n + 1]; m + 1];
-        let mut bp: Vec<Vec<Option<Move>>> = vec![vec![None; n + 1]; m + 1];
-        dp[0][0] = 0;
-
-        for &node in &topo {
-            let j = node + 1;
-            let mut best: Option<(i64, Move)> = None;
-            if self.reachable_from_start(node) {
-                best = Some((dp[0][0] + GAP, Move::StartDel));
-            }
-            for &p in &self.preds[node] {
-                let v = dp[0][p + 1] + GAP;
-                if best.is_none_or(|(b, _)| v > b) {
-                    best = Some((v, Move::Del(p)));
-                }
-            }
-            let (score, mv) = best.expect("every node is reachable from start or has a real predecessor");
-            dp[0][j] = score;
-            bp[0][j] = Some(mv);
+        /// A node's cells: the loss after `from..to` bases of the read,
+        /// stored from `at` on. Cells outside are past the budget.
+        #[derive(Clone, Copy, Default)]
+        struct Span {
+            from: usize,
+            to: usize,
+            at: usize,
         }
 
-        for i in 1..=m {
-            dp[i][0] = dp[i - 1][0] + GAP;
-            bp[i][0] = Some(Move::Ins);
+        let (n, m) = (self.len(), read.len());
+        let mut spans = vec![Span::default(); n];
+        let mut losses: Vec<u32> = Vec::with_capacity(8 * n);
+        let mut moves: Vec<Move> = Vec::with_capacity(8 * n);
+        // After i bases with no node visited, all of them are insertions.
+        let start_to = m.min((budget / INSERT_LOSS) as usize) + 1;
+        let start_loss = |i: usize| if i < start_to { i as u32 * INSERT_LOSS } else { OUT };
 
-            for &node in &topo {
-                let j = node + 1;
-                let match_score = if read[i - 1] == self.bases[node] { MATCH } else { MISMATCH };
-                let preds = &self.preds[node];
-                let startable = self.reachable_from_start(node);
-
-                let mut diag_best: Option<(i64, Move)> = startable
-                    .then(|| (dp[i - 1][0] + match_score, Move::StartDiag));
-                for &p in preds {
-                    let v = dp[i - 1][p + 1] + match_score;
-                    if diag_best.is_none_or(|(b, _)| v > b) {
-                        diag_best = Some((v, Move::Diag(p)));
+        for &node in order {
+            let preds = &self.preds[node];
+            let startable = self.reachable_from_start(node);
+            let reach = preds.iter().map(|&p| (spans[p].from, spans[p].to)).filter(|(from, to)| from < to).chain(startable.then_some((0, start_to)));
+            let (from, to) = reach.fold((usize::MAX, 0), |(a, b), (from, to)| (a.min(from), b.max(to)));
+            // One base further than any predecessor by a match, and then as
+            // far as insertions stay in the budget.
+            let mut span = Span { from, to: from, at: losses.len() };
+            let mut above = OUT;
+            for i in from..=m {
+                if i > to && above + INSERT_LOSS > budget {
+                    break;
+                }
+                let loss_of = |p: usize, i: usize| {
+                    let s = &spans[p];
+                    if (s.from..s.to).contains(&i) { losses[s.at + i - s.from] } else { OUT }
+                };
+                // The order of these comparisons decides between equal
+                // alignments: the start before the predecessors, and
+                // insertions before skips before matches.
+                let (mut loss, mut mv) = (OUT, Move::StartDiag);
+                if i > 0 {
+                    let here = if read[i - 1] == self.bases[node] { 0 } else { MISMATCH_LOSS };
+                    if startable {
+                        loss = start_loss(i - 1) + here;
+                    }
+                    for &p in preds {
+                        let v = loss_of(p, i - 1) + here;
+                        if v < loss {
+                            (loss, mv) = (v, Move::Diag(p));
+                        }
                     }
                 }
-
-                let mut del_best: Option<(i64, Move)> = startable
-                    .then(|| (dp[i][0] + GAP, Move::StartDel));
+                let (mut skip, mut skip_mv) = (OUT, Move::StartDel);
+                if startable {
+                    skip = start_loss(i) + SKIP_LOSS;
+                }
                 for &p in preds {
-                    let v = dp[i][p + 1] + GAP;
-                    if del_best.is_none_or(|(b, _)| v > b) {
-                        del_best = Some((v, Move::Del(p)));
+                    let v = loss_of(p, i) + SKIP_LOSS;
+                    if v < skip {
+                        (skip, skip_mv) = (v, Move::Del(p));
                     }
                 }
-
-                let ins_score = dp[i - 1][j] + GAP;
-
-                let (best_score, best_move) = [diag_best.unwrap(), del_best.unwrap(), (ins_score, Move::Ins)]
-                    .into_iter()
-                    .max_by_key(|&(v, _)| v)
-                    .unwrap();
-
-                dp[i][j] = best_score;
-                bp[i][j] = Some(best_move);
+                if skip <= loss {
+                    (loss, mv) = (skip, skip_mv);
+                }
+                if above + INSERT_LOSS <= loss {
+                    (loss, mv) = (above + INSERT_LOSS, Move::Ins);
+                }
+                above = loss;
+                losses.push(if loss > budget { OUT } else { loss });
+                moves.push(mv);
+                if loss <= budget {
+                    span.to = i + 1;
+                }
             }
+            // Only the cells within the budget, first to last, are kept.
+            losses.truncate(span.at + (span.to - span.from));
+            moves.truncate(losses.len());
+            let past = losses[span.at..].iter().take_while(|&&loss| loss == OUT).count();
+            span.from += past;
+            span.at += past;
+            spans[node] = span;
         }
 
-        let j_end = (0..=n).max_by_key(|&j| dp[m][j]).unwrap();
+        // The alignment may end at any node; of equal ones, the last wins.
+        let ends = |node: usize| {
+            let s = &spans[node];
+            if s.to == m + 1 { losses[s.at + m - s.from] } else { OUT }
+        };
+        let mut end = (start_loss(m), None);
+        for node in 0..n {
+            if ends(node) <= end.0 {
+                end = (ends(node), Some(node));
+            }
+        }
+        if end.0 > budget {
+            return None;
+        }
 
-        let mut steps_rev = Vec::new();
-        let (mut i, mut j) = (m, j_end);
-        while i > 0 || j > 0 {
-            match bp[i][j].expect("every cell on a traced-back path has a backpointer") {
+        let mut steps = Vec::with_capacity(m + 8);
+        let (mut i, mut node) = (m, end.1);
+        while let Some(here) = node {
+            let s = &spans[here];
+            match moves[s.at + i - s.from] {
                 Move::Diag(p) => {
-                    steps_rev.push(Step::Use(j - 1, read[i - 1]));
+                    steps.push(Step::Use(here, read[i - 1]));
                     i -= 1;
-                    j = p + 1;
+                    node = Some(p);
                 }
                 Move::StartDiag => {
-                    steps_rev.push(Step::Use(j - 1, read[i - 1]));
+                    steps.push(Step::Use(here, read[i - 1]));
                     i -= 1;
-                    j = 0;
+                    node = None;
                 }
                 Move::Del(p) => {
-                    steps_rev.push(Step::Skip(j - 1));
-                    j = p + 1;
+                    steps.push(Step::Skip(here));
+                    node = Some(p);
                 }
                 Move::StartDel => {
-                    steps_rev.push(Step::Skip(j - 1));
-                    j = 0;
+                    steps.push(Step::Skip(here));
+                    node = None;
                 }
                 Move::Ins => {
-                    steps_rev.push(Step::Insert(read[i - 1]));
+                    steps.push(Step::Insert(read[i - 1]));
                     i -= 1;
                 }
             }
         }
-        steps_rev.reverse();
-        let steps = self.canonicalize_homopolymer_runs(&steps_rev);
+        steps.extend(read[..i].iter().rev().map(|&base| Step::Insert(base)));
+        steps.reverse();
+        Some((steps, end.0))
+    }
+
+    /// Fold `read` into the graph along its best alignment, creating new
+    /// nodes for insertions and true mismatches while reinforcing existing
+    /// nodes wherever this read agrees with them.
+    fn align_and_merge(&mut self, read: &[Nucleotide], budget: &mut u32) {
+        if read.is_empty() {
+            return;
+        }
+        let steps = self.canonicalize_homopolymer_runs(&self.align(read, budget));
 
         let mut prev_node: Option<usize> = None;
         for step in steps {
@@ -667,20 +738,16 @@ impl PoaGraph {
 pub fn build_consensus(reads: &[DnaStrand]) -> Option<ConsensusResult> {
     // A read with no bases says nothing, and enough of them made the vote
     // itself empty.
-    if reads.iter().any(DnaStrand::is_empty) {
-        let with_bases: Vec<DnaStrand> = reads.iter().filter(|r| !r.is_empty()).cloned().collect();
-        return build_consensus(&with_bases);
-    }
-    if reads.is_empty() {
-        return None;
-    }
+    let reads: Vec<&[Nucleotide]> = reads.iter().map(DnaStrand::bases).filter(|r| !r.is_empty()).collect();
+    let first = *reads.first()?;
 
-    if reads.len() == 1 {
-        let len = reads[0].len();
+    // A single read, or reads that all agree. The graph would be one line
+    // of nodes that every read matches from end to end.
+    if reads.iter().all(|&r| r == first) {
         return Some(ConsensusResult {
-            sequence: reads[0].clone(),
-            coverage: 1,
-            confidence: vec![1.0; len],
+            sequence: DnaStrand::new(first.to_vec()),
+            coverage: reads.len(),
+            confidence: vec![1.0; first.len()],
             avg_confidence: 1.0,
         });
     }
@@ -715,18 +782,18 @@ pub fn build_consensus(reads: &[DnaStrand]) -> Option<ConsensusResult> {
     // triple the cost of every consensus call regardless of whether
     // there was ever anything to double-check.
     const CONTESTED_CONFIDENCE_THRESHOLD: f64 = 0.9;
-    let primary = run_poa_pipeline(reads);
+    let primary = run_poa_pipeline(&reads);
     let min_confidence = primary.1.iter().copied().fold(1.0, f64::min);
     let winner = if min_confidence >= CONTESTED_CONFIDENCE_THRESHOLD {
         primary
     } else {
-        let reversed_order: Vec<DnaStrand> = reads.iter().rev().cloned().collect();
+        let reversed_order: Vec<&[Nucleotide]> = reads.iter().rev().copied().collect();
         let secondary = run_poa_pipeline(&reversed_order);
         if primary.0 == secondary.0 {
             primary
         } else {
             let mid = reads.len() / 2;
-            let rotated_order: Vec<DnaStrand> = reads[mid..].iter().chain(reads[..mid].iter()).cloned().collect();
+            let rotated_order = [&reads[mid..], &reads[..mid]].concat();
             let tertiary = run_poa_pipeline(&rotated_order);
             if tertiary.0 == primary.0 || tertiary.0 == secondary.0 {
                 tertiary
@@ -759,7 +826,7 @@ pub fn build_consensus(reads: &[DnaStrand]) -> Option<ConsensusResult> {
 /// polish to a fixed point. Returns the consensus sequence and its
 /// per-position confidence (that position's winning edge weight divided
 /// by `reads.len()`).
-fn run_poa_pipeline(reads: &[DnaStrand]) -> (Vec<Nucleotide>, Vec<f64>) {
+fn run_poa_pipeline(reads: &[&[Nucleotide]]) -> (Vec<Nucleotide>, Vec<f64>) {
     let mut lengths: Vec<usize> = reads.iter().map(|r| r.len()).collect();
     lengths.sort_unstable();
     let median_len = lengths[lengths.len() / 2];
@@ -769,19 +836,17 @@ fn run_poa_pipeline(reads: &[DnaStrand]) -> (Vec<Nucleotide>, Vec<f64>) {
         .map(|(i, _)| i)
         .unwrap();
 
-    let seed_bases = reads[seed_idx].bases();
-    if seed_bases.is_empty() {
-        return (Vec::new(), Vec::new());
-    }
+    let seed_bases = reads[seed_idx];
 
     // First pass: fold every other read into a graph seeded from one raw
     // (possibly error-prone) read.
+    let mut budgets = vec![FIRST_BUDGET; reads.len()];
     let mut graph = PoaGraph::seed(seed_bases);
-    for (i, read) in reads.iter().enumerate() {
+    for (i, (read, budget)) in reads.iter().zip(&mut budgets).enumerate() {
         if i == seed_idx {
             continue;
         }
-        graph.align_and_merge(read.bases());
+        graph.align_and_merge(read, budget);
     }
     let mut current: Vec<Nucleotide> = graph.heaviest_path().iter().map(|&(n, _)| graph.bases[n]).collect();
 
@@ -801,24 +866,22 @@ fn run_poa_pipeline(reads: &[DnaStrand]) -> (Vec<Nucleotide>, Vec<f64>) {
     // a single fixed extra pass, since one round can still leave a
     // smaller residual for the next round to fix.
     const MAX_POLISH_ROUNDS: usize = 5;
-    let mut graph = PoaGraph::seed_unweighted(&current);
+    let mut confidence = Vec::new();
     for _ in 0..MAX_POLISH_ROUNDS {
-        graph = PoaGraph::seed_unweighted(&current);
-        for read in reads {
-            graph.align_and_merge(read.bases());
+        let mut graph = PoaGraph::seed_unweighted(&current);
+        for (read, budget) in reads.iter().zip(&mut budgets) {
+            graph.align_and_merge(read, budget);
         }
-        let next: Vec<Nucleotide> = graph.heaviest_path().iter().map(|&(n, _)| graph.bases[n]).collect();
+        let path = graph.heaviest_path();
+        let next: Vec<Nucleotide> = path.iter().map(|&(n, _)| graph.bases[n]).collect();
+        confidence = path.iter().map(|&(_, w)| w as f64 / reads.len() as f64).collect();
         let converged = next == current;
         current = next;
         if converged {
             break;
         }
     }
-
-    let path = graph.heaviest_path();
-    let consensus_bases: Vec<Nucleotide> = path.iter().map(|&(n, _)| graph.bases[n]).collect();
-    let confidence: Vec<f64> = path.iter().map(|&(_, w)| w as f64 / reads.len() as f64).collect();
-    (consensus_bases, confidence)
+    (current, confidence)
 }
 
 /// Build consensus for groups of reads, where each group corresponds
@@ -876,6 +939,169 @@ pub fn low_confidence_positions(result: &ConsensusResult, threshold: f64) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nucle_codec::stable_rng::StableRng;
+
+    impl PoaGraph {
+        /// [`PoaGraph::align`] with every cell of the table filled in.
+        fn align_full_table(&self, read: &[Nucleotide]) -> Vec<Step> {
+            let n = self.len();
+            let m = read.len();
+            #[derive(Clone, Copy)]
+            enum Move {
+                Diag(usize),
+                Del(usize),
+                Ins,
+                StartDiag,
+                StartDel,
+            }
+
+            // dp[i][j]: j == 0 is the graph's implicit start; j in 1..=n is
+            // real node (j - 1). Columns must be filled in topological order,
+            // not raw index order -- see `topological_order`'s doc comment.
+            let topo = self.topological_order();
+            let mut dp = vec![vec![i64::MIN / 2; n + 1]; m + 1];
+            let mut bp: Vec<Vec<Option<Move>>> = vec![vec![None; n + 1]; m + 1];
+            dp[0][0] = 0;
+
+            for &node in &topo {
+                let j = node + 1;
+                let mut best: Option<(i64, Move)> = None;
+                if self.reachable_from_start(node) {
+                    best = Some((dp[0][0] + GAP, Move::StartDel));
+                }
+                for &p in &self.preds[node] {
+                    let v = dp[0][p + 1] + GAP;
+                    if best.is_none_or(|(b, _)| v > b) {
+                        best = Some((v, Move::Del(p)));
+                    }
+                }
+                let (score, mv) = best.expect("every node is reachable from start or has a real predecessor");
+                dp[0][j] = score;
+                bp[0][j] = Some(mv);
+            }
+
+            for i in 1..=m {
+                dp[i][0] = dp[i - 1][0] + GAP;
+                bp[i][0] = Some(Move::Ins);
+
+                for &node in &topo {
+                    let j = node + 1;
+                    let match_score = if read[i - 1] == self.bases[node] { MATCH } else { MISMATCH };
+                    let preds = &self.preds[node];
+                    let startable = self.reachable_from_start(node);
+
+                    let mut diag_best: Option<(i64, Move)> = startable
+                        .then(|| (dp[i - 1][0] + match_score, Move::StartDiag));
+                    for &p in preds {
+                        let v = dp[i - 1][p + 1] + match_score;
+                        if diag_best.is_none_or(|(b, _)| v > b) {
+                            diag_best = Some((v, Move::Diag(p)));
+                        }
+                    }
+
+                    let mut del_best: Option<(i64, Move)> = startable
+                        .then(|| (dp[i][0] + GAP, Move::StartDel));
+                    for &p in preds {
+                        let v = dp[i][p + 1] + GAP;
+                        if del_best.is_none_or(|(b, _)| v > b) {
+                            del_best = Some((v, Move::Del(p)));
+                        }
+                    }
+
+                    let ins_score = dp[i - 1][j] + GAP;
+
+                    let (best_score, best_move) = [diag_best.unwrap(), del_best.unwrap(), (ins_score, Move::Ins)]
+                        .into_iter()
+                        .max_by_key(|&(v, _)| v)
+                        .unwrap();
+
+                    dp[i][j] = best_score;
+                    bp[i][j] = Some(best_move);
+                }
+            }
+
+            let j_end = (0..=n).max_by_key(|&j| dp[m][j]).unwrap();
+
+            let mut steps_rev = Vec::new();
+            let (mut i, mut j) = (m, j_end);
+            while i > 0 || j > 0 {
+                match bp[i][j].expect("every cell on a traced-back path has a backpointer") {
+                    Move::Diag(p) => {
+                        steps_rev.push(Step::Use(j - 1, read[i - 1]));
+                        i -= 1;
+                        j = p + 1;
+                    }
+                    Move::StartDiag => {
+                        steps_rev.push(Step::Use(j - 1, read[i - 1]));
+                        i -= 1;
+                        j = 0;
+                    }
+                    Move::Del(p) => {
+                        steps_rev.push(Step::Skip(j - 1));
+                        j = p + 1;
+                    }
+                    Move::StartDel => {
+                        steps_rev.push(Step::Skip(j - 1));
+                        j = 0;
+                    }
+                    Move::Ins => {
+                        steps_rev.push(Step::Insert(read[i - 1]));
+                        i -= 1;
+                    }
+                }
+            }
+            steps_rev.reverse();
+            steps_rev
+        }
+    }
+
+    /// A copy of `src` with a substitution, an insertion and a deletion at
+    /// each base, each with probability `rate`.
+    fn noisy(rng: &mut StableRng, src: &[Nucleotide], rate: f64) -> Vec<Nucleotide> {
+        let mut out = Vec::new();
+        for &b in src {
+            if rng.gen_f64() >= rate {
+                out.push(if rng.gen_f64() < rate { Nucleotide::ALL[rng.gen_range(0..4)] } else { b });
+            }
+            if rng.gen_f64() < rate {
+                out.push(Nucleotide::ALL[rng.gen_range(0..4)]);
+            }
+        }
+        out
+    }
+
+    /// Leaving out the cells past a budget changes neither the alignment
+    /// chosen nor which of several equal ones it is: for reads of all
+    /// qualities, a read of another strand, cut reads and repeats, in the
+    /// growing graph and in the ones polishing seeds.
+    #[test]
+    fn alignment_is_the_full_tables() {
+        let mut rng = StableRng::seed_from_u64(21);
+        let mut compared = 0;
+        for case in 0..60 {
+            let len = rng.gen_range(1..90);
+            // Every third strand is a repeat, where many alignments tie.
+            let unit = if case % 3 == 0 { rng.gen_range(1..4) } else { len };
+            let motif: Vec<Nucleotide> = (0..unit).map(|_| Nucleotide::ALL[rng.gen_range(0..4)]).collect();
+            let strand: Vec<Nucleotide> = motif.iter().copied().cycle().take(len).collect();
+            let rate = [0.002, 0.02, 0.06, 0.2][case % 4];
+            let mut reads: Vec<Vec<Nucleotide>> = (0..8).map(|_| noisy(&mut rng, &strand, rate)).collect();
+            reads.push((0..len).map(|_| Nucleotide::ALL[rng.gen_range(0..4)]).collect());
+            reads.push(strand[..len / 2].to_vec());
+            reads.retain(|r| !r.is_empty());
+            for mut graph in [PoaGraph::seed(&reads[0]), PoaGraph::seed_unweighted(&strand)] {
+                for read in &reads {
+                    let full = graph.align_full_table(read);
+                    for first in [1, FIRST_BUDGET, 50, 10_000] {
+                        assert_eq!(graph.align(read, &mut first.clone()), full, "case {case}, budget {first}");
+                    }
+                    graph.align_and_merge(read, &mut FIRST_BUDGET.clone());
+                    compared += 1;
+                }
+            }
+        }
+        assert!(compared > 900, "{compared}");
+    }
 
     #[test]
     fn reads_without_bases_do_not_vote() {

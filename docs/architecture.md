@@ -1141,8 +1141,9 @@ instead of the default SipHash, which halved single-read decoding time
 A 1 KB file with 16 parity strands per stripe, written and read 10 times per
 row through the realistic channels (synthesis, sequencing, dropout and, for
 the measured pools, coverage spread); read time per file on a 24-thread
-machine (HEDGES uses all of them, the consensus path of the other codecs
-one):
+machine, when HEDGES used all of them and the consensus path of the other
+codecs one. The ternary times are from before the consensus was made faster
+and parallel (see [Speed of the consensus](#speed-of-the-consensus)):
 
 | Channel | Reads per strand | Ternary | HEDGES | Strands (ternary / HEDGES) |
 |---|---:|---:|---:|---:|
@@ -1556,6 +1557,31 @@ parity one parity strand was spent repairing it. All 20 come back now. A
 last group that votes shorter is left alone even without the lengths, since
 its reads cannot settle whether the strand is short or they are.
 
+### Speed of the consensus
+
+Aligning a read to the partial-order graph filled in a table of every read
+position against every node. Counted as what is lost against matching every
+base, no step of an alignment has a negative cost, so a cell that has
+already lost more than the best whole alignment does cannot lead to it. The
+table is now filled only where the loss stays within a budget, starting at
+about two substitutions and doubled until an alignment fits
+(`PoaGraph::align`). That finds the same alignment as the full table, down
+to the choice between equal ones, which a unit test checks on growing
+graphs, repeats and unrelated reads. Reads that all agree skip the graph.
+Groups are voted on every core up to 16 threads, and the result does not
+depend on how many.
+
+On 4,648 simulated groups across Illumina, Nanopore, the two measured
+arrays and Twist, at 5 to 30 reads, every sequence and every confidence was
+the same as before. The 4,001 strands of a 100 KB ternary file at 10
+Illumina reads each took 0.76 s on 4 cores where they took 28.3 s on one;
+1,001 strands at 10 Nanopore reads, 2.2 s where they took 18.3 s.
+
+A cheaper rule was considered and left out: take the sequence that more than
+half of the reads agree on exactly. On those simulated reads it gives the
+same answer. In general it does not, because of the bias toward insertions
+described above: with 6 reads exact and 4 that share one inserted base, the
+vote takes the insertion.
 
 All of the above uses the dataset's cluster labels. A real sequencing run has
 none: reads arrive shuffled, with nothing saying which strand each came from.
