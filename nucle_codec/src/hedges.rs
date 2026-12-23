@@ -36,6 +36,7 @@
 //! other rates and a GC-window constraint.
 
 use crate::base::{DnaCodec, DnaError, DnaStrand, Nucleotide, StrandCollection};
+use crate::ternary::{TernaryCodec, TernaryConfig};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
@@ -110,8 +111,17 @@ pub struct HedgesCodec {
 }
 
 impl HedgesCodec {
+    /// Strands the 2-byte index can tell apart.
+    pub const MAX_STRANDS: usize = 1 << 16;
+
     pub fn new(config: HedgesConfig) -> Self {
         Self { config }
+    }
+
+    /// The largest file this codec can number the strands of, with no
+    /// parity strands, which are numbered after the data.
+    pub fn max_bytes(&self) -> usize {
+        Self::MAX_STRANDS * self.config.payload_bytes
     }
 
     pub fn strand_len(&self) -> usize {
@@ -415,11 +425,20 @@ impl DnaCodec for HedgesCodec {
     fn encode(&self, data: &[u8]) -> Result<StrandCollection, DnaError> {
         let p = self.config.payload_bytes;
         let chunks = data.len().div_ceil(p).max(1);
-        if chunks > u16::MAX as usize + 1 {
-            return Err(DnaError::EncodingError(format!("{} strands exceed the 16-bit strand index", chunks)));
+        if chunks > Self::MAX_STRANDS {
+            return Err(DnaError::EncodingError(format!(
+                "HEDGES numbers its strands with 16 bits, so it takes files up to {} bytes ({} strands); this one is {}. \
+                 The ternary codec takes files up to {} bytes",
+                self.max_bytes(),
+                Self::MAX_STRANDS,
+                data.len(),
+                TernaryCodec::new(TernaryConfig::no_overlap()).max_bytes()
+            )));
         }
-        let strands = (0..chunks)
-            .map(|k| self.strand_for(k as u16, &data[(k * p).min(data.len())..((k + 1) * p).min(data.len())]))
+        let strands = (0..=u16::MAX)
+            .take(chunks)
+            .enumerate()
+            .map(|(k, index)| self.strand_for(index, &data[(k * p).min(data.len())..((k + 1) * p).min(data.len())]))
             .collect();
         Ok(StrandCollection::from_strands(strands, data.len()))
     }
@@ -547,6 +566,17 @@ mod tests {
         assert!(codec.decode_read(&junk).is_none());
         // The real strand still decodes.
         assert_eq!(codec.decode_read(&encoded.strands[0]).unwrap().1, vec![42u8; 16]);
+    }
+
+    #[test]
+    fn the_last_strand_number_is_used_and_the_next_is_refused() {
+        let codec = HedgesCodec::new(HedgesConfig { payload_bytes: 2, ..HedgesConfig::default() });
+        let data: Vec<u8> = (0..codec.max_bytes()).map(|i| (i / 7 % 251) as u8).collect();
+        assert_eq!(data.len(), 131_072);
+        assert!(codec.decode(&codec.encode(&data).unwrap()).unwrap() == data);
+        let err = codec.encode(&vec![0; data.len() + 1]).unwrap_err().to_string();
+        assert!(err.contains("up to 131072 bytes (65536 strands)") && err.contains("ternary codec"), "{err}");
+        assert_eq!(HedgesCodec::new(HedgesConfig::default()).max_bytes(), 1_048_576);
     }
 
     #[test]

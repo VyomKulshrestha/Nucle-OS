@@ -1166,6 +1166,40 @@ reads is limited by coverage, not decoding: that pool's coverage spread
 leaves more strands with no read at all than 16 parity strands can replace.
 Parity planned for the channel brings it to 10 of 10 (see
 [Parity planning](#parity-planning)).
+
+### Largest file per codec
+
+Three codecs write each strand's number into the strand, so the width of
+that number caps the file. A file past the cap is refused before anything is
+stored, with the limit and a codec that takes it.
+
+| Codec | Strand number | Strands | Largest file |
+|---|---|---:|---:|
+| Ternary | 12 base-3 digits | 531,441 | 13,286,021 bytes |
+| Yin-Yang | 16 bits | 65,536 | 2,326,524 bytes |
+| HEDGES, no parity | 16 bits | 65,536 | 1,048,576 bytes |
+| HEDGES, `p` parity per stripe | 16 bits, parity included | 256 × (256 − `p`) data | 4,096 × (256 − `p`) bytes: 1,040,384 at the default 2 |
+| Fountain | none (64-bit seeds) | | 4,294,967,295 bytes, its 32-bit length |
+
+Fountain's cap is out of reach in practice: every droplet screens
+hundreds of candidates, each drawn from all the segments, so the time grows
+towards the square of the size. On one core of a desktop PC a store took
+0.34 s for 1,000 bytes, 3.4 s for 10,000 and 161 s for 100,000, 43 s of the
+last spent reading the file back.
+
+Every codec but HEDGES refuses an empty file, and Reed-Solomon takes at most
+255 parity strands per stripe, since a stripe is 256 strands with at least
+one of data. The archive header keeps a file's version and strand counts in
+16 bits, or in 32 when a pool holds a number that does not fit (see
+[Self-describing archive header](#self-describing-archive-header)).
+
+These limits used to be casts. Yin-Yang wrapped its number at 65,536
+strands, so a 2,400,000-byte file (67,606 strands) was stored and came back
+as a content hash mismatch. Such a file can be read again: a pool keeps its
+strands in order, and the decoder uses that to undo the wrap. A parity of
+256 or more wrapped a strand's position in its stripe and made the read
+panic; those files are read from their data strands alone.
+
 ### Putting strands back in order
 
 Ternary and Yin-Yang strands are placed by their numbers

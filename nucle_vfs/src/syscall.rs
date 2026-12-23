@@ -25,7 +25,7 @@ use nucle_codec::fountain::{FountainCodec, FountainConfig};
 use nucle_codec::hedges::{HedgesCodec, HedgesConfig, RepairStats};
 use nucle_codec::ternary::{TernaryCodec, TernaryConfig};
 use nucle_codec::yinyang::{YinYangCodec, YinYangConfig};
-use nucle_ecc::reed_solomon::{ReedSolomon, RsConfig};
+use nucle_ecc::reed_solomon::{ReedSolomon, RsConfig, MAX_PARITY};
 use nucle_ecc::consensus::build_consensus_with_length;
 use nucle_ecc::pipeline::{compute_error_distribution, consensus_then_rs_decode_with_retry, pack_bases, vote_groups, RecoveryManifest};
 use nucle_index::primer::{PrimerLibrary, PrimerPair};
@@ -160,15 +160,26 @@ fn simulate_with_provenance(
 /// arrangement of Press et al. 2020.
 fn hedges_parity_strands(data: &[u8], data_strand_count: usize, redundancy: usize) -> Result<Vec<DnaStrand>, String> {
     let hedges = HedgesCodec::new(HedgesConfig::default());
-    let parity = ReedSolomon::new(RsConfig::new(redundancy))
-        .encode_block(&hedges_rows(data, data_strand_count))
-        .map_err(|e| format!("ECC encoding failed: {}", e))?;
-    parity
+    let rs = ReedSolomon::new(RsConfig::new(redundancy));
+    let too_many = |parity: usize| {
+        format!(
+            "encoding failed: HEDGES numbers its strands with 16 bits, parity included, so a file takes at most {}; this one \
+             needs {data_strand_count} data and {parity} parity strands. Ask for less parity, or use the ternary codec, which \
+             takes files up to {} bytes",
+            HedgesCodec::MAX_STRANDS,
+            TernaryCodec::new(TernaryConfig::no_overlap()).max_bytes()
+        )
+    };
+    let parity = rs.parity_strands_for(data_strand_count);
+    if redundancy <= MAX_PARITY && data_strand_count + parity > HedgesCodec::MAX_STRANDS {
+        return Err(too_many(parity));
+    }
+    rs.encode_block(&hedges_rows(data, data_strand_count))
+        .map_err(|e| format!("ECC encoding failed: {}", e))?
         .iter()
         .enumerate()
         .map(|(j, row)| {
-            let index = u16::try_from(data_strand_count + j)
-                .map_err(|_| "encoding failed: more strands than the HEDGES 16-bit index holds".to_string())?;
+            let index = u16::try_from(data_strand_count + j).map_err(|_| too_many(parity))?;
             Ok(hedges.strand_for(index, row))
         })
         .collect()
@@ -245,7 +256,7 @@ pub(crate) fn hedges_rebuild_data_strands(
     };
     rows.iter()
         .enumerate()
-        .filter_map(|(i, row)| row.as_ref().map(|r| hedges.strand_for(i as u16, r)))
+        .filter_map(|(i, row)| Some(hedges.strand_for(u16::try_from(i).ok()?, row.as_ref()?)))
         .collect()
 }
 
@@ -1907,6 +1918,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn files_and_parity_past_a_codecs_strand_numbers_are_refused_with_the_limit() {
+        let mut os = NucleOS::new(10);
+        let refused = |os: &mut NucleOS, size: usize, parity: usize, codec: CodecKind| {
+            let err = os.dna_write_with_codec("f", &vec![5; size], parity, codec).unwrap_err();
+            assert!(os.dna_list("").is_empty() && os.dna_stat().total_strands == 0, "a refused write left something behind");
+            err
+        };
+        let err = refused(&mut os, 2_326_525, 2, CodecKind::YinYang);
+        assert!(err.contains("up to 2326524 bytes") && err.contains("ternary"), "{err}");
+        let err = refused(&mut os, 1_048_577, 2, CodecKind::Hedges);
+        assert!(err.contains("up to 1048576 bytes") && err.contains("ternary"), "{err}");
+        // Fits without parity, whose strands are numbered after the data.
+        let err = refused(&mut os, 1_040_385, 2, CodecKind::Hedges);
+        assert!(err.contains("65025 data and 514 parity strands") && err.contains("ternary"), "{err}");
+        for codec in [CodecKind::Ternary, CodecKind::Hedges] {
+            let err = refused(&mut os, 100, 256, codec);
+            assert!(err.contains("at most 255 parity strands"), "{err}");
+        }
+    }
 
     #[test]
     fn test_write_read_no_ecc() {

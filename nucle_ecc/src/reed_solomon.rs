@@ -32,6 +32,9 @@ pub enum RsError {
     #[error("block size mismatch: expected {expected}, got {actual}")]
     BlockSizeMismatch { expected: usize, actual: usize },
 
+    #[error("a Reed-Solomon stripe holds {MAX_BLOCK_SYMBOLS} strands, so it can have at most {MAX_PARITY} parity strands, not {0}")]
+    TooMuchParity(usize),
+
     #[error("codec error: {0}")]
     CodecError(#[from] DnaError),
 }
@@ -312,6 +315,11 @@ impl RsConfig {
 /// the input into independent stripes, each within this limit.
 const MAX_BLOCK_SYMBOLS: usize = 256;
 
+/// The most parity strands a stripe can have beside its one data strand.
+/// Past this the positions of the last ones wrap around to the first, and
+/// what was encoded could not be decoded.
+pub const MAX_PARITY: usize = MAX_BLOCK_SYMBOLS - 1;
+
 /// Reed-Solomon encoder/decoder for DNA strand-level error correction.
 pub struct ReedSolomon {
     config: RsConfig,
@@ -331,6 +339,19 @@ impl ReedSolomon {
     /// Access configuration.
     pub fn config(&self) -> &RsConfig {
         &self.config
+    }
+
+    fn check_parity(&self) -> Result<(), RsError> {
+        match self.config.parity_count {
+            n if n > MAX_PARITY => Err(RsError::TooMuchParity(n)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Parity strands [`Self::encode_block`] makes for that many data
+    /// strands: a full set for every stripe.
+    pub fn parity_strands_for(&self, data_strands: usize) -> usize {
+        data_strands.div_ceil(self.max_data_per_stripe()) * self.config.parity_count
     }
 
     /// Maximum number of data strands a single stripe can hold for this
@@ -353,6 +374,7 @@ impl ReedSolomon {
         if data_strands.is_empty() {
             return Ok(Vec::new());
         }
+        self.check_parity()?;
 
         let max_per_stripe = self.max_data_per_stripe();
         if data_strands.len() <= max_per_stripe {
@@ -415,6 +437,7 @@ impl ReedSolomon {
                 s.clone().ok_or(RsError::TooManyErrors { errors: i + 1, parity: 0 })
             }).collect();
         }
+        self.check_parity()?;
 
         let max_per_stripe = self.max_data_per_stripe();
         if received.len() <= max_per_stripe {
@@ -593,6 +616,26 @@ mod tests {
             assert_eq!(GF256::div(a, a), 1, "a/a should be 1 for a={}", a);
         }
         assert_eq!(GF256::div(0, 42), 0); // 0/x = 0
+    }
+
+    /// At 256 parity strands the last one's position wrapped to 0; writing
+    /// went through and reading divided by zero.
+    #[test]
+    fn parity_past_what_a_stripe_holds_is_refused() {
+        let data = vec![vec![1, 2, 3], vec![4, 5, 6]];
+        let most = ReedSolomon::new(RsConfig::new(MAX_PARITY));
+        let parity: Vec<Option<Vec<u8>>> = most.encode_block(&data).unwrap().into_iter().map(Some).collect();
+        assert_eq!(parity.len(), 2 * 255);
+        assert_eq!(most.parity_strands_for(2), 2 * 255);
+        assert_eq!(ReedSolomon::new(RsConfig::new(2)).parity_strands_for(254), 2);
+        assert_eq!(ReedSolomon::new(RsConfig::new(2)).parity_strands_for(255), 4);
+        assert_eq!(most.decode_block(&[None, Some(data[1].clone())], &parity).unwrap(), data);
+        for n in [256, 257, 300] {
+            let rs = ReedSolomon::new(RsConfig::new(n));
+            assert!(matches!(rs.encode_block(&data), Err(RsError::TooMuchParity(m)) if m == n));
+            let stored = vec![Some(vec![0; 3]); 2 * n];
+            assert!(matches!(rs.decode_block(&[None, None], &stored), Err(RsError::TooMuchParity(m)) if m == n));
+        }
     }
 
     #[test]
