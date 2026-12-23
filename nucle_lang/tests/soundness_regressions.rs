@@ -789,6 +789,19 @@ fn a_call_through_a_loops_variable_runs_the_item() {
     assert_eq!(first.effect, Effect::Pure, "the item hides the function");
 }
 
+/// The complaint at a call says which confirmation is missing.
+#[test]
+fn an_unconfirmed_operation_is_told_which_confirmation_it_lacks() {
+    for (op, confirmation) in [
+        ("let r: Result<Void, Str> = delete \"a.txt\" from archive", "`confirm physical_key`"),
+        ("let p: Pool<Twist> = synthesise archive via Twist", "`confirm hardware`"),
+    ] {
+        let report = check_source(&format!("{POOL}fn work() returns Void {{\n    {op}\n}}\nlet t: Void = work()\n"));
+        let at_call = report.diagnostics.iter().find(|d| d.code == "E-SYNTHESIS-UNCONFIRMED" && d.message.contains("'t'")).unwrap();
+        assert!(at_call.message.ends_with(confirmation), "{}", at_call.message);
+    }
+}
+
 /// Of the two branches of an `if` only the one that is taken is in the
 /// program that runs, so a ceiling looks at that one. What is wrong in the
 /// other is a warning, as it is at the top level.

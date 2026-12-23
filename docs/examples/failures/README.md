@@ -42,8 +42,8 @@ which stops at the same compile-time diagnostics):
   call site (`let result: Void = purge()`). Demonstrates that calling a
   function is not automatically `Pure`/pre-confirmed: the join effect of the
   function's body propagates to the call site, producing both the delete's
-  own error and a second `binding 'result' has Destructive effect and
-  requires explicit hardware confirmation` error.
+  own error and a second ``binding 'result' has Destructive effect, and a
+  `delete` it runs lacks its confirmation, `confirm physical_key` `` error.
 - [`../critical_redundancy_warning.nsl`](../critical_redundancy_warning.nsl) —
   a pool tagged `critical` with only 1x redundancy. Compiles, but the
   optimizer emits warnings: `pool 'archive' has 1x redundancy; critical files

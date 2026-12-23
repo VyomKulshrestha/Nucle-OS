@@ -1,7 +1,7 @@
 //! Semantic analysis and biological constraint checking for NucleScript.
 
 use crate::ast::*;
-use crate::effects::{delete_has_required_confirmation, enums_in, operation_effect, Bound, ProgramEffects, Scope};
+use crate::effects::{delete_has_required_confirmation, enums_in, operation_effect, Bound, EffectSet, ProgramEffects, Scope};
 use crate::package::{package_exists, resolve_import};
 use crate::probabilistic::{consensus_error_rate_percent, profile_error_rate_percent, ProbPoolType};
 use nucle_codec::base::DnaStrand;
@@ -1075,8 +1075,8 @@ impl TypeChecker {
                 level: DiagnosticLevel::Error,
                 code: "E-SYNTHESIS-UNCONFIRMED".to_string(),
                 message: format!(
-                    "binding '{}' has {} effect and requires explicit hardware confirmation",
-                    binding.name, does.effects.worst()
+                    "binding '{}' has {} effect, and {}",
+                    binding.name, does.effects.worst(), missing_confirmations(does.unconfirmed)
                 ),
                 span: binding.span,
             });
@@ -3340,6 +3340,20 @@ fn edit_distance(a: &str, b: &str) -> usize {
         std::mem::swap(&mut prev, &mut curr);
     }
     prev[b.len()]
+}
+
+/// Which operations `unconfirmed` comes from, and what each has to say.
+fn missing_confirmations(unconfirmed: EffectSet) -> String {
+    let missing: Vec<&str> = unconfirmed
+        .kinds()
+        .map(|effect| match effect {
+            Effect::Destructive => "a `delete` it runs lacks its confirmation, `confirm physical_key`",
+            Effect::Synthesis => "a `synthesise` it runs lacks its confirmation, `confirm hardware`",
+            Effect::Sequencing => "a `sequence` it runs lacks its confirmation, `confirm hardware`",
+            Effect::Pure => unreachable!("Pure is no kind of effect"),
+        })
+        .collect();
+    missing.join(", and ")
 }
 
 /// The closest name to `target` among `candidates` within edit distance 2

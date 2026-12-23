@@ -59,7 +59,7 @@ confirmation, and the call site's:
 
 ```
 error: delete 'old_archive.bin' from 'archive' has Destructive effect and requires explicit physical key confirmation
-error: binding 'result' has Destructive effect and requires explicit hardware confirmation
+error: binding 'result' has Destructive effect, and a `delete` it runs lacks its confirmation, `confirm physical_key`
 ```
 
 Adding `confirm physical_key` to the `delete` inside `purge()` (not at the

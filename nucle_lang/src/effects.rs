@@ -57,6 +57,13 @@ impl EffectSet {
         }
     }
 
+    /// Each kind of effect in the set.
+    pub fn kinds(self) -> impl Iterator<Item = Effect> {
+        [(self.destructive, Effect::Destructive), (self.synthesis, Effect::Synthesis), (self.sequencing, Effect::Sequencing)]
+            .into_iter()
+            .filter_map(|(present, effect)| present.then_some(effect))
+    }
+
     /// The worst effect in the set, as `join_effects` orders them.
     pub fn worst(self) -> Effect {
         if self.destructive {
