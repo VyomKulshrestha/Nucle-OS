@@ -286,3 +286,13 @@ fn the_shipped_example_formats_and_is_idempotent() {
     let twice = format_source(&once).unwrap_or_else(|e| panic!("failed to re-format its own output: {}", e));
     assert_eq!(once, twice, "formatting is not idempotent");
 }
+
+/// A `match` on a `match` on a `match`: each level took twice as long to check
+/// as the one before, ten seconds for twenty of them.
+#[test]
+fn matches_on_matches_take_no_longer_than_they_are_long() {
+    let levels = 60;
+    let source = format!("enum M {{ One(M), Two }}\nlet t: M = {}M::Two{}\n", "match ".repeat(levels), " { One(a) => a, Two => M::Two }".repeat(levels));
+    let report = check_source(&source);
+    assert!(report.ok, "{:?}", report.diagnostics);
+}

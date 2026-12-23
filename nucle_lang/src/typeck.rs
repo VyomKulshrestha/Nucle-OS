@@ -1720,17 +1720,26 @@ impl TypeChecker {
     /// `Result<T, E>` "pseudo-enum" (never registered in `self.enums`) or
     /// a real user-declared `enum`. See `check_match`.
     fn infer_scrutinee_kind(&mut self, expr: &Expr, span: Span) -> Option<ScrutineeKind> {
+        // A nested match whose arms' own unified type is one of the two.
+        // Checked once, here: asking first whether it is a `Result` and then
+        // whether it is an enum took twice as long for every level.
+        if let Expr::Match { .. } = expr {
+            return match self.check_match(expr, span)? {
+                TypeExpr::Result(ok_ty, err_ty) => Some(ScrutineeKind::Result { ok_ty: *ok_ty, err_ty: *err_ty }),
+                TypeExpr::Enum(name) => self.enums.get(&name).cloned().map(|decl| ScrutineeKind::UserEnum { decl }),
+                _ => None,
+            };
+        }
         // Reuses the EXISTING, unchanged `infer_result_expr` first --
         // Result resolution is completely unaffected by user enums; every
         // expr shape it already recognizes (StoreExpr/DeleteExpr/Ok/Err/
-        // nested Match/Variable/FunctionCall) keeps working exactly as
-        // before.
+        // Variable/FunctionCall) keeps working exactly as before.
         if let Some((ok_ty, err_ty)) = self.infer_result_expr(expr, span) {
             return Some(ScrutineeKind::Result { ok_ty, err_ty });
         }
         // Otherwise, is it enum-shaped? Mirrors `infer_result_expr`'s own
-        // Variable/FunctionCall/nested-Match cases, but resolving against
-        // `self.enums` instead of a fixed Ok/Err pair.
+        // Variable/FunctionCall cases, but resolving against `self.enums`
+        // instead of a fixed Ok/Err pair.
         let enum_name = match expr {
             Expr::EnumConstruct { enum_name, .. } => Some(enum_name.clone()),
             // Checks `enum_bindings` (covers both a `let`-bound enum
@@ -1753,13 +1762,6 @@ impl TypeChecker {
                     _ => None,
                 }
             }
-            // A nested match whose own unified arm type is an enum --
-            // composability, mirroring `infer_result_expr`'s own nested-
-            // Match delegation.
-            Expr::Match { .. } => match self.check_match(expr, span) {
-                Some(TypeExpr::Enum(n)) => Some(n),
-                _ => None,
-            },
             _ => None,
         }?;
         self.enums.get(&enum_name).cloned().map(|decl| ScrutineeKind::UserEnum { decl })
