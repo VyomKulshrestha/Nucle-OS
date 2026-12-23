@@ -192,3 +192,43 @@ fn stored_files_can_be_retrieved_with_every_codec() {
 fn from_hex(text: &str) -> Vec<u8> {
     (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
 }
+
+/// A binary file used to come back as the line "Binary data (N bytes)" and
+/// exit code 0.
+#[test]
+fn retrieve_delivers_the_bytes_or_fails() {
+    let dir = scratch("deliver");
+    let pool = dir.join("pool");
+    let pool = pool.to_str().unwrap();
+    let binary = random_bytes(300, 7);
+    let text_file = b"two lines\nand no line end".to_vec();
+    for (name, data) in [("b.bin", &binary), ("t.txt", &text_file)] {
+        std::fs::write(dir.join(name), data).unwrap();
+        assert!(nucle(&["--pool-dir", pool, "store", dir.join(name).to_str().unwrap()]).status.success());
+        // Into a pipe or a file, exactly the bytes.
+        let piped = nucle(&["--pool-dir", pool, "retrieve", name]);
+        assert!(piped.status.success(), "{}", text(&piped));
+        assert!(&piped.stdout == data, "{name}: {} bytes for {}", piped.stdout.len(), data.len());
+
+        let out = dir.join(format!("{name}.out"));
+        let out = out.to_str().unwrap();
+        let written = nucle(&["--pool-dir", pool, "retrieve", name, "--output", out]);
+        assert!(written.status.success(), "{}", text(&written));
+        assert_eq!(&std::fs::read(out).unwrap(), data);
+        // A file that is there stays as it is, unless told otherwise.
+        std::fs::write(out, b"mine").unwrap();
+        let refused = nucle(&["--pool-dir", pool, "retrieve", name, "--output", out]);
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(text(&refused).contains("--force"), "{}", text(&refused));
+        assert_eq!(std::fs::read(out).unwrap(), b"mine");
+        let forced = nucle(&["--pool-dir", pool, "--json", "retrieve", name, "-o", out, "--force"]);
+        assert!(forced.status.success(), "{}", text(&forced));
+        assert_eq!(&std::fs::read(out).unwrap(), data);
+        let result: serde_json::Value = serde_json::from_slice(&forced.stdout).unwrap();
+        assert_eq!((result["output"].as_str(), result["size"].as_u64()), (Some(out), Some(data.len() as u64)));
+        assert!(result.get("content").is_none());
+    }
+    let nowhere = nucle(&["--pool-dir", pool, "retrieve", "b.bin", "--output", dir.join("no/such/x").to_str().unwrap()]);
+    assert_eq!(nowhere.status.code(), Some(1));
+    let _ = std::fs::remove_dir_all(&dir);
+}

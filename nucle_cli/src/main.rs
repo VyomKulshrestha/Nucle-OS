@@ -122,6 +122,12 @@ enum Commands {
         /// Retrieve this historical version instead of the current version
         #[arg(long)]
         version: Option<u32>,
+        /// Write the file here. Without it the bytes go to standard output
+        #[arg(short, long)]
+        output: Option<String>,
+        /// Replace the output file if it exists
+        #[arg(long, requires = "output")]
+        force: bool,
     },
 
     /// List every stored version of a file, oldest first
@@ -735,7 +741,10 @@ fn run() {
             let channel = channel.map(|profile| parity_cli::Channel { profile, coverage, max_failure });
             cmd_store(&file, redundancy, &codec, channel.as_ref(), &pool_dir, passphrase.as_deref(), cli.json)
         }
-        Commands::Retrieve { name, version } => cmd_retrieve(&name, version, &pool_dir, passphrase.as_deref(), cli.json),
+        Commands::Retrieve { name, version, output, force } => {
+            let to = output.as_deref().map(|path| (std::path::Path::new(path), force));
+            cmd_retrieve(&name, version, to, &pool_dir, passphrase.as_deref(), cli.json)
+        }
         Commands::History { name } => cmd_history(&name, &pool_dir, passphrase.as_deref(), cli.json),
         Commands::Rename { old_name, new_name } => {
             cmd_rename(&old_name, &new_name, &pool_dir, passphrase.as_deref(), cli.json)
@@ -1086,7 +1095,17 @@ fn cmd_store(
     }
 }
 
-fn cmd_retrieve(name: &str, version: Option<u32>, pool_dir: &std::path::Path, passphrase: Option<&str>, json: bool) {
+/// `to` is the file to write and whether it may replace one that is there.
+fn cmd_retrieve(name: &str, version: Option<u32>, to: Option<(&std::path::Path, bool)>, pool_dir: &std::path::Path, passphrase: Option<&str>, json: bool) {
+    let taken = |path: &std::path::Path| -> ! {
+        eprintln!("Retrieve failed: '{}' already exists; use --force to replace it", path.display());
+        std::process::exit(1);
+    };
+    if let Some((path, false)) = to {
+        if path.exists() {
+            taken(path);
+        }
+    }
     let mut os = open_pool(pool_dir, passphrase);
     let result = match version {
         Some(version) => os.dna_read_version(name, version),
@@ -1102,7 +1121,27 @@ fn cmd_retrieve(name: &str, version: Option<u32>, pool_dir: &std::path::Path, pa
                 .and_then(|version| os.catalog.get_version(name, version))
                 .and_then(|f| f.manifest.as_ref())
                 .and_then(|m| m.recovery_manifest.clone());
-            if json {
+            if let Some((path, replace)) = to {
+                let written = if replace { nucle_durable::write_atomic(path, &data) } else { nucle_durable::write_new(path, &data) };
+                match written {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => taken(path),
+                    Err(e) => {
+                        eprintln!("Retrieve failed: '{}' was read but could not be written to '{}': {}", name, path.display(), e);
+                        std::process::exit(1);
+                    }
+                }
+            }
+            if let (true, Some((path, _))) = (json, to) {
+                let json_val = serde_json::json!({
+                    "filename": name,
+                    "version": selected_version,
+                    "size": data.len(),
+                    "output": path.display().to_string(),
+                    "recovery_manifest": manifest_opt
+                });
+                println!("{}", serde_json::to_string_pretty(&json_val).unwrap());
+            } else if json {
                 let (is_text, content) = match String::from_utf8(data.clone()) {
                     Ok(text) => (true, text),
                     Err(_) => (false, data.iter().map(|b| format!("{:02x}", b)).collect::<String>()),
@@ -1117,11 +1156,9 @@ fn cmd_retrieve(name: &str, version: Option<u32>, pool_dir: &std::path::Path, pa
                 });
                 println!("{}", serde_json::to_string_pretty(&json_val).unwrap());
             } else {
-                match String::from_utf8(data.clone()) {
-                    Ok(text) => println!("{}", text),
-                    Err(_) => {
-                        println!("Binary data ({} bytes)", data.len());
-                    }
+                match to {
+                    Some((path, _)) => println!("✓ Wrote '{}' ({} bytes) to '{}'", name, data.len(), path.display()),
+                    None => print_retrieved(&data),
                 }
                 if let Some(manifest) = manifest_opt {
                     eprintln!("\n--- Recovery Manifest ---");
@@ -1141,6 +1178,26 @@ fn cmd_retrieve(name: &str, version: Option<u32>, pool_dir: &std::path::Path, pa
             eprintln!("Retrieve failed: {}", e);
             std::process::exit(1);
         }
+    }
+}
+
+/// Puts a file's bytes on standard output: exactly them into a pipe or a
+/// file, and as text on a terminal, where bytes that are not text would not
+/// arrive as what they are.
+fn print_retrieved(data: &[u8]) {
+    use std::io::{IsTerminal, Write};
+    let mut stdout = std::io::stdout();
+    if stdout.is_terminal() {
+        match std::str::from_utf8(data) {
+            Ok(text) => println!("{}", text),
+            Err(_) => {
+                eprintln!("Retrieve failed: the file is {} bytes that are not text; use --output FILE to write them to a file", data.len());
+                std::process::exit(1);
+            }
+        }
+    } else if let Err(e) = stdout.write_all(data).and_then(|()| stdout.flush()) {
+        eprintln!("Retrieve failed: could not write the file to standard output: {}", e);
+        std::process::exit(1);
     }
 }
 
