@@ -3357,12 +3357,14 @@ impl TypeChecker {
             let suggestion = self.suggest_pool_name(&retrieve.pool);
             self.report.error(retrieve.span, "E-RETRIEVE-POOL-UNDECLARED", format!("retrieve source pool '{}' is not declared{}", retrieve.pool, did_you_mean(suggestion)));
         }
-        for predicate in &retrieve.query {
-            match predicate.field.to_ascii_lowercase().as_str() {
-                "tag" | "date" | "size" | "name" | "type" => {}
+        for condition in &retrieve.query {
+            let Some(why) = crate::query::never_holds(condition) else { continue };
+            match condition.field.to_ascii_lowercase().as_str() {
+                "tag" | "date" | "size" | "name" | "type" => {
+                    self.report.warning(retrieve.span, "E-RETRIEVE-CONDITION", format!("this condition holds for no file: {why}"));
+                }
                 other => self.report.warning(retrieve.span, "E-RETRIEVE-UNINDEXED-FIELD", format!(
-                    "query field '{}' is not indexed by the current VFS search backend",
-                    other
+                    "query field '{other}' is not indexed by the current VFS search backend, so no file is found: {why}"
                 )),
             }
         }

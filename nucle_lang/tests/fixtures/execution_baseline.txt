@@ -256,7 +256,7 @@ NucleScript diagnostics:
 
 ✓ store into archive: Stored 'archive/sample_a.txt' (30 bytes → 2 data + 4 parity = 6 strands, 3.00× redundancy, primer=P0000, version=1)
 ✓ retrieve from archive where tag:medical size<10485760: 1 match(es)
-  - 0.041  archive/sample_a.txt  30 bytes
+  - 1.000  archive/sample_a.txt  30 bytes
 
 ╔══════════════════════════════════════╗
 ║         NucleOS Pool Status          ║

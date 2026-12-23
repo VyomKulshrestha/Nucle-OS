@@ -937,6 +937,13 @@ impl NucleOS {
         })
     }
 
+    /// Sets the words a file can be found by, in place of the ones it has.
+    pub fn dna_tag(&mut self, filename: &str, tags: Vec<String>) -> Result<(), String> {
+        let file = self.catalog.get_by_name_mut(filename).ok_or_else(|| format!("file '{filename}' not found"))?;
+        file.tags = tags;
+        Ok(())
+    }
+
     /// Re-encode the current Fountain representation with additional
     /// droplets as a new version. Historical versions and their strands stay
     /// intact, matching normal NucleOS migration/version semantics.
@@ -974,6 +981,9 @@ impl NucleOS {
             CodecKind::Fountain,
             Some((config, current.data_strand_count + additional_droplets)),
         );
+        if result.is_ok() {
+            self.dna_tag(filename, current.tags)?;
+        }
         let archive_id = result.as_ref().ok().map(|write| write.file_id.clone());
         let detail = result
             .as_ref()
@@ -1232,6 +1242,7 @@ impl NucleOS {
             manifest: Some(manifest),
             manifest_history: Vec::new(),
             version: next_version,
+            tags: Vec::new(),
         };
         self.catalog.register(dna_file);
 

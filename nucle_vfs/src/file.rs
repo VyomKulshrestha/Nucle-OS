@@ -89,6 +89,10 @@ pub struct DnaFile {
     /// it just supersedes which one `dna_read`/`dna_list` resolve to.
     #[serde(default = "default_version")]
     pub version: u32,
+    /// Words the file was stored with to find it by (`store ... { tag: ... }`
+    /// in a program).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 fn default_version() -> u32 {
@@ -193,6 +197,7 @@ mod tests {
             manifest: None,
             manifest_history: Vec::new(),
             version: 1,
+            tags: Vec::new(),
         }
     }
 

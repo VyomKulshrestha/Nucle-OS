@@ -19,11 +19,13 @@ use crate::ast::*;
 use crate::effects::{effect_satisfies_annotation, function_table, FunctionTable};
 use crate::middle::{lower_pipeline, redundancy_written, MirOp};
 use crate::names::{self, Callee, Held, Names};
+use crate::query::{self, StoredFile};
 use crate::stored_name::{pool_path, stored_name};
 use crate::typeck::TypeReport;
 use crate::value::{same_kind, Closure, EvalOutcome, Failure, Value};
 use nucle_synth::noise::SimulationConfig;
 use nucle_synth::profiles::HardwareProfile;
+use nucle_vfs::file::DnaFile;
 use nucle_vfs::syscall::{CodecKind, NucleOS, PoolStatus};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -640,6 +642,7 @@ struct StoreSettings {
     profile: Profile,
     simulate: bool,
     retain: Option<(f64, StorageSpec)>,
+    tags: Vec<String>,
 }
 
 /// Every store a program runs ends here: a statement's, an expression's and
@@ -672,6 +675,7 @@ fn store_file(source: &Source, pool: &str, settings: &StoreSettings, os: &mut Nu
         Ok(result) => result,
         Err(msg) => return failed(steps, msg),
     };
+    os.dna_tag(&path, settings.tags.clone())?;
     NAMES_USED.with(|n| n.borrow_mut().insert(path.clone()));
     steps.push(format!("✓ store into {}: {}", pool, result));
     if let Some((years, storage)) = &settings.retain {
@@ -698,6 +702,7 @@ fn exec_store(op: &StoreOp, env: &Names<Value>, pools: &HashMap<String, PoolDecl
         profile: pool.profile,
         simulate: op.simulate,
         retain: op.options.retain_years.zip(pool.storage),
+        tags: op.options.tags.clone(),
     };
     let (filename, _) = store_file(&Source::resolve(&op.file, env), &pool.name, &settings, os, base_dir, steps)?;
     Ok(Value::DnaFile { filename, pool: pool.name.clone() })
@@ -751,7 +756,7 @@ fn exec_pipeline(pipeline: &PipelineDecl, env: &Names<Value>, pools: &HashMap<St
     for op in ops {
         match op {
             MirOp::Store { file, pool, codec, redundancy, coverage, profile, simulate, retain_years, storage, .. } => {
-                let settings = StoreSettings { codec, redundancy, coverage, profile, simulate, retain: retain_years.zip(storage) };
+                let settings = StoreSettings { codec, redundancy, coverage, profile, simulate, retain: retain_years.zip(storage), tags: Vec::new() };
                 let (path, data) = store_file(&Source::Disk(file), &pool, &settings, os, base_dir, steps)?;
                 stored.insert(path, data);
             }
@@ -832,19 +837,6 @@ fn render_years(y: f64) -> String {
     } else {
         format!("~{:.1} billion years", y / 1e9)
     }
-}
-
-/// Search hits whose file lives in `pool` (see [`pool_path`]), best first,
-/// at most `top_k` of them, rendered for the step log.
-fn search_pool(os: &NucleOS, pool: &str, query: &str, top_k: usize) -> Vec<String> {
-    let prefix = format!("{pool}/");
-    let everything = os.dna_list("").len().max(top_k);
-    os.dna_search(query, everything)
-        .into_iter()
-        .filter(|r| r.meta.as_ref().is_some_and(|m| m.filename.starts_with(&prefix)))
-        .take(top_k)
-        .map(|r| r.to_string())
-        .collect()
 }
 
 /// Runs a NucleScript user function's body for real -- the first place
@@ -1012,17 +1004,37 @@ fn call_closure(
 /// fails: finding nothing is logged like any other result (see
 /// `Expr::RetrieveExpr`'s doc comment in ast.rs).
 fn exec_retrieve(op: &RetrieveOp, env: &Names<Value>, os: &NucleOS, steps: &mut Vec<String>) {
+    /// Files listed; the rest are counted.
+    const SHOWN: usize = 10;
     let query = crate::middle::query_to_mir_search(&op.query);
     let pool = resolve_pool(&op.pool, env);
-    let results = pool.map_or_else(Vec::new, |pool| search_pool(os, pool, &query, 10));
-    let pool = pool.unwrap_or(&op.pool);
-    if results.is_empty() {
-        steps.push(format!("- retrieve from {} where {}: no matches", pool, query));
-    } else {
-        steps.push(format!("✓ retrieve from {} where {}: {} match(es)", pool, query, results.len()));
-        for result in results {
-            steps.push(format!("  - {}", result));
+    let mut problem = op.query.iter().find_map(query::never_holds);
+    let mut found: Vec<&DnaFile> = Vec::new();
+    match pool {
+        Some(pool) if problem.is_none() => {
+            let prefix = format!("{pool}/");
+            found = os.catalog.list_prefixed(&prefix);
+            found.retain(|file| {
+                let file = StoredFile { name: &file.filename[prefix.len()..], size: file.size, stored_at: file.created_at, tags: &file.tags };
+                op.query.iter().all(|condition| query::holds(condition, &file).unwrap_or(false))
+            });
+            found.sort_by(|a, b| a.filename.cmp(&b.filename));
         }
+        Some(_) => {}
+        None => problem = Some(holds_no_files(&op.pool)),
+    }
+    let pool = pool.unwrap_or(&op.pool);
+    if found.is_empty() {
+        let why = problem.map_or(String::new(), |why| format!(" ({why})"));
+        steps.push(format!("- retrieve from {} where {}: no matches{}", pool, query, why));
+        return;
+    }
+    let shown = if found.len() > SHOWN { format!(", of which these are the first {SHOWN} by name") } else { String::new() };
+    steps.push(format!("✓ retrieve from {} where {}: {} match(es){}", pool, query, found.len(), shown));
+    for file in found.iter().take(SHOWN) {
+        // The number was how much a file resembled the text of the query.
+        // Now a file meets the conditions or is not listed.
+        steps.push(format!("  - 1.000  {}  {} bytes", file.filename, file.size));
     }
 }
 

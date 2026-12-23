@@ -364,6 +364,30 @@ fn put(genome: File) returns Void {
   `E-FILE-NAME-UNDECLARED` warning, since it is also what a misspelt
   variable looks like. Quoting the name removes the warning.
 
+### What `retrieve` lists
+
+`retrieve from <pool> where { ... }` lists the files of the pool that meet
+every condition, by name. It reports how many there are and shows the first
+ten. Without `where` it lists them all.
+
+| Condition | Holds when |
+|---|---|
+| `name contains "report"` | the name in the pool has that text in it, in capitals or not |
+| `name = "report.csv"` | it is that file, in any folder; `"2025/report.csv"` is one in that folder |
+| `type = "csv"` | the name ends in `.csv`; `contains` means the same |
+| `tag contains "medical"`, `tag = "medical"` | that is one of the tags the file was stored with, in capitals or not |
+| `size > 10MB`, `size < 500`, `size = 30` | the file has more, fewer or exactly that many bytes; 1KB is 1,024 |
+| `date > 2025-01-31`, `<`, `=` | it was stored after, before or on that day, UTC |
+
+Tags belong to a version of a file. Storing the file again replaces them;
+renaming, migrating and `extend-fountain` keep them.
+
+A condition on another field, or one that compares with something else, such as
+`size > "big"`, holds for no file. The checker warns about it and the run says
+why nothing was found. Until December 2026 only `name` and `type` filtered: a
+condition on size, date or tag listed every file, and lists stopped at ten
+without saying so.
+
 ### Pools are namespaces
 
 Each declared pool is its own namespace in the VFS: `store "report.csv" into

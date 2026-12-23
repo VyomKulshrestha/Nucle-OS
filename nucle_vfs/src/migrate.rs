@@ -66,6 +66,7 @@ pub fn migrate_object(
     // delete first: deletion removes the entire content-version chain,
     // which would make migration silently destroy readable history.
     let _write_result = os.dna_write_with_codec(filename, &data, redundancy_val, codec_kind)?;
+    os.dna_tag(filename, old_file.tags.clone())?;
 
     // 5. Update the new current entry with the legacy manifest-history
     // trail as well. Content history is already retained by Catalog::register.

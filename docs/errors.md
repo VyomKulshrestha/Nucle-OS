@@ -182,9 +182,11 @@ right-hand side of a `let`.
 | Code | Level | Meaning |
 |------|-------|---------|
 | `E-RETRIEVE-POOL-UNDECLARED` | error | `retrieve from <pool>` references an undeclared pool. Includes a "did you mean X?" suggestion. |
-| `E-RETRIEVE-UNINDEXED-FIELD` | warning | A `where` predicate filters on a field the VFS search backend doesn't index (only `tag`, `date`, `size`, `name`, `type` are indexed). |
+| `E-RETRIEVE-UNINDEXED-FIELD` | warning | A `where` condition is on a field files do not have. Only `tag`, `date`, `size`, `name` and `type` are fields, so no file is found. |
+| `E-RETRIEVE-CONDITION` | warning | A `where` condition compares a field with something it cannot be compared with, such as `size > "big"` or `date > 2025-13-01`, so no file is found. |
 
-**Fix:** declare the target pool, or filter on an indexed field.
+**Fix:** declare the target pool, or write the condition as
+[What `retrieve` lists](grammar.md#what-retrieve-lists) has it.
 
 ## Control flow (`if` / `for`) and `assert`
 

@@ -280,6 +280,7 @@ mod tests {
             manifest: None,
             manifest_history: Vec::new(),
             version,
+            tags: Vec::new(),
         }
     }
 
