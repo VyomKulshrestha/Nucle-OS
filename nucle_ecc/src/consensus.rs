@@ -665,6 +665,12 @@ impl PoaGraph {
 /// 4. Confidence per consensus position is that node's support divided
 ///    by the group's total read count.
 pub fn build_consensus(reads: &[DnaStrand]) -> Option<ConsensusResult> {
+    // A read with no bases says nothing, and enough of them made the vote
+    // itself empty.
+    if reads.iter().any(DnaStrand::is_empty) {
+        let with_bases: Vec<DnaStrand> = reads.iter().filter(|r| !r.is_empty()).cloned().collect();
+        return build_consensus(&with_bases);
+    }
     if reads.is_empty() {
         return None;
     }
@@ -870,6 +876,15 @@ pub fn low_confidence_positions(result: &ConsensusResult, threshold: f64) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_without_bases_do_not_vote() {
+        let empty = DnaStrand::new(Vec::new());
+        let read = DnaStrand::from_str("ACGTTGCA").unwrap();
+        let result = build_consensus(&[empty.clone(), empty.clone(), read.clone()]).unwrap();
+        assert_eq!((result.sequence, result.coverage), (read, 1));
+        assert!(build_consensus(&[empty.clone(), empty]).is_none());
+    }
 
     /// Regression guard: a single stray insertion at the very start or end
     /// of a strand, outvoted 9-to-1 by clean reads, must not survive into
