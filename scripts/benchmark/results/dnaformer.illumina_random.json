@@ -1,0 +1,179 @@
+{
+  "dataset": {
+    "assignment": "by the publishers: a read belongs to the strand whose 12-base index equals its first 12 bases, and is dropped if none does",
+    "dataset": "dnaformer",
+    "pool": "illumina_random",
+    "reads": {
+      "assigned": 1581494,
+      "unassigned": null
+    },
+    "source_files": [
+      "rand_file.bin"
+    ],
+    "strands": 55000,
+    "strands_with_reads": 54972,
+    "title": "DNAformer, Illumina, random file",
+    "warning": null
+  },
+  "idle_machine": false,
+  "raw_error": 0.0012001852136560203,
+  "scores": [
+    {
+      "bases": 7696080,
+      "cap": null,
+      "decode_seconds": 1109.4432761,
+      "decoder": "vote",
+      "edits": 7,
+      "exact": 54969,
+      "reads": 1581494,
+      "strands": 55000,
+      "strands_with_reads": 54972
+    },
+    {
+      "bases": 7696080,
+      "cap": null,
+      "decode_seconds": 1714.7587667,
+      "decoder": "vote_and_polish",
+      "edits": 7,
+      "exact": 54969,
+      "reads": 1581494,
+      "strands": 55000,
+      "strands_with_reads": 54972
+    },
+    {
+      "bases": 7696080,
+      "cap": 1,
+      "decode_seconds": 0.0238395,
+      "decoder": "vote",
+      "edits": 10054,
+      "exact": 49157,
+      "reads": 54972,
+      "strands": 55000,
+      "strands_with_reads": 54972
+    },
+    {
+      "bases": 7696080,
+      "cap": 1,
+      "decode_seconds": 0.0376385,
+      "decoder": "vote_and_polish",
+      "edits": 10054,
+      "exact": 49157,
+      "reads": 54972,
+      "strands": 55000,
+      "strands_with_reads": 54972
+    },
+    {
+      "bases": 7696080,
+      "cap": 2,
+      "decode_seconds": 74.2443094,
+      "decoder": "vote",
+      "edits": 8630,
+      "exact": 49359,
+      "reads": 109933,
+      "strands": 55000,
+      "strands_with_reads": 54972
+    },
+    {
+      "bases": 7696080,
+      "cap": 2,
+      "decode_seconds": 104.0795827,
+      "decoder": "vote_and_polish",
+      "edits": 7720,
+      "exact": 50108,
+      "reads": 109933,
+      "strands": 55000,
+      "strands_with_reads": 54972
+    },
+    {
+      "bases": 7696080,
+      "cap": 3,
+      "decode_seconds": 104.7569799,
+      "decoder": "vote",
+      "edits": 312,
+      "exact": 54777,
+      "reads": 164885,
+      "strands": 55000,
+      "strands_with_reads": 54972
+    },
+    {
+      "bases": 7696080,
+      "cap": 3,
+      "decode_seconds": 149.1520739,
+      "decoder": "vote_and_polish",
+      "edits": 47,
+      "exact": 54930,
+      "reads": 164885,
+      "strands": 55000,
+      "strands_with_reads": 54972
+    },
+    {
+      "bases": 7696080,
+      "cap": 5,
+      "decode_seconds": 200.6442495,
+      "decoder": "vote",
+      "edits": 77,
+      "exact": 54949,
+      "reads": 274760,
+      "strands": 55000,
+      "strands_with_reads": 54972
+    },
+    {
+      "bases": 7696080,
+      "cap": 5,
+      "decode_seconds": 274.3003992,
+      "decoder": "vote_and_polish",
+      "edits": 7,
+      "exact": 54969,
+      "reads": 274760,
+      "strands": 55000,
+      "strands_with_reads": 54972
+    },
+    {
+      "bases": 7696080,
+      "cap": 10,
+      "decode_seconds": 297.924388,
+      "decoder": "vote",
+      "edits": 7,
+      "exact": 54969,
+      "reads": 548789,
+      "strands": 55000,
+      "strands_with_reads": 54972
+    },
+    {
+      "bases": 7696080,
+      "cap": 10,
+      "decode_seconds": 446.2682958,
+      "decoder": "vote_and_polish",
+      "edits": 7,
+      "exact": 54969,
+      "reads": 548789,
+      "strands": 55000,
+      "strands_with_reads": 54972
+    },
+    {
+      "bases": 7696080,
+      "cap": 20,
+      "decode_seconds": 579.8281973,
+      "decoder": "vote",
+      "edits": 8,
+      "exact": 54968,
+      "reads": 1065559,
+      "strands": 55000,
+      "strands_with_reads": 54972
+    },
+    {
+      "bases": 7696080,
+      "cap": 20,
+      "decode_seconds": 877.0853695,
+      "decoder": "vote_and_polish",
+      "edits": 8,
+      "exact": 54968,
+      "reads": 1065559,
+      "strands": 55000,
+      "strands_with_reads": 54972
+    }
+  ],
+  "seed": 2021,
+  "shared_16mers": 0.0027616,
+  "threads": 4
+}
