@@ -152,3 +152,39 @@ fn an_image_without_a_checksum_still_opens() {
     assert_eq!(read(&dir, &image, 3), Ok(block(3)));
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// The image as v0.1.98 saves it after a `block write`: version 1, and
+/// without the fields it does not know.
+fn save_as_an_older_release(image: &Path) {
+    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(image).unwrap()).unwrap();
+    json.as_object_mut().unwrap().remove("sha256");
+    json["format_version"] = 1.into();
+    for block in json["blocks"].as_array_mut().unwrap().iter_mut().filter_map(|b| b.as_object_mut()) {
+        block.retain(|key, _| ["data_groups", "parity_groups", "original_size"].contains(&key.as_str()));
+    }
+    fs::write(image, serde_json::to_vec_pretty(&json).unwrap()).unwrap();
+}
+
+/// Without a checksum, damage past the parity can read back as other bytes
+/// with nothing to tell.
+#[test]
+fn reading_a_block_without_a_checksum_warns_until_it_is_written_again() {
+    let (dir, image) = image("unverified", "rewritable-nanopore");
+    let out = dir.join("7.out");
+    let read_7 = || {
+        let output = nucle(&["--json", "block", "read", image.to_str().unwrap(), "7", "--output", out.to_str().unwrap()]);
+        assert!(output.status.success(), "{}", said(&output));
+        assert_eq!(fs::read(&out).unwrap(), block(7));
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        (json["verified"].as_bool(), String::from_utf8_lossy(&output.stderr).to_string())
+    };
+    assert!(write(&dir, &image, 7).status.success());
+    assert_eq!(read_7(), (Some(true), String::new()));
+    save_as_an_older_release(&image);
+    let (verified, warning) = read_7();
+    assert_eq!(verified, Some(false));
+    assert!(warning.contains("block 7 has no checksum") && warning.contains("cannot be verified"), "{warning}");
+    assert!(write(&dir, &image, 7).status.success());
+    assert_eq!(read_7(), (Some(true), String::new()));
+    let _ = fs::remove_dir_all(&dir);
+}

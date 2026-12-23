@@ -31,12 +31,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 /// How a block's bytes became strands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum BlockLayout {
-    /// Ternary strands, parity over their bases. What a block without a
-    /// layout is: one written before there was another.
-    #[default]
+    /// Ternary strands, parity over their bases.
     Ternary,
     /// HEDGES strands, parity over their bytes.
     Hedges,
@@ -59,7 +57,7 @@ impl EncodedBlock {
             data_groups,
             parity_groups,
             original_size: self.original_size,
-            layout: BlockLayout::Hedges,
+            layout: Some(BlockLayout::Hedges),
             checksum: self.checksum.clone(),
         }
     }
@@ -73,11 +71,40 @@ pub struct StoredGroups {
     pub data_groups: Vec<Vec<DnaStrand>>,
     pub parity_groups: Vec<Vec<DnaStrand>>,
     pub original_size: usize,
-    #[serde(default)]
-    pub layout: BlockLayout,
+    /// None in a block written by a release up to v0.1.98, or saved by one
+    /// before images with HEDGES blocks had a version those refuse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    layout: Option<BlockLayout>,
     /// The first four bytes of the block's SHA-256; none in older images.
-    #[serde(default)]
-    pub checksum: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    checksum: Vec<u8>,
+}
+
+impl StoredGroups {
+    /// The layout recorded with the block or, without one, the layout whose
+    /// strands are as long as these: 152 bases for HEDGES, 162 for ternary.
+    pub fn layout(&self) -> BlockLayout {
+        if let Some(layout) = self.layout {
+            return layout;
+        }
+        let mut lengths: Vec<usize> = self.data_groups.iter().flatten().map(DnaStrand::len).collect();
+        lengths.sort_unstable();
+        let usual = lengths.get(lengths.len() / 2).copied().unwrap_or(0);
+        let off_by = |codec: &dyn DnaCodec| codec.strand_length(self.original_size, 0).map_or(usize::MAX, |len| len.abs_diff(usual));
+        if off_by(&HedgesCodec::new(HedgesConfig::default())) < off_by(&TernaryCodec::default_codec()) {
+            BlockLayout::Hedges
+        } else {
+            BlockLayout::Ternary
+        }
+    }
+
+    pub fn is_hedges(&self) -> bool {
+        self.layout() == BlockLayout::Hedges
+    }
+
+    pub fn has_checksum(&self) -> bool {
+        !self.checksum.is_empty()
+    }
 }
 
 fn checksum(data: &[u8]) -> Vec<u8> {
@@ -161,7 +188,7 @@ pub fn decode(
     parity_groups: &[Vec<DnaStrand>],
     parity_count: usize,
 ) -> Result<Vec<u8>, String> {
-    let (strands, codec): (Vec<DnaStrand>, Box<dyn DnaCodec>) = match stored.layout {
+    let (strands, codec): (Vec<DnaStrand>, Box<dyn DnaCodec>) = match stored.layout() {
         BlockLayout::Hedges => {
             (hedges_rebuild_data_strands(data_groups, parity_groups, parity_count), Box::new(HedgesCodec::new(HedgesConfig::default())))
         }
@@ -175,7 +202,7 @@ pub fn decode(
     let data = codec
         .decode(&StrandCollection::from_strands(strands, stored.original_size))
         .map_err(|e| format!("codec decode failed: {e}"))?;
-    if !stored.checksum.is_empty() && checksum(&data) != stored.checksum {
+    if stored.has_checksum() && checksum(&data) != stored.checksum {
         return Err("the strands decode to other bytes than were written".into());
     }
     Ok(data)
@@ -184,9 +211,10 @@ pub fn decode(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nucle_codec::base::Nucleotide;
     use nucle_ecc::reed_solomon::ReedSolomon;
 
-    /// A block as releases up to v0.1.97 stored it: ternary strands, parity
+    /// A block as releases up to v0.1.98 stored it: ternary strands, parity
     /// over their bases one to a symbol, no layout and no checksum.
     fn old_block(data: &[u8], parity: usize) -> serde_json::Value {
         let strands = TernaryCodec::default_codec().encode(data).unwrap().strands;
@@ -204,7 +232,7 @@ mod tests {
     fn blocks_of_older_images_are_read_as_they_were_written() {
         let data: Vec<u8> = (0..64u8).collect();
         let mut stored: StoredGroups = serde_json::from_value(old_block(&data, 2)).unwrap();
-        assert_eq!((stored.layout, stored.checksum.len()), (BlockLayout::Ternary, 0));
+        assert_eq!((stored.layout(), stored.has_checksum()), (BlockLayout::Ternary, false));
         // With a strand gone, so that the parity is read too.
         stored.data_groups[1].clear();
         assert_eq!(decode(&stored, &stored.data_groups, &stored.parity_groups, 2).unwrap(), data);
@@ -220,5 +248,43 @@ mod tests {
         let mut mixed = groups(&ours);
         mixed[2] = groups(&theirs)[2].clone();
         assert!(decode(&stored, &mixed, &[], 0).unwrap_err().contains("other bytes"));
+    }
+
+    /// Strands lost and changed past what the parity can mend. Ternary blocks
+    /// came back as other bytes here, with nothing to tell.
+    #[test]
+    fn a_block_damaged_past_its_parity_is_an_error_or_right() {
+        let data: Vec<u8> = (0..512).map(|i| (i * 31 % 251) as u8).collect();
+        let block = encode(&data, 2).unwrap();
+        let copies = |strands: &[DnaStrand]| -> Vec<Vec<DnaStrand>> { strands.iter().map(|s| vec![s.clone(); 3]).collect() };
+        let stored = block.stored(copies(&block.data_strands), copies(&block.parity_strands));
+        let strands = stored.data_groups.len();
+        let change = |group: &mut Vec<DnaStrand>, at: usize| {
+            for copy in group {
+                let mut bases = copy.bases().to_vec();
+                bases[at] = if bases[at] == Nucleotide::A { Nucleotide::C } else { Nucleotide::A };
+                *copy = DnaStrand::new(bases);
+            }
+        };
+        let (mut right, mut refused) = (0, 0);
+        for trial in 0..24usize {
+            let (mut data_groups, mut parity_groups) = (stored.data_groups.clone(), stored.parity_groups.clone());
+            let (first, second, third) = (trial % strands, (trial + 5) % strands, (trial + 11) % strands);
+            match trial % 3 {
+                0 => data_groups[first].clear(),
+                1 => (data_groups[first].clear(), data_groups[second].clear()).0,
+                _ => parity_groups.iter_mut().for_each(Vec::clear),
+            }
+            change(&mut data_groups[third], 20 + trial * 5);
+            match decode(&stored, &data_groups, &parity_groups, 2) {
+                Ok(read) => {
+                    assert_eq!(read, data, "trial {trial}");
+                    right += 1;
+                }
+                Err(_) => refused += 1,
+            }
+        }
+        assert_eq!(right + refused, 24);
+        assert!(right > 0);
     }
 }

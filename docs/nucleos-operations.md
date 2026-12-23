@@ -199,7 +199,9 @@ Images use a versioned JSON envelope, are flushed and checksummed like pool
 state, and keep the image before the last write as `<image>.previous`, which is
 opened with a warning if the image is missing or damaged. Processes writing to
 one image take turns. A write reads its block back and fails, leaving the block
-as it was, if it cannot. Backend detection
+as it was, if it cannot. Releases up to v0.1.98 refuse an image once this one
+has written a block to it. A block they wrote is read with a warning that it
+has no checksum and cannot be verified; writing it again gives it one. Backend detection
 comes from the image header. Synthesis-array images are permanently write-once
 per LBA; rewritable-Nanopore images permit overwrite and persist both the read
 counter and per-block write generation so noise seeds never rewind after a

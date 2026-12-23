@@ -34,16 +34,15 @@
 //! illustrative (not verified) default.
 
 use crate::device::{BlockDevice, BlockDeviceError};
-use crate::persistence::{origin_at, Origin, Stored};
+use crate::persistence::{check_version, format_version, Origin, Stored};
 use crate::ImageDevice;
 use crate::support::{self, StoredGroups};
 use nucle_codec::base::DnaStrand;
+use nucle_durable::Unusable;
 use nucle_synth::profiles::HardwareProfile;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::Duration;
-
-const IMAGE_FORMAT_VERSION: u32 = 1;
 
 /// Times a block is synthesized before a write gives up on reading it back.
 const SYNTHESIS_ATTEMPTS: u64 = 3;
@@ -97,9 +96,6 @@ pub struct SynthesisArrayBlockDevice {
 struct SynthesisArrayImage {
     format_version: u32,
     backend: String,
-    /// How many times the image has been saved. Not in the oldest images.
-    #[serde(default)]
-    saves: u64,
     config: SynthesisArrayConfig,
     blocks: Vec<Option<StoredGroups>>,
 }
@@ -192,36 +188,30 @@ impl SynthesisArrayBlockDevice {
 }
 
 impl Stored for SynthesisArrayBlockDevice {
-    fn to_json(&self, saves: u64) -> Result<String, String> {
+    fn to_json(&self) -> Result<String, String> {
         serde_json::to_string_pretty(&SynthesisArrayImage {
-            format_version: IMAGE_FORMAT_VERSION,
+            format_version: format_version(&self.blocks),
             backend: "synthesis-array".to_string(),
-            saves,
             config: self.config.clone(),
             blocks: self.blocks.clone(),
         })
         .map_err(|e| format!("failed to serialize block-device image: {e}"))
     }
 
-    fn from_json(bytes: &[u8]) -> Result<Self, String> {
+    fn from_json(bytes: &[u8]) -> Result<Self, Unusable> {
+        check_version(bytes)?;
         let image: SynthesisArrayImage =
             serde_json::from_slice(bytes).map_err(|e| format!("failed to parse device image: {e}"))?;
-        if image.format_version != IMAGE_FORMAT_VERSION {
-            return Err(format!(
-                "unsupported synthesis-array image version {} (expected {})",
-                image.format_version, IMAGE_FORMAT_VERSION
-            ));
-        }
         if image.backend != "synthesis-array" {
-            return Err(format!("invalid synthesis-array image backend '{}'", image.backend));
+            return Err(Unusable::Damaged(format!("invalid synthesis-array image backend '{}'", image.backend)));
         }
         if image.blocks.len() as u64 != image.config.capacity_blocks {
-            return Err(format!(
+            return Err(Unusable::Damaged(format!(
                 "invalid synthesis-array image: {} block slots for capacity {}",
                 image.blocks.len(), image.config.capacity_blocks
-            ));
+            )));
         }
-        Ok(Self { config: image.config, blocks: image.blocks, origin: origin_at(image.saves) })
+        Ok(Self { config: image.config, blocks: image.blocks, origin: Origin::of(bytes) })
     }
 
     fn origin(&self) -> &Origin {
@@ -236,6 +226,10 @@ impl Stored for SynthesisArrayBlockDevice {
 impl ImageDevice for SynthesisArrayBlockDevice {
     fn recovery_notice(&self) -> Option<&str> {
         self.origin.recovery_notice()
+    }
+
+    fn is_verified(&self, lba: u64) -> bool {
+        self.blocks.get(lba as usize).is_none_or(|block| block.as_ref().is_none_or(StoredGroups::has_checksum))
     }
 
     fn create(&self, path: &Path, replace: bool) -> Result<(), String> {

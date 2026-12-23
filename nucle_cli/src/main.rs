@@ -1792,10 +1792,17 @@ fn cmd_block(action: BlockAction, json: bool) {
             let device = nucle_blockdev::open_image(path).unwrap_or_else(|e| block_failure(e));
             warn(device.as_ref());
             let data = device.read_block(lba).unwrap_or_else(|e| block_failure(e));
+            let verified = device.is_verified(lba);
+            if !verified {
+                eprintln!(
+                    "Warning: block {lba} has no checksum, because an older release wrote or saved it, so these bytes cannot be verified; writing \
+                     the block again gives it one"
+                );
+            }
             nucle_durable::write_atomic(output.as_ref(), &data)
                 .unwrap_or_else(|e| block_failure(format!("failed to write '{}': {e}", output)));
             if json {
-                println!("{}", serde_json::json!({"status": "read", "image": image, "lba": lba, "bytes": data.len(), "output": output}));
+                println!("{}", serde_json::json!({"status": "read", "image": image, "lba": lba, "bytes": data.len(), "output": output, "verified": verified}));
             } else {
                 println!("✓ Read {} bytes from block {} into '{}'", data.len(), lba, output);
             }

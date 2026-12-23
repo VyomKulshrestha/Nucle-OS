@@ -115,7 +115,7 @@ fn write_key_file(pool_dir: &Path, key_file: &KeyFile) -> Result<(), String> {
 /// module's own doc comment for why that's deliberate, not an omission.
 pub fn unlock_key_file(pool_dir: &Path, passphrase: &str) -> Result<Dek, String> {
     let path = pool_dir.join(KEY_FILE_NAME);
-    let key_file: KeyFile = nucle_durable::load(&path, |bytes| serde_json::from_slice(bytes).map_err(|e| format!("it does not parse as a key file: {e}")))
+    let key_file: KeyFile = nucle_durable::load(&path, |bytes| Ok(serde_json::from_slice(bytes).map_err(|e| format!("it does not parse as a key file: {e}"))?))
         .map_err(|e| format!("failed to read the pool's key: {e}"))?
         .ok_or_else(|| format!("failed to read the pool's key: there is no '{}'", path.display()))?
         .value;

@@ -153,6 +153,11 @@ pub fn seal(json: &str) -> Vec<u8> {
     format!("{SEAL_START}{}{SEAL_END}{fields}", hash(&[json.as_bytes()])).into_bytes()
 }
 
+/// Tells one state of a file from another, whoever wrote it.
+pub fn fingerprint(bytes: &[u8]) -> String {
+    hash(&[bytes])
+}
+
 fn hash(parts: &[&[u8]]) -> String {
     let mut hasher = Sha256::new();
     parts.iter().for_each(|part| hasher.update(part));
@@ -173,6 +178,22 @@ pub fn check_seal(bytes: &[u8]) -> Result<(), String> {
     match fields {
         Some(fields) if hash(&[b"{\n", fields]).as_bytes() == &rest[..64] => Ok(()),
         _ => Err("its contents do not match its checksum".into()),
+    }
+}
+
+/// Why a file could not be used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unusable {
+    /// It is not what was written, so an older copy is better.
+    Damaged(String),
+    /// It is whole, and not for this program: a later release wrote it. An
+    /// older copy would hide what that release saved.
+    Newer(String),
+}
+
+impl From<String> for Unusable {
+    fn from(why: String) -> Self {
+        Self::Damaged(why)
     }
 }
 
@@ -205,9 +226,9 @@ impl<T> Loaded<T> {
 /// missing, fails its checksum or does not parse. `None` when there is
 /// neither. A file that fails its checksum and still parses is better than
 /// no file, so it is used when there is no good previous copy. An error
-/// reading a file that is there, such as a missing permission, is an error
-/// and not a reason to use older data.
-pub fn load<T>(path: &Path, parse: impl Fn(&[u8]) -> Result<T, String>) -> Result<Option<Loaded<T>>, String> {
+/// reading a file that is there, such as a missing permission, and a file
+/// from a later release are errors and not a reason to use older data.
+pub fn load<T>(path: &Path, parse: impl Fn(&[u8]) -> Result<T, Unusable>) -> Result<Option<Loaded<T>>, String> {
     let read = |path: &Path| -> Result<Option<Vec<u8>>, String> {
         match fs::read(path) {
             Ok(bytes) => Ok(Some(bytes)),
@@ -215,12 +236,14 @@ pub fn load<T>(path: &Path, parse: impl Fn(&[u8]) -> Result<T, String>) -> Resul
             Err(e) => Err(format!("failed to read '{}': {e}", path.display())),
         }
     };
-    let whole = |bytes: &[u8]| check_seal(bytes).and_then(|()| parse(bytes));
+    let whole = |bytes: &[u8]| check_seal(bytes).map_err(Unusable::Damaged).and_then(|()| parse(bytes));
+    let newer = |why: String| format!("'{}' cannot be used: {why}", path.display());
     let current = read(path)?;
     let why = match &current {
         Some(bytes) => match whole(bytes) {
             Ok(value) => return Ok(Some(Loaded { value, problem: None })),
-            Err(why) => format!("'{}' is damaged: {why}", path.display()),
+            Err(Unusable::Newer(why)) => return Err(newer(why)),
+            Err(Unusable::Damaged(why)) => format!("'{}' is damaged: {why}", path.display()),
         },
         None => format!("'{}' is missing", path.display()),
     };
@@ -228,13 +251,16 @@ pub fn load<T>(path: &Path, parse: impl Fn(&[u8]) -> Result<T, String>) -> Resul
     let older = match read(&previous)? {
         Some(bytes) => match whole(&bytes) {
             Ok(value) => return Ok(Some(Loaded { value, problem: Some(Problem::Previous(why)) })),
-            Err(older) => format!("so is the previous copy '{}': {older}", previous.display()),
+            Err(Unusable::Damaged(older) | Unusable::Newer(older)) => {
+                format!("the previous copy '{}' cannot be used either: {older}", previous.display())
+            }
         },
         None => "there is no previous copy".to_string(),
     };
     match current.map(|bytes| parse(&bytes)) {
         None if !previous.exists() => Ok(None),
         Some(Ok(value)) => Ok(Some(Loaded { value, problem: Some(Problem::Unverified(why)) })),
+        Some(Err(Unusable::Newer(why))) => Err(newer(why)),
         _ => Err(format!("{why}, and {older}")),
     }
 }
@@ -265,9 +291,12 @@ mod tests {
         dir
     }
 
-    fn text(bytes: &[u8]) -> Result<String, String> {
+    fn text(bytes: &[u8]) -> Result<String, Unusable> {
         let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
-        if text.ends_with('}') { Ok(text.to_string()) } else { Err("cut short".into()) }
+        if text.contains("later") {
+            return Err(Unusable::Newer("a later release wrote it".into()));
+        }
+        if text.ends_with('}') { Ok(text.to_string()) } else { Err("cut short".to_string().into()) }
     }
 
     const ONE: &str = "{\n  \"n\": 1\n}";
@@ -317,7 +346,7 @@ mod tests {
         fs::remove_file(&path).unwrap();
         assert!(matches!(load(&path, text).unwrap().unwrap().problem, Some(Problem::Previous(said)) if said.contains("is missing")));
         fs::write(previous_path(&path), b"\0\0").unwrap();
-        assert!(load(&path, text).unwrap_err().contains("so is the previous copy"));
+        assert!(load(&path, text).unwrap_err().contains("the previous copy"));
         fs::write(&path, b"").unwrap();
         fs::remove_file(previous_path(&path)).unwrap();
         assert!(load(&path, text).unwrap_err().contains("no previous copy"));
@@ -342,6 +371,17 @@ mod tests {
             assert_eq!(loaded.current(), Current::Damaged);
         }
         fs::write(previous_path(&path), seal(ONE)).unwrap();
+        assert!(load(&path, text).unwrap().unwrap().value.contains("\"n\": 1"));
+    }
+
+    #[test]
+    fn a_file_from_a_later_release_is_an_error_and_not_a_reason_to_go_back() {
+        let path = scratch("later").join("state.json");
+        save(&path, &seal(ONE), Current::Good).unwrap();
+        save(&path, &seal("{\n  \"later\": 1\n}"), Current::Good).unwrap();
+        assert!(load(&path, text).unwrap_err().contains("later release"));
+        // Damaged, it is one like any other.
+        fs::write(&path, [0; 9]).unwrap();
         assert!(load(&path, text).unwrap().unwrap().value.contains("\"n\": 1"));
     }
 

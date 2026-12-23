@@ -7,21 +7,63 @@
 //! holds the image's lock from loading it to saving it, and [`save`] refuses
 //! to replace an image that has changed since it was loaded.
 
-use nucle_durable::{Current, Loaded, Problem};
+use crate::support::StoredGroups;
+use nucle_durable::{Current, Loaded, Problem, Unusable};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+
+/// The image format every release reads: its blocks are ternary strands.
+const TERNARY_BLOCKS: u32 = 1;
+/// The format of an image that holds a HEDGES block. Releases up to v0.1.98
+/// know neither a block's `layout` nor its `checksum`. They would read it as
+/// ternary strands, and drop both fields for good when they save the image
+/// for some other block. They refuse a version other than 1.
+const HEDGES_BLOCKS: u32 = 2;
+
+/// The lowest format version that says all there is to know about `blocks`.
+pub(crate) fn format_version(blocks: &[Option<StoredGroups>]) -> u32 {
+    if blocks.iter().flatten().any(StoredGroups::is_hedges) { HEDGES_BLOCKS } else { TERNARY_BLOCKS }
+}
+
+/// The version of an image, refused if it is one this release cannot read.
+pub(crate) fn check_version(bytes: &[u8]) -> Result<(), Unusable> {
+    #[derive(Deserialize)]
+    struct Version {
+        format_version: u32,
+    }
+    let Version { format_version } = serde_json::from_slice(bytes).map_err(|e| format!("failed to parse device image: {e}"))?;
+    match format_version {
+        TERNARY_BLOCKS | HEDGES_BLOCKS => Ok(()),
+        0 => Err("unsupported image version 0".to_string().into()),
+        later => Err(Unusable::Newer(format!("it is a version {later} image, from a later release than this one, which reads up to version {HEDGES_BLOCKS}"))),
+    }
+}
 
 /// What a device knows about the image it was loaded from.
 #[derive(Debug, Default)]
 pub(crate) struct Origin {
-    /// Saves the image had seen when it was loaded or last saved; 0 for a
-    /// device that has never been in a file.
-    saves: AtomicU64,
+    /// Fingerprint of the image when it was loaded or last saved; none for a
+    /// device that has never been in a file. A counter in the image would
+    /// not do: an older release saves the image without it.
+    image: Mutex<Option<String>>,
     recovery_notice: Option<String>,
 }
 
 impl Origin {
+    /// For a device just read from an image of these bytes.
+    pub fn of(bytes: &[u8]) -> Self {
+        Self { image: Mutex::new(Some(nucle_durable::fingerprint(bytes))), recovery_notice: None }
+    }
+
+    fn image(&self) -> Option<String> {
+        self.image.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn is_now(&self, bytes: &[u8]) {
+        *self.image.lock().unwrap_or_else(|e| e.into_inner()) = Some(nucle_durable::fingerprint(bytes));
+    }
+
     pub fn recovery_notice(&self) -> Option<&str> {
         self.recovery_notice.as_deref()
     }
@@ -29,10 +71,10 @@ impl Origin {
 
 /// A device that is kept in an image file.
 pub(crate) trait Stored: Sized {
-    /// The image as pretty-printed JSON, `saves` included.
-    fn to_json(&self, saves: u64) -> Result<String, String>;
+    /// The image as pretty-printed JSON.
+    fn to_json(&self) -> Result<String, String>;
     /// The device in an image, checked against its own dimensions.
-    fn from_json(bytes: &[u8]) -> Result<Self, String>;
+    fn from_json(bytes: &[u8]) -> Result<Self, Unusable>;
     fn origin(&self) -> &Origin;
     fn origin_mut(&mut self) -> &mut Origin;
 }
@@ -41,8 +83,8 @@ pub(crate) trait Stored: Sized {
 #[derive(Deserialize)]
 struct ImageHeader {
     backend: String,
-    #[serde(default)]
-    saves: u64,
+    #[serde(skip)]
+    image: String,
 }
 
 fn lock_path(path: &Path) -> PathBuf {
@@ -52,8 +94,12 @@ fn lock_path(path: &Path) -> PathBuf {
 }
 
 fn header(path: &Path) -> Result<Option<Loaded<ImageHeader>>, String> {
-    nucle_durable::load(path, |bytes| serde_json::from_slice(bytes).map_err(|e| format!("it does not parse as a device image: {e}")))
-        .map_err(|e| format!("failed to read the device image: {e}"))
+    nucle_durable::load(path, |bytes| {
+        check_version(bytes)?;
+        let header: ImageHeader = serde_json::from_slice(bytes).map_err(|e| format!("failed to parse device image: {e}"))?;
+        Ok(ImageHeader { image: nucle_durable::fingerprint(bytes), ..header })
+    })
+    .map_err(|e| format!("failed to read the device image: {e}"))
 }
 
 pub(crate) fn backend(path: &Path) -> Result<&'static str, String> {
@@ -84,18 +130,17 @@ pub(crate) fn load<D: Stored>(path: &Path) -> Result<D, String> {
 fn with_notice<D: Stored>(loaded: Loaded<D>) -> D {
     let mut device = loaded.value;
     device.origin_mut().recovery_notice = loaded.problem.map(|problem| match problem {
-        Problem::Previous(why) => format!("{why}. This is the copy of the write before it; what the last write changed is lost."),
+        Problem::Previous(why) => format!("{why}. This is the copy of the write before it; what was written since is lost."),
         Problem::Unverified(why) => format!("{why}. There is no good copy of it, so this is the damaged image; some blocks may not read back, or read back wrong."),
     });
     device
 }
 
 /// Writes the image, on the word of the caller that it holds the lock.
-fn write<D: Stored>(device: &D, path: &Path, saves: u64, current: Current) -> Result<(), String> {
-    let json = device.to_json(saves)?;
-    nucle_durable::save(path, &nucle_durable::seal(&json), current)
-        .map_err(|e| format!("failed to write device image '{}': {e}", path.display()))?;
-    device.origin().saves.store(saves, Ordering::Relaxed);
+fn write<D: Stored>(device: &D, path: &Path, current: Current) -> Result<(), String> {
+    let bytes = nucle_durable::seal(&device.to_json()?);
+    nucle_durable::save(path, &bytes, current).map_err(|e| format!("failed to write device image '{}': {e}", path.display()))?;
+    device.origin().is_now(&bytes);
     Ok(())
 }
 
@@ -110,29 +155,20 @@ fn make_directory(path: &Path) -> Result<(), String> {
 /// Saves a device that was loaded from `path`, refusing if the image has
 /// changed since. One that was made with `new` replaces whatever is there.
 pub(crate) fn save<D: Stored>(device: &D, path: &Path) -> Result<(), String> {
-    let loaded_at = device.origin().saves.load(Ordering::Relaxed);
-    if loaded_at == 0 {
+    let Some(ours) = device.origin().image() else {
         return create(device, path, true);
-    }
+    };
     make_directory(path)?;
     nucle_durable::locked(&lock_path(path), || {
         let on_disk = header(path)?;
-        let found = on_disk.as_ref().map_or(0, |h| h.value.saves.max(1));
-        if found != loaded_at {
+        if on_disk.as_ref().is_none_or(|header| header.value.image != ours) {
             return Err(format!(
-                "device image '{}' was changed by another process since this one opened it (save {found}, expected {loaded_at}) -- retry the command",
+                "device image '{}' was changed by another process since this one opened it -- retry the command",
                 path.display()
             ));
         }
-        let current = on_disk.as_ref().map_or(Current::Good, Loaded::current);
-        write(device, path, next(loaded_at, current), current)
+        write(device, path, on_disk.as_ref().map_or(Current::Good, Loaded::current))
     })
-}
-
-/// The number of the save after `saves`. The save lost with a damaged image
-/// had the next one, so that is not used again.
-fn next(saves: u64, current: Current) -> u64 {
-    saves + if current == Current::Damaged { 2 } else { 1 }
 }
 
 /// Starts a new image. What was there is not kept as a copy to fall back on:
@@ -144,12 +180,13 @@ pub(crate) fn create<D: Stored>(device: &D, path: &Path, replace: bool) -> Resul
         if !replace && (path.exists() || previous.exists()) {
             return Err(format!("image '{}' already exists", path.display()));
         }
-        nucle_durable::write_atomic(path, &nucle_durable::seal(&device.to_json(1)?))
+        let bytes = nucle_durable::seal(&device.to_json()?);
+        nucle_durable::write_atomic(path, &bytes)
             .map_err(|e| format!("failed to write device image '{}': {e}", path.display()))?;
         for stale in [previous, nucle_durable::damaged_path(path)] {
             let _ = std::fs::remove_file(stale);
         }
-        device.origin().saves.store(1, Ordering::Relaxed);
+        device.origin().is_now(&bytes);
         Ok(())
     })
 }
@@ -165,21 +202,127 @@ pub(crate) fn update<D: Stored, T>(path: &Path, change: impl FnOnce(&mut D) -> R
         let current = loaded.current();
         let mut device = with_notice(loaded);
         let done = change(&mut device)?;
-        let saves = device.origin().saves.load(Ordering::Relaxed);
-        write(&device, path, next(saves, current), current)?;
+        write(&device, path, current)?;
         Ok(done)
     })
 }
 
-/// An origin for a device just read from an image that had seen `saves`.
-/// Images from before saves were counted have 0 and count as one save.
-pub(crate) fn origin_at(saves: u64) -> Origin {
-    Origin { saves: AtomicU64::new(saves.max(1)), recovery_notice: None }
-}
-
 #[cfg(test)]
 mod tests {
-    use crate::{BlockDevice, SynthesisArrayBlockDevice, SynthesisArrayConfig};
+    use crate::{BlockDevice, RewritableNanoporeBlockDevice, RewritableNanoporeConfig, SynthesisArrayBlockDevice, SynthesisArrayConfig};
+    use serde_json::Value;
+    use std::path::{Path, PathBuf};
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("nucle_blockdev_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn array(blocks: u64) -> SynthesisArrayBlockDevice {
+        let mut config = SynthesisArrayConfig::new(16, blocks);
+        config.write_latency = std::time::Duration::ZERO;
+        SynthesisArrayBlockDevice::new(config)
+    }
+
+    fn nanopore(blocks: u64) -> RewritableNanoporeBlockDevice {
+        let mut config = RewritableNanoporeConfig::new(16, blocks);
+        config.op_latency = std::time::Duration::ZERO;
+        RewritableNanoporeBlockDevice::new(config)
+    }
+
+    fn json(path: &Path) -> Value {
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    /// The image as v0.1.98 saves it: with the fields it knows and no more.
+    fn save_as_v0_1_98(path: &Path, mut image: Value) {
+        let known = |object: &mut Value, fields: &[&str]| object.as_object_mut().unwrap().retain(|key, _| fields.contains(&key.as_str()));
+        known(&mut image, &["format_version", "backend", "config", "blocks", "write_generation", "read_counter"]);
+        for block in image["blocks"].as_array_mut().unwrap().iter_mut().filter(|b| !b.is_null()) {
+            known(block, &["data_groups", "parity_groups", "original_size"]);
+        }
+        image["format_version"] = 1.into();
+        std::fs::write(path, serde_json::to_vec_pretty(&image).unwrap()).unwrap();
+    }
+
+    /// Those releases go by the format version. They would read the new
+    /// blocks as ternary strands, and drop their layout and checksum when
+    /// they save the image.
+    #[test]
+    fn an_image_holding_a_new_block_has_a_version_older_releases_refuse() {
+        let path = scratch("version").join("disk.json");
+        let mut array = array(2);
+        array.save(&path).unwrap();
+        assert_eq!(json(&path)["format_version"], 1);
+        array.write_block(0, &[7; 16]).unwrap();
+        array.save(&path).unwrap();
+        assert_eq!(json(&path)["format_version"], 2);
+        assert_eq!(SynthesisArrayBlockDevice::load(&path).unwrap().read_block(0).unwrap(), [7; 16]);
+        let mut nanopore = nanopore(2);
+        nanopore.write_block(1, &[8; 16]).unwrap();
+        nanopore.save(&path).unwrap();
+        assert_eq!(json(&path)["format_version"], 2);
+        assert_eq!(RewritableNanoporeBlockDevice::load(&path).unwrap().read_block(1).unwrap(), [8; 16]);
+    }
+
+    /// Images that lost their blocks' layouts to such a save. The strands are
+    /// all there.
+    #[test]
+    fn blocks_whose_layout_an_older_release_dropped_are_read() {
+        let path = scratch("stripped").join("disk.json");
+        for size in [16usize, 64, 512] {
+            let config = SynthesisArrayConfig { write_latency: std::time::Duration::ZERO, ..SynthesisArrayConfig::new(size, 2) };
+            let mut array = SynthesisArrayBlockDevice::new(config);
+            array.write_block(1, &vec![7; size]).unwrap();
+            array.save(&path).unwrap();
+            save_as_v0_1_98(&path, json(&path));
+            let read = SynthesisArrayBlockDevice::load(&path).unwrap();
+            assert_eq!(read.read_block(1), Ok(vec![7; size]), "{size}");
+            // Saved by this release, it is no longer one the older ones take.
+            read.save(&path).unwrap();
+            assert_eq!(json(&path)["format_version"], 2);
+
+            let config = RewritableNanoporeConfig { op_latency: std::time::Duration::ZERO, ..RewritableNanoporeConfig::new(size, 2) };
+            let mut nanopore = RewritableNanoporeBlockDevice::new(config);
+            nanopore.write_block(0, &vec![9; size]).unwrap();
+            nanopore.save(&path).unwrap();
+            save_as_v0_1_98(&path, json(&path));
+            assert_eq!(RewritableNanoporeBlockDevice::load(&path).unwrap().read_block(0), Ok(vec![9; size]), "{size}");
+        }
+    }
+
+    /// Older releases save an image without anything that says it changed.
+    #[test]
+    fn a_save_over_an_older_releases_save_is_refused() {
+        let path = scratch("older_save").join("disk.json");
+        array(2).save(&path).unwrap();
+        let mut ours = SynthesisArrayBlockDevice::load(&path).unwrap();
+        let mut theirs = json(&path);
+        theirs["config"]["seed"] = 43.into();
+        save_as_v0_1_98(&path, theirs);
+        ours.write_block(0, &[1; 16]).unwrap();
+        let err = ours.save(&path).unwrap_err();
+        assert!(err.contains("changed by another process"), "{err}");
+    }
+
+    /// Not a reason to go back to the copy from the write before.
+    #[test]
+    fn an_image_from_a_later_release_is_refused() {
+        let path = scratch("later").join("disk.json");
+        let mut device = array(2);
+        device.save(&path).unwrap();
+        device.write_block(0, &[1; 16]).unwrap();
+        device.save(&path).unwrap();
+        let mut later = json(&path);
+        later["format_version"] = 3.into();
+        later.as_object_mut().unwrap().remove("sha256");
+        std::fs::write(&path, serde_json::to_vec_pretty(&later).unwrap()).unwrap();
+        let err = SynthesisArrayBlockDevice::load(&path).err().expect("version 3 was opened");
+        assert!(err.contains("version 3") && err.contains("later release"), "{err}");
+        assert!(crate::update_image(&path, |_| Ok(())).unwrap_err().contains("version 3"));
+    }
 
     /// Library users who load, change and save on their own are not under
     /// the lock in between, so the second to save is refused.

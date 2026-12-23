@@ -69,6 +69,12 @@ pub trait ImageDevice: BlockDevice {
     /// block written may be gone.
     fn recovery_notice(&self) -> Option<&str>;
 
+    /// Whether what [`BlockDevice::read_block`] returns for this block has
+    /// been compared with a checksum. Blocks written by releases up to
+    /// v0.1.98 have none, and damage past what their parity can correct can
+    /// read back as other bytes. Writing the block again gives it one.
+    fn is_verified(&self, lba: u64) -> bool;
+
     /// Starts a new image at `path`. With `replace`, an image already there
     /// is replaced and its copies are removed; without, it is an error, even
     /// when another process made it a moment ago.

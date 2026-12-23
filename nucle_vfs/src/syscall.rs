@@ -243,7 +243,7 @@ fn read_persisted_state(
     nucle_durable::load(&pool_dir.join(STATE_FILE_NAME), |raw| {
         let opened = dek.and_then(|dek| crate::crypto::decrypt_bytes(dek, raw).ok());
         let json = opened.as_deref().unwrap_or(raw);
-        serde_json::from_slice(json).map_err(|e| format!("it does not parse as pool state: {e}"))
+        Ok(serde_json::from_slice(json).map_err(|e| format!("it does not parse as pool state: {e}"))?)
     })
     .map_err(|e| format!("failed to read the pool's state: {e}"))
 }

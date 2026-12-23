@@ -43,16 +43,15 @@
 //! are caller-supplied with an illustrative (not verified) default.
 
 use crate::device::{BlockDevice, BlockDeviceError};
-use crate::persistence::{origin_at, Origin, Stored};
+use crate::persistence::{check_version, format_version, Origin, Stored};
 use crate::ImageDevice;
 use crate::support::{self, StoredGroups};
 use nucle_codec::base::DnaStrand;
+use nucle_durable::Unusable;
 use nucle_synth::profiles::HardwareProfile;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::Duration;
-
-const IMAGE_FORMAT_VERSION: u32 = 1;
 
 /// Reads a write makes before it gives up on reading the block back.
 const VERIFYING_READS: u32 = 3;
@@ -115,9 +114,6 @@ pub struct RewritableNanoporeBlockDevice {
 struct RewritableNanoporeImage {
     format_version: u32,
     backend: String,
-    /// How many times the image has been saved. Not in the oldest images.
-    #[serde(default)]
-    saves: u64,
     config: RewritableNanoporeConfig,
     blocks: Vec<Option<StoredGroups>>,
     write_generation: Vec<u64>,
@@ -162,11 +158,10 @@ impl RewritableNanoporeBlockDevice {
 }
 
 impl Stored for RewritableNanoporeBlockDevice {
-    fn to_json(&self, saves: u64) -> Result<String, String> {
+    fn to_json(&self) -> Result<String, String> {
         serde_json::to_string_pretty(&RewritableNanoporeImage {
-            format_version: IMAGE_FORMAT_VERSION,
+            format_version: format_version(&self.blocks),
             backend: "rewritable-nanopore".to_string(),
-            saves,
             config: self.config.clone(),
             blocks: self.blocks.clone(),
             write_generation: self.write_generation.clone(),
@@ -175,31 +170,26 @@ impl Stored for RewritableNanoporeBlockDevice {
         .map_err(|e| format!("failed to serialize block-device image: {e}"))
     }
 
-    fn from_json(bytes: &[u8]) -> Result<Self, String> {
+    fn from_json(bytes: &[u8]) -> Result<Self, Unusable> {
+        check_version(bytes)?;
         let image: RewritableNanoporeImage =
             serde_json::from_slice(bytes).map_err(|e| format!("failed to parse device image: {e}"))?;
-        if image.format_version != IMAGE_FORMAT_VERSION {
-            return Err(format!(
-                "unsupported rewritable-nanopore image version {} (expected {})",
-                image.format_version, IMAGE_FORMAT_VERSION
-            ));
-        }
         if image.backend != "rewritable-nanopore" {
-            return Err(format!("invalid rewritable-nanopore image backend '{}'", image.backend));
+            return Err(Unusable::Damaged(format!("invalid rewritable-nanopore image backend '{}'", image.backend)));
         }
         let expected = image.config.capacity_blocks as usize;
         if image.blocks.len() != expected || image.write_generation.len() != expected {
-            return Err(format!(
+            return Err(Unusable::Damaged(format!(
                 "invalid rewritable-nanopore image: {} block slots and {} generations for capacity {}",
                 image.blocks.len(), image.write_generation.len(), image.config.capacity_blocks
-            ));
+            )));
         }
         Ok(Self {
             config: image.config,
             blocks: image.blocks,
             write_generation: image.write_generation,
             read_counter: std::sync::atomic::AtomicU64::new(image.read_counter),
-            origin: origin_at(image.saves),
+            origin: Origin::of(bytes),
         })
     }
 
@@ -215,6 +205,10 @@ impl Stored for RewritableNanoporeBlockDevice {
 impl ImageDevice for RewritableNanoporeBlockDevice {
     fn recovery_notice(&self) -> Option<&str> {
         self.origin.recovery_notice()
+    }
+
+    fn is_verified(&self, lba: u64) -> bool {
+        self.blocks.get(lba as usize).is_none_or(|block| block.as_ref().is_none_or(StoredGroups::has_checksum))
     }
 
     fn create(&self, path: &Path, replace: bool) -> Result<(), String> {
