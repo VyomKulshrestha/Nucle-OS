@@ -1,0 +1,117 @@
+//! `expect recovery` on a store, and `protect ... for guarantee`: what a
+//! program asks for is compared with what it does.
+
+use nucle_lang::typeck::DiagnosticLevel;
+use nucle_lang::{check_source, compile, execute_program};
+use nucle_vfs::syscall::NucleOS;
+
+const POOLS: &str = "pool lit: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }
+pool nano: DnaPool { codec: Ternary, redundancy: 4x, profile: Nanopore }
+let reads: Pool<Nanopore, 5%> = simulate nano under Nanopore
+let voted: Pool<Recovered> = consensus_vote(reads, coverage: 10x)
+let clean: Pool<Illumina, 0.35%> = simulate lit under Illumina
+let hardly: Pool<Recovered> = consensus_vote(clean, coverage: 2x)
+let well: Pool<Recovered> = consensus_vote(clean, coverage: 10x)
+";
+
+/// The diagnostics with this code, which are all warnings.
+fn warnings(source: &str, code: &str) -> Vec<String> {
+    let found = check_source(&format!("{POOLS}{source}")).diagnostics;
+    assert!(found.iter().all(|d| d.level == DiagnosticLevel::Warning), "{found:?}\n{source}");
+    found.into_iter().filter(|d| d.code == code).map(|d| d.message).collect()
+}
+
+fn of_target(source: &str) -> Vec<String> {
+    warnings(source, "E-STORE-UNSATISFIABLE-RECOVERY")
+}
+
+/// `expect recovery > 500%` was accepted in silence.
+#[test]
+fn no_recovery_is_above_all_of_the_file() {
+    for target in ["100%", "100.5%", "500%"] {
+        for store in ["store \"a.txt\" into lit", "simulate store \"a.txt\" into lit"] {
+            let found = of_target(&format!("{store} {{ coverage: 10x, expect recovery > {target} }}\n"));
+            assert!(matches!(&found[..], [one] if one.contains(target) && one.contains("never")), "{store} > {target}: {found:?}");
+        }
+        // Wherever the store goes.
+        let found = of_target(&format!("fn put(p: Pool<Recovered>) returns Void {{\n    store \"a.txt\" into p {{ expect recovery > {target} }}\n}}\n"));
+        assert_eq!(found.len(), 1, "{found:?}");
+    }
+}
+
+/// Only Nanopore at 1x was warned of, and only above 99.5%. At one read per
+/// strand every profile leaves some strands unread.
+#[test]
+fn a_target_the_channel_and_parity_cannot_reach_is_warned_of() {
+    let store = |pool: &str, options: &str, target: &str| of_target(&format!("store \"a.txt\" into {pool} {{ {options}, expect recovery > {target} }}\n"));
+    for (pool, options, target) in [("nano", "coverage: 1x", "99.9%"), ("nano", "coverage: 1x", "90%"), ("lit", "coverage: 1x", "99.9%"), ("lit", "coverage: 1x, redundancy: 6x", "99.9%")] {
+        let found = store(pool, options, target);
+        assert!(matches!(&found[..], [one] if one.contains(target) && one.contains("1x coverage") && one.contains("get no read")), "{pool} {options} {target}: {found:?}");
+    }
+    // Enough reads, or enough parity.
+    for (pool, options, target) in [("nano", "coverage: 30x, redundancy: 60x", "99.9%"), ("lit", "coverage: 30x, redundancy: 60x", "99.9%"), ("nano", "coverage: 1x, redundancy: 250x", "99.9%")] {
+        assert_eq!(store(pool, options, target), Vec::<String>::new(), "{pool} {options} {target}");
+    }
+    // One read per strand is what a store with 1x redundancy asks for.
+    let thin = "pool thin: DnaPool { codec: Ternary, redundancy: 1x, profile: Twist }\nstore \"a.txt\" into thin { expect recovery > 99.9% }\n";
+    assert_eq!(of_target(thin).len(), 1);
+}
+
+/// A pool that is passed can have more parity than the store asks for, so all
+/// that is known is the least it gets, and its coverage only if it is written.
+#[test]
+fn a_pool_that_is_passed_is_held_to_what_is_known_of_it() {
+    let put = |ty: &str, options: &str| of_target(&format!("fn put(p: {ty}) returns Void {{\n    store \"a.txt\" into p {{ {options}expect recovery > 99.9% }}\n}}\n"));
+    let found = put("Pool<Nanopore>", "coverage: 1x, ");
+    assert!(matches!(&found[..], [one] if one.contains("at least")), "{found:?}");
+    assert_eq!(put("Pool<Nanopore>", ""), Vec::<String>::new());
+    assert_eq!(put("Pool<Recovered>", "coverage: 1x, "), Vec::<String>::new());
+    // A generic function's, at the call that says what pool it is.
+    let generic = "fn put<P>(p: Pool<P>) returns Void {\n    store \"a.txt\" into p { coverage: 1x, expect recovery > 99.9% }\n}\n";
+    assert_eq!(of_target(generic), Vec::<String>::new());
+    let found = of_target(&format!("{generic}let x: Void = put(nano)\n"));
+    assert!(matches!(&found[..], [one] if one.starts_with("in put<P = Nanopore>, line ")), "{found:?}");
+}
+
+/// The run knows how many strands the file has, and says so there.
+#[test]
+fn a_run_says_when_a_file_is_too_large_for_its_target() {
+    let dir = std::env::temp_dir().join(format!("nucle_recovery_targets_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("small.txt"), b"thirty bytes, or not much more").unwrap();
+    std::fs::write(dir.join("large.txt"), vec![7u8; 12_000]).unwrap();
+    let run = |file: &str, options: &str| {
+        let source = format!("{POOLS}store \"{file}\" into nano {{ {options}, expect recovery > 99% }}\n");
+        let report = execute_program(&mut NucleOS::new(3), &mut compile(&source).unwrap(), &dir).unwrap();
+        report.steps.into_iter().filter(|step| step.contains("expect recovery")).collect::<Vec<_>>()
+    };
+    let found = run("large.txt", "coverage: 1x");
+    assert!(matches!(&found[..], [one] if one.contains("large.txt") && one.contains("99%") && one.contains("1x coverage")), "{found:?}");
+    assert_eq!(run("small.txt", "coverage: 1x, redundancy: 60x"), Vec::<String>::new());
+    assert_eq!(run("large.txt", "coverage: 30x, redundancy: 60x"), Vec::<String>::new());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The guarantee in `protect data for guarantee` was compared with nothing.
+#[test]
+fn a_store_that_falls_short_of_its_guarantee_is_warned_of() {
+    let unmet = |source: &str| warnings(source, "E-PROTECT-UNMET");
+    let protect = "let plan: DnaFile = protect path for well\n";
+    let file = "let path: File = \"a.txt\"\n";
+    let found = unmet(&format!("{file}{protect}store plan into lit {{ coverage: 2x }}\n"));
+    assert!(matches!(&found[..], [one] if one.contains("'plan'") && one.contains("0.01285%") && one.contains("0.3248%")), "{found:?}");
+    // By another name, in a `let`, and in a function that sees both.
+    assert_eq!(unmet(&format!("{file}{protect}let same: DnaFile = plan\nlet r: Result<DnaFile, Str> = store same into lit {{ coverage: 2x }}\n")).len(), 1);
+    assert_eq!(unmet(&format!("fn keep(path: File) returns Void {{\n    {protect}    store plan into nano {{ coverage: 10x }}\n}}\n")).len(), 1);
+    // Read as often as the guarantee was voted, or more.
+    for store in ["store plan into lit { coverage: 10x }", "store plan into lit { coverage: 30x }", "store \"a.txt\" into lit { coverage: 2x }"] {
+        assert_eq!(unmet(&format!("{file}{protect}{store}\n")), Vec::<String>::new(), "{store}");
+    }
+    assert_eq!(unmet(&format!("{file}let plan: DnaFile = protect path for hardly\nstore plan into lit {{ coverage: 2x }}\n")), Vec::<String>::new());
+    // Where the guarantee, the pool or the reads are not known, there is
+    // nothing to compare.
+    assert_eq!(unmet(&format!("{file}{protect}store plan into lit\n")), Vec::<String>::new());
+    assert_eq!(unmet("fn keep(path: File, g: Recovery, p: Pool<Recovered>) returns Void {\n    let plan: DnaFile = protect path for g\n    store plan into lit { coverage: 2x }\n    let other: DnaFile = protect path for well\n    store other into p { coverage: 2x }\n}\n"), Vec::<String>::new());
+    // A name taken over by another value has no guarantee.
+    assert_eq!(unmet(&format!("{file}{protect}fn keep(plan: File) returns Void {{\n    store plan into lit {{ coverage: 2x }}\n}}\n")), Vec::<String>::new());
+}

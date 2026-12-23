@@ -130,10 +130,12 @@ fn render_section<'a>(
         let info = effects.declaration(decl, &mut Scope::default());
         let confirmation = if !info.confirmation_required {
             String::new()
-        } else if info.confirmed {
+        } else if !info.confirmed {
+            " (**requires confirmation**)".to_string()
+        } else if info.asks_for_confirmation {
             " (confirmed)".to_string()
         } else {
-            " (**requires confirmation**)".to_string()
+            " (no confirmation needed)".to_string()
         };
         out.push_str(&format!("\n**Effect:** {}{}\n", info.effect, confirmation));
     }

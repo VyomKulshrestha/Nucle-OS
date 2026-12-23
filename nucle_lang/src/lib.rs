@@ -21,6 +21,7 @@ pub mod parser;
 pub mod playground;
 pub mod probabilistic;
 pub mod query;
+mod recovery;
 pub mod sim_backend;
 pub mod stdlib;
 pub mod stored_name;

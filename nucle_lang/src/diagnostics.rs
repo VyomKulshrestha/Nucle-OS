@@ -60,7 +60,7 @@ pub fn generate_explanation(notes: &[String], summary: &EffectSummary) -> String
         explanation.push_str("### Optimization Decisions:\n");
         for note in notes {
             if note.contains("raised redundancy") {
-                explanation.push_str(&format!("- {}. Redundancy was increased to satisfy statistical recovery guarantees under this profile's specific error profile.\n", note));
+                explanation.push_str(&format!("- {}. That is the least parity a store into such a pool gets.\n", note));
             } else if note.contains("still carries") {
                 explanation.push_str(&format!("- {}. The consensus voting strategy was not able to fully eliminate errors due to limited coverage.\n", note));
             } else {
@@ -73,10 +73,13 @@ pub fn generate_explanation(notes: &[String], summary: &EffectSummary) -> String
     explanation.push_str("### Safety & Confirmation Summary:\n");
     for decl in &summary.declarations {
         let status = if decl.confirmation_required {
-            if decl.confirmed {
+            if !decl.confirmed {
+                "REQUIRES CONFIRMATION"
+            } else if decl.asks_for_confirmation {
                 "CONFIRMED"
             } else {
-                "REQUIRES CONFIRMATION"
+                // A store.
+                "NO CONFIRMATION NEEDED"
             }
         } else {
             "SAFE (Pure)"

@@ -3,8 +3,10 @@
 use crate::ast::*;
 use crate::effects::{closure_type, delete_has_required_confirmation, operation_effect};
 use crate::names::{self, Names};
+use crate::middle::redundancy_written;
 use crate::package::{package_exists, resolve_import};
 use crate::probabilistic::{consensus_error_rate_percent, profile_error_rate_percent, ProbPoolType, RATE_TOLERANCE_PERCENT};
+use crate::recovery;
 use nucle_codec::base::DnaStrand;
 use nucle_codec::constraints::{ConstraintConfig, ConstraintValidator};
 use std::cell::{Cell, RefCell};
@@ -268,6 +270,8 @@ struct TypeChecker {
     /// literal bound by `let`, or another name for one. What a call to any
     /// other gives back is only what its type says.
     closure_bodies: Names<Rc<GenericClosure>>,
+    /// The error rate of the guarantee a file was protected for.
+    guarantees: Names<f64>,
     /// The `(Ok, Err)` pair of the function/closure currently being
     /// type-checked, if it declares a `Result<...>` return type -- `None`
     /// at top level (a `?` outside any function) and for a non-`Result`-
@@ -372,6 +376,7 @@ struct InScope {
     closures: Names<(Vec<String>, Vec<TypeExpr>, TypeExpr)>,
     generic_closures: Names<Rc<GenericClosure>>,
     closure_bodies: Names<Rc<GenericClosure>>,
+    guarantees: Names<f64>,
     enum_bindings: Names<String>,
     loop_vars: Vec<LoopVar>,
 }
@@ -947,6 +952,7 @@ impl TypeChecker {
             closures: self.closures.clone(),
             generic_closures: self.generic_closures.clone(),
             closure_bodies: self.closure_bodies.clone(),
+            guarantees: self.guarantees.clone(),
             enum_bindings: self.enum_bindings.clone(),
             loop_vars: self.loop_vars.clone(),
         }
@@ -963,6 +969,7 @@ impl TypeChecker {
         self.closures = earlier.closures;
         self.generic_closures = earlier.generic_closures;
         self.closure_bodies = earlier.closure_bodies;
+        self.guarantees = earlier.guarantees;
         self.enum_bindings = earlier.enum_bindings;
         self.loop_vars = earlier.loop_vars;
     }
@@ -1192,6 +1199,7 @@ impl TypeChecker {
         copy(&mut self.closures, item, &name);
         copy(&mut self.generic_closures, item, &name);
         copy(&mut self.closure_bodies, item, &name);
+        copy(&mut self.guarantees, item, &name);
         copy(&mut self.strands, item, &name);
         copy(&mut self.sequences, item, &name);
         let alias = annotation.map(|annotation| LetDecl { name: name.clone(), annotation, expr: Expr::Variable(item.to_string()), span });
@@ -1238,6 +1246,7 @@ impl TypeChecker {
         self.closures.remove(name);
         self.generic_closures.remove(name);
         self.closure_bodies.remove(name);
+        self.guarantees.remove(name);
     }
 
     /// Takes `name` out of every table, for an inner binding of it that is
@@ -1958,6 +1967,22 @@ impl TypeChecker {
                 self.enum_bindings.insert(binding.name.clone(), name.clone());
             }
             _ => self.bind_closure_value(binding),
+        }
+        let guarantee = match &binding.expr {
+            Expr::Variable(name) => self.guarantees.get(name).copied(),
+            Expr::FunctionCall { name, args, .. } if name == "protect" && !self.functions.contains_key(name) => match args.get(1) {
+                Some(Expr::Variable(guarantee)) => self.pool_bindings.get(guarantee).and_then(|pool| pool.error_rate_percent),
+                _ => None,
+            },
+            _ => None,
+        };
+        match guarantee {
+            Some(rate) => {
+                self.guarantees.insert(&binding.name, rate);
+            }
+            None => {
+                self.guarantees.remove(&binding.name);
+            }
         }
         self.bindings.insert(&binding.name, self.as_bound(binding));
     }
@@ -3498,6 +3523,7 @@ impl TypeChecker {
             closures: self.closures.clone(),
             generic_closures: self.generic_closures.clone(),
             closure_bodies: self.closure_bodies.clone(),
+            guarantees: self.guarantees.clone(),
             enums: self.enums.clone(),
             enum_bindings: self.enum_bindings.clone(),
             instances: self.instances.clone(),
@@ -3951,19 +3977,58 @@ impl TypeChecker {
             }
         }
         let coverage = store.options.coverage.unwrap_or(redundancy);
-        if pool.profile == Profile::Nanopore
-            && coverage <= 1
-            && store.options.expect_recovery_gt.is_some_and(|recovery| recovery > 99.5)
-        {
-            self.report.warning(store.span, "E-STORE-UNSATISFIABLE-RECOVERY", format!(
-                "expect recovery > 99.5% is statistically unsatisfiable for Nanopore at {}x coverage",
-                coverage
-            ));
+        // Of a pool that is passed, the profile is known if its type says it.
+        let profile = match self.pool_bindings.get(&store.pool) {
+            Some(ProbPoolType { state: PoolState::Profile(profile), .. }) => Some(*profile),
+            Some(_) => None,
+            None => Some(pool.profile),
+        };
+        if let Some(target) = store.options.expect_recovery_gt {
+            self.check_recovery_target(store, target, profile, (!passed).then_some(pool.redundancy));
         }
+        self.check_guarantee(store, profile);
         if store.simulate && store.options.coverage.is_none() {
             self.report.warning(store.span, "E-STORE-IMPLICIT-COVERAGE", format!(
                 "simulate store '{}' uses implicit {}x coverage from redundancy",
                 store.file, coverage
+            ));
+        }
+    }
+
+    /// Warns of an `expect recovery` that the reads and the parity of the store
+    /// cannot meet: not for any file, or only for a small one. How large the
+    /// file is shows when it is stored, and the run compares the two then.
+    /// `redundancy` is the pool's own, if the pool is known.
+    fn check_recovery_target(&mut self, store: &StoreOp, target: f64, profile: Option<Profile>, redundancy: Option<usize>) {
+        let code = "E-STORE-UNSATISFIABLE-RECOVERY";
+        if target >= 100.0 {
+            self.report.warning(store.span, code, format!("expect recovery > {target}% can never be met: a file that always comes back is recovered 100% of the time"));
+            return;
+        }
+        let asked = store.options.redundancy.or(redundancy);
+        let (Some(profile), Some(coverage)) = (profile, store.options.coverage.or(asked)) else { return };
+        let parity = redundancy_written(profile, coverage, asked.unwrap_or(0));
+        let unread = recovery::unread(profile, coverage);
+        let Some(most) = recovery::most_data_strands(unread, parity, target) else { return };
+        let files = if most == 0 { "any file".to_string() } else { format!("a file of more than about {most} strands of data") };
+        let at_least = if asked.is_some() { "" } else { "at least " };
+        self.report.warning(store.span, code, format!(
+            "expect recovery > {target}% cannot be met for {files}: at {coverage}x coverage about {:.1}% of the strands of '{}' ({profile}) get no read, and it has {at_least}{parity} parity strands a stripe to make up for them; raise `coverage`, or plan the parity with `nucle parity`",
+            unread * 100.0, store.pool
+        ));
+    }
+
+    /// Warns of a store whose reads leave more errors than the guarantee its
+    /// file was protected for (`protect data for guarantee`) has. Without a
+    /// `coverage` of its own, a store says nothing of how often it is read.
+    fn check_guarantee(&mut self, store: &StoreOp, profile: Option<Profile>) {
+        let FileArg::Name(name) = &store.file else { return };
+        let (Some(&guaranteed), Some(profile), Some(coverage)) = (self.guarantees.get(name), profile, store.options.coverage) else { return };
+        let left = consensus_error_rate_percent(profile_error_rate_percent(profile), coverage);
+        if left > guaranteed + RATE_TOLERANCE_PERCENT {
+            self.report.warning(store.span, "E-PROTECT-UNMET", format!(
+                "'{name}' is protected for a recovery with {}% error, and a consensus of {coverage} reads from '{}' ({profile}) leaves {}%; raise `coverage`, or protect it for less",
+                percent(guaranteed), store.pool, percent(left)
             ));
         }
     }

@@ -11,7 +11,7 @@ actually do before you run it.
 | Effect | Meaning | Confirmation required? |
 |---|---|---|
 | `Pure` | No hardware interaction, no data loss. Reads, in-memory computation, simulation. | No |
-| `Synthesis` | Writes DNA to a physical synthesizer. Costs money and lab time. | Yes — `confirm hardware` or `confirm synthesis` |
+| `Synthesis` | Writes DNA to a physical synthesizer. Costs money and lab time. | For `synthesise`: `confirm hardware` or `confirm synthesis`. A `store` needs none; `simulate store` is the way to try one |
 | `Sequencing` | Reads DNA from a physical sequencer. Costs money and lab time. | Yes — `confirm hardware` or `confirm sequencing` |
 | `Destructive` | Permanently deletes physical material. Cannot be undone. | Yes — `confirm physical_key` |
 
@@ -26,7 +26,9 @@ Source: `nucle_lang/src/ast.rs`'s `Effect` enum; classification logic lives in
   narrower `confirm synthesis` and `confirm sequencing` respectively.
 - `store` is `Synthesis` unless written as `simulate store ...`, which is
   `Pure` (it never reaches real hardware). A `pipeline` with a `store into`
-  step is `Synthesis` too: it stores for real.
+  step is `Synthesis` too: it stores for real. Neither needs a `confirm`, and
+  `nucle explain` lists them with `[NO CONFIRMATION NEEDED]`; `[CONFIRMED]` is
+  for what a `confirm` in the program allows.
 - `retrieve` is always `Pure`, and so is `decode reads`, which reads two
   local files of sequencing reads and references.
 - `delete` is always `Destructive` and requires `confirm physical_key`.

@@ -156,7 +156,8 @@ A diagnostic that a generic body raises only for one concrete profile is reporte
 | `E-STORE-CRITICAL-LOW-REDUNDANCY` | warning | A store tagged `"critical"` uses only `1x` redundancy. |
 | `E-RETAIN-WITHOUT-STORAGE` | error | A `store` sets `retain: Ny` but its pool declares no `storage:` conditions, so there is no decay rate to check against. Where the pool is a parameter, the store fails with this when it runs. |
 | `E-RETAIN-INVALID` | error | `retain:` is zero or negative. |
-| `E-STORE-UNSATISFIABLE-RECOVERY` | warning | `expect recovery > 99.5%` is requested for a Nanopore-profile pool at `1x` or less coverage — statistically unreachable at that coverage. |
+| `E-STORE-UNSATISFIABLE-RECOVERY` | warning | `expect recovery > P%` on a store asks for more than the pool's parity can make up for: `P` is 100 or more, or a file that fills a Reed-Solomon stripe (256 strands, parity included) comes back less often. The share of strands with no read at the store's `coverage` is the simulator's, for the pool's profile, and the chance the one `nucle parity` works with, if every strand that is read is read right. The message names the largest file that would do. `nucle run` compares the two for the file it stores, and says when it is too large. |
+| `E-PROTECT-UNMET` | warning | A file bound by `protect data for guarantee` is stored with a `coverage` at which a consensus leaves more errors than `guarantee` has. Compared only where the guarantee's error rate, the pool's profile and the `coverage` are all known. |
 | `E-STORE-IMPLICIT-COVERAGE` | warning | A `simulate store` doesn't set `coverage` explicitly, so it silently inherits the redundancy value as the assumed coverage. |
 
 **Fix:** prefix with `simulate` for a dry run, declare the target pool, quote a file name that is meant as one or correct the variable's, raise redundancy for critical data, raise coverage or lower the recovery target, or set `coverage` explicitly.

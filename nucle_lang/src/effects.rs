@@ -178,6 +178,10 @@ pub struct DeclEffect {
     pub effects: EffectSet,
     pub confirmation_required: bool,
     pub confirmed: bool,
+    /// Whether any of its effects is one a `confirm` has to be written for. A
+    /// `store` needs none.
+    #[serde(skip)]
+    pub asks_for_confirmation: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -202,6 +206,9 @@ pub struct Does {
     /// The effects among those of operations that lack the confirmation they
     /// need.
     pub unconfirmed: EffectSet,
+    /// The effects among those of operations a confirmation is written for,
+    /// whether it is there or not: all but a `store`'s.
+    pub asking: EffectSet,
     /// The `Fn` parameters without a ceiling it may call, by the number
     /// `Scope::bind_param` gave each. What such a parameter holds is not
     /// known where it is called, so `effects` leaves it out, and each call
@@ -223,12 +230,17 @@ impl Does {
 
     /// Any of `effects`, all confirmed.
     fn anything_in(effects: EffectSet) -> Self {
-        Does { effects, ..Does::default() }
+        Does { effects, asking: effects, ..Does::default() }
     }
 
     fn operation(effect: Effect, confirmed: bool) -> Self {
         let effects = EffectSet::of(effect);
-        Does { effects, unconfirmed: if confirmed { EffectSet::default() } else { effects }, ..Does::default() }
+        Does { effects, unconfirmed: if confirmed { EffectSet::default() } else { effects }, asking: effects, ..Does::default() }
+    }
+
+    /// A store, `simulate store` or not. It needs no confirmation.
+    fn store(effect: Effect) -> Self {
+        Does { effects: EffectSet::of(effect), ..Does::default() }
     }
 
     /// Whether every operation the effects come from carries its
@@ -240,6 +252,7 @@ impl Does {
     fn add(&mut self, other: Does) {
         self.effects = self.effects.union(other.effects);
         self.unconfirmed = self.unconfirmed.union(other.unconfirmed);
+        self.asking = self.asking.union(other.asking);
         self.calls.extend(other.calls);
         self.unfinished.extend(other.unfinished);
     }
@@ -1062,6 +1075,7 @@ impl ProgramEffects {
             effects: does.effects,
             confirmation_required: effect != Effect::Pure,
             confirmed: does.confirmed(),
+            asks_for_confirmation: !does.asking.is_empty(),
         }
     }
 }
@@ -1347,7 +1361,7 @@ impl Walk<'_> {
             // `store` needs no confirmation, only a warning, and `retrieve`
             // changes nothing.
             Expr::StoreExpr(op) => {
-                Walked::value(Does::operation(operation_effect(&Operation::Store(op.clone())), true), Some(result_of(TypeExpr::DnaFile)))
+                Walked::value(Does::store(operation_effect(&Operation::Store(op.clone()))), Some(result_of(TypeExpr::DnaFile)))
             }
             Expr::RetrieveExpr(_) => Walked::value(Does::nothing(), None),
             Expr::DeleteExpr(op) => Walked::value(Does::operation(Effect::Destructive, op.confirmed), Some(result_of(TypeExpr::Void))),
@@ -1570,7 +1584,7 @@ impl Walk<'_> {
                 does
             }
             Declaration::Operation(op) => match op {
-                Operation::Store(_) | Operation::Retrieve(_) | Operation::Decode(_) => Does::operation(operation_effect(op), true),
+                Operation::Store(_) | Operation::Retrieve(_) | Operation::Decode(_) => Does::store(operation_effect(op)),
                 Operation::Delete(delete) => Does::operation(operation_effect(op), delete.confirmed),
                 Operation::Assert(assert) => self.expr(&assert.condition, scope, assert.span).does,
             },
@@ -1583,7 +1597,7 @@ impl Walk<'_> {
                     PipelineStep::Store { pool: _ } => true,
                     PipelineStep::Encode { .. } | PipelineStep::Protect { .. } | PipelineStep::VerifyRoundtrip => false,
                 });
-                Does::operation(if stores { Effect::Synthesis } else { Effect::Pure }, true)
+                Does::store(if stores { Effect::Synthesis } else { Effect::Pure })
             }
             // A function sees none of the names around it. A top-level
             // one's calls resolve through the program's functions. Nothing

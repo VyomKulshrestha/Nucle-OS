@@ -20,11 +20,11 @@ use crate::effects::{effect_satisfies_annotation, function_table, FunctionTable}
 use crate::middle::{lower_pipeline, redundancy_written, MirOp};
 use crate::names::{self, Callee, Held, Names, MAX_CALL_DEPTH};
 use crate::query::{self, StoredFile};
+use crate::recovery::{self, profile_to_hardware};
 use crate::stored_name::{pool_path, stored_name};
 use crate::typeck::TypeReport;
 use crate::value::{same_kind, Closure, EvalOutcome, Failure, Value};
 use nucle_synth::noise::SimulationConfig;
-use nucle_synth::profiles::HardwareProfile;
 use nucle_vfs::file::DnaFile;
 use nucle_vfs::syscall::{CodecKind, NucleOS, PoolStatus};
 use std::collections::{HashMap, HashSet};
@@ -658,6 +658,8 @@ struct StoreSettings {
     simulate: bool,
     retain: Option<(f64, StorageSpec)>,
     tags: Vec<String>,
+    /// `expect recovery`, in percent.
+    expect: Option<f64>,
 }
 
 /// Every store a program runs ends here: a statement's, an expression's and
@@ -693,6 +695,18 @@ fn store_file(source: &Source, pool: &str, settings: &StoreSettings, os: &mut Nu
     os.dna_tag(&path, settings.tags.clone())?;
     NAMES_USED.with(|n| n.borrow_mut().insert(path.clone()));
     steps.push(format!("✓ store into {}: {}", pool, result));
+    if let Some(target) = settings.expect {
+        let unread = recovery::unread(settings.profile, settings.coverage);
+        let chance = recovery::chance_percent(unread, redundancy, result.data_strand_count);
+        if chance <= target {
+            steps.push(format!(
+                "⚠ {path}: expect recovery > {target}% is not met at {}x coverage, where {:.1}% of the strands get no read: the file comes back {:.1}% of the time at most",
+                settings.coverage,
+                unread * 100.0,
+                chance
+            ));
+        }
+    }
     if let Some((years, storage)) = &settings.retain {
         check_retention(os, &result, storage, *years, steps)?;
     }
@@ -725,6 +739,7 @@ fn exec_store(op: &StoreOp, env: &Names<Value>, pools: &HashMap<String, PoolDecl
         simulate: op.simulate,
         retain: op.options.retain_years.zip(pool.storage),
         tags: op.options.tags.clone(),
+        expect: op.options.expect_recovery_gt,
     };
     let (filename, _) = store_file(&Source::resolve(&op.file, env), &pool.name, &settings, os, base_dir, steps)?;
     Ok(Value::DnaFile { filename, pool: pool.name.clone() })
@@ -778,7 +793,7 @@ fn exec_pipeline(pipeline: &PipelineDecl, env: &Names<Value>, pools: &HashMap<St
     for op in ops {
         match op {
             MirOp::Store { file, pool, codec, redundancy, coverage, profile, simulate, retain_years, storage, .. } => {
-                let settings = StoreSettings { codec, redundancy, coverage, profile, simulate, retain: retain_years.zip(storage), tags: Vec::new() };
+                let settings = StoreSettings { codec, redundancy, coverage, profile, simulate, retain: retain_years.zip(storage), tags: Vec::new(), expect: None };
                 let (path, data) = store_file(&Source::Disk(file), &pool, &settings, os, base_dir, steps)?;
                 stored.insert(path, data);
             }
@@ -1271,14 +1286,5 @@ fn resolve_source_path(base_dir: &Path, file: &str) -> PathBuf {
         path.to_path_buf()
     } else {
         base_dir.join(path)
-    }
-}
-
-fn profile_to_hardware(profile: Profile) -> HardwareProfile {
-    match profile {
-        Profile::Illumina => HardwareProfile::Illumina,
-        Profile::Nanopore => HardwareProfile::OxfordNanopore,
-        Profile::Twist => HardwareProfile::TwistBioscience,
-        Profile::Idt => HardwareProfile::Idt,
     }
 }

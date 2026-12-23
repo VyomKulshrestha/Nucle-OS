@@ -335,8 +335,8 @@ call purely by name and executes whatever concrete `Value`s were passed,
 with no notion of "generic" at any point.
 
 Checking the body only against an abstract `P` left a gap: a diagnostic
-that depends on a concrete profile (`E-STORE-UNSATISFIABLE-RECOVERY`
-fires only for Nanopore) could never fire inside a generic body. So once
+that depends on a concrete profile (`E-SIMULATE-CLEANER` compares its
+error rate) could never fire inside a generic body. So once
 a call's substitution binds every type parameter to a concrete state,
 `typeck::TypeChecker::check_instantiation` checks the body twice from the
 same starting scope, once with the parameters as declared and once with

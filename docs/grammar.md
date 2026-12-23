@@ -793,15 +793,15 @@ and `recover_from(noisy_nanopore)` above both type-check as
   used for already works identically across all three profiles (effect
   classification never depends on profile at all).
 - **Profile-specific checks run per instantiation.** Some diagnostics
-  depend on a concrete profile (`E-STORE-UNSATISFIABLE-RECOVERY` only
-  fires for `Nanopore`) and cannot fire against an abstract `P`. So a call
+  depend on a concrete profile (`E-SIMULATE-CLEANER` compares its error
+  rate) and cannot fire against an abstract `P`. So a call
   that fixes every type parameter to a real profile checks the body again
   with those profiles substituted, and reports, at the call, each
   diagnostic only that concrete check raises, prefixed with the instance
   and the line in the body:
 
   ```
-  warning [E-STORE-UNSATISFIABLE-RECOVERY]: in archive<P = Nanopore>, line 4: expect recovery > 99.5% is statistically unsatisfiable for Nanopore at 1x coverage
+  warning [E-SIMULATE-CLEANER]: in archive<P = Nanopore>, line 4: the result has the 0.35% error of Illumina, though 'target' is a Nanopore pool with 5%; simulate it under its own profile to keep that
   ```
 
   The same body called with `Pool<Illumina>` raises nothing. A generic

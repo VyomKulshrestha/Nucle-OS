@@ -538,11 +538,11 @@ fn a_deep_chain_of_calls_is_checked_in_a_step_per_function() {
 fn a_generic_body_checked_once_still_reports_at_every_call() {
     let src = format!(
         "{POOL}pool cheap: DnaPool {{ codec: Ternary, redundancy: 3x, profile: Nanopore }}\n\
-         fn keep<P>(target: Pool<P>) returns Void {{\n    simulate store \"a.txt\" into target {{ coverage: 1x, expect recovery > 99.9% }}\n}}\n\
+         fn keep<P>(target: Pool<P>) returns Void {{\n    let seen: Pool<Illumina> = simulate target under Illumina\n}}\n\
          fn relay<P>(target: Pool<P>) returns Void {{\n    if 1 > 2 {{\n        let a: Void = keep(target)\n    }} else {{\n        let b: Void = keep(target)\n    }}\n}}\n\
          let x: Void = relay(archive)\nlet y: Void = relay(cheap)\nlet z: Void = relay(cheap)\n"
     );
-    let lines: Vec<usize> = check_source(&src).diagnostics.iter().filter(|d| d.code == "E-STORE-UNSATISFIABLE-RECOVERY").map(|d| d.span.line).collect();
+    let lines: Vec<usize> = check_source(&src).diagnostics.iter().filter(|d| d.code == "E-SIMULATE-CLEANER").map(|d| d.span.line).collect();
     let calls: Vec<usize> = src.lines().enumerate().filter(|(_, l)| l.contains("relay(cheap)")).map(|(i, _)| i + 1).collect();
     assert_eq!(lines, calls);
 }
@@ -553,10 +553,10 @@ fn a_generic_body_checked_once_still_reports_at_every_call() {
 fn a_call_with_its_profile_already_given_is_reported_once() {
     let src = format!(
         "{POOL}pool cheap: DnaPool {{ codec: Ternary, redundancy: 3x, profile: Nanopore }}\n\
-         fn relay<P>(target: Pool<P>) returns Void {{\n    let keep: Fn(Pool<P>) -> Void = fn<P>(into: Pool<P>) -> Void {{\n        simulate store \"a.txt\" into into {{ coverage: 1x, expect recovery > 99.9% }}\n    }}\n    let a: Void = keep(cheap)\n}}\n\
+         fn relay<P>(target: Pool<P>) returns Void {{\n    let keep: Fn(Pool<P>) -> Void = fn<P>(into: Pool<P>) -> Void {{\n        let seen: Pool<Illumina> = simulate into under Illumina\n    }}\n    let a: Void = keep(cheap)\n}}\n\
          let x: Void = relay(archive)\nlet y: Void = relay(archive)\n"
     );
-    let lines: Vec<usize> = check_source(&src).diagnostics.iter().filter(|d| d.code == "E-STORE-UNSATISFIABLE-RECOVERY").map(|d| d.span.line).collect();
+    let lines: Vec<usize> = check_source(&src).diagnostics.iter().filter(|d| d.code == "E-SIMULATE-CLEANER").map(|d| d.span.line).collect();
     assert_eq!(lines, [src.lines().position(|l| l.contains("keep(cheap)")).unwrap() + 1]);
 }
 
