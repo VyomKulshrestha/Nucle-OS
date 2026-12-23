@@ -180,19 +180,21 @@ impl Catalog {
         Ok(())
     }
 
-    /// List all files.
+    /// List all files, by name.
     pub fn list(&self) -> Vec<&DnaFile> {
-        self.files.values().collect()
+        self.list_prefixed("")
     }
 
     /// Lists files whose name starts with `prefix` (an empty prefix lists
-    /// everything). The catalog is still just a flat string → `DnaFile`
+    /// everything), by name, so that one pool always gives one list. The catalog is still just a flat string → `DnaFile`
     /// map -- names like `"docs/report.txt"` are ordinary keys, not a real
     /// directory tree -- so this is prefix filtering, not tree traversal;
     /// it's what makes that flat namespace still feel like directories
     /// from the CLI (`nucle list docs/`).
     pub fn list_prefixed(&self, prefix: &str) -> Vec<&DnaFile> {
-        self.files.values().filter(|f| f.filename.starts_with(prefix)).collect()
+        let mut files: Vec<&DnaFile> = self.files.values().filter(|f| f.filename.starts_with(prefix)).collect();
+        files.sort_by(|a, b| a.filename.cmp(&b.filename));
+        files
     }
 
     /// Number of files.

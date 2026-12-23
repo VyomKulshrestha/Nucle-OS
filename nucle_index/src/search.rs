@@ -275,7 +275,9 @@ impl SearchEngine {
 
     /// Search for files matching a query string.
     ///
-    /// Combines metadata-similarity ranking with metadata filtering.
+    /// Combines metadata-similarity ranking with metadata filtering. Files
+    /// that match equally well come by name, so one query to one pool always
+    /// gives the same files in the same order.
     pub fn search(&self, query_str: &str, top_k: usize) -> Vec<SearchResult> {
         let query = SearchQuery::parse(query_str);
 
@@ -285,7 +287,7 @@ impl SearchEngine {
 
         // Similarity ranking over metadata feature vectors
         let vector_results: Vec<VectorResult> = if use_vector {
-            self.index.search_by_query(&semantic, top_k * 2)
+            self.index.search_by_query(&semantic, self.index.len())
         } else {
             // No similarity terms given — rank all files equally
             self.registry.list().iter().map(|m| VectorResult {
@@ -310,6 +312,8 @@ impl SearchEngine {
             })
             .collect();
 
+        let name = |r: &SearchResult| r.meta.as_ref().map(|m| m.filename.clone());
+        results.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| name(a).cmp(&name(b))));
         results.truncate(top_k);
         results
     }

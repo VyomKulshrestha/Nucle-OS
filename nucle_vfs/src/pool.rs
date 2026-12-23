@@ -173,9 +173,12 @@ impl DnaPool {
         count
     }
 
-    /// Get all strands in the pool as a flat list (for CRISPR retrieval).
+    /// Get all strands in the pool as a flat list (for CRISPR retrieval), in
+    /// the order they were added.
     pub fn all_strands(&self) -> Vec<&DnaStrand> {
-        self.strands.values().map(|e| &e.strand).collect()
+        let mut entries: Vec<(&u64, &PoolEntry)> = self.strands.iter().collect();
+        entries.sort_by_key(|(id, _)| **id);
+        entries.into_iter().map(|(_, entry)| &entry.strand).collect()
     }
 
     /// List all file IDs in the pool.
