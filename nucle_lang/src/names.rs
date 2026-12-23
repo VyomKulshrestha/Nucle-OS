@@ -235,6 +235,12 @@ pub(crate) fn of_enum(name: &str) -> String {
     format!("enum {name}")
 }
 
+/// How many calls of functions and closures can be in progress at once.
+/// Recursion that ends (a function calling itself with another variant of an
+/// enum, a closure retrying with a fallback) stays far below it; one that
+/// never does stops here with an error.
+pub(crate) const MAX_CALL_DEPTH: usize = 64;
+
 /// The scope a function's body starts in, given what the call passes.
 pub(crate) fn in_function<V>(params: &[FnParam], passed: impl IntoIterator<Item = V>) -> Names<V> {
     params.iter().map(|param| &param.name).zip(passed).collect()

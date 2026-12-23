@@ -18,7 +18,7 @@
 use crate::ast::*;
 use crate::effects::{effect_satisfies_annotation, function_table, FunctionTable};
 use crate::middle::{lower_pipeline, redundancy_written, MirOp};
-use crate::names::{self, Callee, Held, Names};
+use crate::names::{self, Callee, Held, Names, MAX_CALL_DEPTH};
 use crate::query::{self, StoredFile};
 use crate::stored_name::{pool_path, stored_name};
 use crate::typeck::TypeReport;
@@ -253,12 +253,12 @@ fn run_on_this_thread(os: &mut NucleOS, program: &Program, test: Option<usize>, 
         if test.is_some_and(|(at, _)| at == index) {
             in_test = env.clone();
         }
-        exec_declaration(declaration, &mut env, &funcs, &pools, os, base_dir, &mut steps, &mut HashSet::new()).map_err(Failure::message)?;
+        exec_declaration(declaration, &mut env, &funcs, &pools, os, base_dir, &mut steps).map_err(Failure::message)?;
     }
     if let Some((at, test)) = test {
         CURRENT_DECLARATION.with(|d| d.set(at));
         for declaration in &test.body {
-            exec_declaration(declaration, &mut in_test, &funcs, &pools, os, base_dir, &mut steps, &mut HashSet::new()).map_err(Failure::message)?;
+            exec_declaration(declaration, &mut in_test, &funcs, &pools, os, base_dir, &mut steps).map_err(Failure::message)?;
         }
     }
     Ok(steps)
@@ -279,10 +279,9 @@ fn eval_expr(
     os: &mut NucleOS,
     base_dir: &Path,
     steps: &mut Vec<String>,
-    calling: &mut HashSet<String>,
 ) -> EvalOutcome {
     match expr {
-        Expr::Try(inner) => match eval_expr(inner, env, funcs, pools, os, base_dir, steps, calling) {
+        Expr::Try(inner) => match eval_expr(inner, env, funcs, pools, os, base_dir, steps) {
             EvalOutcome::Value(Value::Result(Ok(v))) => EvalOutcome::Value(*v),
             EvalOutcome::Value(Value::Result(Err(msg))) => EvalOutcome::Err(msg),
             // Unreachable for a program that passed type-checking (`?`'s
@@ -297,11 +296,11 @@ fn eval_expr(
         },
         Expr::StoreExpr(op) => EvalOutcome::Value(Value::Result(exec_store(op, env, pools, os, base_dir, steps).map(Box::new))),
         Expr::DeleteExpr(op) => EvalOutcome::Value(Value::Result(exec_delete(op, env, os, steps).map(Box::new))),
-        Expr::Ok(inner) => match eval_expr(inner, env, funcs, pools, os, base_dir, steps, calling) {
+        Expr::Ok(inner) => match eval_expr(inner, env, funcs, pools, os, base_dir, steps) {
             EvalOutcome::Value(v) => EvalOutcome::Value(Value::Result(Ok(Box::new(v)))),
             failed => failed,
         },
-        Expr::Err(inner) => match eval_expr(inner, env, funcs, pools, os, base_dir, steps, calling) {
+        Expr::Err(inner) => match eval_expr(inner, env, funcs, pools, os, base_dir, steps) {
             EvalOutcome::Value(Value::Str(message)) => EvalOutcome::Value(Value::Result(Err(message))),
             EvalOutcome::Value(value) => {
                 // Unreachable for a program that passed type-checking.
@@ -318,7 +317,7 @@ fn eval_expr(
         // ordinary (not propagating) code path. `env` itself is never
         // mutated, so a pattern binding can't leak into the surrounding
         // function's own bindings once the arm returns.
-        Expr::Match { scrutinee, arms } => eval_match(scrutinee, arms, env, funcs, pools, os, base_dir, steps, calling),
+        Expr::Match { scrutinee, arms } => eval_match(scrutinee, arms, env, funcs, pools, os, base_dir, steps),
         // Constructs a user enum instance -- mirrors `Expr::Ok`'s own
         // construction exactly: the payload (if any) is evaluated for
         // real, since it may itself be fallible (e.g. `MyEnum::Fallback(
@@ -330,7 +329,7 @@ fn eval_expr(
                 fault(format!("no enum '{enum_name}' is in sight of {enum_name}::{variant}"));
                 return EvalOutcome::Stop(format!("internal error: undeclared enum '{enum_name}' reached execution"));
             };
-            let payload = match payload.as_deref().map(|inner| eval_expr(inner, env, funcs, pools, os, base_dir, steps, calling)) {
+            let payload = match payload.as_deref().map(|inner| eval_expr(inner, env, funcs, pools, os, base_dir, steps)) {
                 // A closure takes on the ceiling this enum names for it.
                 Some(EvalOutcome::Value(v)) => Some(Box::new(match payload_type(&of, variant) {
                     Some(Some(ty)) => bound_into(v, ty),
@@ -380,7 +379,7 @@ fn eval_expr(
         // determines everything the interpreter needs, so it's ignored
         // here entirely, same as `type_params` on a `FunctionDecl` always
         // has been.
-        Expr::FunctionCall { name, args, .. } => eval_call(name, args, env, funcs, pools, os, base_dir, steps, calling),
+        Expr::FunctionCall { name, args, .. } => eval_call(name, args, env, funcs, pools, os, base_dir, steps),
         // A real `Value::Str`, not just an inert placeholder -- this is
         // what makes a `File`/`Str`-typed parameter's argument (a plain
         // string literal at the call site) become a real, bound value
@@ -409,13 +408,12 @@ fn eval_match(
     os: &mut NucleOS,
     base_dir: &Path,
     steps: &mut Vec<String>,
-    calling: &mut HashSet<String>,
 ) -> EvalOutcome {
-    match eval_expr(scrutinee, env, funcs, pools, os, base_dir, steps, calling) {
-        EvalOutcome::Value(Value::Result(Ok(v))) => run_match_arm(arms, "Ok", Some(*v), env, funcs, pools, os, base_dir, steps, calling),
-        EvalOutcome::Value(Value::Result(Err(msg))) => run_match_arm(arms, "Err", Some(Value::Str(msg)), env, funcs, pools, os, base_dir, steps, calling),
+    match eval_expr(scrutinee, env, funcs, pools, os, base_dir, steps) {
+        EvalOutcome::Value(Value::Result(Ok(v))) => run_match_arm(arms, "Ok", Some(*v), env, funcs, pools, os, base_dir, steps),
+        EvalOutcome::Value(Value::Result(Err(msg))) => run_match_arm(arms, "Err", Some(Value::Str(msg)), env, funcs, pools, os, base_dir, steps),
         EvalOutcome::Value(Value::EnumInstance { of, variant, payload }) => match of_another_enum(&of, &variant, payload.as_deref(), arms, env, pools) {
-            None => run_match_arm(arms, &variant, payload.map(|b| *b), env, funcs, pools, os, base_dir, steps, calling),
+            None => run_match_arm(arms, &variant, payload.map(|b| *b), env, funcs, pools, os, base_dir, steps),
             Some(why) => {
                 let line = arms.first().map_or(0, |arm| arm.span.line);
                 RUN_TRACE.with(|t| t.borrow_mut().wrong_enum = Some((line, why.clone())));
@@ -482,7 +480,6 @@ fn eval_call(
     os: &mut NucleOS,
     base_dir: &Path,
     steps: &mut Vec<String>,
-    calling: &mut HashSet<String>,
 ) -> EvalOutcome {
     // `protect data for guarantee` is a value-preserving stdlib intrinsic:
     // at runtime its protected plan carries the same file/path value as
@@ -490,7 +487,7 @@ fn eval_call(
     // runtime representation.
     if name == "protect" {
         return match args.first() {
-            Some(data) => eval_expr(data, env, funcs, pools, os, base_dir, steps, calling),
+            Some(data) => eval_expr(data, env, funcs, pools, os, base_dir, steps),
             None => EvalOutcome::Value(Value::Unit),
         };
     }
@@ -501,7 +498,7 @@ fn eval_call(
     }
     let mut arg_values = Vec::with_capacity(args.len());
     for arg in args {
-        match eval_expr(arg, env, funcs, pools, os, base_dir, steps, calling) {
+        match eval_expr(arg, env, funcs, pools, os, base_dir, steps) {
             EvalOutcome::Value(v) => arg_values.push(v),
             failed => return failed,
         }
@@ -511,8 +508,8 @@ fn eval_call(
         _ => Held::NoClosure,
     };
     match names::callee(name, held, funcs) {
-        Callee::Closure(closure) | Callee::Either(closure, _) => call_closure(name, closure, arg_values, funcs, pools, os, base_dir, steps, calling),
-        Callee::Function(func) => call_user_function(func, arg_values, funcs, pools, os, base_dir, steps, calling),
+        Callee::Closure(closure) | Callee::Either(closure, _) => call_closure(name, closure, arg_values, funcs, pools, os, base_dir, steps),
+        Callee::Function(func) => call_user_function(func, arg_values, funcs, pools, os, base_dir, steps),
         Callee::Nothing => {
             fault(format!("call to '{}', which names no function or closure in scope", name));
             EvalOutcome::Err(format!("internal error: undeclared function '{}' reached execution", name))
@@ -540,7 +537,6 @@ fn run_match_arm(
     os: &mut NucleOS,
     base_dir: &Path,
     steps: &mut Vec<String>,
-    calling: &mut HashSet<String>,
 ) -> EvalOutcome {
     let arm = arms
         .iter()
@@ -555,7 +551,7 @@ fn run_match_arm(
         fault(format!("`match` has no arm for variant '{}'", variant));
         return EvalOutcome::Stop(format!("internal error: no match arm for variant '{}' reached execution", variant));
     };
-    eval_expr(&arm.body, &names::in_arm(env, arm, payload), funcs, pools, os, base_dir, steps, calling)
+    eval_expr(&arm.body, &names::in_arm(env, arm, payload), funcs, pools, os, base_dir, steps)
 }
 
 /// The declared pool `pool` names here: the one the caller passed, for a
@@ -865,20 +861,6 @@ fn render_years(y: f64) -> String {
     }
 }
 
-/// Runs a NucleScript user function's body for real -- the first place
-/// in this compiler's history a function body actually executes
-/// statement-by-statement, rather than being purely a compile-time
-/// signature lookup. Rust's own call stack serves as NucleScript's; no
-/// bytecode VM is introduced. `calling` is a cycle guard: it must be the
-/// SAME set threaded through every nested call, never a fresh one, or the
-/// guard can't see a call already in progress.
-/// Deepest nesting of user function and closure calls a program may
-/// reach. Recursion that terminates (a function calling itself with a
-/// different enum variant, a closure retrying with a fallback) stays far
-/// below it; one that never terminates stops here with an error instead
-/// of overflowing the interpreter's own stack.
-const MAX_CALL_DEPTH: usize = 64;
-
 thread_local! {
     static CALL_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -905,6 +887,9 @@ impl Drop for CallDepth {
     }
 }
 
+/// Calls one of the program's functions: binds the arguments in a scope of its
+/// own, runs the body statement by statement, and gives back what the last
+/// `let` holds. Rust's call stack serves as NucleScript's.
 #[allow(clippy::too_many_arguments)]
 fn call_user_function(
     func: &FunctionDecl,
@@ -914,7 +899,6 @@ fn call_user_function(
     os: &mut NucleOS,
     base_dir: &Path,
     steps: &mut Vec<String>,
-    calling: &mut HashSet<String>,
 ) -> EvalOutcome {
     let Some(_depth) = CallDepth::enter() else {
         return EvalOutcome::Err(format!(
@@ -933,7 +917,7 @@ fn call_user_function(
             env.extend(enums.iter().map(|decl| (names::of_enum(&decl.name), Value::Enum(decl.clone()))));
         }
     });
-    let outcome = exec_function_body(&func.body, &mut env, funcs, pools, os, base_dir, steps, calling);
+    let outcome = exec_function_body(&func.body, &mut env, funcs, pools, os, base_dir, steps);
 
     // A `?` inside this function's own body resolves entirely within
     // this call -- the caller sees an ordinary (wrapped) Result value at
@@ -987,7 +971,6 @@ fn call_closure(
     os: &mut NucleOS,
     base_dir: &Path,
     steps: &mut Vec<String>,
-    calling: &mut HashSet<String>,
 ) -> EvalOutcome {
     let Some(_depth) = CallDepth::enter() else {
         return EvalOutcome::Err(format!(
@@ -1003,7 +986,7 @@ fn call_closure(
     });
     let mut env = names::in_closure(captured_env, own, params, passed);
     CEILINGS.with(|c| c.borrow_mut().extend_from_slice(ceilings));
-    let outcome = exec_function_body(body, &mut env, funcs, pools, os, base_dir, steps, calling);
+    let outcome = exec_function_body(body, &mut env, funcs, pools, os, base_dir, steps);
     CEILINGS.with(|c| {
         let mut stack = c.borrow_mut();
         let keep = stack.len() - ceilings.len();
@@ -1082,10 +1065,9 @@ fn exec_declaration(
     os: &mut NucleOS,
     base_dir: &Path,
     steps: &mut Vec<String>,
-    calling: &mut HashSet<String>,
 ) -> Result<Option<Value>, Failure> {
     match decl {
-        Declaration::Let(binding) => return exec_let(binding, env, funcs, pools, os, base_dir, steps, calling).map(Some),
+        Declaration::Let(binding) => return exec_let(binding, env, funcs, pools, os, base_dir, steps).map(Some),
         Declaration::Operation(Operation::Store(op)) => {
             exec_store(op, env, pools, os, base_dir, steps)?;
         }
@@ -1095,7 +1077,7 @@ fn exec_declaration(
         Declaration::Operation(Operation::Retrieve(op)) => exec_retrieve(op, env, os, steps),
         Declaration::Operation(Operation::Decode(op)) => exec_decode_reads(op, base_dir, steps)?,
         Declaration::Pipeline(pipeline) => exec_pipeline(pipeline, env, pools, os, base_dir, steps)?,
-        Declaration::For(for_decl) if for_decl.files_of.is_some() => run_files_loop(for_decl, env, funcs, pools, os, base_dir, steps, calling)?,
+        Declaration::For(for_decl) if for_decl.files_of.is_some() => run_files_loop(for_decl, env, funcs, pools, os, base_dir, steps)?,
         // The checker resolves both away, in every body it returns.
         Declaration::If(_) | Declaration::For(_) => {
             fault("an `if` or a `for` over a list was still in the program when it ran".to_string());
@@ -1128,9 +1110,8 @@ fn exec_let(
     os: &mut NucleOS,
     base_dir: &Path,
     steps: &mut Vec<String>,
-    calling: &mut HashSet<String>,
 ) -> Result<Value, Failure> {
-    let value = eval_expr(&binding.expr, env, funcs, pools, os, base_dir, steps, calling).into_value()?;
+    let value = eval_expr(&binding.expr, env, funcs, pools, os, base_dir, steps).into_value()?;
     check_conforms(&value, &binding.annotation, pools, || format!("'{}'", binding.name));
     let mut value = bound_into(value, &binding.annotation);
     if let (Expr::Closure { .. }, Value::Closure(closure)) = (&binding.expr, &mut value) {
@@ -1155,11 +1136,10 @@ fn exec_function_body(
     os: &mut NucleOS,
     base_dir: &Path,
     steps: &mut Vec<String>,
-    calling: &mut HashSet<String>,
 ) -> EvalOutcome {
     let mut last = Value::Unit;
     for decl in body {
-        match exec_declaration(decl, env, funcs, pools, os, base_dir, steps, calling) {
+        match exec_declaration(decl, env, funcs, pools, os, base_dir, steps) {
             Ok(Some(value)) => last = value,
             Ok(None) => {}
             Err(failure) => return failure.into(),
@@ -1183,7 +1163,6 @@ fn run_files_loop(
     os: &mut NucleOS,
     base_dir: &Path,
     steps: &mut Vec<String>,
-    calling: &mut HashSet<String>,
 ) -> Result<(), Failure> {
     let named = for_decl.files_of.as_deref().unwrap_or_default();
     let pool = resolve_pool(named, env);
@@ -1194,7 +1173,7 @@ fn run_files_loop(
     steps.push(format!("for {} in files of {pool}: {} file(s)", for_decl.binding, names.len()));
     for filename in names {
         let mut scope = names::in_pass(env, &for_decl.binding, Value::DnaFile { filename, pool: pool.clone() });
-        exec_function_body(&for_decl.body, &mut scope, funcs, pools, os, base_dir, steps, calling).into_value()?;
+        exec_function_body(&for_decl.body, &mut scope, funcs, pools, os, base_dir, steps).into_value()?;
     }
     Ok(())
 }
