@@ -131,35 +131,76 @@ zero for strands that do not overlap.
 | DNAformer, MinION R9.4.1 | 110,000 | 24 | 2,354,584 | 21.4 | 4.40% | 0.42% |
 | DNAformer, Illumina | 110,000 | 56 | 3,183,840 | 29.0 | 0.12% | 0.42% |
 | ERP173549, high fidelity, 1000 copies per strand | 11,293 | 84 | 704,242 | 62.8 | 0.17% | 9.25% |
+| ERP173549, high fidelity, 2 copies per strand | 11,293 | 1,481 | 1,038,156 | 105.8 | 0.21% | 9.25% |
+| ERP173549, low fidelity, 1000 copies per strand | 11,293 | 69 | 1,062,691 | 94.7 | 1.68% | 9.25% |
 
-### Against published figures
+### All reads, next to published figures
 
 | Dataset | Decoder | Figure | Recovered, % of strands read | Errors left, % of bases |
 | --- | --- | --- | ---: | ---: |
-| Microsoft CNR | CPL | published | 95.01 | 0.138 |
-| Microsoft CNR | BBS | published | 94.77 | 0.153 |
-| Microsoft CNR | ACOR | published | 94.33 | 0.170 |
+| Microsoft CNR | BBS | run here | 95.96 | 0.107 |
+| Microsoft CNR | CPL | quoted | 95.01 | 0.138 |
+| Microsoft CNR | CPL | run here | 94.95 | 0.139 |
+| Microsoft CNR | BBS | quoted | 94.77 | 0.153 |
+| Microsoft CNR | ACOR | run here | 94.33 | 0.170 |
+| Microsoft CNR | ACOR | quoted | 94.33 | 0.170 |
 | Microsoft CNR | **NucleOS, vote + length-aware polish** | run here | 94.10 | 0.127 |
-| Microsoft CNR | MUSCLE | published | 84.70 | 0.236 |
+| Microsoft CNR | MUSCLE | quoted | 84.70 | 0.236 |
 | Microsoft CNR | **NucleOS, vote** | run here | 82.14 | 0.341 |
-| Microsoft CNR | BMALA | published | 78.00 | 0.636 |
-| Microsoft CNR | VS | published | 8.65 | 7.197 |
-| DNAFormer nanopore | BBS | published | 98.75 | 0.126 |
-| DNAFormer nanopore | ACOR | published | 98.75 | 0.140 |
-| DNAFormer nanopore | CPL | published | 98.44 | 0.128 |
+| Microsoft CNR | BMALA | quoted | 78.00 | 0.636 |
+| Microsoft CNR | VS | quoted | 8.65 | 7.197 |
+| DNAFormer nanopore | BBS | quoted | 98.75 | 0.126 |
+| DNAFormer nanopore | ACOR | quoted | 98.75 | 0.140 |
+| DNAFormer nanopore | CPL | quoted | 98.44 | 0.128 |
 | DNAFormer nanopore | **NucleOS, vote + length-aware polish** | run here | 98.23 | 0.121 |
-| DNAFormer nanopore | MUSCLE | published | 96.27 | 0.162 |
-| DNAFormer nanopore | BMALA | published | 93.74 | 0.226 |
+| DNAFormer nanopore | MUSCLE | quoted | 96.27 | 0.162 |
+| DNAFormer nanopore | BMALA | quoted | 93.74 | 0.226 |
 | DNAFormer nanopore | **NucleOS, vote** | run here | 93.00 | 0.363 |
-| DNAFormer nanopore | VS | published | 73.90 | 1.284 |
+| DNAFormer nanopore | VS | quoted | 73.90 | 1.284 |
 | DNAFormer Illumina | **NucleOS, vote** | run here | 99.99 | 0.000 |
 | DNAFormer Illumina | **NucleOS, vote + length-aware polish** | run here | 99.99 | 0.000 |
-| DNAFormer Illumina | MUSCLE | published | 99.99 | 0.000 |
-| DNAFormer Illumina | BMALA | published | 99.99 | 0.000 |
-| DNAFormer Illumina | VS | published | 99.99 | 0.000 |
-| DNAFormer Illumina | CPL | published | 99.99 | 0.000 |
-| DNAFormer Illumina | BBS | published | 99.94 | 0.008 |
-| DNAFormer Illumina | ACOR | published | 99.92 | 0.010 |
+| DNAFormer Illumina | MUSCLE | quoted | 99.99 | 0.000 |
+| DNAFormer Illumina | BMALA | quoted | 99.99 | 0.000 |
+| DNAFormer Illumina | VS | quoted | 99.99 | 0.000 |
+| DNAFormer Illumina | CPL | quoted | 99.99 | 0.000 |
+| DNAFormer Illumina | BBS | quoted | 99.94 | 0.008 |
+| DNAFormer Illumina | ACOR | quoted | 99.92 | 0.010 |
+
+### Head to head on the same reads: all reads
+
+Recovered exactly, % of the strands with a read; all run here, best in bold.
+
+| Pool | NucleOS | BBS | CPL | ACOR | Trellis BMA |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Clustered Nanopore Reads, MinION | 94.10 | **95.96** | 94.95 | 94.33 |  |
+| ERP173549, high fidelity, 1000 copies per strand | 99.74 | **99.79** | 99.58 | 96.24 |  |
+
+### Head to head on the same reads: at most 10 reads per strand
+
+Recovered exactly, % of the strands with a read; all run here, best in bold.
+
+| Pool | NucleOS | BBS | CPL | ACOR | Trellis BMA |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Clustered Nanopore Reads, MinION | 90.65 | **92.69** | 91.75 | 89.87 |  |
+| ERP173549, high fidelity, 1000 copies per strand | 99.73 | **99.78** | 99.57 | 95.00 |  |
+
+### Head to head on the same reads: at most 5 reads per strand
+
+Recovered exactly, % of the strands with a read; all run here, best in bold.
+
+| Pool | NucleOS | BBS | CPL | ACOR | Trellis BMA |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Clustered Nanopore Reads, MinION | 71.43 | **74.13** |  | 68.69 |  |
+| ERP173549, high fidelity, 1000 copies per strand | 99.63 | **99.76** | 99.04 | 94.94 |  |
+
+### Head to head on the same reads: at most 3 reads per strand
+
+Recovered exactly, % of the strands with a read; all run here, best in bold.
+
+| Pool | NucleOS | BBS | CPL | ACOR | Trellis BMA |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Clustered Nanopore Reads, MinION | 31.93 | **37.52** |  | 32.39 |  |
+| ERP173549, high fidelity, 1000 copies per strand | 99.22 | **99.46** | 85.48 | 94.67 |  |
 
 ### Recovered exactly, % of the strands with a read (vote + length-aware polish)
 
@@ -169,6 +210,8 @@ zero for strands that do not overlap.
 | DNAformer, MinION R9.4.1 | 14.72 | 18.75 | 57.70 | 86.14 | 96.84 | 98.14 | 98.23 |
 | DNAformer, Illumina | 89.49 | 91.22 | 99.91 | 99.99 | 99.99 | 99.99 | 99.99 |
 | ERP173549, high fidelity, 1000 copies per strand | 89.62 | 91.69 | 99.22 | 99.63 | 99.73 | 99.73 | 99.74 |
+| ERP173549, high fidelity, 2 copies per strand | 85.99 | 86.34 | 93.21 | 94.35 | 95.29 | 95.83 | 96.12 |
+| ERP173549, low fidelity, 1000 copies per strand | 17.78 | 26.10 | 86.72 | 95.01 | 96.60 | 96.92 | 96.95 |
 
 ### Recovered exactly, % of all strands designed (vote + length-aware polish)
 
@@ -178,6 +221,8 @@ zero for strands that do not overlap.
 | DNAformer, MinION R9.4.1 | 14.72 | 18.75 | 57.69 | 86.12 | 96.82 | 98.12 | 98.21 |
 | DNAformer, Illumina | 89.45 | 91.17 | 99.86 | 99.94 | 99.94 | 99.94 | 99.94 |
 | ERP173549, high fidelity, 1000 copies per strand | 88.95 | 91.00 | 98.49 | 98.89 | 98.99 | 98.99 | 99.00 |
+| ERP173549, high fidelity, 2 copies per strand | 74.71 | 75.02 | 80.99 | 81.98 | 82.79 | 83.26 | 83.51 |
+| ERP173549, low fidelity, 1000 copies per strand | 17.67 | 25.94 | 86.19 | 94.43 | 96.01 | 96.33 | 96.36 |
 
 ### Errors left, % of bases (vote + length-aware polish)
 
@@ -187,6 +232,8 @@ zero for strands that do not overlap.
 | DNAformer, MinION R9.4.1 | 4.302 | 4.072 | 1.100 | 0.353 | 0.156 | 0.126 | 0.121 |
 | DNAformer, Illumina | 0.126 | 0.097 | 0.001 | 0.000 | 0.000 | 0.000 | 0.000 |
 | ERP173549, high fidelity, 1000 copies per strand | 0.296 | 0.121 | 0.019 | 0.008 | 0.008 | 0.007 | 0.007 |
+| ERP173549, high fidelity, 2 copies per strand | 0.365 | 0.313 | 0.172 | 0.150 | 0.134 | 0.127 | 0.124 |
+| ERP173549, low fidelity, 1000 copies per strand | 2.057 | 1.373 | 0.311 | 0.159 | 0.120 | 0.110 | 0.110 |
 
 ### Recovered exactly, % of the strands with a read (vote alone)
 
@@ -196,9 +243,11 @@ zero for strands that do not overlap.
 | DNAformer, MinION R9.4.1 | 14.72 | 13.22 | 27.48 | 59.53 | 84.15 | 92.31 | 93.00 |
 | DNAformer, Illumina | 89.49 | 89.89 | 99.62 | 99.95 | 99.99 | 99.99 | 99.99 |
 | ERP173549, high fidelity, 1000 copies per strand | 89.62 | 90.37 | 98.82 | 99.42 | 99.67 | 99.69 | 99.70 |
+| ERP173549, high fidelity, 2 copies per strand | 85.99 | 85.82 | 92.41 | 93.18 | 94.30 | 94.86 | 95.15 |
+| ERP173549, low fidelity, 1000 copies per strand | 17.78 | 21.42 | 78.53 | 92.39 | 94.98 | 95.41 | 95.45 |
 
 ### Decoding time, thread-seconds per 1,000 strands read (vote + length-aware polish)
 
-To be re-measured on an idle machine (`run.py --idle`): Clustered Nanopore Reads, MinION; DNAformer, MinION R9.4.1; DNAformer, Illumina; ERP173549, high fidelity, 1000 copies per strand.
+To be re-measured on an idle machine (`run.py --idle`): Clustered Nanopore Reads, MinION; DNAformer, MinION R9.4.1; DNAformer, Illumina; ERP173549, high fidelity, 1000 copies per strand; ERP173549, high fidelity, 2 copies per strand; ERP173549, low fidelity, 1000 copies per strand.
 
 <!-- end of tables -->

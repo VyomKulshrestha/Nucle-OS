@@ -189,12 +189,18 @@ def cnr_blocks(path):
         yield block
 
 
-def cnr_pool(raw):
+# For decoders too slow for the whole set. Trellis BMA learned its error
+# rates from strands 1 to 2,000, so these come after them.
+CNR_SAMPLE = range(2000, 3000)
+
+
+def cnr_pool(raw, name, strands, title):
     references = (line for line in lines(raw / "Centers.txt") if line)
+    pairs = zip(references, cnr_blocks(raw / "Clusters.txt"), strict=True)
     return Pool(
-        "minion",
-        "Clustered Nanopore Reads, MinION",
-        ((None, r, reads) for r, reads in zip(references, cnr_blocks(raw / "Clusters.txt"), strict=True)),
+        name,
+        title,
+        ((None, r, reads) for i, (r, reads) in enumerate(pairs) if strands is None or i in strands),
         "by the publishers, who clustered the reads and matched the clusters to the references",
         {"unassigned": None},
         warning=CNR_WARNING,
@@ -202,7 +208,11 @@ def cnr_pool(raw):
 
 
 def cnr(raw):
-    return {"minion": lambda: cnr_pool(raw)}
+    title = "Clustered Nanopore Reads, MinION"
+    return {
+        "minion": lambda: cnr_pool(raw, "minion", None, title),
+        "minion_sample": lambda: cnr_pool(raw, "minion_sample", CNR_SAMPLE, title + ", strands 2,001 to 3,000"),
+    }
 
 
 # --- DNAformer -----------------------------------------------------------

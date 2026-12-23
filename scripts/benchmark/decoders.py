@@ -106,6 +106,20 @@ def acor(program, reads, length, folder):
     return path
 
 
+def trellis_bma(program, reads, length, folder):
+    shares = [folder / f"{i}.txt" for i in range(THREADS)]
+    # One thread each: the numerical libraries would otherwise take them all.
+    environment = {**ENVIRONMENT, "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "NUMBA_NUM_THREADS": "1"}
+    python, source = program
+    running = [subprocess.Popen([python, str(HERE / "trellis_bma.py"), source, str(reads), str(length), str(i), str(THREADS), str(s)], env=environment, **POLITE) for i, s in enumerate(shares)]
+    if any([r.wait() for r in running]):
+        raise RuntimeError("trellis_bma failed")
+    each = [list(adapters.lines(s)) for s in shares]
+    path = folder / "answers.txt"
+    path.write_text("".join(each[i % THREADS][i // THREADS] + "\n" for i in range(sum(map(len, each)))), newline="\n")
+    return path
+
+
 def linux(path):
     """A Windows path as WSL sees it; any other path as it is."""
     path = path.resolve()
@@ -135,17 +149,32 @@ DECODERS = {
         "commit": "93a00d8dcdc004c364bfe87141dbee2ef93abcbd",
         "settings": "version 0.2.0, defaults: k = 9, beam width 16, read order from seed 2021",
     },
+    "trellis_bma": {
+        "run": trellis_bma,
+        "title": "Trellis BMA",
+        "source": "https://github.com/microsoft/TrellisBMA",
+        "commit": "77cb3d3965548e0ff63a37ff5de13f96fa15f5a8",
+        "settings": "as in Experiment1.ipynb for real reads: no code, look-ahead, drift 15, error rates learned from strands 1 to 2,000 of the Clustered Nanopore Reads set",
+    },
 }
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("targets", nargs="*", metavar="dataset[/pool]", help="all of them if none is given")
-    parser.add_argument("--program", action="append", required=True, metavar="NAME=COMMAND", help=f"a built program, any of {', '.join(DECODERS)}; words of a longer command are separated by |")
+    parser.add_argument("--keep", action="store_true", help="keep the prepared copy")
+    parser.add_argument("--clean", action="store_true", help="only delete the prepared copies")
+    parser.add_argument("--program", action="append", default=[], metavar="NAME=COMMAND", help=f"a built program, any of {', '.join(DECODERS)}; words of a longer command are separated by |. For trellis_bma: a Python with its imports|its folder")
     parser.add_argument("--data", type=pathlib.Path, default=default_data_dir(), help="where fetch.py put the data (default: %(default)s)")
     parser.add_argument("--runner", type=pathlib.Path, help="a built read_benchmark, instead of running cargo")
     parser.add_argument("--caps", default="all,20,10,5,3,2,1", help="default: %(default)s")
     args = parser.parse_args()
+    if args.clean:
+        for dataset, pool in selected(args.targets, args.data):
+            shutil.rmtree(args.data / dataset / "prepared" / pool, ignore_errors=True)
+        return
+    if not args.program:
+        parser.error("name at least one --program")
     programs = {}
     for item in args.program:
         name, _, command = item.partition("=")
@@ -180,7 +209,8 @@ def main():
                     seconds = (time.monotonic() - start) * THREADS
                     benchmark(folder, "--caps", cap, "--answers", answers, "--decoder", name, "--seconds", f"{seconds:.1f}", "--out", result)
                     print(f"{dataset}/{pool}, {cap} reads, {name}: {seconds:.0f} thread-seconds at most", flush=True)
-        shutil.rmtree(folder)
+        if not args.keep:
+            shutil.rmtree(folder)
 
 
 if __name__ == "__main__":

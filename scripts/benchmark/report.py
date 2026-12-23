@@ -19,7 +19,12 @@ BEGIN, END = "<!-- tables: scripts/benchmark/report.py --write -->", "<!-- end o
 CAPS = [1, 2, 3, 5, 10, 20, None]
 POLISH, VOTE = "vote_and_polish", "vote"
 
+OTHERS = {"bbs": "BBS", "cpl": "CPL", "acor": "ACOR", "trellis_bma": "Trellis BMA"}
+
 ERP = [f"erp173549.{f}_{c}" for f, copies in (("hifi", (1000, 25, 10, 5, 2)), ("lofi", (1000, 50, 25, 10, 5))) for c in copies]
+MGCPLUS = [f"mgcplus.{r}" for r in ("illumina", "nanopore_sup", "nanopore_hac", "nanopore_fast")]
+LCRC = [f"lcrc.{r}" for r in ("hfs_illumina", "hfs_minion_fast", "hfs_minion_fast_live", "lcs_illumina", "lcs_minion_sup", "lcs_aged_illumina")]
+AGEING = [f"ageing.{day}_{pool}" for pool in ("genscript_gcall", "genscript_gcfix", "twist_gcall", "twist_gcfix") for day in ("0a", "0b", "2d", "4d", "7d")]
 # Table rows, in order: the results that make up each and its label. The two
 # files of DNAformer's pool were made and sequenced together, and the
 # published figures cover both.
@@ -27,8 +32,10 @@ ROWS = [
     ("cnr", ["cnr.minion"], "Clustered Nanopore Reads, MinION"),
     ("dnaformer nanopore", ["dnaformer.nanopore_random", "dnaformer.nanopore_semantic"], "DNAformer, MinION R9.4.1"),
     ("dnaformer illumina", ["dnaformer.illumina_random", "dnaformer.illumina_semantic"], "DNAformer, Illumina"),
-    *[(name, [name], None) for name in ERP],
+    *[(name, [name], None) for name in ERP + MGCPLUS + LCRC + AGEING],
 ]
+# Scored so that a slow decoder can be compared on the same strands.
+SAMPLE = ("cnr sample", ["cnr.minion_sample"], None)
 
 
 def load(name):
@@ -41,6 +48,9 @@ def merge(parts):
     scores = {}
     for part in parts:
         for s in part["scores"]:
+            # A row stands for all of its parts or is left out.
+            if not all(any((s["decoder"], s["cap"]) == (o["decoder"], o["cap"]) for o in p["scores"]) for p in parts):
+                continue
             into = scores.setdefault((s["decoder"], s["cap"]), dict.fromkeys(("strands", "strands_with_reads", "reads", "exact", "edits", "bases", "decode_seconds"), 0))
             for key in into:
                 into[key] += s[key]
@@ -49,8 +59,8 @@ def merge(parts):
     return {"scores": scores, "raw_error": raw, "shared": max(p["shared_16mers"] for p in parts), "idle": all(p["idle_machine"] for p in parts), "parts": parts}
 
 
-def rows():
-    for key, names, label in ROWS:
+def rows(wanted=ROWS):
+    for key, names, label in wanted:
         parts = [load(n) for n in names]
         if all(parts):
             yield key, label or parts[0]["dataset"]["title"], merge(parts)
@@ -88,12 +98,26 @@ def tables():
         row = next((r for key, _, r in data if key == entry["row"]), None)
         if row is None:
             continue
-        ours = {"NucleOS, vote": row["scores"][VOTE, None], "NucleOS, vote + length-aware polish": row["scores"][POLISH, None]}
-        lines = [(s["exact"] / s["strands_with_reads"], 100 * s["edits"] / s["bases"], f"**{name}**", "run here") for name, s in ours.items()]
-        lines += [(m["exact"], 100 * (1 - m["accuracy"]), name, "published") for name, m in entry["methods"].items()]
+        lines = [(row["scores"][VOTE, None], "**NucleOS, vote**"), (row["scores"][POLISH, None], "**NucleOS, vote + length-aware polish**")]
+        lines += [(row["scores"][d, None], title) for d, title in OTHERS.items() if (d, None) in row["scores"]]
+        lines = [(s["exact"] / s["strands_with_reads"], 100 * s["edits"] / s["bases"], name, "run here") for s, name in lines]
+        lines += [(m["exact"], 100 * (1 - m["accuracy"]), name, "quoted") for name, m in entry["methods"].items()]
         for exact, residual, name, origin in sorted(lines, reverse=True):
             body.append([entry["name"], name, origin, f"{100 * exact:.2f}", f"{residual:.3f}"])
-    out += ["### Against published figures", table(["Dataset", "Decoder", "Figure", "Recovered, % of strands read", "Errors left, % of bases"], body, words=3)]
+    out += ["### All reads, next to published figures", table(["Dataset", "Decoder", "Figure", "Recovered, % of strands read", "Errors left, % of bases"], body, words=3)]
+
+    for cap in (None, 10, 5, 3):
+        body = []
+        for _, label, row in list(rows([SAMPLE])) + data:
+            scores = {d: row["scores"].get((d, cap)) for d in (POLISH, *OTHERS)}
+            if not any(scores[d] for d in OTHERS):
+                continue
+            shares = {d: round(100 * s["exact"] / s["strands_with_reads"], 2) for d, s in scores.items() if s}
+            best = max(shares.values())
+            body.append([label] + ["" if d not in shares else f"**{shares[d]:.2f}**" if shares[d] == best else f"{shares[d]:.2f}" for d in scores])
+        if body:
+            reads = "all reads" if cap is None else f"at most {cap} reads per strand"
+            out += [f"### Head to head on the same reads: {reads}", f"Recovered exactly, % of the strands with a read; all run here, best in bold.", table(["Pool", "NucleOS", *OTHERS.values()], body)]
 
     out += [
         "### Recovered exactly, % of the strands with a read (vote + length-aware polish)",
