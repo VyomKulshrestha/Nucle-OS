@@ -919,7 +919,6 @@ impl TypeChecker {
 
         let around = std::mem::replace(&mut self.in_block, true);
         let earlier = self.earlier_copy.clone();
-        let lets: Names<()> = body.iter().filter_map(|decl| if let Declaration::Let(binding) = decl { Some((&binding.name, ())) } else { None }).collect();
         let mut bound: Names<()> = Names::new();
         let count = copies.len();
         for (i, copy) in copies.into_iter().enumerate() {
@@ -929,7 +928,7 @@ impl TypeChecker {
             self.loop_vars.push(copy);
             let checked = self.check_block(body);
             self.loop_vars.pop();
-            bound = lets.clone();
+            bound.extend(checked.iter().filter_map(|decl| if let Declaration::Let(binding) = decl { Some((&binding.name, ())) } else { None }));
             out.extend(checked);
         }
         self.earlier_copy = earlier;

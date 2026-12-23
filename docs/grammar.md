@@ -518,10 +518,11 @@ for target in [archive] {
   `for f in ["a.txt", "b.txt"]` passes each file name); an identifier item
   (a pool name, a file variable) means what it means before the loop, even
   where something in the body has the same name. Over closures (`for step in
-  [first, second]`), `step()` calls the item. A `let` in the body is rebound
-  on every iteration, and the last iteration's value is visible after the
-  loop. A parameter, a pattern or a `let` in the body that takes the loop
-  variable's name hides it, and quoted text is never the loop variable.
+  [first, second]`), `step()` calls the item. A `let` in the body, or in an
+  `if` or a loop inside it, is rebound on every iteration, and the last
+  iteration's value is visible after the loop. A parameter, a pattern or a
+  `let` in the body that takes the loop variable's name hides it, and quoted
+  text is never the loop variable.
 - **`for f in files of pool`** is the one loop that runs. It visits the
   files `pool` holds when the program reaches it, in name order, with `f`
   a `File` bound to each as the pool holds it: `delete f from pool` deletes

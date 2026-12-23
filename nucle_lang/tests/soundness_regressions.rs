@@ -936,6 +936,33 @@ fn a_generic_body_means_what_it_means_where_it_is_written() {
     assert!(diagnostic_codes(&src).is_empty(), "{:?}", check_source(&src).diagnostics);
 }
 
+/// Each copy of a loop's body may bind what the one before it bound. In a
+/// block inside the body, an `if` or another loop, that was refused.
+#[test]
+fn a_let_in_a_block_of_a_loop_can_be_bound_every_time_round() {
+    let inner = "let p: Pool<Illumina, 0.35%> = simulate archive under Illumina\nlet r: Result<DnaFile, Str> = store \"a.txt\" into archive\nlet c: Fn() -> Void = fn() -> Void {\n    store \"b.txt\" into archive\n}\nlet d: Void = c()\n";
+    for (block, times) in [
+        (format!("for f in [\"a.txt\", \"b.txt\"] {{\nif 1 < 2 {{\n{inner}}}\n}}\n"), 2),
+        (format!("for f in [\"a.txt\", \"b.txt\"] {{\nfor g in [\"a.txt\", \"b.txt\", \"c.txt\"] {{\n{inner}}}\n}}\n"), 6),
+        (format!("for f in [\"a.txt\", \"b.txt\"] {{\nif 1 > 2 {{\nretrieve from archive\n}} else {{\nfor g in [\"a.txt\"] {{\n{inner}}}\n}}\n}}\n"), 2),
+    ] {
+        let src = format!("{POOL}{block}");
+        let errors: Vec<_> = check_source(&src).diagnostics.into_iter().filter(|d| d.level == DiagnosticLevel::Error).collect();
+        assert!(errors.is_empty(), "{errors:?}\n{src}");
+        assert_eq!(run(&src).effects.len(), times * 2, "{src}");
+    }
+    // Twice in one copy, or once more after the loop, is still refused, and
+    // so is a name from before the loop.
+    let twice = "let r: Result<DnaFile, Str> = store \"a.txt\" into archive\n";
+    for body in [
+        format!("for f in [\"a.txt\", \"b.txt\"] {{\nif 1 < 2 {{\n{twice}}}\n{twice}}}\n"),
+        format!("for f in [\"a.txt\", \"b.txt\"] {{\nif 1 < 2 {{\n{twice}}}\n}}\n{twice}"),
+        format!("{twice}for f in [\"a.txt\"] {{\nif 1 < 2 {{\n{twice}}}\n}}\n"),
+    ] {
+        assert!(diagnostic_codes(&format!("{POOL}{body}")).contains(&"E-BINDING-DUPLICATE".to_string()), "{body}");
+    }
+}
+
 /// Each closure's body is looked at once, however deep it is nested. It was
 /// copied, and walked for its effects, once for every closure around it.
 #[test]
