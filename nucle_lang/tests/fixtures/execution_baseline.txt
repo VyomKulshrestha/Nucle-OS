@@ -162,7 +162,8 @@ NucleScript diagnostics:
 2:1: warning [E-POOL-LOW-REDUNDANCY]: pool 'field_pool' has 1x redundancy; critical files should use at least 2x
 8:1: warning [E-STORE-UNSATISFIABLE-RECOVERY]: expect recovery > 99.9% cannot be met for a file of more than about 47 strands of data: at 1x coverage about 4.7% of the strands of 'field_pool' (Nanopore) get no read, and it has 8 parity strands a stripe to make up for them; raise `coverage`, or plan the parity with `nucle parity`
 
-✓ store into field_pool: Stored 'field_pool/sample_a.txt' (30 bytes → 2 data + 8 parity = 10 strands, 5.00× redundancy, primer=P0000, version=1)
+✓ simulate store into field_pool: Stored 'field_pool/sample_a.txt' (30 bytes → 2 data + 8 parity = 10 strands, 5.00× redundancy, primer=P0000, version=1)
+  simulated with 1 read per strand: 'field_pool/sample_a.txt' did not come back (codec decoding failed: decoding error: the first strands, which hold the file's length, are missing or damaged; it was decoded 52 more times with other strands taken as lost, which is every retry there is), and no real strand was written
 
 ╔══════════════════════════════════════╗
 ║         NucleOS Pool Status          ║
@@ -296,7 +297,8 @@ NucleScript diagnostics:
 
 === END sequence_literals.nsl ===
 === simulate_store.nsl === OK
-✓ store into archive: Stored 'archive/sample_a.txt' (30 bytes → 2 data + 4 parity = 6 strands, 3.00× redundancy, primer=P0000, version=1)
+✓ simulate store into archive: Stored 'archive/sample_a.txt' (30 bytes → 2 data + 4 parity = 6 strands, 3.00× redundancy, primer=P0000, version=1)
+  simulated with 10 reads per strand: 'archive/sample_a.txt' came back, and no real strand was written
 
 ╔══════════════════════════════════════╗
 ║         NucleOS Pool Status          ║

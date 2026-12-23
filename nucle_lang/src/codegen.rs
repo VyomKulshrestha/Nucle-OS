@@ -91,6 +91,9 @@ pub struct ObservedEffect {
 }
 
 thread_local! {
+    /// The files, by `<pool>/<name>`, that only a `simulate store` put in
+    /// their pool. A real one is never among them.
+    static SIMULATED: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
     static RUN_TRACE: std::cell::RefCell<RunTrace> = std::cell::RefCell::new(RunTrace::default());
     static CURRENT_DECLARATION: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The ceilings of every closure call in progress, outermost first.
@@ -227,6 +230,7 @@ fn run_on_this_thread(os: &mut NucleOS, program: &Program, test: Option<usize>, 
     RUN_TRACE.with(|t| *t.borrow_mut() = RunTrace::default());
     CEILINGS.with(|c| c.borrow_mut().clear());
     NAMES_USED.with(|n| n.borrow_mut().clear());
+    SIMULATED.with(|s| s.borrow_mut().clear());
     let enums = |of: &[Declaration]| -> Vec<Rc<EnumDecl>> {
         of.iter().filter_map(|decl| if let Declaration::Enum(decl) = decl { Some(Rc::new(decl.clone())) } else { None }).collect()
     };
@@ -678,23 +682,23 @@ fn store_file(source: &Source, pool: &str, settings: &StoreSettings, os: &mut Nu
     let redundancy = redundancy_written(settings.profile, settings.coverage, settings.redundancy);
 
     observe(if settings.simulate { Effect::Pure } else { Effect::Synthesis }, true, path.clone());
-    // The noise is this store's alone: whatever the file system was set to
-    // before, it is set to again for the next one.
-    let before = (os.simulate_noise, os.noise_config.clone());
-    if settings.simulate {
-        os.simulate_noise = true;
-        os.noise_config = SimulationConfig::realistic(profile_to_hardware(settings.profile), settings.coverage as u32, 42);
-    }
-    let written = os.dna_write_with_codec(&path, &data, redundancy, codec_to_vfs_kind(settings.codec));
-    (os.simulate_noise, os.noise_config) = before;
-
-    let result = match written {
-        Ok(result) => result,
+    let written = if settings.simulate {
+        simulate_store(&path, &data, redundancy, settings, os)
+    } else {
+        // The noisy strands of a simulated one are no version of the real file.
+        if SIMULATED.with(|s| s.borrow_mut().remove(&path)) {
+            os.dna_delete(&path)?;
+        }
+        os.dna_write_with_codec(&path, &data, redundancy, codec_to_vfs_kind(settings.codec)).map(|result| (result, None, None))
+    };
+    let (result, simulated, aside) = match written {
+        Ok(written) => written,
         Err(msg) => return failed(steps, msg),
     };
     os.dna_tag(&path, settings.tags.clone())?;
     NAMES_USED.with(|n| n.borrow_mut().insert(path.clone()));
-    steps.push(format!("✓ store into {}: {}", pool, result));
+    steps.push(format!("✓ {}store into {}: {}", if settings.simulate { "simulate " } else { "" }, pool, result));
+    steps.extend(simulated);
     if let Some(target) = settings.expect {
         let unread = recovery::unread(settings.profile, settings.coverage);
         let chance = recovery::chance_percent(unread, redundancy, result.data_strand_count);
@@ -708,9 +712,52 @@ fn store_file(source: &Source, pool: &str, settings: &StoreSettings, os: &mut Nu
         }
     }
     if let Some((years, storage)) = &settings.retain {
-        check_retention(os, &result, storage, *years, steps)?;
+        check_retention(aside.as_ref().unwrap_or(os), &result, storage, *years, steps)?;
     }
     Ok((path, data))
+}
+
+/// A `simulate store`: writes the file's strands through the noise of its
+/// pool's profile and reads them back. The noisy file is in the pool from
+/// then on, for the program to go on with, unless the pool really holds a file
+/// of that name: that one stays as it is, and the simulation is done aside.
+/// Gives back what was written, a line on how it went, and the pool it was
+/// done in if that was not the program's.
+fn simulate_store(
+    path: &str,
+    data: &[u8],
+    redundancy: usize,
+    settings: &StoreSettings,
+    os: &mut NucleOS,
+) -> Result<(nucle_vfs::syscall::WriteResult, Option<String>, Option<NucleOS>), String> {
+    let really_held = os.catalog.contains_name(path) && !SIMULATED.with(|s| s.borrow().contains(path));
+    let mut aside = really_held.then(|| NucleOS::new(1));
+    let os = aside.as_mut().unwrap_or(os);
+    // The noise is this store's alone: whatever the file system was set to
+    // before, it is set to again for the next one.
+    let before = (os.simulate_noise, os.noise_config.clone());
+    os.simulate_noise = true;
+    os.noise_config = SimulationConfig::realistic(profile_to_hardware(settings.profile), settings.coverage as u32, 42);
+    let written = os.dna_write_with_codec(path, data, redundancy, codec_to_vfs_kind(settings.codec));
+    (os.simulate_noise, os.noise_config) = before;
+    let result = written?;
+    let came_back = match os.dna_read(path) {
+        Ok(read) if read == data => "came back".to_string(),
+        Ok(_) => "came back with other contents".to_string(),
+        Err(why) => format!("did not come back ({why})"),
+    };
+    // The program has not read the file, and its pool does not say it has.
+    if let Some(manifest) = os.catalog.get_by_name_mut(path).and_then(|file| file.manifest.as_mut()) {
+        manifest.recovery_manifest = None;
+    }
+    let kept = if really_held {
+        "; the pool keeps the file it really holds under that name"
+    } else {
+        SIMULATED.with(|s| s.borrow_mut().insert(path.to_string()));
+        ""
+    };
+    let reads = if settings.coverage == 1 { "1 read".to_string() } else { format!("{} reads", settings.coverage) };
+    Ok((result, Some(format!("  simulated with {reads} per strand: '{path}' {came_back}, and no real strand was written{kept}")), aside))
 }
 
 /// `store <file> into <pool> { ... }`, as a statement or an expression.
@@ -766,6 +813,7 @@ fn exec_delete(op: &DeleteOp, env: &Names<Value>, os: &mut NucleOS, steps: &mut 
     match deleted {
         Ok(result) => {
             NAMES_USED.with(|n| n.borrow_mut().insert(result.filename.clone()));
+            SIMULATED.with(|s| s.borrow_mut().remove(&result.filename));
             steps.push(format!("delete from {}: removed '{}' ({} strands)", pool, result.filename, result.strands_removed));
             Ok(Value::Deleted { filename: result.filename, strands_removed: result.strands_removed })
         }

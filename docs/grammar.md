@@ -474,6 +474,28 @@ runs, and the store fails before it writes. A
 non-positive retention is `E-RETAIN-INVALID`, and a temperature below
 absolute zero is `E-STORAGE-TEMPERATURE` (a warning above 100 °C).
 
+### Simulated stores (`simulate store`)
+
+```nsl
+simulate store "records.csv" into archive { coverage: 10x, expect recovery > 99.5% }
+```
+
+writes the file's strands, puts them through the noise of the pool's profile
+at `coverage` reads per strand, and reads them back. The run says whether the
+file came back. No real strand is written, and exports and orders leave the
+store out.
+
+The program goes on with the noisy file: `retrieve` and `files of` find it,
+`delete` removes it, and the `DnaFile` it gives can be stored on, if it came
+back. A file the program has really stored under the same name is not replaced:
+the simulation is done aside, and the pool keeps the real one. A real store
+after a simulated one replaces it.
+
+`expect recovery` asks how often the file comes back. The checker warns of a
+target that the reads and the parity cannot meet
+(`E-STORE-UNSATISFIABLE-RECOVERY`), and the run says when the file is too large
+for it. Neither stops the store.
+
 ### Decoding real reads (`decode reads`)
 
 ```nsl

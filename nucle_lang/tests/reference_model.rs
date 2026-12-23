@@ -406,7 +406,18 @@ impl<'a> Model<'a> {
         let target = format!("{pool}/{name}");
         self.did.push(format!("{} {target}", if simulate { "simulate" } else { "store" }));
         self.known.insert(target.clone());
-        self.pools.entry(target).or_default().push(Version { bytes, parity, simulated: simulate });
+        // A simulated store leaves a file that is really there as it is, and a
+        // real one takes the place of a simulated one.
+        let versions = self.pools.entry(target).or_default();
+        match versions.last() {
+            Some(last) if simulate && !last.simulated => {}
+            last => {
+                if !simulate && last.is_some_and(|last| last.simulated) {
+                    versions.clear();
+                }
+                versions.push(Version { bytes, parity, simulated: simulate });
+            }
+        }
         Ok(Val::Stored(pool.to_string(), name))
     }
 

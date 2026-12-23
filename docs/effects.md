@@ -25,7 +25,8 @@ Source: `nucle_lang/src/ast.rs`'s `Effect` enum; classification logic lives in
   is `Sequencing`. Both require `confirm hardware` in source, or the
   narrower `confirm synthesis` and `confirm sequencing` respectively.
 - `store` is `Synthesis` unless written as `simulate store ...`, which is
-  `Pure` (it never reaches real hardware). A `pipeline` with a `store into`
+  `Pure`: it never reaches real hardware, and never replaces or changes a file
+  the pool really holds. A `pipeline` with a `store into`
   step is `Synthesis` too: it stores for real. Neither needs a `confirm`, and
   `nucle explain` lists them with `[NO CONFIRMATION NEEDED]`; `[CONFIRMED]` is
   for what a `confirm` in the program allows.

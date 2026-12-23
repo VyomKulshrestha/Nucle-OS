@@ -1,0 +1,96 @@
+//! `simulate store`: the program goes on with the noisy file, and a file it
+//! has really stored under that name stays what it was.
+
+use nucle_lang::{compile, execute_program};
+use nucle_vfs::syscall::NucleOS;
+use std::path::{Path, PathBuf};
+
+const POOLS: &str = "pool a: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }\npool b: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }\n";
+
+struct Files(PathBuf);
+
+impl Files {
+    /// `large.bin`, which one read per strand and four parity strands a stripe
+    /// do not bring back, and `small.txt`, which many reads do.
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("nucle_simulated_{name}_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("large.bin"), (0..12_000u32).map(|i| (i * 31 % 251) as u8).collect::<Vec<_>>()).unwrap();
+        std::fs::write(dir.join("small.txt"), b"thirty bytes, or not much more").unwrap();
+        Files(dir)
+    }
+}
+
+impl Drop for Files {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run(source: &str, dir: &Path) -> (NucleOS, Result<Vec<String>, String>) {
+    let mut os = NucleOS::new(4);
+    let mut plan = compile(&format!("{POOLS}{source}")).unwrap_or_else(|e| panic!("{e}\n{source}"));
+    let ran = execute_program(&mut os, &mut plan, dir).map(|report| report.steps);
+    (os, ran)
+}
+
+const ONE_READ: &str = "simulate store \"large.bin\" into a { coverage: 1x }\n";
+
+/// The noisy strands became the file's current version, so a `Pure` statement
+/// took a stored file away.
+#[test]
+fn a_file_that_is_really_stored_outlives_a_simulated_store_of_it() {
+    let files = Files::new("real");
+    let large = std::fs::read(files.0.join("large.bin")).unwrap();
+    let store = "store \"large.bin\" into a\n";
+    let (mut os, ran) = run(&format!("{store}{ONE_READ}"), &files.0);
+    assert!(ran.unwrap().iter().any(|step| step.contains("the pool keeps the file it really holds")));
+    assert_eq!(os.dna_read("a/large.bin").unwrap(), large);
+    assert_eq!(os.dna_stat().total_strands, run(store, &files.0).0.dna_stat().total_strands);
+    // What the program goes on with is that file.
+    let copy = format!("{store}let f: Result<DnaFile, Str> = simulate store \"large.bin\" into a {{ coverage: 1x }}\nfn copy(f: DnaFile) returns Result<DnaFile, Str> {{\n    let r: Result<DnaFile, Str> = store f into b\n}}\nlet g: Result<DnaFile, Str> = match f {{ Ok(x) => copy(x), Err(why) => Err(why) }}\n");
+    let (mut os, ran) = run(&copy, &files.0);
+    assert!(ran.is_ok(), "{ran:?}");
+    assert_eq!(os.dna_read("b/large.bin").unwrap(), large);
+    // In a loop too, and in either order.
+    let (mut os, ran) = run(&format!("for i in [\"1\", \"2\"] {{\n    {ONE_READ}    {store}    {ONE_READ}}}\n"), &files.0);
+    assert!(ran.is_ok(), "{ran:?}");
+    assert_eq!(os.dna_read("a/large.bin").unwrap(), large);
+}
+
+/// Without a real one, the program goes on with the simulated file.
+#[test]
+fn a_simulated_file_can_be_used_like_any_other() {
+    let files = Files::new("used");
+    let many = "simulate store \"small.txt\" into a { coverage: 10x }\n";
+    let (mut os, ran) = run(&format!("{many}retrieve from a\nfor f in files of a {{\n    store f into b\n    delete f from a confirm physical_key\n}}\n"), &files.0);
+    assert!(ran.unwrap().iter().any(|step| step.contains("1 match(es)")));
+    assert_eq!(os.dna_read("b/small.txt").unwrap(), b"thirty bytes, or not much more");
+    assert_eq!(os.dna_list("a/").len(), 0);
+    // A real store of the file replaces it, and leaves no noisy version behind.
+    let (mut os, ran) = run(&format!("{many}store \"small.txt\" into a\n"), &files.0);
+    assert!(ran.unwrap().iter().any(|step| step.starts_with("✓ store into a: ") && step.contains("version=1")));
+    assert_eq!(os.dna_history("a/small.txt").len(), 1);
+    assert_eq!(os.dna_read("a/small.txt").unwrap(), b"thirty bytes, or not much more");
+    // What did not come back cannot be stored on.
+    let (_, ran) = run(&format!("{ONE_READ}for f in files of a {{\n    store f into b\n}}\n"), &files.0);
+    assert!(ran.unwrap_err().contains("failed to read 'a/large.bin' back"));
+}
+
+/// The run says how the simulation went.
+#[test]
+fn a_run_says_whether_a_simulated_file_came_back() {
+    let files = Files::new("says");
+    let after = |source: &str| {
+        let steps = run(source, &files.0).1.unwrap();
+        let at = steps.iter().position(|step| step.starts_with("✓ simulate store into a: ")).unwrap_or_else(|| panic!("{steps:?}"));
+        steps[at + 1].clone()
+    };
+    let good = after("simulate store \"small.txt\" into a { coverage: 10x }\n");
+    assert!(good.contains("10 reads per strand") && good.contains("'a/small.txt' came back") && good.contains("no real strand was written"), "{good}");
+    for before in ["", "store \"large.bin\" into a\n"] {
+        let bad = after(&format!("{before}{ONE_READ}"));
+        assert!(bad.contains("1 read per strand") && bad.contains("'a/large.bin' did not come back") && bad.contains("missing") && bad.contains("no real strand was written"), "{bad}");
+        assert_eq!(bad.contains("the pool keeps the file it really holds"), !before.is_empty(), "{bad}");
+    }
+}
