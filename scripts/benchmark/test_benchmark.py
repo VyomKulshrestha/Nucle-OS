@@ -19,6 +19,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import adapters
 import cnr_cycle
 import fetch
+import inserts
 import report
 
 
@@ -105,14 +106,20 @@ class Download(Folder):
 
 class Adapters(Folder):
     def pool(self, dataset, name):
-        return adapters.ADAPTERS[dataset](self.raw)[name]()
+        """A pool, and its (reference, reads) pairs."""
+        pool = adapters.ADAPTERS[dataset](self.raw)[name]()
+        self.names, *pairs = zip(*pool.clusters)
+        return pool, list(zip(*pairs))
 
     def test_cnr_keeps_strands_without_reads(self):
         (self.raw / "Centers.txt").write_text("ACGT\nCCCC\nGGTT\n")
         (self.raw / "Clusters.txt").write_text("=====\nACGT\nACG\n=====\n=====\nGGTT\n")
-        pool = self.pool("cnr", "minion")
-        self.assertEqual(list(pool), [("ACGT", ["ACGT", "ACG"]), ("CCCC", []), ("GGTT", ["GGTT"])])
+        pool, clusters = self.pool("cnr", "minion")
+        self.assertEqual(clusters, [("ACGT", ["ACGT", "ACG"]), ("CCCC", []), ("GGTT", ["GGTT"])])
         self.assertIn("overlapping windows", pool.warning)
+        (self.raw / "Centers.txt").write_text("ACGT\nCCCC\n")
+        with self.assertRaises(ValueError):
+            self.pool("cnr", "minion")
 
     def test_dnaformer_reads_blocks_and_knows_the_strands_that_are_missing(self):
         for part in ("random", "semantic"):
@@ -120,8 +127,8 @@ class Adapters(Folder):
         (self.raw / "BinnedNanoporeTwoFlowcells_Random.txt").write_text(
             "GGGG\n*****************************\nGGG\nGGGG\n\n\nTTTT\n*****************************\n\n\nAAAA\n*****************************\nAAAT\n\n\n"
         )
-        pool = self.pool("dnaformer", "nanopore_random")
-        self.assertEqual(list(pool), [("AAAA", ["AAAT"]), ("CCCC", []), ("GGGG", ["GGG", "GGGG"]), ("TTTT", [])])
+        pool, clusters = self.pool("dnaformer", "nanopore_random")
+        self.assertEqual(clusters, [("GGGG", ["GGG", "GGGG"]), ("TTTT", []), ("AAAA", ["AAAT"]), ("CCCC", [])])
         self.assertEqual([p.name for p in pool.source], ["rand_file.bin"])
 
     def test_erp173549_trims_places_and_counts_reads(self):
@@ -133,14 +140,21 @@ class Adapters(Folder):
             self.raw / "ERR15127740_1.fastq.gz",
             [a + adapter, wrong + adapter, a + adapter, a[:50] + "N" + a[51:] + adapter, strand(3, 129) + adapter],
         )
-        pool = self.pool("erp173549", "lofi_5")
-        self.assertEqual(list(pool), [(a, [a, a]), (b, [wrong])])
+        pool, clusters = self.pool("erp173549", "lofi_5")
+        self.assertEqual(clusters, [(a, [a, a]), (b, [wrong])])
         self.assertEqual(pool.counts, {"sequenced": 5, "with_n": 1, "unassigned": 1})
-        self.assertEqual(pool.names, ("hedges_0000", "rs_max_0000"))
+        self.assertEqual(self.names, ("hedges_0000", "rs_max_0000"))
         self.assertIn("low fidelity, 5 copies", pool.title)
 
+    def test_grouping_through_files_keeps_order_and_empty_strands(self):
+        pairs = [(i * 7 % 100, f"{i}") for i in range(1000) if i * 7 % 100 != 3]
+        for strands in (100, 101, 128):
+            wanted = [[r for n, r in pairs if n == i] for i in range(strands)]
+            self.assertEqual(list(adapters.grouped(iter(pairs), strands)), wanted)
+        self.assertEqual(list(adapters.grouped(iter([(0, "A")]), 1)), [["A"]])
+
     def test_writing_gives_the_clustered_reads_layout(self):
-        pool = adapters.Pool("p", "Title", ["ACGT", "CCCC"], [["ACGT", "ACNT", ""], []], "by hand", {"unassigned": 4}, names=["x", "y"], source=[pathlib.Path("a/f.jpg")])
+        pool = adapters.Pool("p", "Title", [("x", "ACGT", ["ACGT", "ACNT", ""]), ("y", "CCCC", [])], "by hand", {"unassigned": 4}, source=[pathlib.Path("a/f.jpg")])
         record = adapters.write(pool, "made_up", self.raw / "out")
         self.assertEqual((self.raw / "out" / "Centers.txt").read_bytes(), b"ACGT\nCCCC\n")
         self.assertEqual((self.raw / "out" / "Clusters.txt").read_bytes(), b"=" * 20 + b"\nACGT\n" + b"=" * 20 + b"\n")
@@ -148,6 +162,72 @@ class Adapters(Folder):
         self.assertEqual(json.loads((self.raw / "out" / "dataset.json").read_text()), record)
         self.assertEqual(record["reads"], {"assigned": 1, "dropped_with_other_letters": 2, "unassigned": 4})
         self.assertEqual((record["strands"], record["strands_with_reads"], record["source_files"]), (2, 1, ["f.jpg"]))
+
+
+class Inserts(unittest.TestCase):
+    FORWARD, REVERSE = "AGCGTGCGTTACTTAGATAC", "TCACCGTATTGCGTAGTATG"
+
+    def test_pairs_merge_whatever_the_fragment_length(self):
+        adapter = strand(9, 150)
+        for length in (40, 100, 150, 151, 200, 280):
+            fragment = strand(length, length)
+            first = (fragment + adapter)[:150]
+            second = (inserts.reverse_complement(fragment) + adapter)[:150]
+            quality = "I" * 150
+            self.assertEqual(inserts.merge_pair(first, quality, second, quality), fragment, length)
+        self.assertIsNone(inserts.merge_pair(strand(1, 150), "I" * 150, strand(2, 150), "I" * 150))
+
+    def test_where_a_pair_disagrees_the_better_base_stands(self):
+        fragment = strand(4, 200)
+        second, quality = inserts.reverse_complement(fragment)[:150], "I" * 150
+        wrong = fragment[:120] + fragment[120].translate(str.maketrans("ACGT", "CATG")) + fragment[121:]
+        doubtful = "I" * 120 + "#" + "I" * 29
+        self.assertEqual(inserts.merge_pair(wrong[:150], doubtful, second, quality), fragment)
+        # Base 120 of the fragment is base 79 of the read from its other end.
+        self.assertEqual(inserts.merge_pair(wrong[:150], quality, second, "I" * 79 + "#" + "I" * 70), wrong)
+
+    def test_primers_are_found_with_errors_at_the_same_place_as_by_brute_force(self):
+        def distance(a, b):
+            row = list(range(len(b) + 1))
+            for i, x in enumerate(a, 1):
+                last, row[0] = row[0], i
+                for j, y in enumerate(b, 1):
+                    last, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, last + (x != y))
+            return row[-1]
+
+        pattern = strand(3, 10)
+        finder = inserts.Finder(pattern, 2)
+        for seed in range(30):
+            text = strand(seed, 15) + pattern[:4] + strand(seed + 100, 1) + pattern[5:] + strand(seed + 200, 15) + pattern
+            ends = [min(distance(pattern, text[s:e]) for s in range(e + 1)) for e in range(1, len(text) + 1)]
+            wanted, best = [], 3
+            for e, d in enumerate(ends, 1):
+                if d < best:
+                    wanted = wanted[: len(wanted) - (best < 3)] + [e]
+                    best = d
+                elif d > 2:
+                    best = 3
+            self.assertEqual(finder.ends(text), wanted)
+
+    def test_inserts_are_cut_out_of_either_strand_and_of_chained_reads(self):
+        a, b = strand(1, 130), strand(2, 130)
+        cut = inserts.Inserts(self.FORWARD, self.REVERSE, 130, 10, 4)
+        one = "TTGA" + self.FORWARD + a + self.REVERSE + "CCT"
+        damaged = "TT" + self.FORWARD[:7] + self.FORWARD[8:] + b + self.REVERSE[:5] + "GG" + self.REVERSE[5:]
+        self.assertEqual(cut.find(one), ([a], 0))
+        self.assertEqual(cut.find(inserts.reverse_complement(one)), ([a], 0))
+        self.assertEqual(cut.find(one + damaged), ([a, b], 0))
+        self.assertEqual(cut.find(self.FORWARD + a[:100] + self.REVERSE), ([], 1))
+        self.assertEqual(cut.find(a + b), ([], 0))
+
+    def test_a_read_goes_to_the_strand_with_most_of_its_kmers(self):
+        a, b = strand(1, 60), strand(2, 60)
+        index = inserts.KmerIndex([a, b, b[:30] + a[30:]], k=12, least=10)
+        self.assertEqual(index.strand(a), 0)
+        self.assertEqual(index.strand(b[:25] + "A" + b[25:]), 1)
+        self.assertIsNone(index.strand(a[32:]), "strands 0 and 2 share this end")
+        self.assertIsNone(index.strand(a[:20]), "nine k-mers are too few")
+        self.assertIsNone(index.strand(strand(3, 60)))
 
 
 class Cycle(unittest.TestCase):
@@ -169,16 +249,17 @@ class Cycle(unittest.TestCase):
 class Report(unittest.TestCase):
     def test_pools_sequenced_together_add_up(self):
         def part(assigned, exact, raw):
-            score = {"decoder": "vote", "cap": None, "strands": 10, "strands_with_reads": 8, "reads": assigned, "exact": exact, "edits": 3, "bases": 80, "decode_seconds": 1.5, "wall_seconds": 1}
-            return {"dataset": {"reads": {"assigned": assigned}}, "raw_error": raw, "shared_16mers": 0.0, "scores": [score]}
+            score = {"decoder": "vote", "cap": None, "strands": 10, "strands_with_reads": 8, "reads": assigned, "exact": exact, "edits": 3, "bases": 80, "decode_seconds": 1.5}
+            return {"dataset": {"reads": {"assigned": assigned}}, "raw_error": raw, "shared_16mers": 0.0, "idle_machine": raw < 0.2, "scores": [score]}
 
         row = report.merge([part(30, 4, 0.1), part(10, 6, 0.3)])
         self.assertEqual(row["scores"]["vote", None], {"strands": 20, "strands_with_reads": 16, "reads": 40, "exact": 10, "edits": 6, "bases": 160, "decode_seconds": 3.0})
         self.assertAlmostEqual(row["raw_error"], 0.15)
+        self.assertFalse(row["idle"], "one of the two was timed on a busy machine")
 
     def test_the_page_shows_the_committed_results(self):
         page = report.PAGE.read_text(encoding="utf-8")
-        self.assertIn(report.tables(), page, "run python scripts/benchmark/report.py --write")
+        self.assertTrue(report.tables() in page, "stale tables: run python scripts/benchmark/report.py --write")
 
 
 if __name__ == "__main__":

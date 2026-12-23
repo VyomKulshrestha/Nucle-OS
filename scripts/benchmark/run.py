@@ -6,6 +6,8 @@ For each pool this prepares the reads (adapters.py), runs `nucle_ecc`'s
 `read_benchmark` example on them in release mode, writes
 `scripts/benchmark/results/<dataset>.<pool>.json`, and deletes the prepared
 copy. `report.py` turns the results into the tables of docs/benchmark.md.
+Rows of an existing result are replaced or added to, so a pool can be scored
+a few caps at a time.
 
 Standard library only.
 """
@@ -40,7 +42,8 @@ def main():
     parser.add_argument("targets", nargs="*", metavar="dataset[/pool]", help="all of them if none is given")
     parser.add_argument("--data", type=pathlib.Path, default=default_data_dir(), help="where fetch.py put the data (default: %(default)s)")
     parser.add_argument("--runner", type=pathlib.Path, help="a built read_benchmark, instead of running cargo")
-    parser.add_argument("--threads", type=int, help="decoding threads (default: one per core)")
+    parser.add_argument("--threads", type=int, default=4, help="decoding threads (default: %(default)s)")
+    parser.add_argument("--idle", action="store_true", help="nothing else is running, so the times are worth quoting")
     parser.add_argument("--caps", help="only these caps, such as all,5,10; other rows of an existing result stay")
     parser.add_argument("--keep", action="store_true", help="keep the prepared copy")
     args = parser.parse_args()
@@ -51,9 +54,11 @@ def main():
         print(f"{dataset}/{pool}: {record['reads']}", flush=True)
         command = [str(args.runner.resolve())] if args.runner else CARGO
         command += [str(folder.resolve()), "--out", str(RESULTS / f"{dataset}.{pool}.json")]
-        command += ["--threads", str(args.threads)] if args.threads else []
+        command += ["--threads", str(args.threads)] + (["--idle"] if args.idle else [])
         command += ["--caps", args.caps] if args.caps else []
-        subprocess.run(command, check=True, cwd=HERE.parents[1])
+        # Hours of work: let everything else on the machine go first.
+        polite = {"creationflags": subprocess.BELOW_NORMAL_PRIORITY_CLASS} if sys.platform == "win32" and not args.idle else {}
+        subprocess.run(command, check=True, cwd=HERE.parents[1], **polite)
         if not args.keep:
             shutil.rmtree(folder)
 

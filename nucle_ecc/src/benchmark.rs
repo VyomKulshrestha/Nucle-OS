@@ -19,11 +19,13 @@
 
 use crate::consensus::build_consensus;
 use crate::polish::polish;
-use crate::realdata::{edit_distance, ReadCluster};
+use crate::realdata::{edit_distance, ReadCluster, RealDataError};
 use nucle_codec::base::{DnaStrand, Nucleotide};
 use nucle_codec::stable_rng::StableRng;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::io::BufRead;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// Reads-per-strand caps every dataset is scored at, besides all reads.
@@ -87,11 +89,27 @@ pub struct Score {
     pub edits: usize,
     /// Summed length of those references.
     pub bases: usize,
-    /// Decoding time added up over all strands and threads.
+    /// Decoding time by the clock, added up over strands and threads. Only
+    /// worth quoting from a machine with nothing else to do.
     pub decode_seconds: f64,
-    /// Time from start to finish, for all decoders together, scoring
-    /// included.
-    pub wall_seconds: f64,
+}
+
+/// Everything [`score`] counts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outcome {
+    /// Edit distance from read to reference, summed over all reads.
+    pub raw_edits: usize,
+    /// One reference length per read.
+    pub raw_bases: usize,
+    /// For each cap in the order asked for, one score per [`Decoder`].
+    pub scores: Vec<Score>,
+}
+
+impl Outcome {
+    /// The raw channel: errors per reference base before decoding.
+    pub fn raw_error(&self) -> f64 {
+        ratio(self.raw_edits, self.raw_bases)
+    }
 }
 
 fn ratio(a: usize, b: usize) -> f64 {
@@ -141,91 +159,193 @@ pub fn sample(count: usize, cap: usize, seed: u64, strand: usize) -> Vec<usize> 
     order
 }
 
-/// Decode every strand with every decoder and compare the results with its
-/// reference. The counts do not depend on `threads`; the times do.
-pub fn score(clusters: &[ReadCluster], cap: Option<usize>, seed: u64, threads: usize) -> Vec<Score> {
+/// Decode every strand with every decoder, at each of `caps` (`None` for
+/// all reads), and compare the results with its reference.
+///
+/// Strands are taken from the iterator as threads come free, so a dataset
+/// does not have to fit in memory. The counts do not depend on `threads`.
+/// The first error the iterator gives ends the run.
+pub fn score<E: Send>(
+    clusters: impl Iterator<Item = Result<ReadCluster, E>> + Send,
+    caps: &[Option<usize>],
+    seed: u64,
+    threads: usize,
+) -> Result<Outcome, E> {
     #[derive(Default, Clone, Copy)]
     struct Tally {
-        with_reads: usize,
-        reads: usize,
-        bases: usize,
-        exact: [usize; 2],
-        edits: [usize; 2],
-        time: [Duration; 2],
+        exact: usize,
+        edits: usize,
+        time: Duration,
     }
+    #[derive(Clone)]
+    struct Total {
+        strands: usize,
+        with_reads: usize,
+        bases: usize,
+        raw_edits: usize,
+        raw_bases: usize,
+        // Per cap: the reads used, and what each decoder made of them.
+        caps: Vec<(usize, [Tally; 2])>,
+    }
+    let empty = Total { strands: 0, with_reads: 0, bases: 0, raw_edits: 0, raw_bases: 0, caps: vec![(0, [Tally::default(); 2]); caps.len()] };
 
-    let start = Instant::now();
-    let next = AtomicUsize::new(0);
-    let work = || {
-        let mut t = Tally::default();
-        loop {
-            let i = next.fetch_add(1, Ordering::Relaxed);
-            let Some(cluster) = clusters.get(i) else { break t };
+    let measure = |reads: &[DnaStrand], reference: &[Nucleotide]| {
+        decode(reads, reference.len()).map(|(decoded, time)| {
+            let edits = decoded.map_or(reference.len(), |s| edit_distance(s.bases(), reference));
+            Tally { exact: usize::from(edits == 0), edits, time }
+        })
+    };
+    let source = Mutex::new(clusters.enumerate().fuse());
+    let failed = AtomicBool::new(false);
+    let work = || -> Result<Total, E> {
+        let mut total = empty.clone();
+        while !failed.load(Ordering::Relaxed) {
+            let Some((i, cluster)) = source.lock().expect("a reading thread panicked").next() else { break };
+            let cluster = cluster.inspect_err(|_| failed.store(true, Ordering::Relaxed))?;
+            total.strands += 1;
             if cluster.reads.is_empty() {
                 continue;
             }
             let reference = cluster.reference.bases();
-            let sampled: Vec<DnaStrand>;
-            let reads = match cap {
-                Some(cap) if cap < cluster.reads.len() => {
-                    sampled = sample(cluster.reads.len(), cap, seed, i).into_iter().map(|r| cluster.reads[r].clone()).collect();
-                    &sampled
+            total.with_reads += 1;
+            total.bases += reference.len();
+            total.raw_edits += cluster.reads.iter().map(|r| edit_distance(r.bases(), reference)).sum::<usize>();
+            total.raw_bases += cluster.reads.len() * reference.len();
+            // Caps the strand does not reach all give the same result.
+            let mut all: Option<[Tally; 2]> = None;
+            for (cap, (reads, tallies)) in caps.iter().zip(&mut total.caps) {
+                let found = match *cap {
+                    Some(cap) if cap < cluster.reads.len() => {
+                        *reads += cap;
+                        let kept: Vec<DnaStrand> = sample(cluster.reads.len(), cap, seed, i).into_iter().map(|r| cluster.reads[r].clone()).collect();
+                        measure(&kept, reference)
+                    }
+                    _ => {
+                        *reads += cluster.reads.len();
+                        *all.get_or_insert_with(|| measure(&cluster.reads, reference))
+                    }
+                };
+                for (sum, one) in tallies.iter_mut().zip(found) {
+                    sum.exact += one.exact;
+                    sum.edits += one.edits;
+                    sum.time += one.time;
                 }
-                _ => &cluster.reads,
-            };
-            t.with_reads += 1;
-            t.reads += reads.len();
-            t.bases += reference.len();
-            for (d, (decoded, time)) in decode(reads, reference.len()).into_iter().enumerate() {
-                let edits = decoded.map_or(reference.len(), |s| edit_distance(s.bases(), reference));
-                t.exact[d] += usize::from(edits == 0);
-                t.edits[d] += edits;
-                t.time[d] += time;
             }
         }
+        Ok(total)
     };
-    let tallies: Vec<Tally> = std::thread::scope(|scope| {
+    let totals: Vec<Total> = std::thread::scope(|scope| {
         let workers: Vec<_> = (0..threads.max(1)).map(|_| scope.spawn(work)).collect();
-        workers.into_iter().map(|w| w.join().expect("a decoding thread panicked")).collect()
-    });
-    let wall_seconds = start.elapsed().as_secs_f64();
+        workers.into_iter().map(|w| w.join().expect("a decoding thread panicked")).collect::<Result<_, E>>()
+    })?;
 
-    let sum = |count: fn(&Tally) -> usize| tallies.iter().map(count).sum::<usize>();
-    Decoder::ALL
-        .into_iter()
-        .enumerate()
-        .map(|(d, decoder)| Score {
-            decoder,
-            cap,
-            strands: clusters.len(),
-            strands_with_reads: sum(|t| t.with_reads),
-            reads: sum(|t| t.reads),
-            exact: tallies.iter().map(|t| t.exact[d]).sum(),
-            edits: tallies.iter().map(|t| t.edits[d]).sum(),
-            bases: sum(|t| t.bases),
-            decode_seconds: tallies.iter().map(|t| t.time[d]).sum::<Duration>().as_secs_f64(),
-            wall_seconds,
-        })
-        .collect()
+    let sum = |count: &dyn Fn(&Total) -> usize| totals.iter().map(count).sum::<usize>();
+    let mut scores = Vec::new();
+    for (c, &cap) in caps.iter().enumerate() {
+        for (d, decoder) in Decoder::ALL.into_iter().enumerate() {
+            scores.push(Score {
+                decoder,
+                cap,
+                strands: sum(&|t| t.strands),
+                strands_with_reads: sum(&|t| t.with_reads),
+                reads: sum(&|t| t.caps[c].0),
+                exact: sum(&|t| t.caps[c].1[d].exact),
+                edits: sum(&|t| t.caps[c].1[d].edits),
+                bases: sum(&|t| t.bases),
+                decode_seconds: totals.iter().map(|t| t.caps[c].1[d].time).sum::<Duration>().as_secs_f64(),
+            });
+        }
+    }
+    Ok(Outcome { raw_edits: sum(&|t| t.raw_edits), raw_bases: sum(&|t| t.raw_bases), scores })
 }
 
-/// Mean edit distance from read to reference, per reference base: the raw
-/// channel, counting one reference length per read.
-pub fn raw_error(clusters: &[ReadCluster], threads: usize) -> f64 {
-    let next = AtomicUsize::new(0);
-    let work = || {
-        let (mut edits, mut bases) = (0, 0);
-        while let Some(c) = clusters.get(next.fetch_add(1, Ordering::Relaxed)) {
-            edits += c.reads.iter().map(|r| edit_distance(r.bases(), c.reference.bases())).sum::<usize>();
-            bases += c.reads.len() * c.reference.len();
+/// Reads a `Centers.txt` / `Clusters.txt` pair one strand at a time, for
+/// datasets too large to hold: the strands
+/// [`parse_cnr`](crate::realdata::parse_cnr) gives, in the same order.
+pub struct ClusterReader<C, R> {
+    centers: C,
+    clusters: R,
+    strands: usize,
+    center_line: usize,
+    cluster_line: usize,
+    // Whether the separator of the next block has been read already.
+    in_block: bool,
+    done: bool,
+}
+
+/// Why a dataset could not be read.
+#[derive(Debug, thiserror::Error)]
+pub enum ReadError {
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Data(#[from] RealDataError),
+    #[error("Centers.txt and Clusters.txt stop matching after {strands} strands")]
+    Mismatch { strands: usize },
+}
+
+/// The next line that holds anything, trimmed, or `None` at the end.
+fn next_line(from: &mut impl BufRead, number: &mut usize) -> Result<Option<String>, ReadError> {
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if from.read_line(&mut line)? == 0 {
+            return Ok(None);
         }
-        (edits, bases)
-    };
-    let (edits, bases) = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads.max(1)).map(|_| scope.spawn(work)).collect();
-        workers.into_iter().map(|w| w.join().expect("a scoring thread panicked")).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
-    });
-    ratio(edits, bases)
+        *number += 1;
+        if !line.trim().is_empty() {
+            return Ok(Some(line.trim().to_string()));
+        }
+    }
+}
+
+fn strand(line: &str, number: usize) -> Result<DnaStrand, ReadError> {
+    Ok(DnaStrand::from_str(line).map_err(|source| RealDataError::BadBase { line: number, source })?)
+}
+
+impl<C: BufRead, R: BufRead> ClusterReader<C, R> {
+    pub fn new(centers: C, clusters: R) -> Self {
+        Self { centers, clusters, strands: 0, center_line: 0, cluster_line: 0, in_block: false, done: false }
+    }
+
+    fn read(&mut self) -> Result<Option<ReadCluster>, ReadError> {
+        let center = next_line(&mut self.centers, &mut self.center_line)?;
+        if !self.in_block {
+            match next_line(&mut self.clusters, &mut self.cluster_line)? {
+                Some(line) if line.starts_with('=') => self.in_block = true,
+                Some(_) => return Err(RealDataError::ReadBeforeSeparator { line: self.cluster_line }.into()),
+                None => {}
+            }
+        }
+        let reference = match (center, self.in_block) {
+            (Some(line), true) => strand(&line, self.center_line)?,
+            (None, false) => return Ok(None),
+            _ => return Err(ReadError::Mismatch { strands: self.strands }),
+        };
+        let mut reads = Vec::new();
+        self.in_block = loop {
+            match next_line(&mut self.clusters, &mut self.cluster_line)? {
+                Some(line) if line.starts_with('=') => break true,
+                Some(line) => reads.push(strand(&line, self.cluster_line)?),
+                None => break false,
+            }
+        };
+        self.strands += 1;
+        Ok(Some(ReadCluster { reference, reads }))
+    }
+}
+
+impl<C: BufRead, R: BufRead> Iterator for ClusterReader<C, R> {
+    type Item = Result<ReadCluster, ReadError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done {
+            return None;
+        }
+        let item = self.read().transpose();
+        self.done = !matches!(item, Some(Ok(_)));
+        item
+    }
 }
 
 /// Share of the references' `k`-mers (`k` up to 16) that also occur in
@@ -281,26 +401,61 @@ mod tests {
         .unwrap()
     }
 
+    fn run(clusters: Vec<ReadCluster>, caps: &[Option<usize>], seed: u64, threads: usize) -> Outcome {
+        score(clusters.into_iter().map(Ok::<_, ()>), caps, seed, threads).unwrap()
+    }
+
     #[test]
     fn counts_recovery_over_read_strands_and_over_all_strands() {
-        let score = &score(&tiny(), None, SAMPLE_SEED, 1)[0];
-        assert_eq!(score.decoder, Decoder::Vote);
+        let outcome = run(tiny(), &[None], SAMPLE_SEED, 1);
+        let score = &outcome.scores[0];
+        assert_eq!((score.decoder, score.cap), (Decoder::Vote, None));
         assert_eq!((score.strands, score.strands_with_reads, score.missing(), score.reads), (3, 2, 1, 4));
         assert_eq!((score.exact, score.edits, score.bases), (1, 1, 20));
         assert_eq!(score.recovered_of_read(), 0.5);
         assert_eq!(score.recovered_of_all(), 1.0 / 3.0);
         assert_eq!(score.residual_error(), 0.05);
+        assert_eq!(outcome.raw_error(), 2.0 / 40.0);
     }
 
     #[test]
-    fn counts_do_not_depend_on_the_number_of_threads() {
-        for cap in [None, Some(1), Some(2)] {
-            for (one, many) in score(&tiny(), cap, 7, 1).iter().zip(score(&tiny(), cap, 7, 5)) {
-                assert_eq!((one.reads, one.exact, one.edits, one.bases), (many.reads, many.exact, many.edits, many.bases));
-            }
+    fn counts_do_not_depend_on_threads_or_on_the_other_caps() {
+        let caps = [None, Some(1), Some(2), Some(3)];
+        let without_time = |mut o: Outcome| {
+            o.scores.iter_mut().for_each(|s| s.decode_seconds = 0.0);
+            o
+        };
+        let together = without_time(run(tiny(), &caps, 7, 1));
+        assert_eq!(together, without_time(run(tiny(), &caps, 7, 5)));
+        for (c, cap) in caps.into_iter().enumerate() {
+            assert_eq!(together.scores[2 * c..2 * c + 2], without_time(run(tiny(), &[cap], 7, 2)).scores);
         }
-        assert_eq!(raw_error(&tiny(), 1), 2.0 / 40.0);
-        assert_eq!(raw_error(&tiny(), 1), raw_error(&tiny(), 4));
+        // Three reads are all the reads.
+        assert_eq!(together.scores[0].edits, together.scores[6].edits);
+    }
+
+    #[test]
+    fn an_unreadable_strand_ends_the_run() {
+        let clusters = tiny().into_iter().map(Ok).chain([Err("broken")]).chain(tiny().into_iter().map(Ok));
+        assert_eq!(score(clusters, &[None], SAMPLE_SEED, 2), Err("broken"));
+    }
+
+    #[test]
+    fn reading_strand_by_strand_gives_what_reading_whole_files_does() {
+        let (centers, clusters) = (include_str!("../tests/fixtures/cnr/Centers.txt"), include_str!("../tests/fixtures/cnr/Clusters.txt"));
+        let whole = parse_cnr(centers, clusters).unwrap();
+        let streamed: Vec<ReadCluster> = ClusterReader::new(centers.as_bytes(), clusters.as_bytes()).collect::<Result<_, _>>().unwrap();
+        assert_eq!(whole.len(), streamed.len());
+        for (a, b) in whole.iter().zip(&streamed) {
+            assert_eq!((&a.reference, &a.reads), (&b.reference, &b.reads));
+        }
+        let read = |centers: &str, clusters: &str| ClusterReader::new(centers.as_bytes(), clusters.as_bytes()).map(|c| c.map(|c| c.reads.len())).collect::<Result<Vec<_>, _>>();
+        assert_eq!(read("ACGT\n\nCCCC\n", "==\nACG\n\n==\n").unwrap(), [1, 0]);
+        assert_eq!(read("", "").unwrap(), []);
+        assert!(matches!(read("ACGT\nCCCC\n", "==\nACG\n"), Err(ReadError::Mismatch { strands: 1 })));
+        assert!(matches!(read("ACGT\n", "==\nACG\n==\n"), Err(ReadError::Mismatch { strands: 1 })));
+        assert!(matches!(read("ACGT\n", "ACG\n"), Err(ReadError::Data(RealDataError::ReadBeforeSeparator { line: 1 }))));
+        assert!(matches!(read("ACGT\n", "==\nACN\n"), Err(ReadError::Data(RealDataError::BadBase { line: 2, .. }))));
     }
 
     #[test]
@@ -334,7 +489,7 @@ mod tests {
 
     #[test]
     fn a_cap_uses_at_most_that_many_reads() {
-        let score = &score(&tiny(), Some(2), SAMPLE_SEED, 1)[0];
+        let score = &run(tiny(), &[Some(2)], SAMPLE_SEED, 1).scores[0];
         assert_eq!((score.reads, score.strands_with_reads), (3, 2));
     }
 
@@ -365,7 +520,7 @@ mod tests {
 
     #[test]
     fn the_shipped_nanopore_sample_scores_as_the_readme_says() {
-        let scores = score(&shipped_sample(), None, SAMPLE_SEED, 2);
+        let scores = run(shipped_sample(), &[None], SAMPLE_SEED, 2).scores;
         assert_eq!((scores[1].decoder, scores[1].exact, scores[1].strands), (Decoder::VoteAndPolish, 46, 50));
     }
 }

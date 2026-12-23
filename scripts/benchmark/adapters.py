@@ -12,22 +12,25 @@ touching the adapters.
 writes DIR/<dataset>/prepared/<pool>/ with `Centers.txt` (one reference per
 line), `Clusters.txt` (the reads of each reference, in the same order, in a
 block under a line of `=`), `dataset.json`, and `Names.txt` where the
-references have names: the layout of the Clustered
-Nanopore Reads dataset, which `nucle reads`, NucleScript's `decode reads`
-and `nucle_ecc`'s `read_benchmark` example all read.
+references have names: the layout of the Clustered Nanopore Reads dataset,
+which `nucle reads`, NucleScript's `decode reads` and `nucle_ecc`'s
+`read_benchmark` example all read. Everything is streamed from file to file.
 
 Standard library only. Nothing that comes with a dataset is run.
 """
 
 import argparse
+import functools
 import gzip
 import importlib.util
 import json
 import pathlib
 import sys
+import tempfile
 from collections import Counter
 
 from fetch import HERE, default_data_dir
+from inserts import Inserts, KmerIndex, merge_pair
 
 BASES = frozenset("ACGT")
 
@@ -35,26 +38,51 @@ BASES = frozenset("ACGT")
 class Pool:
     """One pool of strands and the reads assigned to them."""
 
-    def __init__(self, name, title, references, reads, assignment, counts=None, names=None, source=(), warning=None):
+    def __init__(self, name, title, clusters, assignment, counts=None, source=(), warning=None):
         self.name = name
         self.title = title
-        self.references = references
-        # One list of reads per reference, in the same order.
-        self.reads = reads
+        # Gives (strand name or None, reference, reads) once per strand,
+        # those without a read included. Datasets are larger than memory
+        # should have to be, so this may only be gone through once. In a
+        # pool that mixes codecs the name says which one wrote the strand.
+        self.clusters = clusters
         # How a read was given its strand, in a sentence.
         self.assignment = assignment
-        # What happened to the reads: at least `assigned` and `unassigned`.
-        # `unassigned` is None where the publishers did not say.
-        self.counts = counts or {}
-        # The publishers' name for each reference, where they say something:
-        # in a pool that mixes codecs, which one wrote the strand.
-        self.names = names
+        # What happened to the reads that were not assigned, complete once
+        # `clusters` is exhausted. `unassigned` is None where the publishers
+        # did not say.
+        self.counts = counts if counts is not None else Counter()
         # The file or files the strands store, as paths.
         self.source = list(source)
         self.warning = warning
 
-    def __iter__(self):
-        return iter(zip(self.references, self.reads))
+
+BUCKETS = 32
+
+
+def grouped(assigned, strands):
+    """Reads by strand, from (strand number, read) pairs in any order.
+
+    Goes through files on disk, so that only one part in 32 of the reads is
+    in memory at a time. Reads of one strand keep their order.
+    """
+    with tempfile.TemporaryDirectory(prefix="read-benchmark-") as folder:
+        paths = [pathlib.Path(folder) / f"{i}.txt" for i in range(BUCKETS)]
+        width = strands // BUCKETS + 1
+        files = [open(p, "w", encoding="ascii", newline="\n") for p in paths]
+        try:
+            for number, read in assigned:
+                files[number // width].write(f"{number} {read}\n")
+        finally:
+            for f in files:
+                f.close()
+        for i, path in enumerate(paths):
+            reads = [[] for _ in range(i * width, min((i + 1) * width, strands))]
+            for line in lines(path):
+                number, read = line.split(" ")
+                reads[int(number) - i * width].append(read)
+            path.unlink()
+            yield from reads
 
 
 def lines(path):
@@ -85,6 +113,54 @@ def fastq(path):
                 yield line.strip()
 
 
+def with_qualities(path):
+    """(bases, qualities) from a gzipped FASTQ file."""
+    with gzip.open(path, "rt", encoding="ascii") as f:
+        for _ in f:
+            bases, _, qualities = next(f).strip(), next(f), next(f).strip()
+            yield bases, qualities
+
+
+def merged_pairs(first, second, counts):
+    """One sequence for each pair of reads that overlaps."""
+    for a, b in zip(with_qualities(first), with_qualities(second), strict=True):
+        counts["sequenced"] += 1
+        merged = merge_pair(*a, *b)
+        if merged is None:
+            counts["pairs_not_merged"] += 1
+        else:
+            yield merged
+
+
+def single_reads(path, counts):
+    for read in fastq(path):
+        counts["sequenced"] += 1
+        yield read
+
+
+BY_PRIMERS = (
+    "by us: what lies between the two primers, found with up to {errors} errors each on either strand of the read, goes to "
+    "the strand most of its 12-mers come from, if at least 10 do and no other strand has as many; inserts more than "
+    "{slack} bases longer or shorter than ordered are left out"
+)
+
+
+def by_primers(reads, inserts, index, counts):
+    """(strand number, insert) for every insert that finds a strand."""
+    for read in reads:
+        found, other_lengths = inserts.find(read)
+        counts["inserts_of_wrong_length"] += other_lengths
+        if not found and not other_lengths:
+            counts["without_both_primers"] += 1
+        for insert in found:
+            if "N" in insert:
+                counts["with_n"] += 1
+            elif (strand := index.strand(insert)) is None:
+                counts["unassigned"] += 1
+            else:
+                yield strand, insert
+
+
 # --- Clustered Nanopore Reads -------------------------------------------
 
 CNR_WARNING = (
@@ -94,29 +170,28 @@ CNR_WARNING = (
 )
 
 
-def cnr_clusters(path):
+def cnr_blocks(path):
     """The blocks of a file in the Clustered Nanopore Reads layout."""
-    blocks = []
+    block = None
     for line in lines(path):
         if line.startswith("="):
-            blocks.append([])
+            if block is not None:
+                yield block
+            block = []
         elif line:
-            blocks[-1].append(line)
-    return blocks
+            block.append(line)
+    if block is not None:
+        yield block
 
 
 def cnr_pool(raw):
-    references = [line for line in lines(raw / "Centers.txt") if line]
-    reads = cnr_clusters(raw / "Clusters.txt")
-    if len(reads) != len(references):
-        raise ValueError(f"{len(references)} references but {len(reads)} clusters")
+    references = (line for line in lines(raw / "Centers.txt") if line)
     return Pool(
         "minion",
         "Clustered Nanopore Reads, MinION",
-        references,
-        reads,
+        ((None, r, reads) for r, reads in zip(references, cnr_blocks(raw / "Clusters.txt"), strict=True)),
         "by the publishers, who clustered the reads and matched the clusters to the references",
-        {"assigned": sum(map(len, reads)), "unassigned": None},
+        {"unassigned": None},
         warning=CNR_WARNING,
     )
 
@@ -157,22 +232,25 @@ DNAFORMER_SEQUENCERS = {
 DNAFORMER_FILES = {"random": "rand_file.bin", "semantic": "semantic_file.zip"}
 
 
+def dnaformer_clusters(binned_reads, references):
+    """The binned strands in file order, then those that have no reads."""
+    missing = dict.fromkeys(line for line in lines(references) if line)
+    for reference, reads in binned(binned_reads):
+        # Also stops at a strand that is unknown or comes twice.
+        del missing[reference]
+        yield None, reference, reads
+    for reference in missing:
+        yield None, reference, []
+
+
 def dnaformer_pool(raw, sequencer, part):
     file, label = DNAFORMER_SEQUENCERS[sequencer]
-    references = [line for line in lines(raw / f"sequences_{part}_file.txt") if line]
-    position = {r: i for i, r in enumerate(references)}
-    if len(position) != len(references):
-        raise ValueError("a reference is listed twice")
-    reads = [[] for _ in references]
-    for reference, group in binned(raw / f"{file}_{part.capitalize()}.txt"):
-        reads[position[reference]].extend(group)
     return Pool(
         f"{sequencer}_{part}",
         f"DNAformer, {label}, {part} file",
-        references,
-        reads,
+        dnaformer_clusters(raw / f"{file}_{part.capitalize()}.txt", raw / f"sequences_{part}_file.txt"),
         "by the publishers: a read belongs to the strand whose 12-base index equals its first 12 bases, and is dropped if none does",
-        {"assigned": sum(map(len, reads)), "unassigned": None},
+        {"unassigned": None},
         source=[raw / DNAFORMER_FILES[part]],
     )
 
@@ -215,32 +293,28 @@ def erp173549_pool(raw, name):
     rules = erp173549_prepare()
     names, references = zip(*fasta(raw / "padded_indexed.fasta"))
     index = rules.kmer_index(references)
-    reads = [[] for _ in references]
     counts = Counter()
-    # Many reads are the same string: place and store each one once.
-    known = {}
-    for read in fastq(raw / f"{ERP173549_RUNS[name]}_1.fastq.gz"):
-        counts["sequenced"] += 1
-        insert, _ = rules.trim(read)
-        if "N" in insert:
-            counts["with_n"] += 1
-            continue
-        if insert not in known:
-            known[insert] = insert, rules.assign(insert, index)
-        insert, strand = known[insert]
-        if strand is None:
-            counts["unassigned"] += 1
-        else:
-            reads[strand].append(insert)
+    # Many reads are the same string; look each of the common ones up once.
+    assign = functools.lru_cache(1 << 16)(lambda insert: rules.assign(insert, index))
+
+    def assigned():
+        for read in fastq(raw / f"{ERP173549_RUNS[name]}_1.fastq.gz"):
+            counts["sequenced"] += 1
+            insert, _ = rules.trim(read)
+            if "N" in insert:
+                counts["with_n"] += 1
+            elif (strand := assign(insert)) is None:
+                counts["unassigned"] += 1
+            else:
+                yield strand, insert
+
     fidelity, copies = name.split("_")
     return Pool(
         name,
         f"ERP173549, {'high' if fidelity == 'hifi' else 'low'} fidelity, {copies} copies per strand",
-        references,
-        reads,
+        zip(names, references, grouped(assigned(), len(references)), strict=True),
         "by us: read 1, cut at the adapter, goes to the strand most of its 12-mers come from, if at least 20 do and no other strand has as many",
         counts,
-        names=names,
     )
 
 
@@ -248,7 +322,50 @@ def erp173549(raw):
     return {name: lambda name=name: erp173549_pool(raw, name) for name in ERP173549_RUNS}
 
 
-ADAPTERS = {"cnr": cnr, "dnaformer": dnaformer, "erp173549": erp173549}
+# --- LCRC ----------------------------------------------------------------
+
+LCRC_PRIMERS = "ATAATTGGCTCCTGCTTGCA", "AATGTAGGCGGAAAGTGCAA"
+# HFS is the high-fidelity synthesis, LCS the low-cost one. Both are of the
+# same 11,745 strands: 3,986 of the first 4,000 Illumina reads of the LCS pool
+# share a 16-mer with the design file the publishers give for HFS.
+LCRC_RUNS = {
+    "hfs_illumina": ("SRR33980963", "high-fidelity synthesis, Illumina"),
+    "hfs_minion_fast": ("SRR33980962", "high-fidelity synthesis, MinION, fast calls"),
+    "hfs_minion_fast_live": ("SRR33980961", "high-fidelity synthesis, MinION, fast calls, real-time run"),
+    "lcs_illumina": ("SRR33980960", "low-cost synthesis, Illumina"),
+    "lcs_minion_sup": ("SRR33980959", "low-cost synthesis, MinION, super-accurate calls"),
+    "lcs_aged_illumina": ("SRR33980958", "low-cost synthesis after accelerated ageing, Illumina"),
+}
+
+
+def lcrc_pool(raw, name):
+    forward, reverse = LCRC_PRIMERS
+    run, label = LCRC_RUNS[name]
+    names, references = zip(*fasta(raw / "oligoPool_11.7K.fa"))
+    if not all(r.startswith(forward) and r.endswith(reverse) for r in references):
+        raise ValueError("a strand does not have the expected primers")
+    references = [r[len(forward) : -len(reverse)] for r in references]
+    counts = Counter()
+    if "illumina" in name:
+        reads = merged_pairs(raw / f"{run}_1.fastq.gz", raw / f"{run}_2.fastq.gz", counts)
+    else:
+        reads = single_reads(raw / f"{run}_1.fastq.gz", counts)
+    inserts = Inserts(forward, reverse, len(references[0]), slack=10, most_errors=4)
+    return Pool(
+        name,
+        f"LCRC, {label}",
+        zip(names, references, grouped(by_primers(reads, inserts, KmerIndex(references), counts), len(references)), strict=True),
+        BY_PRIMERS.format(errors=4, slack=10),
+        counts,
+        source=[raw / n for n in ("Grand_Canyon.jpg", "Mount_Everest.jpg", "Tang_Poem.txt")],
+    )
+
+
+def lcrc(raw):
+    return {name: lambda name=name: lcrc_pool(raw, name) for name in LCRC_RUNS}
+
+
+ADAPTERS = {"cnr": cnr, "dnaformer": dnaformer, "erp173549": erp173549, "lcrc": lcrc}
 
 
 # --- Writing -------------------------------------------------------------
@@ -256,38 +373,39 @@ ADAPTERS = {"cnr": cnr, "dnaformer": dnaformer, "erp173549": erp173549}
 
 def write(pool, dataset, folder):
     """Write a pool in the layout described above; return its record."""
-    counts = Counter(pool.counts)
-    kept = []
-    for reference, group in pool:
-        if not set(reference) <= BASES:
-            raise ValueError(f"{pool.name}: a reference holds something other than A, C, G and T")
-        clean = [r for r in group if r and set(r) <= BASES]
-        counts["dropped_with_other_letters"] += len(group) - len(clean)
-        kept.append(clean)
-    counts["assigned"] = sum(map(len, kept))
-    if not counts["dropped_with_other_letters"]:
-        del counts["dropped_with_other_letters"]
+    folder.mkdir(parents=True, exist_ok=True)
+    strands = with_reads = kept = dropped = 0
+    paths = [folder / n for n in ("Centers.txt", "Clusters.txt", "Names.txt")]
+    with open(paths[0], "w", newline="\n") as centers, open(paths[1], "w", newline="\n") as clusters, open(paths[2], "w", newline="\n") as names:
+        for name, reference, reads in pool.clusters:
+            if not reference or not BASES.issuperset(reference):
+                raise ValueError(f"{pool.name}: a reference holds something other than A, C, G and T")
+            clean = [r for r in reads if r and BASES.issuperset(r)]
+            centers.write(reference + "\n")
+            clusters.write("=" * 20 + "\n")
+            clusters.writelines(r + "\n" for r in clean)
+            if name is not None:
+                names.write(name + "\n")
+            strands += 1
+            with_reads += bool(clean)
+            kept += len(clean)
+            dropped += len(reads) - len(clean)
+    if not paths[2].stat().st_size:
+        paths[2].unlink()
+    counts = {**pool.counts, "assigned": kept}
+    if dropped:
+        counts["dropped_with_other_letters"] = dropped
     record = {
         "dataset": dataset,
         "pool": pool.name,
         "title": pool.title,
-        "strands": len(pool.references),
-        "strands_with_reads": sum(map(bool, kept)),
+        "strands": strands,
+        "strands_with_reads": with_reads,
         "assignment": pool.assignment,
         "reads": {k: counts[k] for k in sorted(counts)},
         "source_files": [p.name for p in pool.source],
         "warning": pool.warning,
     }
-    folder.mkdir(parents=True, exist_ok=True)
-    with open(folder / "Centers.txt", "w", newline="\n") as f:
-        f.writelines(r + "\n" for r in pool.references)
-    with open(folder / "Clusters.txt", "w", newline="\n") as f:
-        for group in kept:
-            f.write("=" * 20 + "\n")
-            f.writelines(r + "\n" for r in group)
-    if pool.names:
-        with open(folder / "Names.txt", "w", newline="\n") as f:
-            f.writelines(n + "\n" for n in pool.names)
     (folder / "dataset.json").write_text(json.dumps(record, indent=1) + "\n", newline="\n")
     return record
 

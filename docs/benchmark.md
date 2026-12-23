@@ -27,9 +27,9 @@ checksum and downloaded by a script; none of them is in the repository.
   polish` adds the median polish to the known length, and is what `nucle
   reads` runs. Both are as described in architecture.md, with no setting
   changed for any dataset.
-- **Time** is thread-seconds spent decoding, from a laptop (Core i7-13700HX,
-  14 threads) that was doing other work as well. Read it as an upper bound
-  and to the nearest factor of two.
+- **Time** is thread-seconds spent decoding. It is shown only for results
+  taken with `run.py --idle` on a machine with nothing else running; the
+  other pools are marked to be re-measured.
 
 ## Reproducing it
 
@@ -144,8 +144,6 @@ zero for strands that do not overlap.
 
 ### Decoding time, thread-seconds per 1,000 strands read (vote + length-aware polish)
 
-| Pool | 1 | 2 | 3 | 5 | 10 | 20 | all |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Clustered Nanopore Reads, MinION | 0.0 | 6.3 | 12.3 | 19.1 | 36.8 | 60.7 | 165.0 |
+To be re-measured on an idle machine (`run.py --idle`): Clustered Nanopore Reads, MinION.
 
 <!-- end of tables -->

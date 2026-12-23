@@ -46,7 +46,7 @@ def merge(parts):
                 into[key] += s[key]
     reads = sum(sum(v for k, v in p["dataset"]["reads"].items() if k == "assigned") for p in parts)
     raw = sum(p["raw_error"] * p["dataset"]["reads"]["assigned"] for p in parts) / max(reads, 1)
-    return {"scores": scores, "raw_error": raw, "shared": max(p["shared_16mers"] for p in parts), "parts": parts}
+    return {"scores": scores, "raw_error": raw, "shared": max(p["shared_16mers"] for p in parts), "idle": all(p["idle_machine"] for p in parts), "parts": parts}
 
 
 def rows():
@@ -104,8 +104,13 @@ def tables():
         "### Recovered exactly, % of the strands with a read (vote alone)",
         by_cap(data, VOTE, lambda s: percent(s["exact"], s["strands_with_reads"])),
         "### Decoding time, thread-seconds per 1,000 strands read (vote + length-aware polish)",
-        by_cap(data, POLISH, lambda s: f"{1000 * s['decode_seconds'] / max(s['strands_with_reads'], 1):.1f}"),
+        by_cap([r for r in data if r[2]["idle"]], POLISH, lambda s: f"{1000 * s['decode_seconds'] / max(s['strands_with_reads'], 1):.1f}")
+        if any(row["idle"] for _, _, row in data)
+        else "",
     ]
+    if busy := [label for _, label, row in data if not row["idle"]]:
+        out.append(f"To be re-measured on an idle machine (`run.py --idle`): {'; '.join(busy)}.")
+    out = [block for block in out if block]
     return "\n\n".join(out)
 
 
