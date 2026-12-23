@@ -27,7 +27,13 @@
 //!
 //! An operation, or a call that returns a `Result`, may be written as an
 //! argument, under `?` or as what a `match` looks at. The core has no such
-//! form, so for Lean it runs first and its value gets a name.
+//! form, so for Lean it runs first and its value gets a name. A closure
+//! written as an argument gets one too.
+//!
+//! The core has no `if` and no loop over a list either: the checker resolves
+//! them before a program runs. For Lean, what is written in one is the branch
+//! that is taken, or a copy of the body for each item, in the block around
+//! it, so a name bound inside is still bound after.
 //!
 //! It needs the Lean checker built (`lake build` in `proofs/`) and its path
 //! in `NSL_LEAN_CHECKER`; without that it prints a note and passes. CI's
@@ -203,6 +209,19 @@ enum Src {
     Op(Op),
     /// A call to a function returning `Result<DnaFile, Str>`.
     Call(String, Vec<Src>, Inst),
+    /// A closure literal without parameters.
+    Closure(Box<St>),
+}
+
+/// A block the checker resolves.
+#[derive(Clone, Copy, PartialEq)]
+enum Block {
+    /// The branch an `if` takes.
+    Then,
+    /// The other one, of an `if` that does not take the first.
+    Else,
+    /// A loop over a list of this many quoted names.
+    For(usize),
 }
 
 /// A value bound by `let` that is not a closure.
@@ -231,8 +250,8 @@ enum St {
     /// Another name for a value, whose type and ceiling it repeats.
     Alias(Name, Name, Ty, Ceil, Box<St>),
     /// A closure the checker cannot see into: written as a function that
-    /// returns it.
-    Opaque(Name, Ceil, Vec<(Name, Ceil)>, Box<St>, Box<St>),
+    /// returns it, or as a closure of the name given last that does.
+    Opaque(Name, Ceil, Vec<(Name, Ceil)>, Box<St>, Box<St>, Option<Name>),
     /// Another such closure: written in place inside an enum or a `Result`.
     Carry(Name, Carrier, Box<St>, Box<St>),
     /// Taken out by a `match` whose arm makes one call; a `Result` has an
@@ -247,6 +266,23 @@ enum St {
     CallFn(String, Vec<Src>, Inst, Option<(Name, Box<St>)>),
     /// Runs zero or more times: written as a loop over a pool's files.
     Loop(Name, Box<St>),
+    /// The statement in a block, with what the block's other branch holds,
+    /// which does not run.
+    In(Block, Box<St>, Option<Box<St>>),
+    /// Only the `let` this statement starts with is in the block. The rest
+    /// comes after it, and still sees the name.
+    LetIn(Block, Box<St>),
+    /// A loop over closures: a copy of the statement for each, in which the
+    /// name stands for it.
+    ForEach(Name, Vec<Name>, Box<St>),
+    /// A call written as an argument to `note`, which takes a `Void` and does
+    /// nothing, this many times over.
+    Noted(usize, Box<St>),
+    /// A function declared in a block, where nothing can call it. In a
+    /// function's or closure's body, for which the last is true, the Rust
+    /// checker reports what it would do as the body's; written out at the
+    /// top level it is gone.
+    Nested(Block, String, Op, bool),
     Let(Name, Value, Box<St>),
     /// `let x: T = y?`.
     Try(Name, Ty, Src, Box<St>),
@@ -303,9 +339,16 @@ fn leaves_bound(st: &St, out: &mut Scope) {
             leaves_bound(a, out);
             return leaves_bound(b, out);
         }
-        St::Closure(x, _, _, _, rest) | St::Alias(x, _, _, _, rest) | St::Opaque(x, _, _, _, rest) | St::Carry(x, _, _, rest) => (x, rest),
+        St::Closure(x, _, _, _, rest) | St::Alias(x, _, _, _, rest) | St::Opaque(x, _, _, _, rest, None) | St::Carry(x, _, _, rest) => (x, rest),
+        St::Opaque(x, _, _, _, rest, Some(maker)) => {
+            out.push((maker.clone(), Ty::Taken, Ceil::None));
+            (x, rest)
+        }
+        St::In(_, body, _) | St::LetIn(_, body) | St::ForEach(_, _, body) => return leaves_bound(body, out),
         St::Let(x, _, rest) | St::Try(x, _, _, rest) | St::CallFn(_, _, _, Some((x, rest))) => (x, rest),
-        St::Op(_) | St::Skip | St::Alt(..) | St::TakeOut(..) | St::Call(..) | St::CallFn(_, _, _, None) | St::Loop(..) | St::Match(..) => return,
+        St::Op(_) | St::Skip | St::Alt(..) | St::TakeOut(..) | St::Call(..) | St::CallFn(_, _, _, None) | St::Loop(..) | St::Match(..) | St::Noted(..) | St::Nested(..) => {
+            return;
+        }
     };
     out.push((x.clone(), Ty::Taken, Ceil::None));
     leaves_bound(rest, out);
@@ -321,11 +364,21 @@ struct Gen {
     passes_a_value: bool,
     /// Whether an operation or a call is written where its value is used.
     in_place: bool,
+    /// Whether an `if` or a loop over a list is written anywhere.
+    in_block: bool,
+    /// Writing the program's own statements, not a body.
+    at_top: bool,
+    /// The values whose `match` has an arm being written, for an arm after
+    /// the first. In the core such an arm knows which variants the ones
+    /// before it took and refuses to name one again, so a closure in it is
+    /// not made to match on the same value: the language, where that match
+    /// starts afresh, would allow it.
+    matched: Vec<String>,
 }
 
 impl Gen {
     fn new(seed: u64) -> Self {
-        Gen { rng: StableRng::seed_from_u64(seed), next: 0, functions: Vec::new(), passes_a_value: false, in_place: false }
+        Gen { rng: StableRng::seed_from_u64(seed), next: 0, functions: Vec::new(), passes_a_value: false, in_place: false, in_block: false, at_top: false, matched: Vec::new() }
     }
 
     fn name(&mut self, prefix: &str) -> String {
@@ -441,6 +494,60 @@ impl Gen {
         inner
     }
 
+    /// A closure's body, written in `scope`.
+    fn body(&mut self, scope: &Scope, own: Option<&Name>, params: &[(Name, Ceil)], depth: u32) -> St {
+        let at_top = std::mem::replace(&mut self.at_top, false);
+        let body = self.stmt(&Self::body_scope(scope, own, params), depth, false);
+        self.at_top = at_top;
+        body
+    }
+
+    /// A block, and for one with a second branch, what that branch holds.
+    fn block(&mut self, scope: &Scope, most_items: usize) -> (Block, Option<Box<St>>) {
+        self.in_block = true;
+        let block = match self.rng.gen_range(0..3) {
+            0 => Block::Then,
+            1 => Block::Else,
+            _ => Block::For(self.rng.gen_range(1..most_items + 1)),
+        };
+        let other = if !matches!(block, Block::For(_)) && self.chance(0.7) { Some(Box::new(self.idle(scope))) } else { None };
+        (block, other)
+    }
+
+    /// What a branch that is not taken holds: anything at all, since it does
+    /// not run, but written without functions of its own, which would be
+    /// checked like any other.
+    fn idle(&mut self, scope: &Scope) -> St {
+        let op = St::Op(self.op());
+        if self.chance(0.4) {
+            return self.call_closure(scope, None).unwrap_or(op);
+        }
+        if self.chance(0.6) {
+            let x = self.let_name("c", scope);
+            let body = St::Op(self.op());
+            return St::Closure(x, self.ceiling(), vec![], Box::new(body), Box::new(op));
+        }
+        op
+    }
+
+    /// Whether a loop can go round `body` twice: what the first copy binds
+    /// is still bound in the second, which matters if it takes a name
+    /// something else has, and is refused if it is in a block of its own.
+    fn repeats(body: &St) -> bool {
+        fn has_blocks(st: &St) -> bool {
+            match st {
+                St::In(..) | St::LetIn(..) | St::ForEach(..) => true,
+                St::Seq(a, b) => has_blocks(a) || has_blocks(b),
+                St::Closure(_, _, _, _, rest) | St::Alias(_, _, _, _, rest) | St::Opaque(_, _, _, _, rest, _) | St::Carry(_, _, _, rest) => has_blocks(rest),
+                St::Let(_, _, rest) | St::Try(_, _, _, rest) | St::CallFn(_, _, _, Some((_, rest))) => has_blocks(rest),
+                _ => false,
+            }
+        }
+        let mut bound = Vec::new();
+        leaves_bound(body, &mut bound);
+        !has_blocks(body) && bound.iter().all(|(x, _, _)| x.written == x.unique)
+    }
+
     /// One name from `scope` of each type in `types`, to pass to a call, or
     /// `None` if the scope has none of some type.
     fn args(&mut self, scope: &Scope, types: &[Ty]) -> Option<Vec<Name>> {
@@ -478,6 +585,10 @@ impl Gen {
             _ if *ty == Ty::result("Void") => Some(Src::Op(Op::Delete(confirmed))),
             Ty::Pool(PTy::Prof("Twist")) => Some(Src::Op(Op::Synthesise(confirmed))),
             Ty::Pool(PTy::Prof("Illumina")) => Some(Src::Op(Op::Sequence(confirmed))),
+            Ty::Fn(cs) if cs.is_empty() => {
+                let body = self.body(scope, None, &[], depth);
+                Some(Src::Closure(Box::new(body)))
+            }
             _ => None,
         }
     }
@@ -606,7 +717,7 @@ impl Gen {
             inner
         };
         loop {
-            match self.rng.gen_range(0..21) {
+            match self.rng.gen_range(0..29) {
                 10 if depth > 0 => {
                     let names = self.any_name(scope);
                     let file = self.fresh("file", &names);
@@ -626,7 +737,7 @@ impl Gen {
                     let x = self.let_name("c", scope);
                     let ceiling = self.ceiling();
                     let params = self.own_params(scope);
-                    let body = self.stmt(&Self::body_scope(scope, Some(&x), &params), depth - 1, false);
+                    let body = self.body(scope, Some(&x), &params, depth - 1);
                     let rest = self.stmt(&with(&x, Ty::Fn(params.iter().map(|(_, c)| *c).collect()), ceiling), depth - 1, in_result);
                     return St::Closure(x, ceiling, params, Box::new(body), Box::new(rest));
                 }
@@ -644,18 +755,30 @@ impl Gen {
                 7 if depth > 0 => {
                     let x = self.let_name("o", scope);
                     let ceiling = self.ceiling();
+                    if self.chance(0.5) {
+                        // Returned by a closure, whose name may be that of a
+                        // function returning something else.
+                        let maker = self.let_name("m", &with(&x, Ty::Taken, Ceil::None));
+                        let around = with(&maker, Ty::Taken, Ceil::None);
+                        let params = self.own_params(&around);
+                        let body = self.body(&around, None, &params, depth - 1);
+                        let mut after = around;
+                        after.push((x.clone(), Ty::Fn(params.iter().map(|(_, c)| *c).collect()), ceiling));
+                        let rest = self.stmt(&after, depth - 1, in_result);
+                        return St::Opaque(x, ceiling, params, Box::new(body), Box::new(rest), Some(maker));
+                    }
                     // Written inside a function of its own, the body sees
                     // only its own parameters.
                     let params = self.own_params(&Vec::new());
                     let own = Self::body_scope(&Vec::new(), None, &params);
-                    let body = if own.is_empty() { self.closed(1) } else { self.stmt(&own, 1, false) };
+                    let body = if own.is_empty() { self.closed(1) } else { self.body(&Vec::new(), None, &params, 1) };
                     let rest = self.stmt(&with(&x, Ty::Fn(params.iter().map(|(_, c)| *c).collect()), ceiling), depth - 1, in_result);
-                    return St::Opaque(x, ceiling, params, Box::new(body), Box::new(rest));
+                    return St::Opaque(x, ceiling, params, Box::new(body), Box::new(rest), None);
                 }
                 17 if depth > 0 => {
                     let carrier = if self.chance(0.5) { Carrier::Enum } else { Carrier::Result };
                     let x = self.let_name("t", scope);
-                    let body = self.stmt(scope, depth - 1, false);
+                    let body = self.body(scope, None, &[], depth - 1);
                     let rest = self.stmt(&with(&x, Ty::Carried(carrier), Ceil::None), depth - 1, in_result);
                     return St::Carry(x, carrier, Box::new(body), Box::new(rest));
                 }
@@ -706,6 +829,54 @@ impl Gen {
                             Box::new(St::Call(hides, passed, vec![Ceil::None])),
                         )),
                     );
+                }
+                21 | 22 if depth > 0 => {
+                    let body = self.stmt(scope, depth - 1, in_result);
+                    let (block, other) = self.block(scope, if Self::repeats(&body) { 2 } else { 1 });
+                    return St::In(block, Box::new(body), other);
+                }
+                23 | 24 if depth > 0 => {
+                    let bound = self.stmt(scope, depth, in_result);
+                    let binds = match &bound {
+                        St::Closure(x, ..) | St::Alias(x, ..) | St::Opaque(x, ..) | St::Carry(x, ..) | St::Let(x, ..) => Some(x),
+                        _ => None,
+                    };
+                    if binds.is_none() {
+                        return bound;
+                    }
+                    let (block, _) = self.block(scope, 1);
+                    return St::LetIn(block, Box::new(bound));
+                }
+                25 if depth > 0 => {
+                    let closures: Scope = visible(scope).into_iter().filter(|(_, t, _)| *t == Ty::Fn(Vec::new())).collect();
+                    if closures.is_empty() {
+                        continue;
+                    }
+                    self.in_block = true;
+                    // All of one type, ceiling included, which another name
+                    // for the variable repeats.
+                    let (_, _, ceiling) = self.pick(&closures);
+                    let closures: Vec<Name> = closures.into_iter().filter(|(_, _, k)| *k == ceiling).map(|(x, _, _)| x).collect();
+                    // Named like a pool, it would stand for the item in every
+                    // operation on that pool.
+                    let names: Vec<String> = self.any_name(scope).into_iter().filter(|n| !POOLS.iter().any(|(p, _)| p == n)).collect();
+                    let each = self.fresh("each", &names);
+                    let body = self.stmt(&with(&each, Ty::Fn(Vec::new()), ceiling), depth - 1, in_result);
+                    let items = (0..if Self::repeats(&body) { self.rng.gen_range(1..3) } else { 1 }).map(|_| self.pick(&closures)).collect();
+                    return St::ForEach(each, items, Box::new(body));
+                }
+                26 | 27 => {
+                    let Some(call) = self.call_function(scope, 1) else { continue };
+                    return St::Noted(self.rng.gen_range(1..3), Box::new(call));
+                }
+                28 => {
+                    self.in_block = true;
+                    // The program's own statements may reuse a function's
+                    // name for it; a body may not.
+                    let functions: Vec<String> = if self.at_top { self.functions.iter().map(|f| f.name.clone()).collect() } else { Vec::new() };
+                    let name = if functions.is_empty() { self.name("n") } else { self.pick(&functions) };
+                    let block = self.pick(&[Block::Then, Block::Else, Block::For(1)]);
+                    return St::Nested(block, name, self.pick(&[Op::Store, Op::Delete(true), Op::Retrieve]), !self.at_top);
                 }
                 8 => {
                     let Some(call) = self.call_closure(scope, None) else { continue };
@@ -761,7 +932,11 @@ impl Gen {
                     return St::Try(x, declared, src, Box::new(rest));
                 }
                 14 | 15 if depth > 0 => {
-                    let matchable: Vec<(Name, Ty)> = visible(scope).into_iter().filter(|(_, t, _)| matches!(t, Ty::Job | Ty::Res(..))).map(|(x, t, _)| (x, t)).collect();
+                    let matchable: Vec<(Name, Ty)> = visible(scope)
+                        .into_iter()
+                        .filter(|(x, t, _)| matches!(t, Ty::Job | Ty::Res(..)) && !self.matched.contains(&x.unique))
+                        .map(|(x, t, _)| (x, t))
+                        .collect();
                     let (src, ty) = if self.chance(0.3) {
                         let ty = if self.chance(0.5) { Ty::result("DnaFile") } else { Ty::result("Void") };
                         (self.in_place(scope, &ty, 1).unwrap(), ty)
@@ -777,10 +952,15 @@ impl Gen {
                         _ => unreachable!(),
                     };
                     let mut arms: Vec<(&'static str, Name, Arm)> = Vec::new();
+                    let around = self.matched.len();
                     for (tag, ty) in carried {
                         let (z, arm) = self.arm(scope, ty);
                         arms.push((tag, z, arm));
+                        if let Src::Name(y) = &src {
+                            self.matched.push(y.unique.clone());
+                        }
                     }
+                    self.matched.truncate(around);
                     let mut wildcard = None;
                     if self.chance(0.25) {
                         // A wildcard arm for the last variant.
@@ -839,6 +1019,7 @@ impl Gen {
         }
         let pool = |p: &str| Name { written: p.to_string(), unique: p.to_string() };
         let scope: Scope = POOLS.iter().map(|(p, prof)| (pool(p), Ty::Pool(PTy::Prof(prof)), Ceil::None)).collect();
+        self.at_top = true;
         self.stmt(&scope, 4, false)
     }
 }
@@ -901,6 +1082,24 @@ impl Writer {
             Src::Name(x) => x.written.clone(),
             Src::Op(op) => self.op_expr(op),
             Src::Call(f, args, _) => self.call(f, args),
+            Src::Closure(body) => format!("fn() -> Void {{\n{}    }}", self.stmt(body, "        ")),
+        }
+    }
+
+    /// `body`, already written with one more indent, in a block.
+    fn block(&mut self, block: Block, body: &str, other: Option<&St>, indent: &str) -> String {
+        let deeper = format!("{indent}    ");
+        let idle = other.map(|other| self.stmt(other, &deeper));
+        match block {
+            Block::Then => match idle {
+                Some(idle) => format!("{indent}if 2 > 1 {{\n{body}{indent}}} else {{\n{idle}{indent}}}\n"),
+                None => format!("{indent}if 2 > 1 {{\n{body}{indent}}}\n"),
+            },
+            Block::Else => format!("{indent}if 1 > 2 {{\n{}{indent}}} else {{\n{body}{indent}}}\n", idle.unwrap_or_else(|| format!("{deeper}retrieve from p0\n"))),
+            Block::For(items) => {
+                let var = self.fresh("item");
+                format!("{indent}for {var} in [{}] {{\n{body}{indent}}}\n", vec!["\"f.txt\""; items].join(", "))
+            }
         }
     }
 
@@ -934,6 +1133,58 @@ impl Writer {
         }
     }
 
+    /// The `let` a statement starts with.
+    fn bind(&mut self, st: &St, indent: &str) -> String {
+        let deeper = format!("{indent}    ");
+        match st {
+            St::Closure(x, k, params, body, _) => {
+                let b = self.stmt(body, &deeper);
+                format!("{indent}let {}: {} = fn({}) -> Void {{\n{b}{indent}}}\n", x.written, own_type(params).nsl(*k), param_list(params))
+            }
+            St::Alias(x, y, ty, k, _) => format!("{indent}let {}: {} = {}\n", x.written, ty.nsl(*k), y.written),
+            St::Opaque(x, k, params, body, _, maker) => {
+                let ty = own_type(params).nsl(*k);
+                let returned = |writer: &mut Self, indent: &str| {
+                    let made = writer.fresh("made");
+                    let b = writer.stmt(body, &format!("{indent}    "));
+                    format!("{indent}let {made}: {ty} = fn({}) -> Void {{\n{b}{indent}}}\n", param_list(params))
+                };
+                match maker {
+                    None => {
+                        let maker = self.fresh("make");
+                        let returned = returned(self, "    ");
+                        self.helpers.push(format!("fn {maker}() returns {ty} {{\n{returned}}}\n"));
+                        format!("{indent}let {}: {ty} = {maker}()\n", x.written)
+                    }
+                    Some(maker) => {
+                        let returned = returned(self, &deeper);
+                        let maker = &maker.written;
+                        format!("{indent}let {maker}: Fn() -> {ty} = fn() -> {ty} {{\n{returned}{indent}}}\n{indent}let {}: {ty} = {maker}()\n", x.written)
+                    }
+                }
+            }
+            St::Carry(x, carrier, body, _) => {
+                let b = self.stmt(body, &deeper);
+                let ty = Ty::Carried(*carrier).nsl(Ceil::None);
+                match carrier {
+                    Carrier::Enum => format!("{indent}let {}: {ty} = Task::Run(fn() -> Void {{\n{b}{indent}}})\n", x.written),
+                    Carrier::Result => {
+                        let made = self.fresh("held");
+                        format!("{indent}let {made}: Fn() -> Void = fn() -> Void {{\n{b}{indent}}}\n{indent}let {}: {ty} = Ok({made})\n", x.written)
+                    }
+                }
+            }
+            St::Let(x, value, _) => match value {
+                Value::Outcome(op) => format!("{indent}let {}: {} = {}\n", x.written, op.gives().nsl(Ceil::None), self.op_expr(op)),
+                Value::Variant(tag) => {
+                    let value = if *tag == "Wipe" { "Job::Wipe(\"why\")".to_string() } else { format!("Job::{tag}") };
+                    format!("{indent}let {}: Job = {value}\n", x.written)
+                }
+            },
+            _ => unreachable!("only a `let`"),
+        }
+    }
+
     fn stmt(&mut self, st: &St, indent: &str) -> String {
         let deeper = format!("{indent}    ");
         match st {
@@ -945,32 +1196,33 @@ impl Writer {
                 let (fa, fb) = (self.helper(a), self.helper(b));
                 format!("{indent}let {side}: Side = Side::L\n{indent}let {v}: Void = match {side} {{\n{indent}    L => {fa}(),\n{indent}    R => {fb}(),\n{indent}}}\n")
             }
-            St::Closure(x, k, params, body, rest) => {
-                let b = self.stmt(body, &deeper);
-                let ty = own_type(params).nsl(*k);
-                format!("{indent}let {}: {ty} = fn({}) -> Void {{\n{b}{indent}}}\n{}", x.written, param_list(params), self.stmt(rest, indent))
+            St::Closure(.., rest) | St::Alias(.., rest) | St::Opaque(.., rest, _) | St::Carry(.., rest) | St::Let(.., rest) => {
+                format!("{}{}", self.bind(st, indent), self.stmt(rest, indent))
             }
-            St::Alias(x, y, ty, k, rest) => {
-                format!("{indent}let {}: {} = {}\n{}", x.written, ty.nsl(*k), y.written, self.stmt(rest, indent))
-            }
-            St::Opaque(x, k, params, body, rest) => {
-                let maker = self.fresh("make");
-                let b = self.stmt(body, "        ");
-                let ty = own_type(params).nsl(*k);
-                self.helpers.push(format!("fn {maker}() returns {ty} {{\n    let made: {ty} = fn({}) -> Void {{\n{b}    }}\n}}\n", param_list(params)));
-                format!("{indent}let {}: {ty} = {maker}()\n{}", x.written, self.stmt(rest, indent))
-            }
-            St::Carry(x, carrier, body, rest) => {
-                let b = self.stmt(body, &deeper);
-                let ty = Ty::Carried(*carrier).nsl(Ceil::None);
-                let bound = match carrier {
-                    Carrier::Enum => format!("{indent}let {}: {ty} = Task::Run(fn() -> Void {{\n{b}{indent}}})\n", x.written),
-                    Carrier::Result => {
-                        let made = self.fresh("held");
-                        format!("{indent}let {made}: Fn() -> Void = fn() -> Void {{\n{b}{indent}}}\n{indent}let {}: {ty} = Ok({made})\n", x.written)
-                    }
+            St::LetIn(block, bound) => {
+                let line = self.bind(bound, &deeper);
+                let (St::Closure(.., rest) | St::Alias(.., rest) | St::Opaque(.., rest, _) | St::Carry(.., rest) | St::Let(.., rest)) = &**bound else {
+                    unreachable!("only a `let`")
                 };
-                format!("{bound}{}", self.stmt(rest, indent))
+                format!("{}{}", self.block(*block, &line, None, indent), self.stmt(rest, indent))
+            }
+            St::In(block, body, other) => {
+                let body = self.stmt(body, &deeper);
+                self.block(*block, &body, other.as_deref(), indent)
+            }
+            St::ForEach(each, items, body) => {
+                let body = self.stmt(body, &deeper);
+                let items: Vec<&str> = items.iter().map(|x| x.written.as_str()).collect();
+                format!("{indent}for {} in [{}] {{\n{body}{indent}}}\n", each.written, items.join(", "))
+            }
+            St::Noted(times, call) => {
+                let v = self.fresh("done");
+                let call = self.call_expr(call);
+                format!("{indent}let {v}: Void = {}{call}{}\n", "note(".repeat(*times), ")".repeat(*times))
+            }
+            St::Nested(block, name, op, _) => {
+                let op = self.op_text(op);
+                self.block(*block, &format!("{deeper}fn {name}() returns Void {{\n{deeper}    {op}\n{deeper}}}\n"), None, indent)
             }
             St::TakeOut(x, carrier, z, call, failed) => {
                 let v = self.fresh("done");
@@ -995,16 +1247,6 @@ impl Writer {
             St::Loop(file, body) => {
                 let b = self.stmt(body, &deeper);
                 format!("{indent}for {} in files of p0 {{\n{b}{indent}}}\n", file.written)
-            }
-            St::Let(x, value, rest) => {
-                let line = match value {
-                    Value::Outcome(op) => format!("{indent}let {}: {} = {}\n", x.written, op.gives().nsl(Ceil::None), self.op_expr(op)),
-                    Value::Variant(tag) => {
-                        let value = if *tag == "Wipe" { "Job::Wipe(\"why\")".to_string() } else { format!("Job::{tag}") };
-                        format!("{indent}let {}: Job = {value}\n", x.written)
-                    }
-                };
-                format!("{line}{}", self.stmt(rest, indent))
             }
             St::Try(x, ty, y, rest) => {
                 let y = self.src(y);
@@ -1070,6 +1312,13 @@ impl LeanWriter {
                 self.call_function(f, &args, inst);
                 Ty::result("DnaFile")
             }
+            Src::Closure(body) => {
+                self.next += 1;
+                let x = format!("t_{}", self.next);
+                self.put(["clo", &x, "none", "0"]);
+                self.stmt(body);
+                return x;
+            }
         };
         self.next += 1;
         let x = format!("t_{}", self.next);
@@ -1123,7 +1372,20 @@ impl LeanWriter {
                 self.stmt(b);
             }
             St::Closure(x, k, params, body, rest) => self.closure("clo", x, *k, params, body, rest),
-            St::Opaque(x, k, params, body, rest) => self.closure("opq", x, *k, params, body, rest),
+            St::Opaque(x, k, params, body, rest, _) => self.closure("opq", x, *k, params, body, rest),
+            St::In(_, body, _) | St::LetIn(_, body) | St::Noted(_, body) => self.stmt(body),
+            St::Nested(_, _, op, counts) => self.put(["op", if *counts { lean_op(op) } else { "get" }]),
+            St::ForEach(each, items, body) => {
+                let each = each.lean(self.names);
+                for (i, item) in items.iter().enumerate() {
+                    if i + 1 < items.len() {
+                        self.put(["seq"]);
+                    }
+                    let item = item.lean(self.names);
+                    self.put(["alias", &each, &item]);
+                    self.stmt(body);
+                }
+            }
             // An enum or a `Result` holding a closure is, to the rules, the
             // closure it holds, out of sight.
             St::Carry(x, _, body, rest) => self.closure("opq", x, Ceil::None, &[], body, rest),
@@ -1242,7 +1504,7 @@ fn render(gen: &Gen, main: &St) -> String {
         "enum Side {{\n    L,\n    R,\n}}\nenum Job {{\n    Keep,\n    Wipe(Str),\n}}\nenum Task {{\n    Run(Fn() -> Void),\n}}\n\
          pool p0: DnaPool {{ codec: Ternary, redundancy: 3x, profile: Illumina }}\n\
          pool p1: DnaPool {{ codec: Ternary, redundancy: 3x, profile: Twist }}\n\
-         let noisy: Pool<Illumina, 0.35%> = simulate p0 under Illumina\n{functions}{}{body}",
+         let noisy: Pool<Illumina, 0.35%> = simulate p0 under Illumina\nfn note(r: Void) returns Void {{ }}\n{functions}{}{body}",
         w.helpers.join("")
     )
 }
@@ -1308,7 +1570,7 @@ fn the_rust_and_lean_checkers_agree_on_generated_programs() {
     };
     let programs: u64 = std::env::var("NSL_DIFFERENTIAL_PROGRAMS").ok().and_then(|n| n.parse().ok()).unwrap_or(1000);
     let (mut sources, mut unique, mut written, mut passes_a_value) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    let mut in_place = 0;
+    let (mut in_place, mut in_block) = (0, 0);
     for seed in 0..programs {
         let mut gen = Gen::new(seed);
         let main = gen.program();
@@ -1317,6 +1579,7 @@ fn the_rust_and_lean_checkers_agree_on_generated_programs() {
         written.push(render_lean(&gen, &main, Names::AsWritten));
         passes_a_value.push(gen.passes_a_value);
         in_place += usize::from(gen.in_place);
+        in_block += usize::from(gen.in_block);
     }
     let on_unique = lean_verdicts(&checker, unique.clone());
     let on_written = lean_verdicts(&checker, written.clone());
@@ -1349,7 +1612,7 @@ fn the_rust_and_lean_checkers_agree_on_generated_programs() {
         }
     }
     eprintln!(
-        "{programs} programs, {reused} of them reusing a name and {in_place} writing an operation in place: {accepted} accepted by the Rust checker, {} disagreements. The Lean rules are \
+        "{programs} programs, {reused} of them reusing a name, {in_place} writing an operation in place and {in_block} with an `if` or a loop over a list: {accepted} accepted by the Rust checker, {} disagreements. The Lean rules are \
          stricter on {on_names} for their names, and on {on_values} of the {} that pass a value on",
         mismatches.len(),
         passes_a_value.iter().filter(|p| **p).count()

@@ -175,6 +175,13 @@ reported effect, and no fault was recorded. It runs two sets of programs:
   - stores and deletes written where their result is used: a call's
     argument, an enum's or an `Ok`'s payload, under `?`, and what a
     `match` looks at or gives;
+  - `if`s and loops over a list inside closures' bodies, with names bound in
+    them and used after them, functions declared in them, loops over
+    closures, and closures written in a call that is itself an argument;
+  - closures returned from closures, whose name may be that of a function
+    returning something else;
+  - `test` blocks that call things, run the way `nucle test` runs them, with
+    the same names bound again further down;
   - names used again: a closure bound by `let`, a parameter, a pattern or
     a loop's file called what a function or another binding is, with calls
     through the name on both sides of the new binding.
@@ -183,17 +190,16 @@ reported effect, and no fault was recorded. It runs two sets of programs:
   closure in twenty is given a ceiling its body does not fit, so the
   checker's rejections are exercised too. Some functions take a closure
   without a ceiling and pass it on to one that has a ceiling, by name or
-  inside a closure of their own. Of the 300, 204 were accepted; they ran
-  2,654 stores and 320 deletes.
+  inside a closure of their own. Of the 300, 167 were accepted; they ran
+  2,063 stores and 320 deletes.
 
 A longer run of 5,000 programs (`NSL_SOUNDNESS_PROGRAMS=5000`) on 23
-December 2026 accepted 3,240, ran 42,310 stores and 5,181 deletes, and broke
-no promise. The reports are also close to exact: of the 40,677 top-level
-declarations that ran an operation, 246 were reported with a worse effect
-than they performed, most of them calls through a closure the analysis
-cannot trace. The rules allow that: every arm and branch counts
-whether it runs or not, and a run that stops early never reaches its later
-operations.
+December 2026 accepted 2,882, ran 36,279 stores and 4,956 deletes, and broke
+no promise. The reports are also close to exact: of the 35,467 top-level
+declarations that ran an operation, 285 were reported with a worse effect
+than they performed. The rules allow that: a closure the analysis cannot
+trace may do anything, every arm counts whether it runs or not, and a run
+that stops early never reaches its later operations.
 
 ## What it found
 
@@ -314,6 +320,56 @@ past a ceiling. Against the Lean rules (below) 331 of 20,000 came out
 differently, about three quarters of them because of a reused name. With
 the checker fixed and the interpreter not, the monitor still found one in
 1,000.
+
+Going by the innermost binding is right only if the run made it, and in some
+places it had not. With the walk fixed and nothing else, a call that the
+released checker had reported Destructive because a function had the name was
+reported Pure, and still deleted. That is why the rule above asks for a
+binding a run is certain to make. Checking every form of binding against it
+found these:
+
+- **A run passed over some `let`s.** An `if` or a loop over a list in a
+  closure's body was checked and then skipped, so a closure that bound
+  `wipe` in one and called `wipe()` after it ran the function `wipe`. At top
+  level, `let wipe: Fn() -> Void confirm hardware = make()` was not
+  evaluated if a function called `make` returned a `File`, whatever closure
+  had the name since. Both are run now.
+- **A type vouched for a value it did not have.** `let wipe: Fn() -> Void
+  confirm hardware = archive`, with a pool on the right, was accepted. It
+  bound nothing that could be called, so `wipe()` ran the function of that
+  name, and the ceiling on the type said it could not delete.
+- **An argument for a `Void` parameter was checked at its surface.** In
+  `note(apply(fn() -> Void { delete "a.txt" from archive }))` nothing looked
+  into the closure. The delete needed no confirmation and ran.
+- **A function in a block could replace one of the program's.** Once an `if`
+  or a loop at top level was written out, a function declared in it took the
+  place of the one with its name, and had not been checked. Nothing can call
+  one now, as inside a function, and its body is checked.
+- **A test saw what came after it.** `nucle test` ran the whole program and
+  then the test in the scope that left, so a closure bound further down
+  answered for the function the test called. A test runs with the names it
+  has where it is written.
+- **A loop's item could change its meaning.** The checker writes a loop over
+  a list out as copies of its body that name the item, so in `for keep in
+  [note]` a closure in the body with a parameter `note` that stores `keep`
+  stored its argument. The item gets a second name there. A `let` in a loop
+  over a pool's files made the checker forget what the name stood for
+  outside, and a call through the variable of a loop over closures went to
+  the function of its name.
+
+`nucle_lang/tests/name_rules.rs` goes through all of it: 24 ways to bind a
+name or fail to, and three more at top level, in 14 places (a function, a
+closure, one passed inside another argument, either branch of an `if`, both
+kinds of loop, a `test` block and so on), used before the binding, in it and
+after it, with the function, a closure outside or the binding itself the one
+that deletes. Of its 21,024 programs 10,025 are accepted, and every delete
+that runs in one of them was reported. With the walk fixed and nothing else,
+1,506 did not do what was reported.
+
+The generators write such programs too now. Run on that same code, the
+monitor found 74 of 1,000 that broke a promise, 39 of them by running
+something `nucle explain` did not report and 9 by running it past a ceiling,
+and 751 of 20,000 came out differently against the Lean rules.
 
 Each is pinned in `soundness_regressions.rs` too, and those tests also
 fail on the code before the fixes.
@@ -505,9 +561,20 @@ also checks shapes, and fails if the two checkers differ on whether a
 program is accepted or on its worst effect. CI runs 1,000 on every push.
 
 An operation, or a call to a function returning a `Result`, may be written
-as an argument, under `?` or as what a `match` looks at. The core has no
-such form, so for `nsl-check` it is lowered: the operation runs first and
-its value gets a name, which the call then takes.
+as an argument, under `?` or as what a `match` looks at, and a closure as an
+argument. The core has no such form, so for `nsl-check` it is lowered: the
+operation runs first and its value gets a name, which the call then takes.
+
+An `if` and a loop over a list are resolved before a program runs, and the
+core has neither. The generator puts statements in them, closures' bodies
+included, and names that are bound in them and used after them. `nsl-check`
+gets the branch that is taken, or one copy of the body for each item. A
+function declared in one is an operation in a body, where the Rust checker
+counts what it would do, and nothing at top level, where it is gone from the
+program that runs. One shape is left out: a closure written in an arm of a
+`match` that matches on the same value again. The core remembers in an arm
+which variants the arms before it took and refuses to name one, where the
+language starts the inner `match` afresh.
 
 Names are used again wherever the language lets them be: for a closure
 bound by `let`, a closure's or a function's parameter, a pattern and a
@@ -520,18 +587,18 @@ binding that was meant. It also gives it the program with the names as
 written, and there the Lean rules may be the stricter, never the more
 lenient.
 
-A run of 20,000 on 23 December 2026 accepted 10,395 and found no
-disagreement; 14,625 of the programs reuse a name and 9,396 write an
-operation in place. The Lean rules are stricter than the Rust checker in
-two cases, which the test counts. Both checkers are sound there, and the
-Rust one is the more exact:
+A run of 100,000 on 23 December 2026 found no disagreement. Of its first
+20,000 programs 12,430 were accepted; 13,360 reuse a name, 8,655 write an
+operation in place and 16,102 have an `if` or a loop over a list. The Lean
+rules are stricter than the Rust checker in two cases, which the test counts.
+Both checkers are sound there, and the Rust one is the more exact:
 
 - With the names as written, a closure that runs an outer parameter whose
-  name an inner parameter hides counts as doing anything (above): 2 of the
+  name an inner parameter hides counts as doing anything (above): 13 of the
   20,000.
 - A plain value taken out by `?` or a pattern counts as a closure no one has
   seen, even when it is passed to a parameter whose type is a `Str` or a
-  `DnaFile`: 2 of the 79 programs that pass such a value on.
+  `DnaFile`: 4 of the 70 programs that pass such a value on.
 
 Against the Rust checker as it was at v0.1.85, before the first two closure
 fixes above, the generator as it was then gave 3 disagreements in 20,000,

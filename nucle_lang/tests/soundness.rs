@@ -19,11 +19,14 @@
 //! requirements, with an occasional missing confirmation or wrong ceiling
 //! the checker has to reject. Operations are written wherever their result
 //! has a use, not only as statements, and closures, parameters, patterns and
-//! loop variables take the names of functions and of one another.
+//! loop variables take the names of functions and of one another. Closures'
+//! bodies hold `if`s and loops, and bind names in them; what `nucle explain`
+//! says of the program as written is held to the run too, and `test` blocks
+//! run as `nucle test` runs them.
 
 use nucle_codec::stable_rng::StableRng;
 use nucle_lang::effects::effect_summary;
-use nucle_lang::{compile, execute_program, take_run_trace, CompileError, Effect, RunTrace};
+use nucle_lang::{compile, execute_program, execute_test, take_run_trace, CompileError, Declaration, Effect, Lexer, Parser, RunTrace};
 use nucle_vfs::syscall::NucleOS;
 use std::path::{Path, PathBuf};
 
@@ -46,24 +49,42 @@ struct Outcome {
 }
 
 /// `None` when the checker rejects `source`.
-fn run_monitored(source: &str, base_dir: &Path) -> Option<Outcome> {
+fn run_monitored(source: &str, base_dir: &Path, spare: &NucleOS) -> Option<Outcome> {
     let mut plan = match compile(source) {
         Ok(plan) => plan,
         Err(CompileError::Type(_)) | Err(CompileError::Parse(_)) | Err(CompileError::Lex(_)) => return None,
         Err(other) => panic!("unexpected compile failure: {other}"),
     };
     let promised = effect_summary(&plan.program);
-    let mut os = NucleOS::new(100);
+    // As the program is written, with its `if`s and loops unresolved.
+    let as_written = effect_summary(&Parser::new(Lexer::new(source).tokenize().unwrap()).parse_program().unwrap());
+    let explained = as_written.declarations.iter().filter(|d| d.kind != "function").map(|d| rank(d.effect)).max().unwrap_or(0);
+    let mut os = NucleOS::new(1);
+    os.primers = spare.primers.clone();
     // A run may stop early (a delete of a file an earlier delete already
     // removed); what it did up to there must still keep every promise.
     let _ = execute_program(&mut os, &mut plan, base_dir);
-    let trace = take_run_trace();
+    let mut trace = take_run_trace();
+    for at in 0..plan.program.declarations.len() {
+        if matches!(plan.program.declarations[at], Declaration::Test(_)) {
+            let mut os = NucleOS::new(1);
+            os.primers = spare.primers.clone();
+            let _ = execute_test(&mut os, &plan.program, at, base_dir);
+            let of_test = take_run_trace();
+            // The rest ran above.
+            trace.effects.extend(of_test.effects.into_iter().filter(|seen| seen.declaration == at));
+            trace.faults.extend(of_test.faults);
+        }
+    }
 
     let mut violations = Vec::new();
     let mut worst = vec![None::<Effect>; promised.declarations.len()];
     for seen in &trace.effects {
         if seen.effect == Effect::Destructive && !seen.confirmed {
             violations.push(format!("delete of {} ran without confirm physical_key", seen.target));
+        }
+        if rank(seen.effect) > explained {
+            violations.push(format!("a {} operation on {} ran that nucle explain does not report anywhere", seen.effect, seen.target));
         }
         let declared = &promised.declarations[seen.declaration];
         if rank(seen.effect) > rank(declared.effect) {
@@ -97,11 +118,12 @@ fn shipped_examples_keep_their_effect_and_type_promises_when_run() {
         .collect();
     files.sort();
 
+    let spare = NucleOS::new(100);
     let (mut ran, mut operations) = (0, 0);
     let mut violations = Vec::new();
     for path in &files {
         let source = std::fs::read_to_string(path).unwrap();
-        let Some(outcome) = run_monitored(&source, &examples) else { continue };
+        let Some(outcome) = run_monitored(&source, &examples, &spare) else { continue };
         ran += 1;
         operations += outcome.trace.effects.len();
         violations.extend(outcome.violations.into_iter().map(|v| format!("{}: {v}", path.file_name().unwrap().to_string_lossy())));
@@ -368,6 +390,9 @@ impl Gen {
         let count = 1 + self.rng.gen_range(0..2);
         let body = self.block(true, |gen| {
             let mut body = String::new();
+            if gen.chance(0.3) {
+                body.push_str(&gen.bound_in_a_block(ceiling, &format!("{indent}    "), effects));
+            }
             for _ in 0..count {
                 let op = gen.simple_op(ceiling, effects);
                 body.push_str(&format!("{indent}    {op}\n"));
@@ -377,13 +402,82 @@ impl Gen {
         format!("fn() -> Void {{\n{body}{indent}}}")
     }
 
+    /// An `if` or a loop over a list that the checker resolves, around
+    /// `body`, which is written with one more indent.
+    fn in_a_block(&mut self, indent: &str, body: &str) -> String {
+        let idle = match self.rng.gen_range(0..3) {
+            0 => format!("{indent}    delete \"f0.txt\" from p0 confirm physical_key\n"),
+            _ => format!("{indent}    retrieve from p0\n"),
+        };
+        match self.rng.gen_range(0..4) {
+            0 => format!("{indent}if 2 > 1 {{\n{body}{indent}}}\n"),
+            1 => format!("{indent}if 2 > 1 {{\n{body}{indent}}} else {{\n{idle}{indent}}}\n"),
+            2 => format!("{indent}if 1 > 2 {{\n{idle}{indent}}} else {{\n{body}{indent}}}\n"),
+            _ => format!("{indent}for item in [\"f0.txt\"] {{\n{body}{indent}}}\n"),
+        }
+    }
+
+    /// A closure bound in such a block and called after it, often by a name
+    /// a function has: if the block's `let` were passed over, the function
+    /// would run. Now and then the block is one that does not run it, and
+    /// the function is what is called.
+    fn bound_in_a_block(&mut self, ceiling: Ceiling, indent: &str, effects: &mut BodyEffects) -> String {
+        let free: Vec<String> = self.void_fns.iter().filter(|f| !self.bound.contains(f)).cloned().collect();
+        if free.is_empty() {
+            return String::new();
+        }
+        let step = self.pick(&free).to_string();
+        let op = self.simple_op(ceiling, effects);
+        let done = self.name("done");
+        let bound = format!("{indent}    let {step}: Fn() -> Void = fn() -> Void {{\n{indent}        {op}\n{indent}    }}\n");
+        let block = if self.chance(0.2) {
+            format!("{indent}if 2 > 1 {{\n{indent}    retrieve from p0\n{indent}}} else {{\n{bound}{indent}}}\n")
+        } else {
+            self.bound.push(step.clone());
+            self.in_a_block(indent, &bound)
+        };
+        format!("{block}{indent}let {done}: Void = {step}()\n")
+    }
+
+    /// A call to a closure called `wipe`, which does nothing. Were the `let`
+    /// that binds it passed over, in a block of a closure's body or because
+    /// the call it binds is to a name a function has too, this would be a
+    /// call to the function `wipe`, which deletes.
+    fn hides_a_delete(&mut self, indent: &str) -> Option<String> {
+        if self.bound.iter().any(|name| name == "wipe" || name == "pick_file") {
+            return None;
+        }
+        let deeper = format!("{indent}    ");
+        let (closure, made, done, v) = (self.name("hides"), self.name("made"), self.name("done"), self.name("done"));
+        let hof = if self.hofs.is_empty() || self.chance(0.3) { None } else { Some(self.hofs[self.rng.gen_range(0..self.hofs.len())].clone()) };
+        let (before, body) = if self.chance(0.6) {
+            let block = self.in_a_block(&deeper, &format!("{deeper}    let wipe: Fn() -> Void = fn() -> Void {{ }}\n"));
+            (String::new(), format!("{block}{deeper}let {done}: Void = wipe()\n"))
+        } else {
+            let ceiling = match hof {
+                Some((_, Ceiling::PhysicalKey)) => Ceiling::PhysicalKey,
+                _ => Ceiling::Hardware,
+            };
+            let ty = format!("Fn() -> Void{}", ceiling.suffix());
+            self.bound.extend(["wipe".to_string(), "pick_file".to_string()]);
+            let before = format!(
+                "{indent}let pick_file: Fn() -> {ty} = fn() -> {ty} {{\n{deeper}let {made}: {ty} = fn() -> Void {{ }}\n{indent}}}\n{indent}let wipe: {ty} = pick_file()\n"
+            );
+            (before, format!("{deeper}let {done}: Void = wipe()\n"))
+        };
+        Some(match hof {
+            Some((hof, _)) => format!("{before}{indent}let {v}: Void = {hof}(fn() -> Void {{\n{body}{indent}}})\n"),
+            None => format!("{before}{indent}let {closure}: Fn() -> Void = fn() -> Void {{\n{body}{indent}}}\n{indent}let {v}: Void = {closure}()\n"),
+        })
+    }
+
     /// One statement in a function body (`in_result_fn` allows `?`) or at
     /// top level; `result_vars` are `Result<DnaFile, Str>` bindings in
     /// scope.
     fn statement(&mut self, indent: &str, in_result_fn: bool, result_vars: &mut Vec<String>) -> String {
         loop {
             let (file, pool) = (self.file(), self.pool());
-            match self.rng.gen_range(0..29) {
+            match self.rng.gen_range(0..34) {
                 0 | 1 => return format!("{indent}store {file} into {pool}\n"),
                 2 => return format!("{indent}simulate store {file} into {pool}\n"),
                 3 | 4 => {
@@ -556,6 +650,50 @@ impl Gen {
                     };
                     return format!("{indent}let {c}: Fn(Fn() -> Void) -> Void = {literal}\n{indent}let {v}: Void = {call}\n");
                 }
+                33 => {
+                    if let Some(statement) = self.hides_a_delete(indent) {
+                        return statement;
+                    }
+                }
+                28 => {
+                    let block = self.bound_in_a_block(Ceiling::None, indent, &mut BodyEffects::default());
+                    if !block.is_empty() {
+                        return block;
+                    }
+                }
+                29 | 30 => {
+                    // A closure returned by one whose name may be that of a
+                    // function returning something else, bound by the name of
+                    // another, with or without a ceiling that fits it.
+                    let mut effects = BodyEffects::default();
+                    let literal = self.closure_literal(Ceiling::None, &format!("{indent}    "), &mut effects);
+                    let ceiling = self.closure_ceiling(&effects).suffix();
+                    let maker = if !self.bound.contains(&"pick_file".to_string()) && self.chance(0.5) { "pick_file".to_string() } else { self.name("maker") };
+                    self.bound.push(maker.clone());
+                    let (made, step, v) = (self.name("made"), self.closure_name("step"), self.name("done"));
+                    let call = match self.some_hof() {
+                        Some(hof) => format!("{hof}({step})"),
+                        None => format!("{step}()"),
+                    };
+                    return format!(
+                        "{indent}let {maker}: Fn() -> Fn() -> Void{ceiling} = fn() -> Fn() -> Void{ceiling} {{\n{indent}    let {made}: Fn() -> Void{ceiling} = {literal}\n{indent}}}\n\
+                         {indent}let {step}: Fn() -> Void{ceiling} = {maker}()\n{indent}let {v}: Void = {call}\n"
+                    );
+                }
+                31 if !self.hofs.is_empty() => {
+                    // A closure in a call that is itself an argument.
+                    let (hof, ceiling) = self.hofs[self.rng.gen_range(0..self.hofs.len())].clone();
+                    let literal = self.closure_literal(ceiling, indent, &mut BodyEffects::default());
+                    let v = self.name("done");
+                    return format!("{indent}let {v}: Void = note(note({hof}({literal})))\n");
+                }
+                32 if !self.void_fns.is_empty() => {
+                    // A loop over closures, whose variable takes any name.
+                    let each = self.hiding_name("each");
+                    let (one, v) = (self.name("one"), self.name("done"));
+                    let literal = self.closure_literal(Ceiling::None, indent, &mut BodyEffects::default());
+                    return format!("{indent}let {one}: Fn() -> Void = {literal}\n{indent}for {each} in [{one}] {{\n{indent}    let {v}: Void = {each}()\n{indent}}}\n");
+                }
                 27 if !self.result_fns.is_empty() => {
                     // A call that returns a `Result`, as an argument.
                     let f = self.pick(&self.result_fns.clone()).to_string();
@@ -693,6 +831,9 @@ impl Gen {
              let noisy: Pool<Illumina, 0.35%> = simulate p0 under Illumina\n\
              enum Held {\n    Removed(Result<Void, Str>),\n    Stored(Result<DnaFile, Str>),\n}\n\
              fn quiet() returns Void { }\n\
+             fn wipe() returns Void {\n    delete \"f0.txt\" from p0 confirm physical_key\n}\n\
+             fn note(r: Void) returns Void { }\n\
+             fn pick_file() returns File {\n    let g: File = \"f0.txt\"\n}\n\
              fn drop_result(r: Result<Void, Str>) returns Void { }\n\
              fn file_result(r: Result<DnaFile, Str>) returns Void { }\n\
              fn pass_drop_result(r: Result<Void, Str>) returns Result<Void, Str> {\n    let same: Result<Void, Str> = r\n}\n\
@@ -710,7 +851,24 @@ impl Gen {
         }
         let mut result_vars = Vec::new();
         for _ in 0..3 + self.rng.gen_range(0..6) {
-            match self.rng.gen_range(0..10) {
+            match self.rng.gen_range(0..12) {
+                11 if !self.void_fns.is_empty() => {
+                    // A function in a block, where nothing can call it, with
+                    // the name of one of the program's.
+                    let f = self.pick(&self.void_fns.clone()).to_string();
+                    let op = self.simple_op(Ceiling::None, &mut BodyEffects::default());
+                    let block = self.in_a_block("", &format!("    fn {f}() returns Void {{\n        {op}\n    }}\n"));
+                    out.push_str(&block);
+                }
+                10 => {
+                    // A test that calls things. A closure bound further down
+                    // may take the name of a function it calls.
+                    let name = self.name("calls");
+                    let body = self.block(true, |gen| {
+                        (0..1 + gen.rng.gen_range(0..2)).map(|_| gen.statement("    ", false, &mut Vec::new())).collect()
+                    });
+                    out.push_str(&format!("test \"{name}\" {{\n{body}}}\n"));
+                }
                 9 => {
                     // A test block: checked like any other code, never run.
                     // Now and then the bound is wrong, which the checker must reject.
@@ -761,13 +919,15 @@ fn generated_programs_keep_their_promises() {
         std::fs::write(dir.join(format!("f{file}.txt")), bytes).unwrap();
     }
 
+    // Primers take longer to make than most programs do to run.
+    let spare = NucleOS::new(400);
     // NSL_SOUNDNESS_PROGRAMS runs a longer sweep by hand; CI runs 300.
     let programs: u64 = std::env::var("NSL_SOUNDNESS_PROGRAMS").ok().and_then(|n| n.parse().ok()).unwrap_or(300);
     let (mut accepted, mut deletes, mut stores, mut over, mut ran) = (0, 0, 0, 0, 0);
     let mut violations = Vec::new();
     for seed in 0..programs {
         let source = Gen::new(seed).program();
-        let Some(outcome) = run_monitored(&source, &dir) else { continue };
+        let Some(outcome) = run_monitored(&source, &dir, &spare) else { continue };
         accepted += 1;
         deletes += outcome.trace.effects.iter().filter(|e| e.effect == Effect::Destructive).count();
         stores += outcome.trace.effects.iter().filter(|e| e.effect == Effect::Synthesis).count();

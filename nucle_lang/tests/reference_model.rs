@@ -14,8 +14,12 @@
 //! the three kinds of `for`, pipelines with and without a store, real and
 //! simulated stores, `?`, files named in quotes and by variable, and
 //! variables, parameters and loop variables that share their names with
-//! files on disk and with declared pools. All of them are valid, so the
-//! checker must accept every one.
+//! files on disk and with declared pools. Closures, parameters, patterns and
+//! loop variables also take the names of functions and of one another, with
+//! calls through them before and after; closures are returned from closures,
+//! carried by an enum, looped over, and written inside a call that is itself
+//! an argument; and functions are declared where nothing can call them. All
+//! of the programs are valid, so the checker must accept every one.
 //!
 //! `NSL_MODEL_PROGRAMS` runs more of them than CI's 150.
 
@@ -112,6 +116,26 @@ enum Stmt {
     ForPools { var: String, pools: Vec<String>, body: Vec<Stmt> },
     ForFilesOf { var: String, pool: String, body: Vec<Stmt> },
     Call { to: String, args: Vec<Arg>, returns: Ret, how: As },
+    /// `note(note(apply(fn() -> Void { ... })))`: runs the closure once.
+    CallNoted(String, Vec<Stmt>),
+    /// A closure that returns another, and what it returned under a name:
+    /// the two names, then the body.
+    LetReturned(String, String, Vec<Stmt>),
+    /// A loop over closures.
+    ForClosures { var: String, items: Vec<String>, body: Vec<Stmt> },
+    /// A `match` on an enum carrying something or nothing, whose pattern has
+    /// this name, and whose arm calls what this one means there.
+    TakeOut { task: String, carries: Carried, pattern: String, call: String },
+    /// A function declared in a block, where nothing can call it.
+    Uncallable { name: String, looped: bool },
+}
+
+/// What an enum value holds.
+#[derive(Clone, Debug)]
+enum Carried {
+    Closure(Vec<Stmt>),
+    File(FileRef),
+    Nothing,
 }
 
 #[derive(Clone)]
@@ -230,6 +254,33 @@ fn render(stmt: &Stmt, indent: usize, out: &mut String) {
                 _ => unreachable!("a call is always a let"),
             }
         }
+        Stmt::CallNoted(name, body) => format!("let {name}: Void = note(note(apply(fn() -> Void {})))", block(body, indent)),
+        Stmt::LetReturned(maker, name, body) => format!(
+            "let {maker}: Fn() -> Fn() -> Void = fn() -> Fn() -> Void {{\n{pad}    let {maker}_{name}: Fn() -> Void = fn() -> Void {}\n{pad}}}\n{pad}let {name}: Fn() -> Void = {maker}()",
+            block(body, indent + 1)
+        ),
+        Stmt::ForClosures { var, items, body } => format!("for {var} in [{}] {}", items.join(", "), block(body, indent)),
+        Stmt::TakeOut { task, carries, pattern, call } => {
+            let (value, arm) = match carries {
+                Carried::Closure(body) => (format!("Task::Run(fn() -> Void {})", block(body, indent)), 0),
+                Carried::File(file) => (format!("Task::Take({})", file_text(file)), 1),
+                Carried::Nothing => ("Task::Idle".to_string(), 2),
+            };
+            let arms: Vec<String> = ["Run", "Take", "Idle"]
+                .iter()
+                .enumerate()
+                .map(|(i, variant)| {
+                    let pattern = if i == arm { pattern.clone() } else { "other".to_string() };
+                    let bound = if *variant == "Idle" { variant.to_string() } else { format!("{variant}({pattern})") };
+                    format!("{pad}    {bound} => {},\n", if i == arm { format!("{call}()") } else { "quiet()".to_string() })
+                })
+                .collect();
+            format!("let {task}: Task = {value}\n{pad}let {task}_done: Void = match {task} {{\n{}{pad}}}", arms.concat())
+        }
+        Stmt::Uncallable { name, looped } => {
+            let opens = if *looped { "for once in [\"a.txt\"]" } else { "if 3 > 2" };
+            format!("{opens} {{\n{pad}    fn {name}() returns Void {{\n{pad}        delete \"a.txt\" from hot confirm physical_key\n{pad}    }}\n{pad}}}")
+        }
     };
     out.push_str(&format!("{pad}{text}\n"));
 }
@@ -241,6 +292,8 @@ impl Program {
             out.push_str(&format!("pool {pool}: DnaPool {{ codec: Ternary, redundancy: {parity}x, profile: Illumina }}\n"));
         }
         out.push_str("let noisy: Pool<Illumina, 0.35%> = simulate hot under Illumina\n");
+        out.push_str("enum Task {\n    Run(Fn() -> Void),\n    Take(Str),\n    Idle,\n}\n");
+        out.push_str("fn quiet() returns Void { }\nfn note(r: Void) returns Void { }\nfn apply(k: Fn() -> Void) returns Void {\n    let done: Void = k()\n}\n");
         for f in &self.functions {
             let returns = match f.returns {
                 Ret::Void => "Void",
@@ -280,6 +333,17 @@ enum Val {
 }
 
 type Env = HashMap<String, Val>;
+
+/// Binds `name`, which ends a loop variable's hold on it.
+fn set(env: &mut Env, name: &str, val: Val) {
+    env.remove(&held_by_loop(name));
+    env.insert(name.to_string(), val);
+}
+
+/// The key that says `name` is a loop's variable at the moment.
+fn held_by_loop(name: &str) -> String {
+    format!("for {name}")
+}
 
 /// One stored version of a file.
 struct Version {
@@ -405,15 +469,15 @@ impl<'a> Model<'a> {
                 Stmt::Pipeline(_, steps) => self.pipeline(steps, env)?,
                 Stmt::LetFile(name, value) => {
                     last = self.file(value, env);
-                    env.insert(name.clone(), last.clone());
+                    set(env, name, last.clone());
                 }
                 Stmt::LetPool(name, value) => {
                     last = Val::Pool(self.pool(value, env));
-                    env.insert(name.clone(), last.clone());
+                    set(env, name, last.clone());
                 }
                 Stmt::LetClosure(name, params, body) => {
                     let captured = env.clone();
-                    env.insert(name.clone(), Val::Closure(Rc::new((params.clone(), body.clone(), captured))));
+                    set(env, name, Val::Closure(Rc::new((params.clone(), body.clone(), captured))));
                 }
                 Stmt::If { holds, then, otherwise, .. } => {
                     self.run(if *holds { then } else { otherwise }, env)?;
@@ -432,10 +496,43 @@ impl<'a> Model<'a> {
                     for name in names {
                         // Names the body binds end with the loop.
                         let mut inner = env.clone();
-                        inner.insert(var.clone(), Val::Stored(pool.clone(), name));
+                        set(&mut inner, var, Val::Stored(pool.clone(), name));
                         self.run(body, &mut inner)?;
                     }
                 }
+                Stmt::CallNoted(name, body) => {
+                    self.run(body, &mut env.clone())?;
+                    last = Val::Nothing;
+                    set(env, name, Val::Nothing);
+                }
+                Stmt::LetReturned(maker, name, body) => {
+                    let captured = env.clone();
+                    set(env, maker, Val::Nothing);
+                    set(env, name, Val::Closure(Rc::new((Vec::new(), body.clone(), captured))));
+                }
+                Stmt::ForClosures { var, items, body } => {
+                    let items: Vec<Val> = items.iter().map(|item| env[item].clone()).collect();
+                    self.run_list(var, items, body, env)?;
+                }
+                Stmt::TakeOut { task, carries, pattern, call } => {
+                    let mut arm = env.clone();
+                    match carries {
+                        Carried::Closure(body) => set(&mut arm, pattern, Val::Closure(Rc::new((Vec::new(), body.clone(), env.clone())))),
+                        Carried::File(file) => set(&mut arm, pattern, self.file(file, env)),
+                        Carried::Nothing => {}
+                    }
+                    if call != "quiet" {
+                        let (body, mut inner) = match arm.get(call) {
+                            Some(Val::Closure(closure)) => (closure.1.clone(), closure.2.clone()),
+                            _ => (self.functions[call.as_str()].body.clone(), Env::new()),
+                        };
+                        self.run(&body, &mut inner)?;
+                    }
+                    last = Val::Nothing;
+                    set(env, task, Val::Nothing);
+                    set(env, &format!("{task}_done"), Val::Nothing);
+                }
+                Stmt::Uncallable { .. } => {}
                 Stmt::Call { to, args, returns, how } => {
                     let args: Vec<Val> = args
                         .iter()
@@ -453,7 +550,7 @@ impl<'a> Model<'a> {
                         }
                     };
                     for ((name, _), arg) in params.into_iter().zip(args) {
-                        inner.insert(name, arg);
+                        set(&mut inner, &name, arg);
                     }
                     let returned = self.run(&body, &mut inner);
                     if *returns == Ret::Result {
@@ -463,7 +560,7 @@ impl<'a> Model<'a> {
                         // Only a `Result` stops a failure.
                         let As::Let(name) = how else { unreachable!() };
                         last = if *returns == Ret::Void { returned.map(|_| Val::Nothing)? } else { returned? };
-                        env.insert(name.clone(), last.clone());
+                        set(env, name, last.clone());
                     }
                 }
             }
@@ -476,29 +573,36 @@ impl<'a> Model<'a> {
             As::Statement => outcome.map(|_| ()),
             As::Let(name) => {
                 *last = outcome.unwrap_or(Val::Err);
-                env.insert(name.clone(), Val::Nothing);
+                set(env, name, Val::Nothing);
                 Ok(())
             }
             As::Try(name) => {
                 *last = outcome?;
-                env.insert(name.clone(), last.clone());
+                set(env, name, last.clone());
                 Ok(())
             }
         }
     }
 
     /// A loop over a list is its body written out once per item: what the
-    /// body binds stays bound, and the loop variable does not.
+    /// body binds stays bound, and the loop variable does not, unless a
+    /// `let` in the body took its name.
     fn run_list(&mut self, var: &str, items: Vec<Val>, body: &[Stmt], env: &mut Env) -> Result<(), Failed> {
-        let outer = env.get(var).cloned();
+        let mark = held_by_loop(var);
         for item in items {
+            let without = (env.get(var).cloned(), env.get(&mark).cloned());
             env.insert(var.to_string(), item);
+            env.insert(mark.clone(), Val::Nothing);
             self.run(body, env)?;
+            if env.contains_key(&mark) {
+                for (key, value) in [(var, without.0), (mark.as_str(), without.1)] {
+                    match value {
+                        Some(value) => env.insert(key.to_string(), value),
+                        None => env.remove(key),
+                    };
+                }
+            }
         }
-        match outer {
-            Some(value) => env.insert(var.to_string(), value),
-            None => env.remove(var),
-        };
         Ok(())
     }
 }
@@ -514,20 +618,24 @@ struct Scope {
     stored: Vec<String>,
     pools: Vec<String>,
     closures: Vec<(String, Params)>,
+    /// Names that hold a closure no call is made to: a closure's own in its
+    /// body, where it would not stop calling itself, and one that returns
+    /// closures.
+    uncalled: Vec<String>,
+    /// Names bound by a `let` since the block around began.
+    lets: Vec<String>,
     /// `?` is allowed.
     in_result: bool,
-    /// Inside a loop, where a `let` takes a name of its own: the checker
-    /// loses an outer variable a loop's body binds again.
-    in_loop: bool,
+    /// Inside a loop over more than one item. What the body binds is still
+    /// bound when it starts over, so a name must not change its type.
+    repeats: bool,
+    /// One of the program's own statements, or a block of them.
+    at_top: bool,
     /// The body of a loop over a list, and a block nested in one. The
     /// checker refuses a `Result`, pool or closure bound in the latter,
     /// since the next pass would bind it again.
     in_list: bool,
     nested_in_list: bool,
-    /// Names given as items to a loop over a list around this point. The
-    /// checker writes them into the body in the loop variable's place, so a
-    /// parameter in there of the same name would take them over.
-    items: Vec<String>,
 }
 
 impl Scope {
@@ -538,12 +646,48 @@ impl Scope {
 
     /// This scope with the names a block that has run leaves behind.
     fn after(&self, block: Scope) -> Scope {
-        Scope { in_list: self.in_list, nested_in_list: self.nested_in_list, ..block }
+        Scope { in_list: self.in_list, nested_in_list: self.nested_in_list, repeats: self.repeats, ..block }
     }
 
-    /// The scope of a closure's body.
-    fn closure(&self) -> Scope {
-        Scope { in_result: false, in_loop: false, in_list: false, nested_in_list: false, ..self.clone() }
+    /// The scope of the body of a closure that `own` names, if anything.
+    fn closure(&self, own: Option<&str>) -> Scope {
+        let mut inner = Scope { in_result: false, repeats: false, at_top: false, in_list: false, nested_in_list: false, ..self.clone() };
+        if let Some(own) = own {
+            inner.take(own);
+            inner.uncalled.push(own.to_string());
+        }
+        inner
+    }
+
+    /// `name` is about to mean something else.
+    fn take(&mut self, name: &str) {
+        self.files.retain(|n| n != name);
+        self.stored.retain(|n| n != name);
+        self.pools.retain(|n| n != name);
+        self.closures.retain(|(n, _)| n != name);
+        self.uncalled.retain(|n| n != name);
+    }
+
+    /// A call through `name` is to a closure.
+    fn holds_closure(&self, name: &str) -> bool {
+        self.closures.iter().any(|(n, _)| n == name) || self.uncalled.iter().any(|n| n == name)
+    }
+
+    /// The scope after a loop over a list whose body ended in `inner`: what
+    /// the body bound stays, and the loop variable goes, unless a `let` took
+    /// its name.
+    fn after_list(&self, var: &str, inner: Scope) -> Scope {
+        let kept = inner.lets.iter().any(|n| n == var);
+        let mut after = Scope { lets: [self.lets.clone(), inner.lets.clone()].concat(), ..self.after(inner) };
+        if !kept {
+            after.take(var);
+            after.files.extend(self.files.iter().filter(|n| *n == var).cloned());
+            after.stored.extend(self.stored.iter().filter(|n| *n == var).cloned());
+            after.pools.extend(self.pools.iter().filter(|n| *n == var).cloned());
+            after.closures.extend(self.closures.iter().filter(|(n, _)| n == var).cloned());
+            after.uncalled.extend(self.uncalled.iter().filter(|n| *n == var).cloned());
+        }
+        after
     }
 }
 
@@ -583,21 +727,51 @@ impl Gen {
     }
 
     /// A name for a new file variable.
-    fn file_var(&mut self, scope: &Scope) -> String {
-        if scope.in_loop {
+    fn file_var(&mut self) -> String {
+        self.pick(&FILE_VARS).to_string()
+    }
+
+    /// A name for a variable holding a stored file, which is of another type
+    /// than one naming a file on disk.
+    fn stored_var(&mut self, scope: &Scope) -> String {
+        if scope.repeats {
             self.name("file")
         } else {
-            self.pick(&FILE_VARS).to_string()
+            self.file_var()
         }
     }
 
-    /// A name for a parameter or a loop variable, hiding whatever had it.
-    fn hiding(&mut self, names: &[&str], scope: &Scope) -> Option<String> {
-        let free: Vec<&str> = names.iter().copied().filter(|n| !scope.items.iter().any(|item| item == n)).collect();
-        if free.is_empty() {
-            None
+    /// A name for a parameter, a pattern or a loop variable, hiding whatever
+    /// had it: one of `usual`, or now and then a function's or a closure's.
+    fn hiding(&mut self, usual: &[&str], scope: &Scope) -> String {
+        let calls: Vec<String> = self.functions.iter().map(|f| f.name.clone()).chain(scope.closures.iter().map(|(n, _)| n.clone())).collect();
+        if !calls.is_empty() && self.chance(0.3) {
+            self.pick(&calls)
         } else {
-            Some(self.pick(&free).to_string())
+            self.pick(usual).to_string()
+        }
+    }
+
+    /// A name for a `let` that holds a closure. It may be a function's: calls
+    /// before it are then to the function and calls after it to the closure.
+    /// The checker refuses the name of a closure or a pool in scope.
+    fn closure_name(&mut self, prefix: &str, scope: &Scope) -> String {
+        let free: Vec<String> = self.functions.iter().map(|f| f.name.clone()).filter(|n| !scope.holds_closure(n) && !scope.pools.contains(n)).collect();
+        if !scope.repeats && !free.is_empty() && self.chance(0.5) {
+            self.pick(&free)
+        } else {
+            self.name(prefix)
+        }
+    }
+
+    /// What can be called with nothing and gives nothing.
+    fn callable(&mut self, scope: &Scope) -> String {
+        let mut names: Vec<String> = scope.closures.iter().filter(|(_, p)| p.is_empty()).map(|(n, _)| n.clone()).collect();
+        names.extend(self.functions.iter().filter(|f| f.params.is_empty() && f.returns == Ret::Void && !scope.holds_closure(&f.name)).map(|f| f.name.clone()));
+        if names.is_empty() {
+            "quiet".to_string()
+        } else {
+            self.pick(&names)
         }
     }
 
@@ -612,7 +786,7 @@ impl Gen {
         if scope.nested_in_list || self.chance(0.4) {
             As::Statement
         } else if scope.in_result && self.chance(0.6) {
-            As::Try(if self.chance(0.5) { self.file_var(scope) } else { self.name("saved") })
+            As::Try(if self.chance(0.5) { self.stored_var(scope) } else { self.name("saved") })
         } else {
             As::Let(self.name("r"))
         }
@@ -649,7 +823,7 @@ impl Gen {
                 if !ready.is_empty() && self.chance(0.5) {
                     Arg::Name(self.pick(&ready))
                 } else {
-                    Arg::Closure(self.block(&mut scope.closure(), depth + 1))
+                    Arg::Closure(self.block(&mut scope.closure(None), depth + 1))
                 }
             }
         });
@@ -666,18 +840,20 @@ impl Gen {
     fn params(&mut self, scope: &Scope) -> Params {
         let mut params: Params = Vec::new();
         if self.chance(0.6) {
-            params.extend(self.hiding(&FILE_VARS, scope).map(|name| (name, ParamTy::File)));
+            params.push((self.hiding(&FILE_VARS, scope), ParamTy::File));
         }
         if self.chance(0.4) {
-            params.extend(self.hiding(&["target", "cold"], scope).map(|name| (name, ParamTy::Pool)));
+            let name = self.hiding(&["target", "cold"], scope);
+            if params.iter().all(|(n, _)| *n != name) {
+                params.push((name, ParamTy::Pool));
+            }
         }
         params
     }
 
     fn enter(params: &Params, scope: &mut Scope) {
         for (name, ty) in params {
-            scope.files.retain(|n| n != name);
-            scope.stored.retain(|n| n != name);
+            scope.take(name);
             match ty {
                 ParamTy::File => scope.files.push(name.clone()),
                 ParamTy::Pool => scope.pools.push(name.clone()),
@@ -687,15 +863,26 @@ impl Gen {
     }
 
     fn bind_file(scope: &mut Scope, name: &str) {
-        scope.stored.retain(|n| n != name);
-        if !scope.files.iter().any(|n| n == name) {
-            scope.files.push(name.to_string());
-        }
+        scope.take(name);
+        scope.files.push(name.to_string());
+        scope.lets.push(name.to_string());
+    }
+
+    fn bind_stored(scope: &mut Scope, name: &str) {
+        scope.take(name);
+        scope.stored.push(name.to_string());
+        scope.lets.push(name.to_string());
+    }
+
+    fn bind_closure(scope: &mut Scope, name: &str, params: Params) {
+        scope.take(name);
+        scope.closures.push((name.to_string(), params));
+        scope.lets.push(name.to_string());
     }
 
     fn statement(&mut self, scope: &mut Scope, depth: usize) -> Stmt {
         loop {
-            match self.rng.gen_range(0..26) {
+            match self.rng.gen_range(0..36) {
                 0..=6 => {
                     let how = self.how(scope);
                     let stmt = Stmt::Store {
@@ -706,9 +893,7 @@ impl Gen {
                         how: how.clone(),
                     };
                     if let As::Try(name) = how {
-                        scope.files.retain(|n| *n != name);
-                        scope.stored.retain(|n| *n != name);
-                        scope.stored.push(name);
+                        Self::bind_stored(scope, &name);
                     }
                     return stmt;
                 }
@@ -724,17 +909,17 @@ impl Gen {
                 12 | 13 => return self.pipeline(scope),
                 14 => {
                     let value = self.file_value(scope);
-                    let name = self.file_var(scope);
+                    let name = self.file_var();
                     Self::bind_file(scope, &name);
                     return Stmt::LetFile(name, value);
                 }
                 15 | 16 if !scope.nested_in_list && depth < 3 => {
                     let params = self.params(scope);
-                    let mut inner = scope.closure();
+                    let name = self.closure_name("step", scope);
+                    let mut inner = scope.closure(Some(&name));
                     Self::enter(&params, &mut inner);
                     let body = self.block(&mut inner, depth + 1);
-                    let name = self.name("step");
-                    scope.closures.push((name.clone(), params.clone()));
+                    Self::bind_closure(scope, &name, params.clone());
                     return Stmt::LetClosure(name, params, body);
                 }
                 17 | 18 if depth < 3 => {
@@ -748,29 +933,96 @@ impl Gen {
                     return Stmt::If { condition, holds, then, otherwise };
                 }
                 19 | 20 if depth < 3 => {
-                    let mut inner = Scope { in_loop: true, in_list: true, ..scope.block() };
+                    let count = 1 + self.rng.gen_range(0..3);
+                    let mut inner = Scope { lets: Vec::new(), in_list: true, ..scope.block() };
+                    inner.repeats |= count > 1;
                     if self.chance(0.6) {
-                        let Some(var) = self.hiding(&FILE_VARS, scope) else { continue };
-                        let items: Vec<FileRef> = (0..1 + self.rng.gen_range(0..3)).map(|_| self.file_value(scope)).collect();
-                        inner.items.extend(items.iter().filter_map(|item| if let FileRef::Name(name) = item { Some(name.clone()) } else { None }));
+                        let var = self.pick(&FILE_VARS).to_string();
+                        let items: Vec<FileRef> = (0..count).map(|_| self.file_value(scope)).collect();
                         Self::bind_file(&mut inner, &var);
-                        return Stmt::ForFilesNamed { var, items, body: self.block(&mut inner, depth + 1) };
+                        inner.lets.clear();
+                        let body = self.block(&mut inner, depth + 1);
+                        *scope = scope.after_list(&var, inner);
+                        return Stmt::ForFilesNamed { var, items, body };
                     }
-                    let Some(var) = self.hiding(&["each", "cold"], scope) else { continue };
-                    let pools: Vec<String> = (0..1 + self.rng.gen_range(0..3)).map(|_| self.pool(scope)).collect();
-                    inner.items.extend(pools.iter().cloned());
+                    let var = self.pick(&["each", "cold"]).to_string();
+                    let pools: Vec<String> = (0..count).map(|_| self.pool(scope)).collect();
+                    inner.take(&var);
                     inner.pools.push(var.clone());
-                    return Stmt::ForPools { var, pools, body: self.block(&mut inner, depth + 1) };
+                    let body = self.block(&mut inner, depth + 1);
+                    *scope = scope.after_list(&var, inner);
+                    return Stmt::ForPools { var, pools, body };
                 }
                 21 if depth < 3 => {
-                    let Some(var) = self.hiding(&FILE_VARS, scope) else { continue };
+                    let var = self.hiding(&FILE_VARS, scope);
                     let pool = self.pool(scope);
-                    let mut inner = Scope { in_loop: true, ..scope.block() };
+                    let mut inner = Scope { repeats: true, ..scope.block() };
                     Self::bind_file(&mut inner, &var);
                     return Stmt::ForFilesOf { var, pool, body: self.block(&mut inner, depth + 1) };
                 }
+                26 | 27 if depth < 3 => {
+                    return Stmt::CallNoted(self.name("done"), self.block(&mut scope.closure(None), depth + 1));
+                }
+                28 | 29 if !scope.nested_in_list && depth < 3 => {
+                    let maker = self.closure_name("maker", scope);
+                    let mut around = scope.closure(Some(&maker));
+                    let body = self.block(&mut around, depth + 1);
+                    scope.take(&maker);
+                    scope.uncalled.push(maker.clone());
+                    scope.lets.push(maker.clone());
+                    let name = self.closure_name("step", scope);
+                    Self::bind_closure(scope, &name, Vec::new());
+                    return Stmt::LetReturned(maker, name, body);
+                }
+                30 | 31 if depth < 3 => {
+                    let ready: Vec<String> = scope.closures.iter().filter(|(_, p)| p.is_empty()).map(|(n, _)| n.clone()).collect();
+                    if ready.is_empty() {
+                        continue;
+                    }
+                    let var = self.hiding(&["each"], scope);
+                    let items: Vec<String> = (0..1 + self.rng.gen_range(0..2)).map(|_| self.pick(&ready)).collect();
+                    let mut inner = Scope { lets: Vec::new(), in_list: true, ..scope.block() };
+                    inner.repeats |= items.len() > 1;
+                    inner.take(&var);
+                    inner.closures.push((var.clone(), Vec::new()));
+                    let mut body = self.block(&mut inner, depth + 1);
+                    if inner.closures.iter().any(|(n, p)| *n == var && p.is_empty()) {
+                        body.push(Stmt::Call { to: var.clone(), args: Vec::new(), returns: Ret::Void, how: As::Let(self.name("done")) });
+                    }
+                    *scope = scope.after_list(&var, inner);
+                    return Stmt::ForClosures { var, items, body };
+                }
+                32 | 33 if depth < 3 => {
+                    let pattern = self.hiding(&["held", "keep"], scope);
+                    let mut arm = scope.clone();
+                    let carries = match self.rng.gen_range(0..3) {
+                        0 => {
+                            let body = self.block(&mut scope.closure(None), depth + 1);
+                            arm.take(&pattern);
+                            arm.closures.push((pattern.clone(), Vec::new()));
+                            Carried::Closure(body)
+                        }
+                        1 => {
+                            arm.take(&pattern);
+                            Carried::File(self.file_value(&Scope { files: Vec::new(), ..scope.clone() }))
+                        }
+                        _ => Carried::Nothing,
+                    };
+                    let call = self.callable(&arm);
+                    return Stmt::TakeOut { task: self.name("task"), carries, pattern, call };
+                }
+                34 => {
+                    // Only the program's own statements may reuse a
+                    // function's name for one that nothing can call.
+                    let functions: Vec<String> = self.functions.iter().map(|f| f.name.clone()).collect();
+                    let name = if scope.at_top && !functions.is_empty() { self.pick(&functions) } else { self.name("unused") };
+                    return Stmt::Uncallable { name, looped: self.chance(0.4) };
+                }
                 22 | 23 if !self.functions.is_empty() => {
                     let f = self.pick(&self.functions.clone());
+                    if scope.holds_closure(&f.name) {
+                        continue;
+                    }
                     if scope.nested_in_list && matches!(f.returns, Ret::Pool | Ret::Result) {
                         continue;
                     }
@@ -778,7 +1030,7 @@ impl Gen {
                     let how = match f.returns {
                         Ret::Void => As::Let(self.name("done")),
                         Ret::File => {
-                            let name = self.file_var(scope);
+                            let name = self.file_var();
                             Self::bind_file(scope, &name);
                             As::Let(name)
                         }
@@ -789,7 +1041,7 @@ impl Gen {
                         }
                         Ret::Result if scope.in_result && self.chance(0.6) => {
                             let name = self.name("saved");
-                            scope.stored.push(name.clone());
+                            Self::bind_stored(scope, &name);
                             As::Try(name)
                         }
                         Ret::Result => As::Let(self.name("r")),
@@ -807,11 +1059,15 @@ impl Gen {
 
     fn function(&mut self) -> Function {
         let returns = self.pick(&[Ret::Void, Ret::Void, Ret::Result, Ret::Result, Ret::File, Ret::Pool]);
-        let mut params = self.params(&Scope::default());
+        let mut params = if self.chance(0.3) { Vec::new() } else { self.params(&Scope::default()) };
         if self.chance(0.3) {
-            params.push(("action".into(), ParamTy::Closure));
+            let name = self.hiding(&["action"], &Scope::default());
+            if params.iter().all(|(n, _)| *n != name) {
+                params.push((name, ParamTy::Closure));
+            }
         }
         if returns == Ret::Pool && !params.iter().any(|(_, ty)| *ty == ParamTy::Pool) {
+            params.retain(|(n, _)| n != "target");
             params.push(("target".into(), ParamTy::Pool));
         }
         let mut scope = Scope { in_result: returns == Ret::Result, ..Scope::default() };
@@ -851,7 +1107,7 @@ impl Gen {
         let mut body: Vec<Stmt> = (0..3)
             .map(|_| Stmt::Store { file: FileRef::Quoted(gen.path()), pool: gen.pick(&POOLS).0.into(), simulate: false, parity: None, how: As::Statement })
             .collect();
-        let mut scope = Scope::default();
+        let mut scope = Scope { at_top: true, ..Scope::default() };
         for _ in 0..4 + gen.rng.gen_range(0..6) {
             body.push(gen.statement(&mut scope, 0));
         }
@@ -970,6 +1226,13 @@ fn smaller_bodies(body: &[Stmt]) -> Vec<Vec<Stmt>> {
                 for otherwise in smaller_bodies(otherwise) {
                     put(vec![Stmt::If { condition, holds: *holds, then: then.clone(), otherwise }]);
                 }
+            }
+            Stmt::CallNoted(name, inner) => smaller_bodies(inner).into_iter().for_each(|b| put(vec![Stmt::CallNoted(name.clone(), b)])),
+            Stmt::LetReturned(maker, name, inner) => {
+                smaller_bodies(inner).into_iter().for_each(|b| put(vec![Stmt::LetReturned(maker.clone(), name.clone(), b)]));
+            }
+            Stmt::ForClosures { var, items, body } => {
+                smaller_bodies(body).into_iter().for_each(|body| put(vec![Stmt::ForClosures { var: var.clone(), items: items.clone(), body }]));
             }
             Stmt::LetClosure(name, params, inner) => {
                 smaller_bodies(inner).into_iter().for_each(|b| put(vec![Stmt::LetClosure(name.clone(), params.clone(), b)]));
