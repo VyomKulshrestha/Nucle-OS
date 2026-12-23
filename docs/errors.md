@@ -62,7 +62,7 @@ Codes are grouped by which declaration/operation they check, matching
 |------|-------|---------|
 | `E-BINDING-DUPLICATE` | error | Two bindings (or a binding and a pool) share the same name. |
 | `E-SYNTHESIS-UNCONFIRMED` | error | The binding's expression has a `Synthesis`/`Sequencing`/`Destructive` effect (directly, in an argument or any other part of it, or transitively through a function call) but is missing `confirm hardware`. |
-| `E-BINDING-TYPE-MISMATCH` | error | A binding's annotation does not match the expression's value type. Pool bindings also validate state/error budget; `let x: T = <fallible>?` uses this code when the unwrapped type does not match `T`. |
+| `E-BINDING-TYPE-MISMATCH` | error | A binding's annotation does not match the expression's value type. Pool bindings also validate state/error budget; `let x: T = <fallible>?` uses this code when the unwrapped type does not match `T`. So does a `Fn(...)` annotation on an expression that gives no closure, such as a pool. |
 | `E-BINDING-ERROR-RATE-MISMATCH` | error | The binding's annotated error-rate percentage differs from the inferred rate by more than 0.01%. |
 | `E-BINDING-RESULT-TYPE-MISMATCH` | error | Either a `let x: Result<T, E> = ...` binding's annotation doesn't match what the expression actually produces, or the expression produces a `Result<T, E>` (a `store`/`delete` used in expression position, or a call to a `Result`-returning function) but the binding isn't annotated as `Result<...>` at all — usually a forgotten `?`. |
 

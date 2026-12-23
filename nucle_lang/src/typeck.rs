@@ -1353,10 +1353,22 @@ impl TypeChecker {
             return;
         }
 
-        let inferred = match self.infer_expr(&binding.expr, binding.span) {
-            Some(inferred) => inferred,
-            None => return,
-        };
+        let complaints = self.report.diagnostics.len();
+        let inferred = self.infer_expr(&binding.expr, binding.span);
+        // Nothing that gets here is a closure: a pool, a strand, what
+        // `retrieve` gives. A name that says it holds one would be trusted
+        // to stay within its ceiling, while a call through it ran the
+        // function of that name.
+        if matches!(binding.annotation, TypeExpr::Fn(..)) {
+            if self.report.diagnostics.len() == complaints {
+                self.report.error(binding.span, "E-BINDING-TYPE-MISMATCH", format!(
+                    "binding '{}' is annotated as {} but the expression gives no closure",
+                    binding.name, crate::docgen::render_type(&binding.annotation)
+                ));
+            }
+            return;
+        }
+        let Some(inferred) = inferred else { return };
 
         if let TypeExpr::Pool(expected) = &binding.annotation {
             if expected.state != inferred.state {

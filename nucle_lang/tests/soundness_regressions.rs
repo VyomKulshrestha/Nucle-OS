@@ -660,6 +660,21 @@ fn a_result_written_out_at_the_top_level_is_made() {
     );
 }
 
+/// An annotation is a claim, and the walk goes by it only where the
+/// expression bears it out. A pool under a closure's type passed, bound
+/// nothing that could be called, and lent its ceiling to the function a call
+/// through the name ran.
+#[test]
+fn a_let_that_gives_no_closure_cannot_say_it_does() {
+    for value in ["archive", "simulate archive under Illumina", "retrieve from archive"] {
+        for ceiling in ["", " confirm hardware"] {
+            let src = format!("{POOL}{WIPE}let wipe: Fn() -> Void{ceiling} = {value}\nlet t: Void = wipe()\n");
+            assert!(diagnostic_codes(&src).contains(&"E-BINDING-TYPE-MISMATCH".to_string()), "{value}: {:?}", diagnostic_codes(&src));
+            assert_eq!(effect_of(&src, "t"), Effect::Destructive, "{value}");
+        }
+    }
+}
+
 /// What a `Void` parameter is passed runs before the call like any other
 /// argument. A closure in a call in there was never looked at, so its delete
 /// needed no confirmation, and its `if`s were never resolved.
