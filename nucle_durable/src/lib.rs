@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 fn beside(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
@@ -287,19 +288,38 @@ pub fn load<T>(path: &Path, parse: impl Fn(&[u8]) -> Result<T, Unusable>) -> Res
     }
 }
 
-/// Runs `f` while holding an exclusive lock on `lock_file`, waiting for any
-/// other process that holds it. The file is created and stays: removing it
-/// would let two processes lock two different files of one name.
+/// How long [`locked`] waits for another process.
+pub const LOCK_WAIT: Duration = Duration::from_secs(60);
+
+/// Runs `f` while holding an exclusive lock on `lock_file`, waiting up to
+/// [`LOCK_WAIT`] for any other process that holds it. The file is created and
+/// stays: removing it would let two processes lock two different files of one
+/// name.
 pub fn locked<T>(lock_file: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(lock_file)
-        .map_err(|e| format!("failed to open lock file '{}': {e}", lock_file.display()))?;
+    locked_within(lock_file, LOCK_WAIT, f)?.unwrap_or_else(|| {
+        Err(format!("another process has held the lock '{}' for {} seconds", lock_file.display(), LOCK_WAIT.as_secs()))
+    })
+}
+
+/// [`locked`] with a wait of its own. `None` if another process still held
+/// the lock at the end of it, and `f` was not run.
+pub fn locked_within<T>(lock_file: &Path, wait: Duration, f: impl FnOnce() -> T) -> Result<Option<T>, String> {
+    let failed = |e: io::Error| format!("failed to lock '{}': {e}", lock_file.display());
+    let file = OpenOptions::new().create(true).truncate(false).write(true).open(lock_file).map_err(failed)?;
     let mut lock = fd_lock::RwLock::new(file);
-    let _guard = lock.write().map_err(|e| format!("failed to acquire the lock '{}': {e}", lock_file.display()))?;
-    f()
+    let start = Instant::now();
+    loop {
+        match lock.try_write() {
+            Ok(_guard) => return Ok(Some(f())),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+            Err(e) => return Err(failed(e)),
+        }
+        let left = wait.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            return Ok(None);
+        }
+        std::thread::sleep(left.min(Duration::from_millis(15)));
+    }
 }
 
 #[cfg(test)]
@@ -485,5 +505,19 @@ mod tests {
             }
         });
         assert_eq!(fs::read_to_string(&counter).unwrap(), "40");
+    }
+
+    #[test]
+    fn a_wait_for_a_lock_ends() {
+        let lock = scratch("wait").join(".lock");
+        let inner = locked(&lock, || {
+            assert_eq!(locked_within(&lock, Duration::ZERO, || "ran"), Ok(None));
+            let start = Instant::now();
+            let inner = locked_within(&lock, Duration::from_millis(80), || "ran");
+            assert!(start.elapsed() >= Duration::from_millis(80));
+            Ok(inner)
+        });
+        assert_eq!(inner, Ok(Ok(None)));
+        assert_eq!(locked_within(&lock, Duration::ZERO, || "ran"), Ok(Some("ran")));
     }
 }

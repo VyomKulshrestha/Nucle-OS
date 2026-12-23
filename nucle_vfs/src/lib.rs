@@ -23,3 +23,4 @@ pub mod confirm_policy;
 pub mod crypto;
 pub mod scan;
 pub mod metrics;
+pub mod update;

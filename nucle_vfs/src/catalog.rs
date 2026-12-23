@@ -92,6 +92,18 @@ impl Catalog {
         self.version_history.get_mut(filename)?.iter_mut().find(|f| f.version == version)
     }
 
+    /// Every version of every file, current and superseded.
+    pub(crate) fn versions_mut(&mut self) -> impl Iterator<Item = &mut DnaFile> {
+        self.files.values_mut().chain(self.version_history.values_mut().flatten())
+    }
+
+    /// The IDs of each file's versions, oldest first: what tells whether a
+    /// name still stands for what it did.
+    pub(crate) fn ids(&self) -> std::collections::BTreeMap<String, Vec<String>> {
+        let ids = |file: &DnaFile| file.file_id.clone();
+        self.files.values().map(|file| (file.filename.clone(), self.history(&file.filename).iter().chain([file]).map(ids).collect())).collect()
+    }
+
     /// Get file metadata by file ID.
     pub fn get(&self, file_id: &str) -> Option<&DnaFile> {
         self.files.get(file_id)

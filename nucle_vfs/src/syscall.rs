@@ -195,6 +195,13 @@ pub const STATE_FILE_NAME: &str = "state.json";
 /// was added). The lock doesn't replace the version check; it just makes
 /// check-then-write atomic with respect to any other process's persist().
 pub(crate) const LOCK_FILE_NAME: &str = ".lock";
+
+/// Runs `f` under the pool's lock, or straight away if this process already
+/// holds it (see [`crate::update`]).
+pub(crate) fn under_lock<T>(pool_dir: &std::path::Path, held: bool, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    if held { f() } else { nucle_durable::locked(&pool_dir.join(LOCK_FILE_NAME), f) }
+}
+
 pub(crate) const MIN_PRIMER_CAPACITY: usize = 10;
 pub(crate) const PRIMER_LENGTH: usize = 20;
 pub(crate) const PRIMER_SEED: u64 = 42;
@@ -246,6 +253,16 @@ fn read_persisted_state(
         Ok(serde_json::from_slice(json).map_err(|e| format!("it does not parse as pool state: {e}"))?)
     })
     .map_err(|e| format!("failed to read the pool's state: {e}"))
+}
+
+/// The IDs of each file's versions in the pool as it is now, saved or being
+/// saved by whoever has the lock.
+pub(crate) fn ids_on_disk(pool_dir: &std::path::Path, passphrase: Option<&str>) -> Result<std::collections::BTreeMap<String, Vec<String>>, String> {
+    let dek = match passphrase {
+        Some(passphrase) if crate::crypto::is_encrypted(pool_dir) => Some(crate::crypto::unlock_key_file(pool_dir, passphrase)?),
+        _ => None,
+    };
+    Ok(read_persisted_state(pool_dir, dek.as_ref())?.map(|loaded| loaded.value.catalog.ids()).unwrap_or_default())
 }
 
 /// The message for a pool whose state file was not simply opened. For one
@@ -351,6 +368,12 @@ pub struct NucleOS {
     audit: Option<crate::audit::Trail>,
     /// See [`Self::recovery_notice`].
     recovery_notice: Option<String>,
+    /// Whether the pool's lock is held for as long as this instance lives
+    /// (see [`crate::update`]), so that saving must not wait for it.
+    lock_held: bool,
+    /// What reading files found out about them, by file ID, and is not saved
+    /// yet (see [`Self::take_reads`]).
+    reads: Vec<(String, RecoveryManifest)>,
     /// The data-encryption key for this pool, if it's encrypted -- `None`
     /// for a plain, unencrypted pool (today's unchanged default). Set by
     /// `open_encrypted`/`enable_encryption`; used by `persist()` to decide
@@ -381,6 +404,8 @@ impl NucleOS {
             max_nucleotides: None,
             audit: None,
             recovery_notice: None,
+            lock_held: false,
+            reads: Vec::new(),
             dek: None,
         }
     }
@@ -454,6 +479,17 @@ impl NucleOS {
     /// counter (`primers_used`, which must survive deletions to avoid
     /// ever reassigning an in-use primer) are real, undiscoverable state.
     pub fn open(pool_dir: &std::path::Path, max_files: usize) -> Result<Self, String> {
+        Self::open_as(pool_dir, max_files, None, false)
+    }
+
+    /// [`Self::open`] or [`Self::open_encrypted`], and whether the caller
+    /// holds the pool's lock and goes on holding it.
+    pub(crate) fn open_as(pool_dir: &std::path::Path, max_files: usize, passphrase: Option<&str>, lock_held: bool) -> Result<Self, String> {
+        let Some(passphrase) = passphrase else { return Self::open_plain(pool_dir, max_files, lock_held) };
+        Self::open_with_key(pool_dir, max_files, passphrase, lock_held)
+    }
+
+    fn open_plain(pool_dir: &std::path::Path, max_files: usize, lock_held: bool) -> Result<Self, String> {
         if crate::crypto::is_encrypted(pool_dir) {
             return Err(format!(
                 "pool at '{}' is encrypted -- open it with a passphrase instead \
@@ -462,7 +498,7 @@ impl NucleOS {
                 pool_dir.display()
             ));
         }
-        Self::open_impl(pool_dir, max_files, None)
+        Self::open_impl(pool_dir, max_files, None, lock_held)
     }
 
     /// Like [`Self::open`], but for a pool protected by
@@ -473,11 +509,15 @@ impl NucleOS {
     /// a CLI flag/env var) doesn't need to check `is_encrypted` itself
     /// first.
     pub fn open_encrypted(pool_dir: &std::path::Path, max_files: usize, passphrase: &str) -> Result<Self, String> {
+        Self::open_as(pool_dir, max_files, Some(passphrase), false)
+    }
+
+    fn open_with_key(pool_dir: &std::path::Path, max_files: usize, passphrase: &str, lock_held: bool) -> Result<Self, String> {
         if !crate::crypto::is_encrypted(pool_dir) {
-            return Self::open_impl(pool_dir, max_files, None);
+            return Self::open_impl(pool_dir, max_files, None, lock_held);
         }
         let (dek, problem) = crate::crypto::unlock(pool_dir, passphrase)?;
-        let mut os = Self::open_impl(pool_dir, max_files, Some(dek))?;
+        let mut os = Self::open_impl(pool_dir, max_files, Some(dek), lock_held)?;
         let state_opened = os.recovery_notice.is_none();
         let state = pool_dir.join(STATE_FILE_NAME);
         let plain: Vec<String> = [nucle_durable::previous_path(&state), nucle_durable::damaged_path(&state), state]
@@ -489,7 +529,7 @@ impl NucleOS {
             os.notice(format!("The pool is encrypted, and of its files these are not encrypted: {}. The next save sees to that.", plain.join(", ")));
         }
         // A copy that did not open the state itself may be of an earlier key.
-        let put_back = if state_opened { crate::crypto::keep_two_keys(pool_dir, problem.is_some()) } else { Err("it did not open the pool's state".into()) };
+        let put_back = if state_opened { crate::crypto::keep_two_keys(pool_dir, problem.is_some(), lock_held) } else { Err("it did not open the pool's state".into()) };
         if let Some(why) = problem {
             os.notice(match put_back {
                 Ok(()) => format!("{why}. It was put back from its copy."),
@@ -505,19 +545,20 @@ impl NucleOS {
         self.recovery_notice = Some(before + &what);
     }
 
-    fn open_impl(pool_dir: &std::path::Path, max_files: usize, dek: Option<crate::crypto::Dek>) -> Result<Self, String> {
+    fn open_impl(pool_dir: &std::path::Path, max_files: usize, dek: Option<crate::crypto::Dek>, lock_held: bool) -> Result<Self, String> {
         let mut loaded = read_persisted_state(pool_dir, dek.as_ref())?;
         if loaded.as_ref().is_some_and(|l| l.problem.is_some()) {
             // Where there are no hard links a save leaves an instant with no
             // current file. Look again once no save is under way; a pool
             // that cannot be locked, such as a read-only one, is not being
             // saved.
-            loaded = nucle_durable::locked(&pool_dir.join(LOCK_FILE_NAME), || read_persisted_state(pool_dir, dek.as_ref())).unwrap_or(loaded);
+            loaded = under_lock(pool_dir, lock_held, || read_persisted_state(pool_dir, dek.as_ref())).unwrap_or(loaded);
         }
         let Some(loaded) = loaded else {
             let mut os = Self::new(max_files);
             os.audit = Some(crate::audit::Trail::new(pool_dir));
             os.dek = dek;
+            os.lock_held = lock_held;
             return Ok(os);
         };
         let recovery_notice = loaded.problem.as_ref().map(|problem| recovery_message(pool_dir, problem, &loaded.value));
@@ -560,6 +601,8 @@ impl NucleOS {
             max_nucleotides: persisted.max_nucleotides,
             audit: Some(crate::audit::Trail::new(pool_dir)),
             recovery_notice,
+            lock_held,
+            reads: Vec::new(),
             dek,
         })
     }
@@ -612,6 +655,29 @@ impl NucleOS {
         }
     }
 
+    /// Logs the changes that are not saved yet as not saved, and why.
+    pub(crate) fn give_up(&mut self, why: &str) {
+        self.audit.iter_mut().for_each(|trail| trail.not_saved(why));
+    }
+
+    /// What this instance has learned from reading files and nobody has
+    /// saved: the recovery manifests that differ from the ones in the pool.
+    /// [`Self::record_reads`] puts them into another instance of it.
+    pub fn take_reads(&mut self) -> Vec<(String, RecoveryManifest)> {
+        std::mem::take(&mut self.reads)
+    }
+
+    /// Records what another instance found out by reading. Files that are not
+    /// in this one are left out: they were deleted in the meantime.
+    pub fn record_reads(&mut self, reads: &[(String, RecoveryManifest)]) {
+        for file in self.catalog.versions_mut() {
+            let read = reads.iter().rfind(|(id, _)| *id == file.file_id);
+            if let (Some((_, read)), Some(manifest)) = (read, file.manifest.as_mut()) {
+                manifest.recovery_manifest = Some(read.clone());
+            }
+        }
+    }
+
     /// Persists `pool`/`catalog`/the primer-index counter to `pool_dir`,
     /// creating it if needed. Writes to a temporary file, flushes it to the
     /// disk and `rename`s it over the real path — an atomic swap on both
@@ -661,11 +727,12 @@ impl NucleOS {
     fn persist_inner(&mut self, pool_dir: &std::path::Path, write_dek: Option<&crate::crypto::Dek>, previous: Previous) -> Result<(), String> {
         let saved = std::fs::create_dir_all(pool_dir)
             .map_err(|e| format!("failed to create pool directory '{}': {}", pool_dir.display(), e))
-            .and_then(|()| nucle_durable::locked(&pool_dir.join(LOCK_FILE_NAME), || self.save_state(pool_dir, write_dek, previous)));
+            .and_then(|()| under_lock(pool_dir, self.lock_held, || self.save_state(pool_dir, write_dek, previous)));
         match &saved {
             Ok((version, _)) => {
                 self.loaded_version = *version;
                 self.dek = write_dek.copied();
+                self.reads.clear();
                 self.audit.iter_mut().for_each(|trail| trail.saved(*version));
             }
             Err(e) => self.audit.iter_mut().for_each(|trail| trail.not_saved(e)),
@@ -1511,7 +1578,9 @@ impl NucleOS {
         // so reading a different file, or a different version of this
         // one, afterward can't clobber this one's history.
         if let Some(file) = self.catalog.get_version_mut(filename, dna_file.version) {
-            if let Some(manifest) = file.manifest.as_mut() {
+            let id = file.file_id.clone();
+            if let Some(manifest) = file.manifest.as_mut().filter(|m| m.recovery_manifest.as_ref() != Some(&recovery_manifest)) {
+                self.reads.push((id, recovery_manifest.clone()));
                 manifest.recovery_manifest = Some(recovery_manifest);
             }
         }

@@ -30,7 +30,7 @@
 
 use chacha20poly1305::aead::{Aead, Generate, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
-use crate::syscall::{LOCK_FILE_NAME, STATE_FILE_NAME};
+use crate::syscall::{under_lock, STATE_FILE_NAME};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::Path;
@@ -191,7 +191,7 @@ pub(crate) fn unlock(pool_dir: &Path, passphrase: &str) -> Result<(Dek, Option<S
 /// Makes `key.json` and its copy the same file again, once the key has opened
 /// the pool: from the copy if `from_copy`, else the copy from it. An older
 /// release makes a key without a copy, or beside the copy of an earlier key.
-pub(crate) fn keep_two_keys(pool_dir: &Path, from_copy: bool) -> Result<(), String> {
+pub(crate) fn keep_two_keys(pool_dir: &Path, from_copy: bool, lock_held: bool) -> Result<(), String> {
     let key = pool_dir.join(KEY_FILE_NAME);
     let copy = nucle_durable::previous_path(&key);
     let (good, other) = if from_copy { (copy, key) } else { (key, copy) };
@@ -199,7 +199,7 @@ pub(crate) fn keep_two_keys(pool_dir: &Path, from_copy: bool) -> Result<(), Stri
     if same() {
         return Ok(());
     }
-    nucle_durable::locked(&pool_dir.join(LOCK_FILE_NAME), || {
+    under_lock(pool_dir, lock_held, || {
         // Another process may have decrypted the pool in the meantime.
         if !is_encrypted(pool_dir) || same() {
             return Ok(());

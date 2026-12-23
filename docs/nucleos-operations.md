@@ -26,6 +26,11 @@ nucle --pool-dir ./archive retrieve report.bin
 nucle --pool-dir ./archive pool
 ```
 
+Commands that change one pool at the same time take turns. Each waits up to 60
+seconds (`--wait SECONDS`) and then exits with 1, having changed nothing. A
+command that waited does not touch a file that another one changed in the
+meantime: it says so and exits with 1, and you decide.
+
 `retrieve` delivers the file's exact bytes or exits with 1. `--output FILE`
 (`-o`) writes them to a file, refusing one that exists unless `--force` is
 given, and always one of the files a pool is kept in, such as `state.json`.

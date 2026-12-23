@@ -25,6 +25,7 @@ use nucle_codec::fountain::{FountainCodec, FountainConfig};
 use nucle_codec::yinyang::{YinYangCodec, YinYangConfig};
 use nucle_codec::constraints::{ConstraintValidator, ConstraintConfig};
 use nucle_codec::benchmark::{benchmark_codec, BenchmarkResult, ComparisonReport};
+use nucle_vfs::update::{PoolAt, UpdateError};
 use nucle_synth::noise::{NoiseEngine, SimulationConfig};
 use nucle_synth::profiles::HardwareProfile;
 use rand::rngs::StdRng;
@@ -66,6 +67,11 @@ struct Cli {
     /// see `nucle tenants` to list which tenants already have data.
     #[arg(long, global = true)]
     tenant: Option<String>,
+
+    /// Seconds a command that changes the pool waits for another one that is
+    /// changing it. When it cannot have the pool by then, nothing is changed.
+    #[arg(long, global = true, value_name = "SECONDS", default_value_t = 60)]
+    wait: u64,
 
     #[command(subcommand)]
     command: Commands,
@@ -739,37 +745,39 @@ fn run() {
     }
     let pool_dir = resolve_pool_dir(cli.pool_dir.as_deref(), tenant.as_deref());
     let passphrase = resolve_passphrase(cli.pool_key.as_deref());
+    let wait = std::time::Duration::from_secs(cli.wait);
+    let pool = PoolAt { dir: &pool_dir, passphrase: passphrase.as_deref(), max_files: MAX_FILES, wait };
 
     match cli.command {
         Commands::Encode { file, output } => cmd_encode(&file, output.as_deref()),
         Commands::Decode { file, output, size } => cmd_decode(&file, output.as_deref(), size),
         Commands::Store { file, redundancy, codec, channel, coverage, max_failure } => {
             let channel = channel.map(|profile| parity_cli::Channel { profile, coverage, max_failure });
-            cmd_store(&file, redundancy, &codec, channel.as_ref(), &pool_dir, passphrase.as_deref(), cli.json)
+            cmd_store(&file, redundancy, &codec, channel.as_ref(), &pool, cli.json)
         }
         Commands::Retrieve { name, version, output, force } => {
             let to = output.as_deref().map(|path| (std::path::Path::new(path), force));
-            cmd_retrieve(&name, version, to, &pool_dir, passphrase.as_deref(), cli.json)
+            cmd_retrieve(&name, version, to, &pool, cli.json)
         }
         Commands::History { name } => cmd_history(&name, &pool_dir, passphrase.as_deref(), cli.json),
         Commands::Rename { old_name, new_name } => {
-            cmd_rename(&old_name, &new_name, &pool_dir, passphrase.as_deref(), cli.json)
+            cmd_rename(&old_name, &new_name, &pool, cli.json)
         }
-        Commands::Delete { name, confirm } => cmd_delete(&name, confirm, &pool_dir, passphrase.as_deref(), cli.json),
+        Commands::Delete { name, confirm } => cmd_delete(&name, confirm, &pool, cli.json),
         Commands::Migrate { name, redundancy, codec, channel, coverage, max_failure } => {
             let channel = channel.map(|profile| parity_cli::Channel { profile, coverage, max_failure });
-            cmd_migrate(&name, redundancy, codec.as_deref(), channel.as_ref(), &pool_dir, passphrase.as_deref(), cli.json)
+            cmd_migrate(&name, redundancy, codec.as_deref(), channel.as_ref(), &pool, cli.json)
         }
-        Commands::ExtendFountain { name, droplets } => cmd_extend_fountain(&name, droplets, &pool_dir, passphrase.as_deref(), cli.json),
+        Commands::ExtendFountain { name, droplets } => cmd_extend_fountain(&name, droplets, &pool, cli.json),
         Commands::Search { query, top_k } => cmd_search(&query, top_k, &pool_dir, passphrase.as_deref(), cli.json),
         Commands::Pool => cmd_pool(&pool_dir, passphrase.as_deref(), cli.json),
         Commands::List { prefix } => cmd_list(prefix.as_deref().unwrap_or(""), &pool_dir, passphrase.as_deref(), cli.json),
-        Commands::Capacity { max_nucleotides, unlimited } => cmd_capacity(max_nucleotides, unlimited, &pool_dir, passphrase.as_deref(), cli.json),
+        Commands::Capacity { max_nucleotides, unlimited } => cmd_capacity(max_nucleotides, unlimited, &pool, cli.json),
         Commands::Audit { tail } => cmd_audit(tail, &pool_dir, cli.json),
         Commands::ConfirmUsers { add, remove } => cmd_confirm_users(add, remove, &pool_dir, cli.json),
-        Commands::EncryptPool => cmd_encrypt_pool(&pool_dir, passphrase.as_deref(), cli.json),
-        Commands::DecryptPool => cmd_decrypt_pool(&pool_dir, passphrase.as_deref(), cli.json),
-        Commands::Scan { prefix } => cmd_scan(prefix.as_deref().unwrap_or(""), &pool_dir, passphrase.as_deref(), cli.json),
+        Commands::EncryptPool => cmd_encrypt_pool(&pool, cli.json),
+        Commands::DecryptPool => cmd_decrypt_pool(&pool, cli.json),
+        Commands::Scan { prefix } => cmd_scan(prefix.as_deref().unwrap_or(""), &pool, cli.json),
         Commands::Serve { port, bind } => cmd_serve(&bind, port, &pool_dir, passphrase.as_deref()),
         Commands::Tenants => cmd_tenants(&resolve_base_pool_dir(cli.pool_dir.as_deref()), cli.json),
         Commands::Block { action } => cmd_block(action, cli.json),
@@ -836,7 +844,7 @@ fn run() {
         Commands::Package { action } => cmd_package(action, cli.json),
         Commands::Hardware { subcommand } => cmd_hardware(subcommand, &pool_dir, passphrase.as_deref(), cli.json),
         Commands::Doctor => cmd_doctor(cli.json),
-        Commands::Agent { command } => cmd_agent(&command.join(" "), &pool_dir, passphrase.as_deref()),
+        Commands::Agent { command } => cmd_agent(&command.join(" "), &pool),
         Commands::Tools => cmd_help(),
     }
 }
@@ -999,12 +1007,10 @@ fn resolve_passphrase(explicit: Option<&str>) -> Option<String> {
 /// noted rather than silently ignored, in case the caller expected it to
 /// matter.
 fn open_pool(pool_dir: &std::path::Path, passphrase: Option<&str>) -> NucleOS {
-    if passphrase.is_some() && !nucle_vfs::crypto::is_encrypted(pool_dir) {
-        eprintln!("Note: --pool-key/NUCLEOS_POOL_PASSPHRASE given but this pool isn't encrypted; ignoring.");
-    }
+    note_unused_passphrase(pool_dir, passphrase);
     let result = match passphrase {
-        Some(p) => NucleOS::open_encrypted(pool_dir, 100, p),
-        None => NucleOS::open(pool_dir, 100),
+        Some(p) => NucleOS::open_encrypted(pool_dir, MAX_FILES, p),
+        None => NucleOS::open(pool_dir, MAX_FILES),
     };
     match result {
         Ok(os) => {
@@ -1020,15 +1026,62 @@ fn open_pool(pool_dir: &std::path::Path, passphrase: Option<&str>) -> NucleOS {
     }
 }
 
-/// Persists `os` back to `pool_dir`, exiting with a clear error if it
-/// fails -- a persist failure means the operation that just ran (however
-/// successful in memory) won't actually be visible to a later invocation,
-/// so it's treated as seriously as the operation itself failing.
-fn persist_pool(os: &mut NucleOS, pool_dir: &std::path::Path) {
-    if let Err(e) = os.persist(pool_dir) {
-        eprintln!("Operation succeeded but failed to persist pool state to '{}': {}", pool_dir.display(), e);
-        std::process::exit(1);
+/// Files a pool is opened for; it grows when they are used up.
+const MAX_FILES: usize = 100;
+
+fn note_unused_passphrase(pool_dir: &std::path::Path, passphrase: Option<&str>) {
+    if passphrase.is_some() && !nucle_vfs::crypto::is_encrypted(pool_dir) {
+        eprintln!("Note: --pool-key/NUCLEOS_POOL_PASSPHRASE given but this pool isn't encrypted; ignoring.");
     }
+}
+
+/// Opens the pool, changes it and saves it, while no other process can (see
+/// `nucle_vfs::update`). If any of that fails it prints why, and that
+/// `nothing` was done, and exits: `failed` is what the message starts with.
+fn change_pool<T>(pool: &PoolAt, failed: &str, nothing: &str, change: impl FnOnce(&mut NucleOS) -> Result<T, String>) -> T {
+    note_unused_passphrase(pool.dir, pool.passphrase);
+    let why = match nucle_vfs::update::update(*pool, change) {
+        Ok(done) => {
+            if let Some(notice) = done.recovery_notice {
+                eprintln!("Warning: {}", notice);
+            }
+            return done.value;
+        }
+        Err(UpdateError::Open(e)) => format!("Failed to open pool at '{}': {}", pool.dir.display(), e),
+        Err(UpdateError::Refused(e)) => format!("{failed}: {e}"),
+        Err(UpdateError::Busy(waited)) => format!(
+            "{failed}: another process kept the pool for the {} seconds this command waited, so {nothing}. Run it again, or let it wait longer with --wait",
+            waited.as_secs()
+        ),
+        Err(UpdateError::Changed(name)) => format!(
+            "{failed}: another process changed '{name}' while this command waited for the pool, so {nothing}. Look at the file with `nucle history`, and \
+             run the command again if it is still what you want"
+        ),
+        Err(UpdateError::NotSaved(e)) => format!("{failed}: the pool could not be saved, so {nothing}: {e}"),
+    };
+    eprintln!("{why}");
+    std::process::exit(1);
+}
+
+/// Saves what reading files found out about them, for `history` and `pool` to
+/// show. The files have been read by now, so failing to is no more than a note.
+fn record_reads(pool: &PoolAt, mut os: NucleOS) {
+    let reads = os.take_reads();
+    if reads.is_empty() {
+        return;
+    }
+    let at = PoolAt { wait: pool.wait.min(std::time::Duration::from_secs(5)), ..*pool };
+    let recorded = nucle_vfs::update::update(at, |os| {
+        os.record_reads(&reads);
+        Ok(())
+    });
+    let why = match recorded {
+        Ok(_) => return,
+        Err(UpdateError::Busy(_)) => "another process is changing it".to_string(),
+        Err(UpdateError::Open(e) | UpdateError::Refused(e) | UpdateError::NotSaved(e)) => e,
+        Err(UpdateError::Changed(name)) => format!("another process changed '{name}'"),
+    };
+    eprintln!("Note: the recovery manifest of this read was not saved in the pool: {why}");
 }
 
 fn cmd_store(
@@ -1036,8 +1089,7 @@ fn cmd_store(
     redundancy: Option<usize>,
     codec: &str,
     channel: Option<&parity_cli::Channel>,
-    pool_dir: &std::path::Path,
-    passphrase: Option<&str>,
+    pool: &PoolAt,
     json: bool,
 ) {
     let data = match fs::read(file) {
@@ -1076,33 +1128,27 @@ fn cmd_store(
     let plan = channel.map(|channel| channel.plan(&data, codec_kind, codec, redundancy));
     let redundancy = redundancy.or(plan.map(|plan| plan.parity)).unwrap_or(2);
 
-    let mut os = open_pool(pool_dir, passphrase);
-    match os.dna_write_with_codec(filename, &data, redundancy, codec_kind) {
-        Ok(result) => {
-            persist_pool(&mut os, pool_dir);
-            if json {
-                let mut value = serde_json::to_value(&result).unwrap();
-                if let Some(plan) = plan {
-                    value["parity_plan"] = serde_json::to_value(plan).unwrap();
-                }
-                println!("{}", serde_json::to_string_pretty(&value).unwrap());
-            } else {
-                if let (Some(plan), Some(channel)) = (plan, channel) {
-                    println!("{}", channel.describe(&plan));
-                }
-                println!("✓ {}", result);
-                println!("\n{}", os.dna_stat());
-            }
+    let (result, status) = change_pool(pool, "Store failed", "nothing was stored", |os| {
+        let result = os.dna_write_with_codec(filename, &data, redundancy, codec_kind)?;
+        Ok((result, os.dna_stat()))
+    });
+    if json {
+        let mut value = serde_json::to_value(&result).unwrap();
+        if let Some(plan) = plan {
+            value["parity_plan"] = serde_json::to_value(plan).unwrap();
         }
-        Err(e) => {
-            eprintln!("Store failed: {}", e);
-            std::process::exit(1);
+        println!("{}", serde_json::to_string_pretty(&value).unwrap());
+    } else {
+        if let (Some(plan), Some(channel)) = (plan, channel) {
+            println!("{}", channel.describe(&plan));
         }
+        println!("✓ {}", result);
+        println!("\n{}", status);
     }
 }
 
 /// `to` is the file to write and whether it may replace one that is there.
-fn cmd_retrieve(name: &str, version: Option<u32>, to: Option<(&std::path::Path, bool)>, pool_dir: &std::path::Path, passphrase: Option<&str>, json: bool) {
+fn cmd_retrieve(name: &str, version: Option<u32>, to: Option<(&std::path::Path, bool)>, pool: &PoolAt, json: bool) {
     let taken = |path: &std::path::Path| -> ! {
         eprintln!("Retrieve failed: '{}' already exists; use --force to replace it", path.display());
         std::process::exit(1);
@@ -1116,16 +1162,13 @@ fn cmd_retrieve(name: &str, version: Option<u32>, to: Option<(&std::path::Path, 
             taken(path);
         }
     }
-    let mut os = open_pool(pool_dir, passphrase);
+    let mut os = open_pool(pool.dir, pool.passphrase);
     let result = match version {
         Some(version) => os.dna_read_version(name, version),
         None => os.dna_read(name),
     };
     match result {
         Ok(data) => {
-            // Both current and historical reads update that version's
-            // recovery manifest -- persist so the update survives.
-            persist_pool(&mut os, pool_dir);
             let selected_version = version.or_else(|| os.catalog.get_by_name(name).map(|f| f.version));
             let manifest_opt = selected_version
                 .and_then(|version| os.catalog.get_version(name, version))
@@ -1183,6 +1226,7 @@ fn cmd_retrieve(name: &str, version: Option<u32>, to: Option<(&std::path::Path, 
                     }
                 }
             }
+            record_reads(pool, os);
         }
         Err(e) => {
             eprintln!("Retrieve failed: {}", e);
@@ -1238,34 +1282,19 @@ fn cmd_history(name: &str, pool_dir: &std::path::Path, passphrase: Option<&str>,
     }
 }
 
-fn cmd_rename(
-    old_name: &str,
-    new_name: &str,
-    pool_dir: &std::path::Path,
-    passphrase: Option<&str>,
-    json: bool,
-) {
-    let mut os = open_pool(pool_dir, passphrase);
-    match os.dna_rename(old_name, new_name) {
-        Ok(result) => {
-            persist_pool(&mut os, pool_dir);
-            if json {
-                println!("{}", serde_json::to_string_pretty(&result).unwrap());
-            } else {
-                println!(
-                    "Renamed '{}' to '{}' ({} version(s))",
-                    result.old_name, result.new_name, result.versions_moved
-                );
-            }
-        }
-        Err(error) => {
-            eprintln!("Rename failed: {}", error);
-            std::process::exit(1);
-        }
+fn cmd_rename(old_name: &str, new_name: &str, pool: &PoolAt, json: bool) {
+    let result = change_pool(pool, "Rename failed", "nothing was renamed", |os| os.dna_rename(old_name, new_name));
+    if json {
+        println!("{}", serde_json::to_string_pretty(&result).unwrap());
+    } else {
+        println!(
+            "Renamed '{}' to '{}' ({} version(s))",
+            result.old_name, result.new_name, result.versions_moved
+        );
     }
 }
 
-fn cmd_delete(name: &str, confirm: bool, pool_dir: &std::path::Path, passphrase: Option<&str>, json: bool) {
+fn cmd_delete(name: &str, confirm: bool, pool: &PoolAt, json: bool) {
     if !confirm {
         eprintln!(
             "Delete refused: this removes '{}' and every stored version; rerun with --confirm",
@@ -1274,23 +1303,14 @@ fn cmd_delete(name: &str, confirm: bool, pool_dir: &std::path::Path, passphrase:
         std::process::exit(1);
     }
 
-    let mut os = open_pool(pool_dir, passphrase);
-    match os.dna_delete(name) {
-        Ok(result) => {
-            persist_pool(&mut os, pool_dir);
-            if json {
-                println!("{}", serde_json::to_string_pretty(&result).unwrap());
-            } else {
-                println!(
-                    "✓ Deleted '{}' ({} strands across {} version(s))",
-                    result.filename, result.strands_removed, result.versions_removed
-                );
-            }
-        }
-        Err(e) => {
-            eprintln!("Delete failed: {}", e);
-            std::process::exit(1);
-        }
+    let result = change_pool(pool, "Delete failed", "nothing was deleted", |os| os.dna_delete(name));
+    if json {
+        println!("{}", serde_json::to_string_pretty(&result).unwrap());
+    } else {
+        println!(
+            "✓ Deleted '{}' ({} strands across {} version(s))",
+            result.filename, result.strands_removed, result.versions_removed
+        );
     }
 }
 
@@ -1299,81 +1319,53 @@ fn cmd_migrate(
     redundancy: Option<usize>,
     codec: Option<&str>,
     channel: Option<&parity_cli::Channel>,
-    pool_dir: &std::path::Path,
-    passphrase: Option<&str>,
+    pool: &PoolAt,
     json: bool,
 ) {
-    let mut os = open_pool(pool_dir, passphrase);
-    // Plan from the file's own bytes under the codec it will be written
-    // with: the new one if given, else the one it has now.
-    let plan = channel.map(|channel| {
-        let Some(current) = os.catalog.get_by_name(name).map(|file| file.codec.clone()) else {
-            eprintln!("Migration failed: file '{}' not found", name);
-            std::process::exit(1);
-        };
-        let codec_name = codec.unwrap_or(&current);
-        let Some(codec_kind) = nucle_vfs::syscall::CodecKind::from_codec_name(codec_name) else {
-            eprintln!("Migration failed: unknown codec '{}'; expected ternary, fountain, yin-yang, or hedges", codec_name);
-            std::process::exit(1);
-        };
-        let data = os.dna_read(name).unwrap_or_else(|e| {
-            eprintln!("Migration failed: {}", e);
-            std::process::exit(1);
-        });
-        channel.plan(&data, codec_kind, codec_name, redundancy)
-    });
-    let redundancy = redundancy.or(plan.map(|plan| plan.parity));
-    match nucle_vfs::migrate::migrate_object(&mut os, name, redundancy, codec) {
-        Ok(manifest) => {
-            persist_pool(&mut os, pool_dir);
-            if json {
-                let mut value = serde_json::to_value(&manifest).unwrap();
-                if let Some(plan) = plan {
-                    value["parity_plan"] = serde_json::to_value(plan).unwrap();
-                }
-                println!("{}", serde_json::to_string_pretty(&value).unwrap());
-            } else {
-                if let (Some(plan), Some(channel)) = (plan, channel) {
-                    println!("{}", channel.describe(&plan));
-                }
-                println!("✓ Migrated file '{}' successfully.", name);
-                println!("New Archive ID: {}", manifest.archive_id);
-                println!("New Redundancy: {} parity strands", manifest.redundancy);
-                println!("Codec:          {}", manifest.codec);
-                println!("Profile:        {}", manifest.profile);
+    let (manifest, plan) = change_pool(pool, "Migration failed", "nothing was migrated", |os| {
+        // Plan from the file's own bytes under the codec it will be written
+        // with: the new one if given, else the one it has now.
+        let plan = match channel {
+            Some(channel) => {
+                let current = os.catalog.get_by_name(name).map(|file| file.codec.clone()).ok_or_else(|| format!("file '{name}' not found"))?;
+                let codec_name = codec.unwrap_or(&current);
+                let codec_kind = nucle_vfs::syscall::CodecKind::from_codec_name(codec_name)
+                    .ok_or_else(|| format!("unknown codec '{codec_name}'; expected ternary, fountain, yin-yang, or hedges"))?;
+                let data = os.dna_read(name)?;
+                Some(channel.plan(&data, codec_kind, codec_name, redundancy))
             }
+            None => None,
+        };
+        let redundancy = redundancy.or(plan.map(|plan| plan.parity));
+        Ok((nucle_vfs::migrate::migrate_object(os, name, redundancy, codec)?, plan))
+    });
+    if json {
+        let mut value = serde_json::to_value(&manifest).unwrap();
+        if let Some(plan) = plan {
+            value["parity_plan"] = serde_json::to_value(plan).unwrap();
         }
-        Err(e) => {
-            eprintln!("Migration failed: {}", e);
-            std::process::exit(1);
+        println!("{}", serde_json::to_string_pretty(&value).unwrap());
+    } else {
+        if let (Some(plan), Some(channel)) = (plan, channel) {
+            println!("{}", channel.describe(&plan));
         }
+        println!("✓ Migrated file '{}' successfully.", name);
+        println!("New Archive ID: {}", manifest.archive_id);
+        println!("New Redundancy: {} parity strands", manifest.redundancy);
+        println!("Codec:          {}", manifest.codec);
+        println!("Profile:        {}", manifest.profile);
     }
 }
 
-fn cmd_extend_fountain(
-    name: &str,
-    droplets: usize,
-    pool_dir: &std::path::Path,
-    passphrase: Option<&str>,
-    json: bool,
-) {
-    let mut os = open_pool(pool_dir, passphrase);
-    match os.dna_extend_fountain(name, droplets) {
-        Ok(result) => {
-            persist_pool(&mut os, pool_dir);
-            if json {
-                println!("{}", serde_json::to_string_pretty(&result).unwrap());
-            } else {
-                println!(
-                    "Extended '{}' to version {} with {} Fountain droplets.",
-                    name, result.version, result.data_strand_count
-                );
-            }
-        }
-        Err(error) => {
-            eprintln!("Fountain extension failed: {}", error);
-            std::process::exit(1);
-        }
+fn cmd_extend_fountain(name: &str, droplets: usize, pool: &PoolAt, json: bool) {
+    let result = change_pool(pool, "Fountain extension failed", "nothing was added", |os| os.dna_extend_fountain(name, droplets));
+    if json {
+        println!("{}", serde_json::to_string_pretty(&result).unwrap());
+    } else {
+        println!(
+            "Extended '{}' to version {} with {} Fountain droplets.",
+            name, result.version, result.data_strand_count
+        );
     }
 }
 
@@ -1425,21 +1417,18 @@ fn cmd_list(prefix: &str, pool_dir: &std::path::Path, passphrase: Option<&str>, 
     }
 }
 
-fn cmd_capacity(max_nucleotides: Option<usize>, unlimited: bool, pool_dir: &std::path::Path, passphrase: Option<&str>, json: bool) {
-    let mut os = open_pool(pool_dir, passphrase);
-
+fn cmd_capacity(max_nucleotides: Option<usize>, unlimited: bool, pool: &PoolAt, json: bool) {
     // Any explicit setting request (either --unlimited or a value)
     // persists the new configuration; omitting both just reports status.
-    if unlimited {
-        os.set_max_nucleotides(None);
-        persist_pool(&mut os, pool_dir);
-    } else if let Some(max) = max_nucleotides {
-        os.set_max_nucleotides(Some(max));
-        persist_pool(&mut os, pool_dir);
-    }
-
-    let used = os.dna_stat().total_nucleotides;
-    let limit = os.max_nucleotides();
+    let status = |os: &NucleOS| (os.dna_stat().total_nucleotides, os.max_nucleotides());
+    let (used, limit) = if unlimited || max_nucleotides.is_some() {
+        change_pool(pool, "Setting the capacity failed", "the limit was not changed", |os| {
+            os.set_max_nucleotides(if unlimited { None } else { max_nucleotides });
+            Ok(status(os))
+        })
+    } else {
+        status(&open_pool(pool.dir, pool.passphrase))
+    };
     if json {
         let json_val = serde_json::json!({
             "max_nucleotides": limit,
@@ -1524,8 +1513,8 @@ fn cmd_confirm_users(add: Option<String>, remove: Option<String>, pool_dir: &std
     }
 }
 
-fn cmd_encrypt_pool(pool_dir: &std::path::Path, passphrase: Option<&str>, json: bool) {
-    let Some(passphrase) = passphrase else {
+fn cmd_encrypt_pool(pool: &PoolAt, json: bool) {
+    let Some(passphrase) = pool.passphrase else {
         eprintln!("Encrypting a pool requires a passphrase: pass --pool-key <passphrase> or set NUCLEOS_POOL_PASSPHRASE.");
         std::process::exit(1);
     };
@@ -1533,57 +1522,40 @@ fn cmd_encrypt_pool(pool_dir: &std::path::Path, passphrase: Option<&str>, json: 
     // Opened with no passphrase: if the pool is already encrypted, this
     // fails with open()'s own clear "is encrypted" error, which is
     // exactly the right refusal here too.
-    let mut os = open_pool(pool_dir, None);
-    match os.enable_encryption(pool_dir, passphrase) {
-        Ok(()) => {
-            if json {
-                println!("{}", serde_json::json!({"status": "encrypted"}));
-            } else {
-                println!("✓ Pool at '{}' is now encrypted at rest.", pool_dir.display());
-            }
-        }
-        Err(e) => {
-            eprintln!("Failed to encrypt pool: {}", e);
-            std::process::exit(1);
-        }
+    change_pool(&PoolAt { passphrase: None, ..*pool }, "Failed to encrypt pool", "it was not encrypted", |os| os.enable_encryption(pool.dir, passphrase));
+    if json {
+        println!("{}", serde_json::json!({"status": "encrypted"}));
+    } else {
+        println!("✓ Pool at '{}' is now encrypted at rest.", pool.dir.display());
     }
 }
 
-fn cmd_decrypt_pool(pool_dir: &std::path::Path, passphrase: Option<&str>, json: bool) {
-    let Some(passphrase) = passphrase else {
+fn cmd_decrypt_pool(pool: &PoolAt, json: bool) {
+    if pool.passphrase.is_none() {
         eprintln!("Decrypting a pool requires its current passphrase: pass --pool-key <passphrase> or set NUCLEOS_POOL_PASSPHRASE.");
         std::process::exit(1);
-    };
+    }
 
-    let mut os = open_pool(pool_dir, Some(passphrase));
-    match os.disable_encryption(pool_dir) {
-        Ok(()) => {
-            if json {
-                println!("{}", serde_json::json!({"status": "decrypted"}));
-            } else {
-                println!("✓ Pool at '{}' is no longer encrypted.", pool_dir.display());
-            }
-        }
-        Err(e) => {
-            eprintln!("Failed to decrypt pool: {}", e);
-            std::process::exit(1);
-        }
+    change_pool(pool, "Failed to decrypt pool", "it was not decrypted", |os| os.disable_encryption(pool.dir));
+    if json {
+        println!("{}", serde_json::json!({"status": "decrypted"}));
+    } else {
+        println!("✓ Pool at '{}' is no longer encrypted.", pool.dir.display());
     }
 }
 
-fn cmd_scan(prefix: &str, pool_dir: &std::path::Path, passphrase: Option<&str>, json: bool) {
-    let mut os = open_pool(pool_dir, passphrase);
+fn cmd_scan(prefix: &str, pool: &PoolAt, json: bool) {
+    let mut os = open_pool(pool.dir, pool.passphrase);
     let report = os.dna_scan(prefix);
-    // A scan attempts a real recovery of every file, which updates each
-    // one's recovery manifest exactly as a real retrieve would -- persist
-    // so that update survives, same reasoning as cmd_retrieve's own.
-    persist_pool(&mut os, pool_dir);
-
     if json {
         println!("{}", serde_json::to_string_pretty(&report).unwrap());
     } else {
         print!("{}", report);
     }
+
+    // A scan reads every file, and records what it found out about each one
+    // as a retrieve does.
+    record_reads(pool, os);
 
     if report.corrupted > 0 {
         std::process::exit(1);
@@ -3541,7 +3513,7 @@ fn cmd_doctor(json: bool) {
     }
 }
 
-fn cmd_agent(command: &str, pool_dir: &std::path::Path, passphrase: Option<&str>) {
+fn cmd_agent(command: &str, pool: &PoolAt) {
     if command.is_empty() {
         println!("Usage: nucle agent <natural language command>");
         println!("\nExamples:");
@@ -3552,17 +3524,10 @@ fn cmd_agent(command: &str, pool_dir: &std::path::Path, passphrase: Option<&str>
         return;
     }
 
-    let mut os = open_pool(pool_dir, passphrase);
-    match Executor::run(&mut os, command) {
-        Ok(report) => {
-            // A single agent command could be any tool, including several
-            // that mutate (store/retrieve/delete/migrate) -- persist
-            // unconditionally rather than trying to guess from the report.
-            persist_pool(&mut os, pool_dir);
-            println!("{}", report);
-        }
-        Err(e) => eprintln!("Agent error: {}", e),
-    }
+    // A single agent command could be any tool, including several that change
+    // the pool (store/retrieve/delete/migrate), so all of them run as a change.
+    let report = change_pool(pool, "Agent error", "nothing was changed", |os| Executor::run(os, command));
+    println!("{}", report);
 }
 
 fn cmd_help() {
