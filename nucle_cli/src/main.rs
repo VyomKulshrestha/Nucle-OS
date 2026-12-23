@@ -2211,12 +2211,15 @@ fn cmd_check(source: &str, json: bool) {
         value["language"] = nucle_lang::LANGUAGE_VERSION.into();
         println!("{}", serde_json::to_string_pretty(&value).unwrap());
     } else {
+        let source_text = std::fs::read_to_string(source).unwrap_or_default();
+        for diagnostic in &report.diagnostics {
+            println!("{}", nucle_lang::diagnostics::render_snippet(source, &source_text, diagnostic));
+        }
         if report.ok {
-            println!("Check status: OK (no errors or warnings)");
-        } else {
-            let source_text = std::fs::read_to_string(source).unwrap_or_default();
-            for diagnostic in &report.diagnostics {
-                println!("{}", nucle_lang::diagnostics::render_snippet(source, &source_text, diagnostic));
+            match report.diagnostics.len() {
+                0 => println!("Check status: OK (no errors or warnings)"),
+                1 => println!("Check status: OK (1 warning)"),
+                n => println!("Check status: OK ({n} warnings)"),
             }
         }
     }
