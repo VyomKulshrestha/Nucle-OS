@@ -28,7 +28,8 @@ nucle --pool-dir ./archive pool
 
 `retrieve` delivers the file's exact bytes or exits with 1. `--output FILE`
 (`-o`) writes them to a file, refusing one that exists unless `--force` is
-given. Without it they go to standard output: into a pipe or a redirect as
+given, and always one of the files a pool is kept in, such as `state.json`.
+Without `--output` they go to standard output: into a pipe or a redirect as
 they are, on a terminal as text, and a file that is not text is an error there
 that points to `--output`. The recovery manifest goes to standard error.
 `--json` gives the content as text or hex, or with `--output` the path.

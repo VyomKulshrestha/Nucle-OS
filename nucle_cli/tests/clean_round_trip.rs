@@ -232,3 +232,44 @@ fn retrieve_delivers_the_bytes_or_fails() {
     assert_eq!(nowhere.status.code(), Some(1));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `--force` is for a file of the user's. On `state.json` it replaced the
+/// pool with one of the files stored in it.
+#[test]
+fn retrieve_does_not_write_over_a_pools_own_files() {
+    let dir = scratch("own_files");
+    let (pool, other) = (dir.join("pool"), dir.join("other"));
+    let input = dir.join("a.txt");
+    std::fs::write(&input, b"a file").unwrap();
+    for pool in [&pool, &other] {
+        for _ in 0..2 {
+            let stored = nucle(&["--pool-dir", pool.to_str().unwrap(), "store", input.to_str().unwrap()]);
+            assert!(stored.status.success(), "{}", text(&stored));
+        }
+    }
+    let files = |pool: &Path| -> Vec<(PathBuf, Vec<u8>)> {
+        let mut files: Vec<_> = std::fs::read_dir(pool).unwrap().map(|e| e.unwrap().path()).map(|p| (p.clone(), std::fs::read(p).unwrap())).collect();
+        files.sort();
+        files.retain(|(path, _)| !path.ends_with("audit.log"));
+        files
+    };
+    let before = (files(&pool), files(&other));
+    let retrieve = |out: &Path| nucle(&["--pool-dir", pool.to_str().unwrap(), "retrieve", "a.txt", "-o", out.to_str().unwrap(), "--force"]);
+    let mut own = vec![other.join("state.json"), pool.join("..").join("pool").join("state.json")];
+    own.extend(["state.json", "state.json.previous", "state.json.damaged", "key.json", "key.json.previous", "config.json", "audit.log", ".lock"].map(|n| pool.join(n)));
+    #[cfg(windows)]
+    own.push(pool.join("State.JSON"));
+    for path in own {
+        let refused = retrieve(&path);
+        assert!(!refused.status.success(), "{}", path.display());
+        assert!(text(&refused).contains("one of the files a pool is kept in"), "{}: {}", path.display(), text(&refused));
+    }
+    assert!((files(&pool), files(&other)) == before);
+    // Any other name there is the user's, and so are these names elsewhere.
+    for path in [pool.join("a.txt"), dir.join("state.json")] {
+        let written = retrieve(&path);
+        assert!(written.status.success(), "{}: {}", path.display(), text(&written));
+        assert_eq!(std::fs::read(&path).unwrap(), b"a file");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

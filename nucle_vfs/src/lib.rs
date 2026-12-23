@@ -11,6 +11,7 @@
 //! - `dna_delete()` — mark strands for removal
 
 pub mod pool;
+pub mod pool_files;
 pub mod file;
 pub mod catalog;
 pub mod syscall;

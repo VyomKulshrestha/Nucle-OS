@@ -1101,8 +1101,12 @@ fn cmd_retrieve(name: &str, version: Option<u32>, to: Option<(&std::path::Path, 
         eprintln!("Retrieve failed: '{}' already exists; use --force to replace it", path.display());
         std::process::exit(1);
     };
-    if let Some((path, false)) = to {
-        if path.exists() {
+    if let Some((path, replace)) = to {
+        if nucle_vfs::pool_files::is_pool_file(path) {
+            eprintln!("Retrieve failed: '{}' is one of the files a pool is kept in; write to another file", path.display());
+            std::process::exit(1);
+        }
+        if !replace && path.exists() {
             taken(path);
         }
     }
