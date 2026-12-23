@@ -30,7 +30,7 @@ import tempfile
 from collections import Counter
 
 from fetch import HERE, default_data_dir
-from inserts import Inserts, KmerIndex, merge_pair
+from inserts import Finder, Inserts, KmerIndex, merge_pair, reverse_complement
 
 BASES = frozenset("ACGT")
 
@@ -365,7 +365,66 @@ def lcrc(raw):
     return {name: lambda name=name: lcrc_pool(raw, name) for name in LCRC_RUNS}
 
 
-ADAPTERS = {"cnr": cnr, "dnaformer": dnaformer, "erp173549": erp173549, "lcrc": lcrc}
+# --- Ageing series -------------------------------------------------------
+
+AGEING_DAYS = {"0a": "not aged, first library", "0b": "not aged, second library", "2d": "aged 2 days", "4d": "aged 4 days", "7d": "aged 7 days"}
+AGEING_POOLS = ("Genscript_GCall", "Genscript_GCfix", "Twist_GCall", "Twist_GCfix")
+# The runs' library names go through the pools within each day.
+AGEING_RUNS = {
+    f"{day}_{pool.lower()}": (f"ERR{12033803 + i}", day, pool)
+    for i, (day, pool) in enumerate((day, pool) for day in AGEING_DAYS for pool in AGEING_POOLS)
+}
+# Where both of Illumina's adapters begin the same way.
+ILLUMINA_ADAPTER = "AGATCGGAAGAGC"
+
+
+def cut_adapter(read, length, finder):
+    """The read up to the adapter, if one starts within 20 bases of the
+    ordered length, and otherwise up to the ordered length."""
+    tail = read[length - 20 : length + 20 + finder.length]
+    # Reading backwards, the adapter's match ends where the insert does.
+    ends = finder.ends(tail[::-1])
+    return read[: length - 20 + len(tail) - ends[-1]] if ends else read[:length]
+
+
+def ageing_pool(raw, name):
+    run, day, pool = AGEING_RUNS[name]
+    names, references = zip(*fasta(raw / f"{pool}.fasta"))
+    length = len(references[0])
+    index = KmerIndex(references, least=20)
+    adapter = Finder(ILLUMINA_ADAPTER[::-1], 3)
+    counts = Counter()
+
+    def assigned():
+        for read in single_reads(raw / f"{run}_1.fastq.gz", counts):
+            insert = cut_adapter(read, length, adapter)
+            if "N" in insert:
+                counts["with_n"] += 1
+                continue
+            # Some of the libraries were read from the strands' other end.
+            for way in (insert, reverse_complement(insert)):
+                if (strand := index.strand(way)) is not None:
+                    yield strand, way
+                    break
+            else:
+                counts["unassigned"] += 1
+
+    maker, design = pool.split("_")
+    return Pool(
+        name,
+        f"Ageing series, {maker}, {'GC content free' if design == 'GCall' else 'GC content 50%'}, {AGEING_DAYS[day]}",
+        zip(names, references, grouped(assigned(), len(references)), strict=True),
+        "by us: read 1, cut at the adapter (up to 3 errors in its first 13 bases) or else at the ordered length, in whichever "
+        "direction it was read, goes to the strand most of its 12-mers come from, if at least 20 do and no other strand has as many",
+        counts,
+    )
+
+
+def ageing(raw):
+    return {name: lambda name=name: ageing_pool(raw, name) for name in AGEING_RUNS}
+
+
+ADAPTERS = {"cnr": cnr, "dnaformer": dnaformer, "erp173549": erp173549, "lcrc": lcrc, "ageing": ageing}
 
 
 # --- Writing -------------------------------------------------------------

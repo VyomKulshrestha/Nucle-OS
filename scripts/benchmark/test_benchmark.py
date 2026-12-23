@@ -146,6 +146,33 @@ class Adapters(Folder):
         self.assertEqual(self.names, ("hedges_0000", "rs_max_0000"))
         self.assertIn("low fidelity, 5 copies", pool.title)
 
+    def test_lcrc_merges_pairs_and_cuts_out_what_lies_between_the_primers(self):
+        forward, reverse = adapters.LCRC_PRIMERS
+        a, b = strand(1, 160), strand(2, 160)
+        whole = [forward + x + reverse for x in (a, b)]
+        (self.raw / "oligoPool_11.7K.fa").write_text(f">1\n{whole[0]}\n>2\n{whole[1]}\n")
+        other_way = inserts.reverse_complement(whole[1])
+        write_fastq(self.raw / "SRR33980963_1.fastq.gz", [whole[0][:150], other_way[:150], strand(5, 150)])
+        write_fastq(self.raw / "SRR33980963_2.fastq.gz", [inserts.reverse_complement(whole[0])[:150], whole[1][:150], strand(6, 150)])
+        pool, clusters = self.pool("lcrc", "hfs_illumina")
+        self.assertEqual(clusters, [(a, [a]), (b, [b])])
+        self.assertEqual(pool.counts, {"sequenced": 3, "pairs_not_merged": 1, "inserts_of_wrong_length": 0})
+        write_fastq(self.raw / "SRR33980962_1.fastq.gz", ["TTAC" + whole[1] + "GG" + whole[0], a, forward + strand(7, 160) + reverse])
+        pool, clusters = self.pool("lcrc", "hfs_minion_fast")
+        self.assertEqual(clusters, [(a, [a]), (b, [b])])
+        self.assertEqual(pool.counts, {"sequenced": 3, "without_both_primers": 1, "unassigned": 1, "inserts_of_wrong_length": 0})
+
+    def test_ageing_cuts_the_adapter_and_turns_reads_round(self):
+        a, b = strand(1, 108), strand(2, 108)
+        (self.raw / "Twist_GCall.fasta").write_text(f">000000\n{a}\n\n>000001\n{b}\n\n")
+        turned = inserts.reverse_complement(b)
+        adapter, damaged, junk = "AGATCGGAAGAGCACACG", "AGATCGCAAGACACACG", "TCTTTTCTTCTGCACTGA"
+        write_fastq(self.raw / "ERR12033813_1.fastq.gz", [a + adapter, turned + damaged, a[:100] + a[101:] + adapter, a + junk, strand(3, 108) + adapter])
+        pool, clusters = self.pool("ageing", "2d_twist_gcall")
+        self.assertEqual(clusters, [(a, [a, a[:100] + a[101:], a]), (b, [b])])
+        self.assertEqual(pool.counts, {"sequenced": 5, "unassigned": 1})
+        self.assertIn("aged 2 days", pool.title)
+
     def test_grouping_through_files_keeps_order_and_empty_strands(self):
         pairs = [(i * 7 % 100, f"{i}") for i in range(1000) if i * 7 % 100 != 3]
         for strands in (100, 101, 128):
