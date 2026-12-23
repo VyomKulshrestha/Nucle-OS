@@ -30,11 +30,11 @@ fn damages(good: &[u8]) -> Vec<(&'static str, Option<Vec<u8>>)> {
     let half = good.len() / 2;
     let mut zero_tail = good.to_vec();
     zero_tail[half..].fill(0);
-    // Still JSON, and one base of one strand is another.
-    let text = String::from_utf8(good.to_vec()).unwrap();
-    let at = half + text[half..].find("\"A\"").unwrap();
+    // Still JSON, and one base in the middle of a strand is another.
+    let is_base = |b: &u8| b"ACGT".contains(b);
+    let at = (0..good.len()).find(|&i| good[i..].iter().take(60).filter(|b| is_base(b)).count() == 60).unwrap() + 30;
     let mut one_base = good.to_vec();
-    one_base[at + 1] = b'C';
+    one_base[at] = if good[at] == b'C' { b'A' } else { b'C' };
     vec![
         ("zeros", Some(vec![0; good.len()])),
         ("cut short", Some(good[..half].to_vec())),

@@ -24,3 +24,4 @@ pub mod crypto;
 pub mod scan;
 pub mod metrics;
 pub mod update;
+mod state;

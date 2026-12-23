@@ -19,6 +19,7 @@
 use crate::pool::{DnaPool, PoolEntry};
 use crate::file::{DnaFile, StorageManifest, SimulationAssumptions};
 use crate::catalog::Catalog;
+use crate::state::{PersistedState, StateToSave};
 use nucle_codec::base::{DnaCodec, DnaStrand, StrandCollection};
 use nucle_codec::constraints::ConstraintValidator;
 use nucle_codec::fountain::{FountainCodec, FountainConfig};
@@ -206,30 +207,6 @@ pub(crate) const MIN_PRIMER_CAPACITY: usize = 10;
 pub(crate) const PRIMER_LENGTH: usize = 20;
 pub(crate) const PRIMER_SEED: u64 = 42;
 
-/// The only state that can't be deterministically reconstructed at
-/// `open()` time -- see `NucleOS::open`'s doc comment for why `primers`/
-/// `search`/`crispr`/noise settings aren't part of this.
-///
-/// `version` is an optimistic-concurrency counter, incremented on every
-/// successful `persist()` -- see `NucleOS::persist`'s doc comment for what
-/// it protects against.
-///
-/// `max_nucleotides` is a pool-level setting (see `NucleOS::
-/// set_max_nucleotides`), not a per-invocation flag, so it has to persist
-/// alongside the data it limits -- otherwise a `--max-pool-size` given on
-/// one `nucle store` call would silently stop applying the moment a later,
-/// unrelated command opened the same pool without repeating it.
-#[derive(Serialize, Deserialize)]
-struct PersistedState {
-    #[serde(default)]
-    version: u64,
-    pool: DnaPool,
-    catalog: Catalog,
-    primers_used: usize,
-    #[serde(default)]
-    max_nucleotides: Option<usize>,
-}
-
 /// Reads and parses `pool_dir/state.json`, or the copy from the save before
 /// it when that file is missing or damaged, or `None` if there is neither (a
 /// brand-new pool). If `dek` is `Some`, tries decrypting the raw bytes first;
@@ -249,8 +226,7 @@ fn read_persisted_state(
 ) -> Result<Option<nucle_durable::Loaded<PersistedState>>, String> {
     nucle_durable::load(&pool_dir.join(STATE_FILE_NAME), |raw| {
         let opened = dek.and_then(|dek| crate::crypto::decrypt_bytes(dek, raw).ok());
-        let json = opened.as_deref().unwrap_or(raw);
-        Ok(serde_json::from_slice(json).map_err(|e| format!("it does not parse as pool state: {e}"))?)
+        crate::state::read(opened.as_deref().unwrap_or(raw))
     })
     .map_err(|e| format!("failed to read the pool's state: {e}"))
 }
@@ -803,16 +779,13 @@ impl NucleOS {
             None => {}
         }
 
-        let persisted = PersistedState {
+        let sealed = crate::state::write(StateToSave {
             version: new_version,
-            pool: self.pool.clone(),
-            catalog: self.catalog.clone(),
+            pool: &self.pool,
+            catalog: &self.catalog,
             primers_used: self.primers_used,
             max_nucleotides: self.max_nucleotides,
-        };
-        let json = serde_json::to_string_pretty(&persisted)
-            .map_err(|e| format!("failed to serialize pool state: {}", e))?;
-        let sealed = nucle_durable::seal(&json);
+        })?;
         let bytes: Vec<u8> = match write_dek {
             Some(dek) => crate::crypto::encrypt_bytes(dek, &sealed)?,
             None => sealed,

@@ -71,13 +71,14 @@ fn a_corrupted_state_json_scans_as_corrupted_with_a_nonzero_exit_code() {
     assert!(store.status.success());
 
     // Simulate silent bit-rot: flip every "A" base to "T" directly in the
-    // persisted state, without going through any real API. The quoted
-    // form ("A" -> "T") only ever matches a literal single-base JSON
-    // array entry, never incidentally matching inside a longer string
-    // like an archive ID or codec name.
+    // persisted state, without going through any real API. Only a strand
+    // is a long quoted string of nothing but bases, unlike an archive ID or
+    // a codec name.
     let state_path = pool_dir.join("state.json");
     let raw = std::fs::read_to_string(&state_path).unwrap();
-    let corrupted = raw.replace("\"A\"", "\"T\"");
+    let is_strand = |text: &str| text.len() > 40 && text.bytes().all(|b| b"ACGT".contains(&b));
+    let corrupted: Vec<String> = raw.split('"').map(|text| if is_strand(text) { text.replace('A', "T") } else { text.to_string() }).collect();
+    let corrupted = corrupted.join("\"");
     assert_ne!(raw, corrupted, "expected at least one base to actually flip");
     std::fs::write(&state_path, corrupted).unwrap();
 

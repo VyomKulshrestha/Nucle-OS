@@ -2028,6 +2028,37 @@ below). A pool takes twice the disk space for it. `config.json`, the
 list of users who may confirm, is flushed but has no copy to go back to: an
 older list could let in a user since taken off it.
 
+##### The state's format
+
+`state.json` holds the strands, the catalog and a few counters, and is written
+again as a whole for every change. In format 1 every base was a quoted letter
+on an indented line of its own, 17 bytes for 2 bits: three files of 200 bytes
+took 125 KB. Format 2 writes a strand as a string, without indentation:
+
+```json
+{
+  "sha256": "5e8b...",
+"version":"this pool was saved by a later release of nucle; update nucle to open it",
+"format":2,"saves":3,"primers_used":3,"max_nucleotides":null,"next_strand":33,
+"strands":{"archive-0a82...":[[0,0,0,0,"ACGTCAGT..."],[9,0,0,1,"GTCA..."]]},"catalog":{...}}
+```
+
+(on one line after the checksum). A strand is its ID, its index and source
+index in the file, 1 if it is parity, and its bases. The same three files take
+9.7 KB, of which 6.7 KB are bases.
+
+Pools in format 1 are read as before. The first save, which a `retrieve` can be
+too, writes format 2 and keeps the old file as `state.json.previous`, so a crash
+in between leaves the pool in one format or the other, whole. Releases up to
+v0.1.98 do not look for a format, but they expect a number for `version`. They
+refuse the pool, change nothing, and print the sentence that is there instead.
+To go back to such a release, rename `state.json.previous`, which is in the old
+format until the second save. A format later than 2 is an error in this release
+and not damage: the older copy beside it is not opened.
+
+So an older release can share a pool with this one only while the pool is in
+format 1. What follows about older releases is for such pools.
+
 ##### Lost saves
 
 When a pool is opened from the previous copy, the warning lists what the audit

@@ -14,13 +14,17 @@ to overwrite a newer state.
 A command that says a file is stored has flushed it to the disk. The state
 before the last save is kept as `state.json.previous`. If a crash or a bad disk
 leaves `state.json` missing or damaged, the next command opens the previous
-state and warns, naming the changes that are lost; store those files again. An
-older release that saves the pool does not renew that copy, so then more than
-one save can be lost. The damaged file is kept as `state.json.damaged`. To start a pool
+state and warns, naming the changes that are lost; store those files again. The damaged file is kept as `state.json.damaged`. To start a pool
 over, delete the pool directory: deleting `state.json` alone brings the
 previous state back. With both copies gone, `list` and every other command says
 that the pool's state is gone and exits with 1; to start an empty pool in the
 same directory, move its `audit.log` away.
+
+Pools of older releases open as before. The first command that saves one writes
+it in a format that takes less than a tenth of the space, and releases up to
+v0.1.98 refuse it from then on. To go back to one of those, rename
+`state.json.previous` to `state.json` before a second save; what the first save
+changed is then lost.
 
 ```bash
 nucle --pool-dir ./archive store report.bin -r 4 --codec ternary

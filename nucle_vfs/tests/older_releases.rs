@@ -1,7 +1,10 @@
-//! One pool used by this release and by an older one in turn. An older
-//! release knows nothing of the copies beside the state and the key, of the
-//! state's checksum, or of the version a log entry was saved in: it saves
-//! `state.json` without them and leaves the copies as they are.
+//! Pools of older releases, and one pool used by two releases in turn.
+//!
+//! Releases up to v0.1.98 know nothing of the copies beside the state and the
+//! key, of the state's checksum, or of the version a log entry was saved in:
+//! they save `state.json` without them and leave the copies as they are. They
+//! can do that to a pool that is in state format 1, as the first releases
+//! with copies left it.
 
 use nucle_vfs::crypto::is_encrypted;
 use nucle_vfs::syscall::{NucleOS, STATE_FILE_NAME};
@@ -20,10 +23,43 @@ fn open(dir: &Path) -> NucleOS {
     if is_encrypted(dir) { NucleOS::open_encrypted(dir, 10, PASSPHRASE).unwrap() } else { NucleOS::open(dir, 10).unwrap() }
 }
 
+/// Stores a file as a release does that keeps copies and writes format 1.
 fn store(dir: &Path, name: &str) {
     let mut os = open(dir);
     os.dna_write(name, name.as_bytes(), 2).unwrap();
     os.persist(dir).unwrap();
+    in_format_1(dir);
+}
+
+/// Rewrites the state and its copy, where they are not encrypted.
+fn in_format_1(dir: &Path) {
+    use serde_json::{json, Map, Value};
+    for path in [dir.join(STATE_FILE_NAME), dir.join("state.json.previous")] {
+        let Some(new) = fs::read(&path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()) else { continue };
+        if new["format"] != 2 {
+            continue;
+        }
+        let (mut strands, mut file_index) = (Map::new(), Map::new());
+        for (file_id, of_file) in new["strands"].as_object().unwrap() {
+            for strand in of_file.as_array().unwrap() {
+                let bases: Vec<String> = strand[4].as_str().unwrap().chars().map(String::from).collect();
+                let entry = json!({
+                    "strand": {"bases": bases}, "file_id": file_id, "strand_index": strand[1], "source_index": strand[2], "is_parity": strand[3] == 1,
+                });
+                strands.insert(strand[0].to_string(), entry);
+            }
+            let ids: Vec<Value> = of_file.as_array().unwrap().iter().map(|strand| strand[0].clone()).collect();
+            file_index.insert(file_id.clone(), ids.into());
+        }
+        let old = json!({
+            "version": new["saves"],
+            "pool": {"strands": strands, "next_id": new["next_strand"], "file_index": file_index},
+            "catalog": new["catalog"],
+            "primers_used": new["primers_used"],
+            "max_nucleotides": new["max_nucleotides"],
+        });
+        fs::write(&path, nucle_durable::seal(&serde_json::to_string_pretty(&old).unwrap())).unwrap();
+    }
 }
 
 /// Runs `change`, and leaves the directory as v0.1.98 would have.
@@ -32,6 +68,7 @@ fn by_an_older_release(dir: &Path, change: impl FnOnce(&Path)) {
     let log = dir.join("audit.log");
     let logged = fs::read_to_string(&log).unwrap_or_default().lines().count();
     change(dir);
+    in_format_1(dir);
     for (path, bytes) in copies {
         match bytes {
             Some(bytes) => fs::write(path, bytes).unwrap(),
@@ -65,7 +102,60 @@ fn cut_short(path: &Path) {
 
 fn version(dir: &Path) -> u64 {
     let state: serde_json::Value = serde_json::from_slice(&fs::read(dir.join(STATE_FILE_NAME)).unwrap()).unwrap();
-    state["version"].as_u64().unwrap()
+    state["version"].as_u64().or(state["saves"].as_u64()).unwrap()
+}
+
+/// A pool v0.1.98 saved: `a.txt` in two versions, and `b.txt` with HEDGES.
+#[test]
+fn a_pool_of_v0_1_98_opens_and_is_saved_in_less_space() {
+    let old = include_bytes!("fixtures/state_v0_1_98.json");
+    let dir = scratch("v0_1_98");
+    fs::create_dir_all(&dir).unwrap();
+    let state = dir.join(STATE_FILE_NAME);
+    fs::write(&state, old).unwrap();
+    let check = |dir: &Path| {
+        let mut os = open(dir);
+        assert!(os.recovery_notice().is_none());
+        for (name, version, content) in [("a.txt", 1, &b"first"[..]), ("a.txt", 2, b"second"), ("b.txt", 1, b"by HEDGES")] {
+            assert_eq!(os.dna_read_version(name, version).unwrap(), content);
+        }
+    };
+    check(&dir);
+    assert!(fs::read(&state).unwrap() == old, "opening a pool does not save it");
+    open(&dir).persist(&dir).unwrap();
+    check(&dir);
+    let size = fs::metadata(&state).unwrap().len() as usize;
+    assert!(size * 4 < old.len(), "{size} bytes, {} before", old.len());
+
+    // The old state is still there, whole, until the next save.
+    let copy = dir.join("state.json.previous");
+    assert!(fs::read(&copy).unwrap() == old);
+    cut_short(&state);
+    let os = open(&dir);
+    assert!(os.recovery_notice().unwrap().contains("earlier save") && os.dna_list("").len() == 2);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A release after this one can change the format again. Its pool is an
+/// error, not a reason to open the older copy beside it.
+#[test]
+fn a_pool_of_a_later_release_is_refused() {
+    let dir = scratch("later");
+    for name in ["a.txt", "b.txt"] {
+        let mut os = open(&dir);
+        os.dna_write(name, b"content", 0).unwrap();
+        os.persist(&dir).unwrap();
+    }
+    let state = dir.join(STATE_FILE_NAME);
+    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    json["format"] = 3.into();
+    json.as_object_mut().unwrap().remove("sha256");
+    let later = json.to_string();
+    fs::write(&state, &later).unwrap();
+    let err = NucleOS::open(&dir, 10).err().expect("a later format was opened");
+    assert!(err.contains("format 3") && err.contains("update nucle"), "{err}");
+    assert_eq!(fs::read_to_string(&state).unwrap(), later);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// No file in the pool but the log, which is plain text by design, has a

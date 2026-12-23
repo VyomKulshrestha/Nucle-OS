@@ -61,6 +61,33 @@ impl DnaPool {
         }
     }
 
+    /// A pool of these strands, each with its ID, and the ID of the next one.
+    pub(crate) fn from_entries(mut entries: Vec<(u64, PoolEntry)>, next_id: u64) -> Result<Self, String> {
+        entries.sort_unstable_by_key(|(id, _)| *id);
+        let mut pool = Self { next_id, ..Self::new() };
+        for (id, entry) in entries {
+            if id >= next_id {
+                return Err(format!("strand {id} is numbered past the next one, {next_id}"));
+            }
+            // A file's strands are listed in the order they were added.
+            pool.file_index.entry(entry.file_id.clone()).or_default().push(id);
+            if pool.strands.insert(id, entry).is_some() {
+                return Err(format!("two strands are numbered {id}"));
+            }
+        }
+        Ok(pool)
+    }
+
+    /// Every strand with its ID, in no order.
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (u64, &PoolEntry)> {
+        self.strands.iter().map(|(&id, entry)| (id, entry))
+    }
+
+    /// The ID the next strand will get.
+    pub(crate) fn next_id(&self) -> u64 {
+        self.next_id
+    }
+
     /// Add a strand to the pool. Returns the assigned strand ID.
     pub fn add_strand(&mut self, entry: PoolEntry) -> u64 {
         let id = self.next_id;
