@@ -951,8 +951,8 @@ parameter, is `E-STORE-POOL-SIMULATED`.
 Functions are declared at the top level, or in a `test` block for that test.
 One declared inside a function or a closure, or in an `if` or a loop at top
 level, cannot be called: declaring it is an `E-FUNCTION-NESTED` warning, and
-calling it is `E-FUNCTION-UNDECLARED`. A closure bound with `let` does that
-job.
+calling it is `E-FUNCTION-UNDECLARED`. It never runs, so an error in its body
+is a warning as well. A closure bound with `let` does that job.
 
 Functions and closures may call themselves. Run-time nesting is capped at 64
 calls: recursion that reaches a base case stays far below it, and recursion

@@ -351,40 +351,96 @@ pub(crate) fn in_untaken_branch(diagnostic: Diagnostic) -> Option<Diagnostic> {
     })
 }
 
-/// The branch an `if` that has been resolved does not take, as it is left
-/// in the checked program until what it does has been looked at. Its
-/// condition is one no source can have.
-pub(crate) fn untaken_branch(if_decl: &IfDecl) -> Option<&[Declaration]> {
-    matches!(if_decl.condition, Expr::Number(n) if n.is_nan()).then_some(&if_decl.then_branch)
+/// An error in a function that nothing can call, named `name`, as the
+/// warning it is reported as. 1.0 never looked at some of these, and what is
+/// wrong with one stops nothing. `None` for a failed `assert`, as above.
+pub(crate) fn in_uncalled_function(diagnostic: Diagnostic, name: &str) -> Option<Diagnostic> {
+    if diagnostic.level != DiagnosticLevel::Error {
+        return Some(diagnostic);
+    }
+    if diagnostic.code == "E-ASSERTION-FAILED" {
+        return None;
+    }
+    Some(Diagnostic {
+        level: DiagnosticLevel::Warning,
+        code: "E-FUNCTION-NESTED".to_string(),
+        message: format!("in function '{name}', which nothing can call: {} ({})", diagnostic.message, diagnostic.code),
+        span: diagnostic.span,
+    })
+}
+
+/// Code that never runs, which is left in the checked program until what it
+/// does has been looked at.
+#[derive(Clone)]
+pub(crate) enum NeverRuns {
+    /// The branch an `if` that has been resolved does not take.
+    Branch,
+    /// A function of this name, declared where nothing can call it.
+    Function(String),
+}
+
+impl NeverRuns {
+    /// An error in it, as the warning it is reported as.
+    pub(crate) fn warning(&self, diagnostic: Diagnostic) -> Option<Diagnostic> {
+        match self {
+            NeverRuns::Branch => in_untaken_branch(diagnostic),
+            NeverRuns::Function(name) => in_uncalled_function(diagnostic, name),
+        }
+    }
+}
+
+/// The code in `decl`, if it is some left behind that never runs. It is an
+/// `if` with a condition no source can have.
+pub(crate) fn never_runs(decl: &Declaration) -> Option<(NeverRuns, &[Declaration])> {
+    let Declaration::If(IfDecl { condition: Expr::Number(n), then_branch, .. }) = decl else { return None };
+    match then_branch.as_slice() {
+        [Declaration::Function(func)] if *n == f64::NEG_INFINITY => Some((NeverRuns::Function(func.name.clone()), then_branch)),
+        _ if n.is_nan() => Some((NeverRuns::Branch, then_branch)),
+        _ => None,
+    }
 }
 
 fn left_untaken(branch: Vec<Declaration>, span: Span) -> Declaration {
     Declaration::If(IfDecl { condition: Expr::Number(f64::NAN), then_branch: branch, else_branch: None, span })
 }
 
-fn is_untaken(decl: &Declaration) -> bool {
-    matches!(decl, Declaration::If(if_decl) if untaken_branch(if_decl).is_some())
+fn left_uncalled(func: FunctionDecl) -> Declaration {
+    let span = func.span;
+    Declaration::If(IfDecl { condition: Expr::Number(f64::NEG_INFINITY), then_branch: vec![Declaration::Function(func)], else_branch: None, span })
 }
 
 /// The last declaration of a checked body that runs.
 fn last_that_runs(body: &[Declaration]) -> Option<&Declaration> {
-    body.iter().rev().find(|decl| !is_untaken(decl))
+    body.iter().rev().find(|decl| never_runs(decl).is_none())
 }
 
-/// Takes the branches that are not taken out of a checked program.
-fn drop_untaken_branches(declarations: &mut Vec<Declaration>) {
-    declarations.retain(|decl| !is_untaken(decl));
+/// Takes the code that never runs out of a checked program. A function in a
+/// body stays there: running it does nothing, and it counts in reports as it
+/// did in 1.0. One in a block at the top level would become the program's.
+fn drop_what_never_runs(declarations: &mut Vec<Declaration>) {
+    drop_from(declarations, true);
+}
+
+fn drop_from(declarations: &mut Vec<Declaration>, top_level: bool) {
+    *declarations = std::mem::take(declarations)
+        .into_iter()
+        .flat_map(|decl| match (never_runs(&decl).map(|(kind, _)| kind), decl) {
+            (None, decl) => vec![decl],
+            (Some(NeverRuns::Function(_)), Declaration::If(left)) if !top_level => left.then_branch,
+            (Some(_), _) => vec![],
+        })
+        .collect();
     for decl in declarations {
         match decl {
-            Declaration::Function(d) => drop_untaken_branches(&mut d.body),
-            Declaration::Test(d) => drop_untaken_branches(&mut d.body),
-            Declaration::For(d) => drop_untaken_branches(&mut d.body),
-            Declaration::Let(d) => each_closure(&mut d.expr, &mut drop_untaken_branches),
-            Declaration::Operation(Operation::Assert(d)) => each_closure(&mut d.condition, &mut drop_untaken_branches),
+            Declaration::Function(d) => drop_from(&mut d.body, false),
+            Declaration::Test(d) => drop_from(&mut d.body, false),
+            Declaration::For(d) => drop_from(&mut d.body, top_level),
+            Declaration::Let(d) => each_closure(&mut d.expr, &mut |body| drop_from(body, false)),
+            Declaration::Operation(Operation::Assert(d)) => each_closure(&mut d.condition, &mut |body| drop_from(body, false)),
             // Only in a function declared twice, which was not checked.
             Declaration::If(d) => {
-                drop_untaken_branches(&mut d.then_branch);
-                d.else_branch.iter_mut().for_each(drop_untaken_branches);
+                drop_from(&mut d.then_branch, top_level);
+                d.else_branch.iter_mut().for_each(|branch| drop_from(branch, top_level));
             }
             Declaration::Operation(_)
             | Declaration::Pipeline(_)
@@ -494,7 +550,7 @@ impl TypeChecker {
         if !self.report.diagnostics.iter().any(is_error) {
             self.report.diagnostics.extend(undecided.into_iter().filter(is_error));
         }
-        drop_untaken_branches(&mut declarations);
+        drop_what_never_runs(&mut declarations);
 
         let checked = Program { declarations };
         crate::operands::check(&checked, &mut self.report);
@@ -572,13 +628,7 @@ impl TypeChecker {
             Declaration::Function(_) | Declaration::If(_) | Declaration::For(_) | Declaration::Test(_) => {}
         }
         match declaration {
-            // One in an `if` or a loop is not one of the program's functions,
-            // and must not become one when the block is written out.
-            Declaration::Function(func) if self.functions_predeclared && self.in_block => {
-                self.check_function(func);
-                vec![]
-            }
-            Declaration::Function(func) => vec![Declaration::Function(self.check_function(func))],
+            Declaration::Function(func) => vec![self.check_function(func)],
             Declaration::If(if_decl) => self.check_if(if_decl),
             Declaration::For(for_decl) => self.check_for(for_decl),
             Declaration::Test(test) => vec![Declaration::Test(self.check_test(test))],
@@ -2957,7 +3007,33 @@ impl TypeChecker {
         }
     }
 
-    fn check_function(&mut self, mut func: FunctionDecl) -> FunctionDecl {
+    /// Whether a function declared here is one nothing can call, neither
+    /// this program, a `test` in it nor one that imports it: those only know
+    /// of the program's own functions. A `test` block's are called in it.
+    fn cannot_be_called(&self) -> bool {
+        self.in_callable || (self.functions_predeclared && self.in_block)
+    }
+
+    /// Checks a function's body and returns the function resolved. One that
+    /// nothing can call must not become one of the program's when the block
+    /// it is in is written out, so it is left to be looked at and dropped.
+    fn check_function(&mut self, func: FunctionDecl) -> Declaration {
+        if !self.cannot_be_called() {
+            return Declaration::Function(self.check_function_body(func));
+        }
+        let around = self.report.diagnostics.len();
+        let duplicate = self.functions.contains_key(&func.name) && !self.functions_predeclared;
+        let name = func.name.clone();
+        let func = self.check_function_body(func);
+        if duplicate {
+            return left_uncalled(func);
+        }
+        let inside = self.report.diagnostics.split_off(around);
+        self.report.diagnostics.extend(inside.into_iter().filter_map(|diagnostic| in_uncalled_function(diagnostic, &name)));
+        left_uncalled(func)
+    }
+
+    fn check_function_body(&mut self, mut func: FunctionDecl) -> FunctionDecl {
         if self.functions_predeclared && self.in_block {
             self.report.warning(func.span, "E-FUNCTION-NESTED", format!(
                 "function '{}' is declared inside an `if` or a loop, where nothing can call it; declare it outside, or bind a closure with `let`",

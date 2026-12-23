@@ -371,7 +371,7 @@ found these:
 - **A function in a block could replace one of the program's.** Once an `if`
   or a loop at top level was written out, a function declared in it took the
   place of the one with its name, and had not been checked. Nothing can call
-  one now, as inside a function, and its body is checked.
+  one now, as inside a function. Its body is checked, for warnings only.
 - **A test saw what came after it.** `nucle test` ran the whole program and
   then the test in the scope that left, so a closure bound further down
   answered for the function the test called. A test runs with the names it
@@ -613,8 +613,8 @@ core has neither. The generator puts statements in them, closures' bodies
 included, and names that are bound in them and used after them. `nsl-check`
 gets the branch that is taken, or one copy of the body for each item. A
 function declared in one is an operation in a body, where the Rust checker
-counts what it would do, and nothing at top level, where it is gone from the
-program that runs. Loops over closures are nested up to three deep, with
+counts what it would do, confirmed or not, and nothing at top level, where it
+is gone from the program that runs. Loops over closures are nested up to three deep, with
 variables called what the items of the loops around them are and a call to
 one of them at the bottom, under a ceiling. One shape is left out: a closure
 written in an arm of a `match` that matches on the same value again. The core

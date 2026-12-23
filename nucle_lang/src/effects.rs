@@ -14,7 +14,7 @@ use crate::ast::{
     Span, TypeExpr,
 };
 use crate::names::{self, Callee, Held, Names};
-use crate::typeck::{in_untaken_branch, untaken_branch, Diagnostic, DiagnosticLevel};
+use crate::typeck::{never_runs, Diagnostic, DiagnosticLevel, NeverRuns};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -730,9 +730,9 @@ impl ProgramEffects {
     }
 }
 
-/// Checks what `declarations` do: the program that runs, except that the
-/// branch an `if` does not take is still in it (see
-/// `typeck::untaken_branch`), to be complained about and not counted.
+/// Checks what `declarations` do: the program that runs, except that code
+/// that never does is still in it, to be complained about and not counted
+/// (see `typeck::never_runs`).
 ///
 /// - Every operation carries its confirmation.
 /// - Every closure that goes into a slot with a ceiling, a parameter's, a
@@ -762,8 +762,8 @@ struct Checking {
     waiting: RefCell<Vec<Fitting>>,
     /// The number the next closure bound by `let` gets.
     next_closure: Cell<u32>,
-    /// Whether the walk is in a branch its `if` does not take.
-    untaken: Cell<bool>,
+    /// The code that never runs the walk is in, innermost last.
+    never_runs: RefCell<Vec<NeverRuns>>,
 }
 
 /// A closure on its way into a slot with a ceiling.
@@ -773,22 +773,22 @@ struct Fitting {
     name: Option<String>,
     ceiling: FnEffectAnnotation,
     span: Span,
-    untaken: bool,
+    never_runs: Vec<NeverRuns>,
 }
 
 impl Checking {
     fn complain(&self, code: &str, message: String, span: Span) {
-        self.record(&self.complaints, self.untaken.get(), code, message, span);
+        self.record(&self.complaints, &self.never_runs.borrow(), code, message, span);
     }
 
     /// Something the walk needs to know and does not.
     fn cannot_tell(&self, what: String, span: Span) {
-        self.record(&self.undecided, self.untaken.get(), "E-FN-EFFECT-ARG-MISMATCH", what, span);
+        self.record(&self.undecided, &self.never_runs.borrow(), "E-FN-EFFECT-ARG-MISMATCH", what, span);
     }
 
-    fn record(&self, to: &RefCell<Vec<Diagnostic>>, untaken: bool, code: &str, message: String, span: Span) {
+    fn record(&self, to: &RefCell<Vec<Diagnostic>>, never_runs: &[NeverRuns], code: &str, message: String, span: Span) {
         let diagnostic = Diagnostic { level: DiagnosticLevel::Error, code: code.to_string(), message, span };
-        to.borrow_mut().extend(if untaken { in_untaken_branch(diagnostic) } else { Some(diagnostic) });
+        to.borrow_mut().extend(never_runs.iter().rev().try_fold(diagnostic, |diagnostic, code| code.warning(diagnostic)));
     }
 
     /// The soundness-critical check that makes an effect-annotated `Fn(...)`
@@ -799,7 +799,7 @@ impl Checking {
     /// own parameters without a ceiling, and any it captured, count as every
     /// effect ([`Callable::under_ceiling`]).
     fn decide(&self, fitting: Fitting) {
-        let Fitting { closure, name, ceiling, span, untaken } = fitting;
+        let Fitting { closure, name, ceiling, span, never_runs } = fitting;
         let actual = closure.under_ceiling();
         let message = match name {
             Some(name) if !closure.is_traced() => format!(
@@ -816,7 +816,7 @@ impl Checking {
             }
             _ => return,
         };
-        self.record(&self.complaints, untaken, "E-FN-EFFECT-ARG-MISMATCH", message, span);
+        self.record(&self.complaints, &never_runs, "E-FN-EFFECT-ARG-MISMATCH", message, span);
     }
 
     /// The walk is through the body of the closure numbered `id`, which
@@ -966,7 +966,7 @@ impl Walk<'_> {
                 name: if let Expr::Variable(name) = expr { Some(name.clone()) } else { None },
                 ceiling,
                 span,
-                untaken: checking.untaken.get(),
+                never_runs: checking.never_runs.borrow().clone(),
             }),
             _ => checking.cannot_tell(format!("the checker cannot tell that this is a {}", crate::docgen::render_type(slot)), span),
         }
@@ -1178,17 +1178,25 @@ impl Walk<'_> {
                 Does::operation(if stores { Effect::Synthesis } else { Effect::Pure }, true)
             }
             // A function sees none of the names around it. A top-level
-            // one's calls resolve through the program's functions; what
-            // one declared in a body does counts where it is declared.
+            // one's calls resolve through the program's functions. Nothing
+            // can call one declared in a body, but what it does counts where
+            // it is declared, as it did in 1.0.
             Declaration::Function(func) => self.function(func).does,
-            // Left behind by an `if` that has been resolved.
-            Declaration::If(if_decl) if untaken_branch(if_decl).is_some() => {
+            // Left behind by an `if` that has been resolved, or a function
+            // nothing can call.
+            Declaration::If(_) if never_runs(decl).is_some() => {
+                let Some((kind, code)) = never_runs(decl) else { return Does::nothing() };
+                let counts = matches!(kind, NeverRuns::Function(_));
                 if let Some(checking) = self.checking {
-                    let around = checking.untaken.replace(true);
-                    self.block(&if_decl.then_branch, &mut scope.clone());
-                    checking.untaken.set(around);
+                    checking.never_runs.borrow_mut().push(kind);
                 }
-                Does::nothing()
+                let does = self.block(code, &mut scope.clone());
+                if let Some(checking) = self.checking {
+                    checking.never_runs.borrow_mut().pop();
+                }
+                // A function counts as in the program as written (above),
+                // but for a confirmation it lacks: that stops nothing.
+                if counts { Does { unconfirmed: EffectSet::default(), ..does } } else { Does::nothing() }
             }
             // `if` and list `for` are resolved while checking
             // (`typeck::check_and_desugar`), but the program as written

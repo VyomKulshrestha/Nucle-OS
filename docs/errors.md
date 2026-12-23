@@ -88,7 +88,7 @@ Codes are grouped by which declaration/operation they check, matching
 | Code | Level | Meaning |
 |------|-------|---------|
 | `E-FUNCTION-DUPLICATE` | error | Two `fn` declarations share the same name. |
-| `E-FUNCTION-NESTED` | warning | A `fn` is declared inside another function or a closure, or in an `if` or a loop at top level, where nothing can call it. Its body is checked all the same. Declare it at the top level, or bind a closure with `let`. |
+| `E-FUNCTION-NESTED` | warning | A `fn` is declared inside another function or a closure, or in an `if` or a loop at top level, where nothing can call it. Its body is checked all the same, but since it never runs, each error in it is a warning with this code too, which gives the error and its own code. Declare it at the top level, or bind a closure with `let`. |
 | `E-PARAM-DUPLICATE` | error | A function declares the same parameter name twice. |
 | `E-RETURN-TYPE-MISMATCH` | error | A non-`Void` function's last value-producing `let` binding does not match its declared return type. Pool returns additionally validate their concrete state/error budget. NucleScript has no explicit `return`; the last value-producing binding is the implicit return value. |
 | `E-RETURN-TYPE-NOT-RESULT` | error | A function declared to return `Result<T, E>` doesn't end in a `let` binding that produces one at all (still-wrapped, or unwrapped via `?`), or its body doesn't end in a `let` binding. |

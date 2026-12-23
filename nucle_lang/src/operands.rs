@@ -19,7 +19,7 @@
 
 use crate::ast::*;
 use crate::names::{self, Callee, Names};
-use crate::typeck::{did_you_mean, suggest_name, TypeReport};
+use crate::typeck::{did_you_mean, in_uncalled_function, suggest_name, Diagnostic, DiagnosticLevel, TypeReport};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -32,7 +32,13 @@ pub fn check(program: &Program, report: &mut TypeReport) {
     for finding in walk.findings {
         match finding {
             Finding::NoSuchFile { span, message } => report.warning(span, "E-FILE-NAME-UNDECLARED", message),
-            Finding::HoldsNoFiles { span, message } => report.error(span, "E-STORE-POOL-SIMULATED", message),
+            Finding::HoldsNoFiles { span, message, uncalled } => {
+                let error = Diagnostic { level: DiagnosticLevel::Error, code: "E-STORE-POOL-SIMULATED".to_string(), message, span };
+                report.diagnostics.extend(match uncalled {
+                    Some(name) => in_uncalled_function(error, &name),
+                    None => Some(error),
+                });
+            }
         }
     }
 }
@@ -91,7 +97,8 @@ type Scope<'p> = Names<Held<'p>>;
 #[derive(PartialEq)]
 enum Finding {
     NoSuchFile { span: Span, message: String },
-    HoldsNoFiles { span: Span, message: String },
+    /// ...in the function `uncalled`, if it is in one nothing can call.
+    HoldsNoFiles { span: Span, message: String, uncalled: Option<String> },
 }
 
 /// What a call does with the pools passed to it.
@@ -122,6 +129,11 @@ struct Walk<'p> {
     literals: usize,
     /// In a body or a `test`, whose names are not the program's.
     inside: bool,
+    /// In the body of a function or closure, where a function that is
+    /// declared cannot be called,
+    in_body: bool,
+    /// and in the body of one, its name.
+    uncalled: Option<&'p str>,
 }
 
 impl<'p> Walk<'p> {
@@ -156,7 +168,12 @@ impl<'p> Walk<'p> {
                 }
                 Declaration::Function(f) => {
                     let inside = self.in_function(&f.params, anything(&f.params));
+                    let outer = self.uncalled;
+                    if self.in_body {
+                        self.uncalled = Some(&f.name);
+                    }
                     self.callable(&f.body, inside);
+                    self.uncalled = outer;
                 }
                 Declaration::For(for_decl) => {
                     let mut inner = names::in_pass(scope, &for_decl.binding, Held::File);
@@ -210,9 +227,9 @@ impl<'p> Walk<'p> {
 
     /// Walks the body of a function or closure by itself, in `scope`.
     fn callable(&mut self, body: &'p [Declaration], mut scope: Scope<'p>) {
-        let outer = (std::mem::replace(&mut self.inside, true), std::mem::take(&mut self.uncertain));
+        let outer = (std::mem::replace(&mut self.inside, true), std::mem::replace(&mut self.in_body, true), std::mem::take(&mut self.uncertain));
         self.block(body, &mut scope);
-        (self.inside, self.uncertain) = outer;
+        (self.inside, self.in_body, self.uncertain) = outer;
     }
 
     /// What `expr` gives back, after looking at every operation in it.
@@ -316,6 +333,7 @@ impl<'p> Walk<'p> {
                             "'{name}' stores into the pool it is given, and this call gives it {}, which is simulated, synthesized, sequenced or recovered and holds no files; pass a declared pool",
                             simulated.join(" and ")
                         ),
+                        uncalled: self.uncalled.map(str::to_string),
                     });
                 }
             }
@@ -356,6 +374,7 @@ impl<'p> Walk<'p> {
             (Some(Held::Pool(PoolKind::Simulated)), None) => self.find(Finding::HoldsNoFiles {
                 span,
                 message: format!("store target '{pool}' is a simulated, synthesized, sequenced or recovered pool, which holds no files; store into a declared pool"),
+                uncalled: self.uncalled.map(str::to_string),
             }),
             _ => {}
         }

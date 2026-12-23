@@ -281,7 +281,7 @@ enum St {
     /// A function declared in a block, where nothing can call it. In a
     /// function's or closure's body, for which the last is true, the Rust
     /// checker reports what it would do as the body's; written out at the
-    /// top level it is gone.
+    /// top level it is gone. A missing confirmation in it stops nothing.
     Nested(Block, String, Op, bool),
     Let(Name, Value, Box<St>),
     /// `let x: T = y?`.
@@ -925,7 +925,7 @@ impl Gen {
                     let functions: Vec<String> = if self.at_top { self.functions.iter().map(|f| f.name.clone()).collect() } else { Vec::new() };
                     let name = if functions.is_empty() { self.name("n") } else { self.pick(&functions) };
                     let block = self.pick(&[Block::Then, Block::Else, Block::For(1)]);
-                    return St::Nested(block, name, self.pick(&[Op::Store, Op::Delete(true), Op::Retrieve]), !self.at_top);
+                    return St::Nested(block, name, self.pick(&[Op::Store, Op::Delete(true), Op::Delete(false), Op::Retrieve]), !self.at_top);
                 }
                 8 => {
                     let Some(call) = self.call_closure(scope, None) else { continue };
@@ -1432,6 +1432,7 @@ impl LeanWriter {
             St::Closure(x, k, params, body, rest) => self.closure("clo", x, *k, params, body, rest),
             St::Opaque(x, k, params, body, rest, _) => self.closure("opq", x, *k, params, body, rest),
             St::In(_, body, _) | St::LetIn(_, body) | St::Noted(_, body) => self.stmt(body),
+            St::Nested(_, _, Op::Delete(_), true) => self.put(["op", lean_op(&Op::Delete(true))]),
             St::Nested(_, _, op, counts) => self.put(["op", if *counts { lean_op(op) } else { "get" }]),
             St::ForEach(each, items, body) => {
                 let each = each.lean(self.names);

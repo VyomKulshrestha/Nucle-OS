@@ -706,8 +706,9 @@ fn a_function_in_a_block_does_not_replace_one_of_the_programs() {
         keeps_its_word(block, &program(" confirm physical_key"), "t", Effect::Pure, 0);
         let codes = diagnostic_codes(&format!("{POOL}{}", program(" confirm physical_key")));
         assert!(codes.contains(&"E-FUNCTION-NESTED".to_string()), "{codes:?}");
-        let codes = diagnostic_codes(&format!("{POOL}{}", program("")));
-        assert!(codes.contains(&"E-DELETE-UNCONFIRMED".to_string()), "{codes:?}");
+        // It does not run, so what is wrong with it is a warning.
+        let found = check_source(&format!("{POOL}{}", program("")));
+        assert!(found.ok && found.diagnostics.iter().any(|d| d.message.contains("E-DELETE-UNCONFIRMED")), "{:?}", found.diagnostics);
     }
 }
 
@@ -1025,4 +1026,72 @@ fn an_if_uses_the_rate_a_parameter_declares() {
         let codes = diagnostic_codes(&format!("{}let t: Void = run(fn() -> Void {{\n    let u: Void = work(weak)\n}})\n", program(declared)));
         assert_eq!(codes.contains(&"E-FN-EFFECT-ARG-MISMATCH".to_string()), deletes > 0, "{codes:?}");
     }
+}
+
+/// Nothing can call a function declared in a block or a body, so what is
+/// wrong with one stops nothing: it is a warning, as in a branch an `if` does
+/// not take. In the first program here 1.0 never looked at the inner `tidy`.
+#[test]
+fn errors_in_a_function_nothing_can_call_are_warnings() {
+    let wrong = "delete \"a.txt\" from nowhere\n        let k: Fn() -> Void confirm hardware = fn() -> Void {\n            delete \"a.txt\" from archive confirm physical_key\n        }\n        let r: Void = wipe(1)\n        let s: Pool<Twist> = synthesise archive via Twist\n        store \"a.txt\" into s";
+    let inner = |name: &str| format!("    fn {name}() returns Void {{\n        {wrong}\n    }}\n");
+    for (place, src) in [
+        ("an if, with a function of its name outside", format!("fn tidy() returns Void {{ }}\nif 1 < 2 {{\n{}}}\nlet t: Void = tidy()\n", inner("tidy"))),
+        ("an else", format!("if 1 > 2 {{\n    retrieve from archive\n}} else {{\n{}}}\n", inner("tidy"))),
+        ("a loop over a list", format!("for f in [\"a.txt\", \"b.txt\"] {{\n{}}}\n", inner("tidy"))),
+        ("a loop over files", format!("for f in files of archive {{\n{}}}\n", inner("tidy"))),
+        ("a function", format!("fn work() returns Void {{\n{}}}\nlet t: Void = work()\n", inner("tidy"))),
+        ("a closure", format!("let c: Fn() -> Void = fn() -> Void {{\n{}}}\nlet t: Void = c()\n", inner("tidy"))),
+        ("a function nothing can call", format!("if 1 < 2 {{\n    fn outer() returns Void {{\n{}    }}\n}}\n", inner("tidy"))),
+        ("a closure in a test", format!("test \"t\" {{\n    let c: Fn() -> Void = fn() -> Void {{\n{}    }}\n    let d: Void = c()\n}}\n", inner("tidy"))),
+    ] {
+        let src = format!("{POOL}{WIPE}{src}");
+        let found = check_source(&src);
+        assert!(found.ok, "{place}: {:?}\n{src}", found.diagnostics);
+        // What a store's names hold is only looked at in what stays in the
+        // program.
+        let in_a_body = place.starts_with("a function") && !place.contains("nothing") || place.starts_with("a closure");
+        let mut codes = vec!["E-DELETE-POOL-UNDECLARED", "E-DELETE-UNCONFIRMED", "E-FN-EFFECT-ARG-MISMATCH", "E-FUNCTION-ARITY", "E-SYNTHESIS-UNCONFIRMED"];
+        if in_a_body {
+            codes.push("E-STORE-POOL-SIMULATED");
+        }
+        for code in codes {
+            let said = |d: &nucle_lang::Diagnostic| d.level == DiagnosticLevel::Warning && d.code == "E-FUNCTION-NESTED" && d.message.contains("'tidy', which nothing can call") && d.message.contains(code);
+            assert!(found.diagnostics.iter().any(said), "{place}: {code} in {:?}", found.diagnostics);
+        }
+        assert_eq!(run(&src).effects.iter().filter(|seen| seen.effect == Effect::Destructive).count(), 0, "{src}");
+    }
+}
+
+/// ...and nothing can get at one. Whatever can still be called is held to
+/// what every function is.
+#[test]
+fn a_function_in_a_block_cannot_be_reached() {
+    let hidden = "if 1 < 2 {\n    fn hidden() returns Void {\n        delete \"a.txt\" from archive\n    }\n}\nfor f in [\"a.txt\"] {\n    fn hidden() returns Void {\n        delete \"a.txt\" from archive\n    }\n}\n";
+    for reach in [
+        // By a call, in the block or after it, in a body, and from itself.
+        "let t: Void = hidden()\n",
+        "if 1 < 2 {\n    fn hidden() returns Void { }\n    let t: Void = hidden()\n}\n",
+        "fn work() returns Void {\n    fn hidden() returns Void { }\n    let t: Void = hidden()\n}\n",
+        "let c: Fn() -> Void = fn() -> Void {\n    let t: Void = hidden()\n}\n",
+        // As a value, and through a loop's variable.
+        "let k: Fn() -> Void = hidden\n",
+        "let t: Void = apply(hidden)\n",
+        "for g in [hidden] {\n    let t: Void = g()\n}\n",
+        // From a test.
+        "test \"t\" {\n    let t: Void = hidden()\n}\n",
+    ] {
+        let src = format!("{POOL}{WIPE}{hidden}{reach}");
+        assert!(!check_source(&src).ok, "{reach}");
+    }
+    // A `test` block's own functions run when it does, in a block or not.
+    for block in ["", "if 1 < 2 {\n", "for f in [\"a.txt\"] {\n"] {
+        let end = if block.is_empty() { "" } else { "}\n" };
+        let src = format!("{POOL}{WIPE}test \"t\" {{\n{block}fn own() returns Void {{\n    delete \"a.txt\" from archive\n}}\n{end}let d: Void = own()\n}}\n");
+        let errors: Vec<_> = check_source(&src).diagnostics.into_iter().filter(|d| d.level == DiagnosticLevel::Error).map(|d| d.code).collect();
+        assert_eq!(errors, ["E-DELETE-UNCONFIRMED", "E-SYNTHESIS-UNCONFIRMED"], "{src}");
+    }
+    // An import only sees a package's own functions.
+    let imported = nucle_lang::imports::expand_imports(&parse("import { hidden } from \"nuclescript/std\"\n"));
+    assert_eq!(imported.declarations.len(), 1);
 }
