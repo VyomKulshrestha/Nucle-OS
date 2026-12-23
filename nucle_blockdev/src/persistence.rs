@@ -207,6 +207,25 @@ pub(crate) fn update<D: Stored, T>(path: &Path, change: impl FnOnce(&mut D) -> R
     })
 }
 
+/// Loads the image, reads from it and saves it, or only reads if it cannot
+/// be locked or saved: then the second value says why.
+pub(crate) fn read_and_save<D: Stored, T>(path: &Path, read: impl FnOnce(&D) -> T) -> Result<(T, Option<String>), String> {
+    let mut read = Some(read);
+    let mut done = None;
+    let saved = update(path, |device: &mut D| {
+        done = read.take().map(|read| read(device));
+        Ok(())
+    });
+    match (done, saved) {
+        (Some(value), saved) => Ok((value, saved.err())),
+        (None, Err(why)) => {
+            let device = load(path)?;
+            Ok((read.take().expect("nothing was read")(&device), Some(why)))
+        }
+        (None, Ok(())) => unreachable!("an update runs what it is given"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::{BlockDevice, RewritableNanoporeBlockDevice, RewritableNanoporeConfig, SynthesisArrayBlockDevice, SynthesisArrayConfig};

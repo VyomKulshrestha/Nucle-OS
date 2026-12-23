@@ -103,7 +103,9 @@ fn a_damaged_image_costs_the_last_write_and_not_the_disk() {
         for lba in [0, 1] {
             assert!(write(&dir, &image, lba).status.success());
         }
+        let previous = dir.join("disk.dnaimg.previous");
         let good = fs::read(&image).unwrap();
+        let good_previous = fs::read(&previous).unwrap();
         let mut one_base = good.clone();
         let at = String::from_utf8(good.clone()).unwrap().rfind("\"A\"").unwrap();
         one_base[at + 1] = b'C';
@@ -113,9 +115,11 @@ fn a_damaged_image_costs_the_last_write_and_not_the_disk() {
             damages.extend([Some(good[..good.len() / 2].to_vec()), Some(Vec::new()), Some(one_base)]);
         }
         for damage in damages {
+            // Reading a nanopore image saves it, and renews the copy.
+            fs::write(&previous, &good_previous).unwrap();
             match &damage {
                 Some(bytes) => fs::write(&image, bytes).unwrap(),
-                None => fs::remove_file(&image).unwrap(),
+                None => drop(fs::remove_file(&image)),
             }
             let output = nucle(&["block", "info", image.to_str().unwrap()]);
             assert!(output.status.success(), "{backend}: {}", said(&output));
@@ -129,7 +133,6 @@ fn a_damaged_image_costs_the_last_write_and_not_the_disk() {
             let output = nucle(&["block", "info", image.to_str().unwrap()]);
             assert!(!said(&output).contains("copy"), "{}", said(&output));
         }
-        let previous = dir.join("disk.dnaimg.previous");
         fs::write(&previous, b"").unwrap();
         fs::write(&image, [0; 64]).unwrap();
         let output = nucle(&["block", "info", image.to_str().unwrap()]);
@@ -186,5 +189,62 @@ fn reading_a_block_without_a_checksum_warns_until_it_is_written_again() {
     assert!(warning.contains("block 7 has no checksum") && warning.contains("cannot be verified"), "{warning}");
     assert!(write(&dir, &image, 7).status.success());
     assert_eq!(read_7(), (Some(true), String::new()));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn read_counter(image: &Path) -> u64 {
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(image).unwrap()).unwrap();
+    json["read_counter"].as_u64().unwrap()
+}
+
+/// Every pass through a nanopore draws its own noise. Reads by the command
+/// never saved that they had happened, so each drew the noise of the first,
+/// and one that failed would have failed for ever.
+#[test]
+fn every_read_of_a_nanopore_block_counts() {
+    let (dir, image) = image("counter", "rewritable-nanopore");
+    assert!(write(&dir, &image, 5).status.success());
+    let written = read_counter(&image);
+    for reads in 1..=3 {
+        assert_eq!(read(&dir, &image, 5), Ok(block(5)));
+        assert_eq!(read_counter(&image), written + reads);
+    }
+    // A read that fails has been through the pore as well.
+    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&image).unwrap()).unwrap();
+    json.as_object_mut().unwrap().remove("sha256");
+    json["blocks"][5]["data_groups"].as_array_mut().unwrap().iter_mut().for_each(|group| *group = serde_json::json!([]));
+    json["blocks"][5]["parity_groups"] = serde_json::json!([]);
+    fs::write(&image, serde_json::to_vec_pretty(&json).unwrap()).unwrap();
+    assert!(read(&dir, &image, 5).unwrap_err().contains("could not be read back"));
+    assert_eq!(read_counter(&image), written + 4);
+    // Several at once are counted one by one.
+    let readers: Vec<_> = (0..6)
+        .map(|i| {
+            assert!(write(&dir, &image, i).status.success());
+            Command::new(env!("CARGO_BIN_EXE_nucle-cli"))
+                .args(["block", "read", image.to_str().unwrap(), &i.to_string(), "--output", dir.join(format!("{i}.out")).to_str().unwrap(), "--force"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for mut reader in readers {
+        assert!(reader.wait().unwrap().success());
+    }
+    let after = read_counter(&image);
+    assert!(after >= written + 4 + 6 + 6, "{after}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A synthesis array's strands are what they are: reading leaves the image
+/// alone, and works on one that cannot be written.
+#[test]
+fn reading_a_synthesis_array_changes_nothing() {
+    let (dir, image) = image("untouched", "synthesis-array");
+    assert!(write(&dir, &image, 1).status.success());
+    let before = fs::read(&image).unwrap();
+    assert_eq!(read(&dir, &image, 1), Ok(block(1)));
+    assert!(fs::read(&image).unwrap() == before);
     let _ = fs::remove_dir_all(&dir);
 }

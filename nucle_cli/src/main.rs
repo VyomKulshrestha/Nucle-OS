@@ -1775,10 +1775,15 @@ fn cmd_block(action: BlockAction, json: bool) {
             if same_file(path, to.path) {
                 block_failure(format!("'{output}' is the image itself; write the block to another file"));
             }
-            let device = nucle_blockdev::open_image(path).unwrap_or_else(|e| block_failure(e));
-            warn(device.as_ref());
-            let data = device.read_block(lba).unwrap_or_else(|e| block_failure(e));
-            let verified = device.is_verified(lba);
+            let (read, not_saved) = nucle_blockdev::read_image(path, |device| {
+                warn(device);
+                (device.read_block(lba), device.is_verified(lba))
+            })
+            .unwrap_or_else(|e| block_failure(e));
+            if let Some(why) = not_saved {
+                eprintln!("Note: that the block was read could not be saved in the image, so the next read draws the same noise: {why}");
+            }
+            let (data, verified) = (read.0.unwrap_or_else(|e| block_failure(e)), read.1);
             if !verified {
                 eprintln!(
                     "Warning: block {lba} has no checksum, because an older release wrote or saved it, so these bytes cannot be verified; writing \

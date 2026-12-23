@@ -94,6 +94,18 @@ pub fn open_image(path: &Path) -> Result<Box<dyn ImageDevice>, String> {
     })
 }
 
+/// Reads from a saved image of either backend. Reading a rewritable nanopore
+/// changes it: each pass through the pore draws its own noise, and the image
+/// counts them. So such an image is locked and saved again, whatever `read`
+/// comes to, and one that cannot be is still read; the second value then says
+/// why its count was not saved. A synthesis array is not changed or locked.
+pub fn read_image<T>(path: &Path, read: impl FnOnce(&dyn ImageDevice) -> T) -> Result<(T, Option<String>), String> {
+    match image_backend(path)? {
+        "synthesis-array" => Ok((read(&SynthesisArrayBlockDevice::load(path)?), None)),
+        _ => persistence::read_and_save(path, |device: &RewritableNanoporeBlockDevice| read(device)),
+    }
+}
+
 /// Changes a saved image of either backend. The image is locked from being
 /// read until it has been saved, so processes that write to one image take
 /// turns and none undoes another's block. If `change` fails, the image stays
