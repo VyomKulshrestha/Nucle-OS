@@ -197,3 +197,22 @@ fn a_passphrase_given_to_an_unencrypted_pool_is_a_harmless_noted_no_op() {
     let _ = std::fs::remove_dir_all(&pool_dir);
     let _ = std::fs::remove_dir_all(&src_dir);
 }
+
+/// An export is the pool's files as plain DNA, whatever its state file is.
+#[test]
+fn exporting_an_encrypted_pool_says_the_strands_are_plain() {
+    let pool_dir = scratch_dir("export_pool");
+    let _ = std::fs::remove_dir_all(&pool_dir);
+    std::fs::create_dir_all(&pool_dir).unwrap();
+    std::fs::write(pool_dir.join("secret.txt"), "a very sensitive payload").unwrap();
+    let nucle = |args: &[&str]| {
+        let out = Command::new(nucle_cli_bin()).args(["--pool-dir", "pool"]).args(args).current_dir(&pool_dir).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    nucle(&["store", "secret.txt"]);
+    assert!(!nucle(&["bootstrap", "export", "plain.fasta"]).contains("encrypted"));
+    nucle(&["--pool-key", "open sesame", "encrypt-pool"]);
+    let said = nucle(&["--pool-key", "open sesame", "bootstrap", "export", "open.fasta"]);
+    assert!(said.contains("encrypted") && said.contains("open.fasta"), "{said}");
+}

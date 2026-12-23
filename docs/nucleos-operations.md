@@ -181,6 +181,10 @@ pool is saved, with the pool version it is in, and as failed when saving was
 refused. The metrics exporter binds to localhost by default and
 reopens the pool on every scrape.
 
+Encryption does not reach the DNA: the strands `bootstrap export` writes, and
+any made from them, hold the files in plain form. The command says so for an
+encrypted pool.
+
 ## Persistent molecular block-device images
 
 The block-device API is parallel to the file VFS: it exposes fixed-size logical

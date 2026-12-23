@@ -21,6 +21,9 @@ pub fn cmd_export(out: &str, pool_dir: &std::path::Path, passphrase: Option<&str
         eprintln!("Error writing '{out}': {e}");
         std::process::exit(1);
     }
+    if os.is_encrypted() {
+        eprintln!("Note: the pool's state file is encrypted, but DNA is not: anyone with {out}, or with the strands made from it, can read the files.");
+    }
     if json {
         println!("{}", serde_json::json!({ "out": out, "header_strands": header_strands, "total_strands": strands.len() }));
     } else {
