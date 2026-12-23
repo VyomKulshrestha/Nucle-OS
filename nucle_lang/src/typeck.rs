@@ -2869,7 +2869,7 @@ impl TypeChecker {
                 }
                 PipelineStep::Store { pool } => {
                     saw_store = true;
-                    if !self.pools.contains_key(pool) {
+                    if !self.pools.contains_key(pool) && !self.pool_bindings.contains_key(pool) {
                         let suggestion = self.suggest_pool_name(pool);
                         self.report.error(pipeline.span, "E-PIPELINE-POOL-UNDECLARED", format!("pipeline '{}' stores into undeclared pool '{}'{}", pipeline.name, pool, did_you_mean(suggestion)));
                     }
@@ -2930,8 +2930,8 @@ fn did_you_mean(suggestion: Option<String>) -> String {
 /// body declaration -- how `TypeChecker::check_for` "unrolls" a loop: one
 /// substituted copy per item, each checked independently as if
 /// hand-written. Declarations that carry no identifier fields at all
-/// (`Import`/`Pool`/`Strand`/`Sequence`/`Pipeline`/`Function`) pass through
-/// unchanged -- a loop is only useful for repeating operations/bindings that
+/// (`Import`/`Pool`/`Strand`/`Sequence`/`Function`) pass through unchanged
+/// -- a loop is only useful for repeating operations/bindings that
 /// reference the loop variable, and those are the variants handled below.
 fn substitute_declaration(decl: &Declaration, binding: &str, value: &str, literal: bool) -> Declaration {
     let sub = |s: &str| -> String { if s == binding { value.to_string() } else { s.to_string() } };
@@ -2955,6 +2955,18 @@ fn substitute_declaration(decl: &Declaration, binding: &str, value: &str, litera
             message: op.message.clone(),
             span: op.span,
         })),
+        // Its files are always quoted; its pools are names like any other.
+        Declaration::Pipeline(d) => Declaration::Pipeline(PipelineDecl {
+            steps: d
+                .steps
+                .iter()
+                .map(|step| match step {
+                    PipelineStep::Store { pool } => PipelineStep::Store { pool: sub(pool) },
+                    step => step.clone(),
+                })
+                .collect(),
+            ..d.clone()
+        }),
         Declaration::If(d) => Declaration::If(IfDecl {
             condition: substitute_expr(&d.condition, binding, value, literal),
             then_branch: substitute_block(&d.then_branch, binding, value, literal),
@@ -2988,7 +3000,6 @@ fn substitute_declaration(decl: &Declaration, binding: &str, value: &str, litera
         | Declaration::Pool(_)
         | Declaration::Strand(_)
         | Declaration::Sequence(_)
-        | Declaration::Pipeline(_)
         | Declaration::Function(_)
         | Declaration::Enum(_) => decl.clone(),
     }

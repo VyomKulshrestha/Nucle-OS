@@ -4,7 +4,8 @@
 //! Each test here is a program that once checked clean and then did
 //! something else.
 
-use nucle_lang::{compile, execute_program, run_tests, take_run_trace, Effect, Lexer, Parser};
+use nucle_lang::typeck::DiagnosticLevel;
+use nucle_lang::{check_source, compile, execute_program, run_tests, take_run_trace, Effect, Lexer, Parser};
 use nucle_vfs::syscall::NucleOS;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,16 +34,27 @@ fn folder() -> PathBuf {
 }
 
 struct Run {
+    os: NucleOS,
     /// `store hot/a.txt`, `simulate hot/a.txt` or `delete hot/a.txt` for
     /// each operation that reached the file system, in order.
     did: Vec<String>,
+    outcome: Result<Vec<String>, String>,
+}
+
+impl Run {
+    /// The names the pools hold at the end, sorted.
+    fn holds(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.os.dna_list("").into_iter().map(|f| f.filename).collect();
+        names.sort();
+        names
+    }
 }
 
 fn run(body: &str) -> Run {
     let source = format!("{POOLS}{body}");
     let mut plan = compile(&source).unwrap_or_else(|e| panic!("compile: {e}\n{source}"));
     let mut os = NucleOS::new(50);
-    let _ = execute_program(&mut os, &mut plan, &folder());
+    let outcome = execute_program(&mut os, &mut plan, &folder()).map(|report| report.steps);
     let did = take_run_trace()
         .effects
         .into_iter()
@@ -55,7 +67,15 @@ fn run(body: &str) -> Run {
             format!("{verb} {}", e.target)
         })
         .collect();
-    Run { did }
+    Run { os, did, outcome }
+}
+
+fn diagnostics(body: &str, level: DiagnosticLevel) -> Vec<(String, String)> {
+    check_source(&format!("{POOLS}{body}")).diagnostics.into_iter().filter(|d| d.level == level).map(|d| (d.code, d.message)).collect()
+}
+
+fn errors(body: &str) -> Vec<String> {
+    diagnostics(body, DiagnosticLevel::Error).into_iter().map(|(code, _)| code).collect()
 }
 
 // `if` and `for` inside a closure.
@@ -109,6 +129,82 @@ fn if_and_for_run_in_a_closure_in_a_test_block() {
     assert!(!report.results[0].passed, "the store of a file that is not there never ran");
 }
 
+// Order.
+
+#[test]
+fn an_operation_keeps_its_place_after_a_pipeline_that_stores_nothing() {
+    let r = run(
+        "store \"a.txt\" into hot\n\
+         pipeline check_only { encode \"b.txt\" using Ternary, verify roundtrip }\n\
+         let gone: Result<Void, Str> = delete \"a.txt\" from hot confirm physical_key\n\
+         store \"a.txt\" into hot\n",
+    );
+    assert_eq!(r.did, ["store hot/a.txt", "delete hot/a.txt", "store hot/a.txt"]);
+    assert_eq!(r.holds(), ["hot/a.txt"]);
+}
+
+// Pipelines.
+
+#[test]
+fn a_pipeline_runs_every_store_and_verifies_each() {
+    let r = run(
+        "pipeline both {\n\
+             encode \"a.txt\" using Ternary, protect with redundancy 4x, store into hot,\n\
+             encode \"b.txt\" using YinYang, protect with redundancy 6x, store into cold,\n\
+             verify roundtrip\n\
+         }\n",
+    );
+    assert_eq!(r.did, ["store hot/a.txt", "store cold/b.txt"]);
+    let (a, b) = (r.os.catalog.get_by_name("hot/a.txt").unwrap(), r.os.catalog.get_by_name("cold/b.txt").unwrap());
+    assert_eq!((a.rs_parity_per_stripe, a.codec.as_str()), (4, "ternary-rotating-cipher"));
+    assert_eq!((b.rs_parity_per_stripe, b.codec.as_str()), (6, "yin-yang"));
+    let steps = r.outcome.unwrap();
+    let verified: Vec<&String> = steps.iter().filter(|s| s.starts_with("✓ verify roundtrip")).collect();
+    assert_eq!(verified.len(), 2, "{steps:?}");
+}
+
+/// One encoded file can go into several pools.
+#[test]
+fn a_pipeline_stores_one_encoded_file_into_each_pool_it_names() {
+    let r = run("pipeline copies { encode \"a.txt\" using Ternary, protect with redundancy 4x, store into hot, store into cold }\n");
+    assert_eq!(r.did, ["store hot/a.txt", "store cold/a.txt"]);
+}
+
+/// A step written after the store it applies to still applies when nothing
+/// before the store set it, which is the order 1.0 accepted.
+#[test]
+fn a_pipelines_only_encode_protect_and_verify_apply_in_any_order() {
+    for steps in [
+        "encode \"a.txt\" using YinYang, protect with redundancy 6x, store into hot, verify roundtrip",
+        "store into hot, verify roundtrip, protect with redundancy 6x, encode \"a.txt\" using YinYang",
+        "verify roundtrip, protect with redundancy 6x, encode \"a.txt\" using YinYang, store into hot",
+    ] {
+        let r = run(&format!("pipeline any_order {{ {steps} }}\n"));
+        assert_eq!(r.did, ["store hot/a.txt"], "{steps}");
+        let file = r.os.catalog.get_by_name("hot/a.txt").unwrap();
+        assert_eq!((file.rs_parity_per_stripe, file.codec.as_str()), (6, "yin-yang"), "{steps}");
+        assert!(r.outcome.unwrap().iter().any(|s| s.starts_with("✓ verify roundtrip: 'hot/a.txt'")), "{steps}");
+    }
+}
+
+/// A pipeline names pools the way a store does: a parameter or a loop
+/// variable as well as a declared pool, and the nearest one of that name.
+#[test]
+fn a_pipeline_stores_into_the_pool_its_name_means_there() {
+    let pipeline = |pool: &str| format!("pipeline p {{ encode \"a.txt\" using Ternary, protect with redundancy 4x, store into {pool} }}");
+    assert_eq!(run(&format!("fn f(target: Pool<Illumina>) returns Void {{ {} }}\nlet x: Void = f(cold)\n", pipeline("target"))).did, ["store cold/a.txt"]);
+    assert_eq!(run(&format!("fn f(hot: Pool<Illumina>) returns Void {{ {} }}\nlet x: Void = f(cold)\n", pipeline("hot"))).did, ["store cold/a.txt"]);
+    assert_eq!(run(&format!("for hot in [cold, hot] {{ {} }}\n", pipeline("hot"))).did, ["store cold/a.txt", "store hot/a.txt"]);
+    assert_eq!(errors(&pipeline("nowhere")), ["E-PIPELINE-POOL-UNDECLARED"]);
+}
+
+#[test]
+fn a_pipeline_inside_a_function_or_closure_runs() {
+    let pipeline = "pipeline p { encode \"a.txt\" using Ternary, protect with redundancy 4x, store into hot }";
+    assert_eq!(run(&format!("fn f() returns Void {{ {pipeline} }}\nlet x: Void = f()\n")).did, ["store hot/a.txt"]);
+    assert_eq!(run(&format!("let c: Fn() -> Void = fn() -> Void {{ {pipeline} }}\nlet x: Void = c()\n")).did, ["store hot/a.txt"]);
+}
+
 // Quoted and unquoted names.
 
 #[test]
@@ -147,4 +243,113 @@ fn put(job: Job) returns Void {
 let x: Void = put(Job::Put(\"b.txt\"))
 ";
     assert_eq!(run(by_pattern).did, ["store hot/b.txt"]);
+}
+
+// Variables that hold a file.
+
+#[test]
+fn a_top_level_file_variable_names_its_file() {
+    let r = run("let name: File = \"a.txt\"\nlet again: File = name\nstore name into hot\nstore again into cold\ndelete name from hot confirm physical_key\n");
+    assert_eq!(r.did, ["store hot/a.txt", "store cold/a.txt", "delete hot/a.txt"]);
+}
+
+#[test]
+fn a_stored_file_is_stored_and_deleted_through_its_variable() {
+    let mut r = run(
+        "fn copy() returns Result<DnaFile, Str> {\n\
+             let saved: DnaFile = (store \"a.txt\" into hot)?\n\
+             let second: DnaFile = (store saved into cold)?\n\
+             let gone: Void = (delete saved from hot confirm physical_key)?\n\
+             let last: DnaFile = (store second into hot)?\n\
+         }\n\
+         let r: Result<DnaFile, Str> = copy()\n",
+    );
+    assert_eq!(r.did, ["store hot/a.txt", "store cold/a.txt", "delete hot/a.txt", "store hot/a.txt"]);
+    for path in ["hot/a.txt", "cold/a.txt"] {
+        assert_eq!(r.os.dna_read(path).unwrap(), b"the contents of a.txt", "{path}");
+    }
+}
+
+/// The copy comes out of the pool, so it fails once the file has left it.
+#[test]
+fn a_deleted_files_variable_cannot_be_stored_again() {
+    let r = run(
+        "fn f() returns Result<DnaFile, Str> {\n\
+             let saved: DnaFile = (store \"a.txt\" into hot)?\n\
+             let gone: Void = (delete saved from hot confirm physical_key)?\n\
+             let again: DnaFile = (store saved into cold)?\n\
+         }\n\
+         let r: Result<DnaFile, Str> = f()\n",
+    );
+    assert_eq!(r.did, ["store hot/a.txt", "delete hot/a.txt"]);
+    assert!(r.outcome.unwrap().iter().any(|s| s.starts_with("✗ store into cold") && s.contains("hot/a.txt")));
+}
+
+// Noise.
+
+/// How many strands the pool holds of `name`, and how many it would with
+/// one clean copy of each.
+fn strands(r: &Run, name: &str) -> (usize, usize) {
+    let file = r.os.catalog.get_by_name(name).unwrap_or_else(|| panic!("{name} is not stored"));
+    (r.os.pool.get_file_strands(&file.file_id).len(), file.total_strands())
+}
+
+#[test]
+fn noise_ends_with_the_simulated_store_that_asked_for_it() {
+    let r = run(
+        "simulate store \"a.txt\" into hot { coverage: 5x }\nstore \"b.txt\" into hot\n\
+         let s: Result<DnaFile, Str> = simulate store \"a.txt\" into cold { coverage: 5x }\nlet t: Result<DnaFile, Str> = store \"b.txt\" into cold\n",
+    );
+    for pool in ["hot", "cold"] {
+        let (held, clean) = strands(&r, &format!("{pool}/a.txt"));
+        assert!(held > clean, "{pool}: the simulated store wrote {held} strands of {clean}");
+        let (held, clean) = strands(&r, &format!("{pool}/b.txt"));
+        assert_eq!(held, clean, "{pool}: the real store is noisy");
+    }
+    assert!(!r.os.simulate_noise);
+}
+
+// Functions whose value is not a `Result`.
+
+#[test]
+fn a_function_runs_whatever_it_returns() {
+    let r = run(
+        "fn name_it() returns File {\n  store \"a.txt\" into hot\n  let f: File = \"b.txt\"\n}\n\
+         fn pick(target: Pool<Illumina>) returns Pool<Illumina> {\n  store \"c.txt\" into target\n  let same: Pool<Illumina> = target\n}\n\
+         let name: File = name_it()\nstore name into cold\nlet where_to: Pool<Illumina> = pick(hot)\nstore \"keep\" into where_to\n\
+         let found: Void = retrieve from hot where { name = \"a.txt\" }\n",
+    );
+    assert_eq!(r.did, ["store hot/a.txt", "store cold/b.txt", "store hot/c.txt", "store hot/keep"]);
+    assert!(r.outcome.unwrap().iter().any(|s| s.starts_with("✓ retrieve from hot")));
+}
+
+// Programs that could never work.
+
+/// A parameter hides a declared pool of its own name, simulated or not.
+#[test]
+fn a_store_never_reaches_a_declared_pool_its_target_hides() {
+    let r = run(
+        "enum Job { Put, Skip }\nfn act(hot: Pool<Illumina>, job: Job) returns Result<DnaFile, Str> {\n  let r: Result<DnaFile, Str> = match job { Put => store \"a.txt\" into hot, Skip => store \"a.txt\" into cold }\n}\nlet x: Result<DnaFile, Str> = act(noisy, Job::Put)\n",
+    );
+    assert_eq!(r.did, Vec::<String>::new());
+    assert_eq!(r.holds(), Vec::<String>::new());
+}
+
+// One parity rule.
+
+#[test]
+fn a_store_writes_the_same_parity_wherever_it_is_written() {
+    let mut parity = Vec::new();
+    for body in [
+        "store \"a.txt\" into hot { redundancy: 1x }\n",
+        "let r: Result<DnaFile, Str> = store \"a.txt\" into hot { redundancy: 1x }\n",
+        "fn f() returns Void { store \"a.txt\" into hot { redundancy: 1x } }\nlet x: Void = f()\n",
+        "let c: Fn() -> Void = fn() -> Void { store \"a.txt\" into hot { redundancy: 1x } }\nlet x: Void = c()\n",
+        "pipeline p { encode \"a.txt\" using Ternary, protect with redundancy 1x, store into hot }\n",
+        "fn f() returns Void { pipeline p { encode \"a.txt\" using Ternary, protect with redundancy 1x, store into hot } }\nlet x: Void = f()\n",
+    ] {
+        let r = run(body);
+        parity.push(r.os.catalog.get_by_name("hot/a.txt").unwrap_or_else(|| panic!("{body}")).rs_parity_per_stripe);
+    }
+    assert_eq!(parity, [4; 6]);
 }

@@ -28,6 +28,10 @@ pub enum Value {
     /// `store`/`delete`/`retrieve` against the parameter's name resolve to
     /// this pool.
     PoolRef(String),
+    /// A simulated, synthesized, sequenced or recovered pool bound to a
+    /// `Pool<...>` name: it exists only while checking, and the name must
+    /// not be mistaken for a declared pool's.
+    SimulatedPool,
     /// A plain `Str` value -- today, only ever an `Err`'s message bound
     /// by a `match` arm's `Err(<name>)` pattern (see `codegen::eval_expr`'s
     /// `Expr::Match` arm). Contrast `EvalOutcome::Err`, which is the same
@@ -100,7 +104,7 @@ impl Value {
             (TypeExpr::DnaFile, value) => matches!(value, Value::Str(_) | Value::DnaFile { .. }),
             // A declared pool passed by name, or a simulated pool, which
             // exists only at compile time.
-            (TypeExpr::Pool(_), value) => matches!(value, Value::PoolRef(_) | Value::Unit),
+            (TypeExpr::Pool(_), value) => matches!(value, Value::PoolRef(_) | Value::SimulatedPool | Value::Unit),
             (TypeExpr::Strand | TypeExpr::Sequence | TypeExpr::Recovery, _) => true,
         }
     }

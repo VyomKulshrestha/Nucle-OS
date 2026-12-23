@@ -106,36 +106,30 @@ pub fn collect_hardware_requests(program: &Program) -> Vec<HardwareRequest> {
                     file,
                     profile,
                     effect: Effect::Synthesis,
-                    verify_roundtrip,
                     ..
-                } => {
-                    let mut requests = vec![HardwareRequest {
-                        effect: Effect::Synthesis,
-                        target: file.clone(),
-                        profile: Some(profile.to_string()),
-                        confirmation: "hardware".into(),
-                        detail: RequestType::Synthesis {
-                            file_name: file.clone(),
-                            profile: profile.to_string(),
-                        },
-                    }];
-                    // A `pipeline { ..., verify roundtrip }` stage is a
-                    // read-only QC check on top of the synthesis request
-                    // above -- again `Effect::Pure`, no `--confirm` needed.
-                    if verify_roundtrip {
-                        requests.push(HardwareRequest {
-                            effect: Effect::Pure,
-                            target: file.clone(),
-                            profile: None,
-                            confirmation: String::new(),
-                            detail: RequestType::Qc {
-                                file_name: file,
-                                checks: vec!["roundtrip".to_string()],
-                            },
-                        });
-                    }
-                    requests
-                }
+                } => vec![HardwareRequest {
+                    effect: Effect::Synthesis,
+                    target: file.clone(),
+                    profile: Some(profile.to_string()),
+                    confirmation: "hardware".into(),
+                    detail: RequestType::Synthesis {
+                        file_name: file,
+                        profile: profile.to_string(),
+                    },
+                }],
+                // A `pipeline { ..., verify roundtrip }` stage is a
+                // read-only QC check on top of the synthesis request before
+                // it -- again `Effect::Pure`, no `--confirm` needed.
+                MirOp::VerifyRoundtrip { file, .. } => vec![HardwareRequest {
+                    effect: Effect::Pure,
+                    target: file.clone(),
+                    profile: None,
+                    confirmation: String::new(),
+                    detail: RequestType::Qc {
+                        file_name: file,
+                        checks: vec!["roundtrip".to_string()],
+                    },
+                }],
                 MirOp::Delete {
                     file,
                     effect: Effect::Destructive,

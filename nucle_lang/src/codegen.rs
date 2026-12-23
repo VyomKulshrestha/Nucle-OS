@@ -1,26 +1,23 @@
-//! VFS backend for NucleScript.
+//! VFS backend for NucleScript: the interpreter `nucle run` runs programs
+//! with.
 //!
-//! Two execution paths live here, and it's important to keep straight
-//! which is which:
-//!   - The pre-existing "replay a flat op list" path (`VfsCall`,
-//!     `execute_vfs_call`) drives every `Declaration::Operation`/
-//!     `Declaration::Pipeline` in a program exactly as it always has --
-//!     unchanged code, just reached through `execute_program`'s
-//!     per-declaration dispatch now instead of a standalone loop.
-//!   - The new interpreter (`eval_expr`/`exec_function_body`/
-//!     `call_user_function`, `value::Value`/`value::EvalOutcome`) is what
-//!     makes `Result<T, E>`/`?` real: it runs directly off the
-//!     already-desugared `Program`, never through `middle::MirOp` at
-//!     all -- MIR still has zero notion of control flow or function
-//!     bodies, and stays that way. A user-defined function's body is
-//!     executed here for the first time in this compiler's history;
-//!     before this, a function call was purely a compile-time signature
-//!     lookup (see `typeck::TypeChecker::infer_expr`'s `FunctionCall`
-//!     arm), never something that actually ran.
+//! [`execute_program`] walks the checked, desugared `Program` one
+//! declaration at a time, and a function's or closure's body is walked by
+//! the same `exec_declaration`, so a statement means the same thing
+//! wherever it is written and nothing can run out of the order it is
+//! written in. There is no second list of operations to keep in step with
+//! the program: `middle::MirProgram` serves `nucle plan`, `nucle explain`
+//! and the hardware requests, and only its two rules that decide what a
+//! store writes are used here (`middle::redundancy_written` and
+//! `middle::lower_pipeline`).
+//!
+//! `value::Value`/`value::EvalOutcome` are what make `Result<T, E>`/`?`
+//! real: an expression evaluates to a value, or to an `Err` on its way out
+//! of the function it is in.
 
 use crate::ast::*;
 use crate::effects::{effect_satisfies_annotation, function_table, FunctionTable};
-use crate::middle::{lower_program, MirOp};
+use crate::middle::{lower_pipeline, redundancy_written, MirOp};
 use crate::typeck::TypeReport;
 use crate::value::{EvalOutcome, Value};
 use nucle_synth::noise::SimulationConfig;
@@ -32,32 +29,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone)]
 pub struct CompiledPlan {
     pub program: Program,
-    pub calls: Vec<VfsCall>,
     pub type_report: TypeReport,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum VfsCall {
-    Store {
-        file: String,
-        pool: String,
-        codec: Codec,
-        redundancy: usize,
-        simulate: bool,
-        coverage: usize,
-        profile: Profile,
-        verify_roundtrip: bool,
-        retain_years: Option<f64>,
-        storage: Option<StorageSpec>,
-    },
-    Retrieve {
-        pool: String,
-        query: String,
-    },
-    Delete {
-        file: String,
-        pool: String,
-    },
 }
 
 #[derive(Debug, Clone)]
@@ -138,13 +110,15 @@ fn observe(effect: Effect, confirmed: bool, target: String) {
 }
 
 /// `value` as bound into a slot of type `ty`: a closure entering a
-/// `Fn(...) -> T confirm ...` slot takes on that ceiling.
+/// `Fn(...) -> T confirm ...` slot takes on that ceiling, and nothing at
+/// all in a `Pool<...>` slot is a pool that exists only while checking.
 fn bound_into(value: Value, ty: &TypeExpr) -> Value {
     match (value, ty) {
         (Value::Closure { params, return_type, body, captured_env, mut ceilings }, TypeExpr::Fn(_, _, Some(ceiling))) => {
             ceilings.push(*ceiling);
             Value::Closure { params, return_type, body, captured_env, ceilings }
         }
+        (Value::Unit, TypeExpr::Pool(_)) => Value::SimulatedPool,
         (value, _) => value,
     }
 }
@@ -169,104 +143,7 @@ fn check_conforms(value: &Value, ty: &TypeExpr, pools: &HashMap<String, PoolDecl
 }
 
 pub fn compile_program(program: Program, type_report: TypeReport) -> CompiledPlan {
-    let mir = lower_program(&program);
-    let mut calls = Vec::new();
-    for op in mir.ops {
-        match op {
-            MirOp::Store {
-                file,
-                pool,
-                codec,
-                redundancy,
-                simulate,
-                coverage,
-                profile,
-                verify_roundtrip,
-                retain_years,
-                storage,
-                ..
-            } => calls.push(VfsCall::Store {
-                file,
-                pool,
-                codec,
-                redundancy,
-                simulate,
-                coverage,
-                profile,
-                verify_roundtrip,
-                retain_years,
-                storage,
-            }),
-            MirOp::Retrieve { pool, query, .. } => calls.push(VfsCall::Retrieve { pool, query }),
-            MirOp::Delete { file, pool, .. } => calls.push(VfsCall::Delete { file, pool }),
-            MirOp::PoolSchema { .. } | MirOp::ProbabilisticBind { .. } => {}
-        }
-    }
-
-    CompiledPlan { program, calls, type_report }
-}
-
-/// Runs one already-lowered `VfsCall` against `os`, exactly as the old
-/// flat `for call in &plan.calls` loop did before `execute_program` was
-/// restructured to walk declarations directly -- copied verbatim (same
-/// `.map_err(...)?` calls, same abort-the-whole-run-on-first-failure
-/// semantics, same `steps.push(...)` messages), not rewritten, so a
-/// program using none of `Result<T, E>`/`?`'s new syntax produces
-/// byte-identical output (see `nucle_lang/tests/result_backward_compat.rs`).
-/// `delete_confirmed` is whether the `delete` this call came from carried
-/// `confirm physical_key`, which the lowered call itself no longer holds.
-fn execute_vfs_call(call: &VfsCall, delete_confirmed: bool, os: &mut NucleOS, base_dir: &Path, steps: &mut Vec<String>) -> Result<(), String> {
-    match call {
-        VfsCall::Store { file, pool, codec, redundancy, simulate, coverage, profile, verify_roundtrip, retain_years, storage } => {
-            let path = resolve_source_path(base_dir, file);
-            let data = std::fs::read(&path)
-                .map_err(|err| format!("failed to read '{}': {}", path.display(), err))?;
-            let filename = pool_path(pool, file);
-
-            if *simulate {
-                os.simulate_noise = true;
-                os.noise_config = SimulationConfig::realistic(profile_to_hardware(*profile), *coverage as u32, 42);
-            }
-
-            let codec_kind = codec_to_vfs_kind(*codec);
-            observe(if *simulate { Effect::Pure } else { Effect::Synthesis }, true, filename.clone());
-            let result = os.dna_write_with_codec(&filename, &data, *redundancy, codec_kind)?;
-            steps.push(format!("✓ store into {}: {}", pool, result));
-            if let (Some(years), Some(storage)) = (retain_years, storage) {
-                check_retention(os, &result, storage, *years, steps)?;
-            }
-
-            if *verify_roundtrip {
-                let recovered = os.dna_read(&filename)?;
-                if recovered == data {
-                    steps.push(format!("✓ verify roundtrip: '{}' recovered exactly", filename));
-                } else {
-                    return Err(format!("roundtrip verification failed for '{}'", filename));
-                }
-            }
-        }
-        VfsCall::Retrieve { pool, query } => {
-            let results = search_pool(os, pool, query, 10);
-            if results.is_empty() {
-                steps.push(format!("- retrieve from {} where {}: no matches", pool, query));
-            } else {
-                steps.push(format!("✓ retrieve from {} where {}: {} match(es)", pool, query, results.len()));
-                for result in results {
-                    steps.push(format!("  - {}", result));
-                }
-            }
-        }
-        VfsCall::Delete { file, pool } => {
-            let filename = pool_path(pool, file);
-            observe(Effect::Destructive, delete_confirmed, filename.clone());
-            let result = os.dna_delete(&filename)?;
-            steps.push(format!(
-                "delete from {}: removed '{}' ({} strands)",
-                pool, result.filename, result.strands_removed
-            ));
-        }
-    }
-    Ok(())
+    CompiledPlan { program, type_report }
 }
 
 pub fn execute_program(
@@ -301,108 +178,16 @@ pub fn execute_program(
         })
         .collect();
     let mut env: HashMap<String, Value> = HashMap::new();
-    // `plan.calls` is a strict, order-preserving subsequence of
-    // `plan.program.declarations` (built by `compile_program` via
-    // `middle::lower_program`, which walks the same declarations in the
-    // same order and skips everything that isn't a Store/Retrieve/Delete/
-    // Pipeline) -- so walking declarations and pulling the next `VfsCall`
-    // whenever one of those shapes is encountered reproduces the exact
-    // same execution order as the old flat replay loop, without
-    // duplicating pool-lookup/pipeline-lowering logic here.
-    let mut calls = plan.calls.iter();
-
+    // Top-level `?` is impossible: typeck rejects it outside a
+    // `Result`-returning function (`E-TRY-OUTSIDE-RESULT-FN`). A failed
+    // statement, here or in a function that does not return a `Result`,
+    // stops the run.
     for (index, declaration) in plan.program.declarations.iter().enumerate() {
         CURRENT_DECLARATION.with(|d| d.set(index));
-        match declaration {
-            Declaration::Operation(Operation::Store(_))
-            | Declaration::Operation(Operation::Retrieve(_))
-            | Declaration::Operation(Operation::Delete(_))
-            | Declaration::Pipeline(_) => {
-                let delete_confirmed = matches!(declaration, Declaration::Operation(Operation::Delete(op)) if op.confirmed);
-                if let Some(call) = calls.next() {
-                    execute_vfs_call(call, delete_confirmed, os, base_dir, &mut steps)?;
-                }
-            }
-            Declaration::Operation(Operation::Decode(op)) => exec_decode_reads(op, base_dir, &mut steps)?,
-            Declaration::For(for_decl) if for_decl.files_of.is_some() => {
-                let mut calling = HashSet::new();
-                run_files_loop(for_decl, &mut env, &funcs, &pools, os, base_dir, &mut steps, &mut calling).into_value()?;
-            }
-            Declaration::Let(binding) if is_result_producing(&binding.expr, &funcs) => {
-                // Top-level `?` is impossible here: typeck rejects `?`
-                // outside a `Result`-returning function
-                // (`E-TRY-OUTSIDE-RESULT-FN`). But a call to a
-                // *non*-`Result`-returning function CAN still surface a
-                // raw `EvalOutcome::Err` at this point -- a statement-
-                // form `store`/`delete` failing somewhere inside that
-                // function's own body (see `exec_function_body`'s doc
-                // comment), never caught by any `Result`-returning
-                // boundary along the way. Matching the statement form's
-                // own "abort unconditionally" contract, that aborts the
-                // whole run here too, rather than being silently
-                // discarded.
-                let mut calling = HashSet::new();
-                let outcome = eval_expr(&binding.expr, &env, &funcs, &pools, os, base_dir, &mut steps, &mut calling);
-                let value = outcome.into_value()?;
-                check_conforms(&value, &binding.annotation, &pools, || format!("'{}'", binding.name));
-                env.insert(binding.name.clone(), bound_into(value, &binding.annotation));
-            }
-            _ => {}
-        }
+        exec_declaration(declaration, &mut env, &funcs, &pools, os, base_dir, &mut steps, &mut HashSet::new())?;
     }
 
     Ok(ExecutionReport { type_report: plan.type_report.clone(), steps, pool_status: os.dna_stat() })
-}
-
-/// Whether a `let` binding's expression needs the real interpreter
-/// (`eval_expr`) rather than being left alone exactly as before -- true
-/// only for the shapes that actually need real runtime evaluation.
-/// `Pool<...>`-shaped bindings, `SimulatePool`/`SynthesizePool`/
-/// `SequencePool`, and a call to a function returning one of the
-/// compile-time-only types (`Pool<...>`/`Strand`/`Sequence`/`File`/
-/// `Recovery` -- none of which `value::Value` has a runtime
-/// representation for at all) are untouched by this function and
-/// untouched by `execute_program`'s per-declaration loop -- exactly as
-/// before, since none of those ever produced a `VfsCall`/needed runtime
-/// action either. `Expr::EnumConstruct` needs this too, or a top-level
-/// `let plan: RecoveryPlan = RecoveryPlan::Retry` would silently never
-/// populate `env` -- function-body-local `let`s are unaffected either
-/// way (`exec_function_body` calls `eval_expr` unconditionally for
-/// every one, regardless of this function).
-///
-/// **A real, pre-existing gap this closes**: a call to a function
-/// returning anything *other* than `Result<_, _>` (most commonly
-/// `Void`) used to be treated as never needing real evaluation --
-/// correct before statement-form `store`/`retrieve`/`delete` inside a
-/// function body could execute for real, but wrong afterward: a
-/// top-level `let result: Void = do_thing()` where `do_thing`'s body has
-/// a real statement-form `store`/`delete` silently never ran it at all,
-/// with no error, no diagnostic, nothing -- discovered while building
-/// the effect-annotated-`Fn(...)`-types example, whose whole point is a
-/// top-level call chain into a genuinely `Destructive` closure. Fixed by
-/// routing *any* function call through `eval_expr` except a call to one
-/// of the five compile-time-only return types above, which `eval_expr`
-/// has no `Value` shape to produce for anyway.
-///
-/// A plain name or string literal is evaluated too, so `let h: Fn() -> Void
-/// = c` or `let name: File = "a.txt"` at top level binds a real value: left
-/// out, a later call through `h` found nothing to call, and `name` reached a
-/// function as an empty placeholder instead of its text.
-fn is_result_producing(expr: &Expr, funcs: &FunctionTable) -> bool {
-    match expr {
-        Expr::StoreExpr(_) | Expr::DeleteExpr(_) | Expr::Try(_) | Expr::Match { .. } | Expr::EnumConstruct { .. } => true,
-        Expr::Variable(_) | Expr::StringLiteral(_) => true,
-        // A closure literal's own scrutinee is always `Result`-shaped in
-        // the sense that it always needs real evaluation: capture is a
-        // real `env.clone()` at the exact point of the literal, which
-        // only happens by actually running `eval_expr` on it.
-        Expr::Closure { .. } => true,
-        Expr::FunctionCall { name, .. } => !matches!(
-            funcs.get(name).map(|f| &f.return_type),
-            Some(TypeExpr::Pool(_)) | Some(TypeExpr::Strand) | Some(TypeExpr::Sequence) | Some(TypeExpr::File) | Some(TypeExpr::Recovery)
-        ),
-        _ => false,
-    }
 }
 
 /// Evaluates one `Expr` to a `Value`/short-circuiting `Err` -- the core
@@ -436,8 +221,8 @@ fn eval_expr(
                 other
             }
         },
-        Expr::StoreExpr(op) => eval_store_expr(op, env, pools, os, base_dir, steps),
-        Expr::DeleteExpr(op) => eval_delete_expr(op, env, os, steps),
+        Expr::StoreExpr(op) => EvalOutcome::Value(Value::Result(exec_store(op, env, pools, os, base_dir, steps).map(Box::new))),
+        Expr::DeleteExpr(op) => EvalOutcome::Value(Value::Result(exec_delete(op, env, os, steps).map(Box::new))),
         Expr::Ok(inner) => match eval_expr(inner, env, funcs, pools, os, base_dir, steps, calling) {
             EvalOutcome::Value(v) => EvalOutcome::Value(Value::Result(Ok(Box::new(v)))),
             err @ EvalOutcome::Err(_) => err,
@@ -499,7 +284,7 @@ fn eval_expr(
         // ast.rs), so there is no value to produce, but the search still
         // runs and is logged exactly like the statement form.
         Expr::RetrieveExpr(op) => {
-            exec_retrieve_stmt(&RetrieveOp { pool: resolve_pool_arg(&op.pool, env).to_string(), ..op.clone() }, os, steps);
+            exec_retrieve(op, env, os, steps);
             EvalOutcome::Value(Value::Unit)
         }
         Expr::Variable(name) => match env.get(name) {
@@ -543,6 +328,11 @@ fn eval_expr(
                     eval_expr(data, env, funcs, pools, os, base_dir, steps, calling)
                 });
             }
+            // `consensus_vote(pool, coverage: N)` is worked out by the
+            // checker; its recovered pool has no runtime shape.
+            if name == "consensus_vote" {
+                return EvalOutcome::Value(Value::Unit);
+            }
             // Closures resolve first, same priority `typeck::TypeChecker`
             // already validated the program against (a closure-bound
             // name shadows a same-named global function) -- see
@@ -574,16 +364,13 @@ fn eval_expr(
         // what makes a `File`/`Str`-typed parameter's argument (a plain
         // string literal at the call site) become a real, bound value
         // inside the callee's `env` (`call_user_function`'s param-
-        // binding loop is already fully generic), which `resolve_file_arg`
+        // binding loop is already fully generic), which `Source::resolve`
         // then picks up for a `store`/`delete` referencing it by name.
         Expr::StringLiteral(s) => EvalOutcome::Value(Value::Str(s.clone())),
         // Everything else (`SimulatePool`/`SynthesizePool`/`SequencePool`/
-        // `Number`/`BinaryOp`/`Not`) is never Result-shaped, and
-        // `is_result_producing` never routes a binding with one of these
-        // as its top-level expression into `eval_expr` at all -- this arm
-        // only matters for a nested occurrence (e.g. a function-call
-        // argument), where a placeholder is enough since nothing
-        // downstream inspects it as anything but an opaque value.
+        // `Number`/`BinaryOp`/`Not`) exists only while checking: the
+        // checker has worked out all there is to know about it, and a
+        // placeholder stands for it here.
         _ => EvalOutcome::Value(Value::Unit),
     }
 }
@@ -630,42 +417,205 @@ fn run_match_arm(
     eval_expr(&arm.body, &arm_env, funcs, pools, os, base_dir, steps, calling)
 }
 
-/// `store <file> into <pool> { ... }` in expression position. Mirrors
-/// `execute_vfs_call`'s `VfsCall::Store` arm's actual VFS-calling logic
-/// (same pool-lookup-derived redundancy/coverage defaults, same
-/// simulate-mode wiring, same codec resolution) since both surface forms
-/// ultimately need to do the identical thing to `os` -- the only
-/// difference is that a real failure here becomes a `Value::Result(Err)`
-/// instead of a hard `Result::Err` that aborts the whole run.
-/// Resolves a `StoreOp`/`DeleteOp`'s `file` field through `env` first --
-/// if it names a bound `Value::Str` (e.g. a `File`-typed function
-/// parameter's real argument, or any other `Str`-typed binding), its
-/// string content is the real filename; otherwise `op.file` is used
-/// literally, exactly as it always has been (every existing example, none
-/// of which pass a filename through a parameter). This is what makes
-/// `store data into pool` -- the parser's own "file variable" syntax,
-/// accepted since it was written but never actually resolved -- do
-/// something real when `data` is a bound parameter, instead of silently
-/// treating the identifier's own text as a literal path.
-/// A `store`/`delete`/`retrieve` target that names a `Pool<...>` parameter
-/// resolves to the declared pool the caller passed; any other name is a
-/// pool declared directly.
-fn resolve_pool_arg<'a>(pool: &'a str, env: &'a HashMap<String, Value>) -> &'a str {
+/// The declared pool `pool` names here: the one the caller passed, for a
+/// `Pool<...>` parameter or another name for one, and otherwise the pool
+/// itself. `None` for a pool that is simulated, synthesized, sequenced or
+/// recovered: those exist only while checking and hold no files, even when
+/// the name hides a declared pool of the same name.
+fn resolve_pool<'a>(pool: &'a str, env: &'a HashMap<String, Value>) -> Option<&'a str> {
     match env.get(pool) {
-        Some(Value::PoolRef(real)) => real,
-        _ => pool,
+        Some(Value::PoolRef(real)) => Some(real),
+        Some(Value::SimulatedPool) => None,
+        _ => Some(pool),
     }
 }
 
-/// A quoted file name is that file, whatever variables are in scope.
-fn resolve_file_arg<'a>(file: &'a FileArg, env: &'a HashMap<String, Value>) -> &'a str {
-    match file {
-        FileArg::Quoted(path) => path,
-        FileArg::Name(name) => match env.get(name) {
-            Some(Value::Str(path)) => path,
-            _ => name,
-        },
+/// Why nothing can be stored in or deleted from a pool `resolve_pool` found
+/// nothing for.
+fn holds_no_files(pool: &str) -> String {
+    format!("'{pool}' is a simulated, synthesized, sequenced or recovered pool, which holds no files; name a declared pool")
+}
+
+/// The declaration of the pool called `name`. Only the program's own pools
+/// exist when it runs, not one declared inside a function.
+fn declared_pool<'a>(name: &str, pools: &'a HashMap<String, PoolDecl>) -> Result<&'a PoolDecl, String> {
+    pools.get(name).ok_or_else(|| {
+        fault(format!("store into '{name}', which is not a pool the program declares at its top level"));
+        format!("pool '{name}' is not declared at the program's top level")
+    })
+}
+
+/// The file a `store` or `delete` works on, with its name resolved.
+enum Source {
+    /// A path on disk, as the program writes it, relative to its folder.
+    Disk(String),
+    /// A file a pool already holds, by its `<pool>/<name>`.
+    Stored(String),
+}
+
+impl Source {
+    /// Only an unquoted name can be a variable, and only one that holds a
+    /// file counts; any other name is the file called that.
+    fn resolve(file: &FileArg, env: &HashMap<String, Value>) -> Source {
+        if let FileArg::Name(name) = file {
+            match env.get(name) {
+                Some(Value::Str(path)) => return Source::Disk(path.clone()),
+                Some(Value::DnaFile { filename, .. }) => return Source::Stored(filename.clone()),
+                _ => {}
+            }
+        }
+        Source::Disk(file.to_string())
     }
+
+    /// The file's bytes. A stored one is decoded from its strands, so a
+    /// copy into another pool needs nothing left on disk.
+    fn read(&self, os: &mut NucleOS, base_dir: &Path) -> Result<Vec<u8>, String> {
+        match self {
+            Source::Disk(file) => {
+                let path = resolve_source_path(base_dir, file);
+                std::fs::read(&path).map_err(|err| format!("failed to read '{}': {}", path.display(), err))
+            }
+            Source::Stored(path) => os.dna_read(path).map_err(|err| format!("failed to read '{path}' back: {err}")),
+        }
+    }
+
+    /// Where the file goes when stored into `pool`, and so where a `delete`
+    /// finds it.
+    fn path_in(&self, pool: &str) -> String {
+        match self {
+            Source::Disk(file) => pool_path(pool, file),
+            Source::Stored(path) => format!("{pool}/{}", path.split_once('/').map_or(path.as_str(), |(_, name)| name)),
+        }
+    }
+}
+
+/// How a store writes, from its options and its pool.
+struct StoreSettings {
+    codec: Codec,
+    /// The redundancy asked for; `redundancy_written` may raise it.
+    redundancy: usize,
+    coverage: usize,
+    profile: Profile,
+    simulate: bool,
+    retain: Option<(f64, StorageSpec)>,
+}
+
+/// Every store a program runs ends here: a statement's, an expression's and
+/// a pipeline's. Gives back where the file went and what was in it, or why
+/// it failed, which is logged either way.
+fn store_file(source: &Source, pool: &str, settings: &StoreSettings, os: &mut NucleOS, base_dir: &Path, steps: &mut Vec<String>) -> Result<(String, Vec<u8>), String> {
+    let failed = |steps: &mut Vec<String>, msg: String| {
+        steps.push(format!("✗ store into {pool}: {msg}"));
+        Err(msg)
+    };
+    let data = match source.read(os, base_dir) {
+        Ok(data) => data,
+        Err(msg) => return failed(steps, msg),
+    };
+    let path = source.path_in(pool);
+    let redundancy = redundancy_written(settings.profile, settings.coverage, settings.redundancy);
+
+    observe(if settings.simulate { Effect::Pure } else { Effect::Synthesis }, true, path.clone());
+    // The noise is this store's alone: whatever the file system was set to
+    // before, it is set to again for the next one.
+    let before = (os.simulate_noise, os.noise_config.clone());
+    if settings.simulate {
+        os.simulate_noise = true;
+        os.noise_config = SimulationConfig::realistic(profile_to_hardware(settings.profile), settings.coverage as u32, 42);
+    }
+    let written = os.dna_write_with_codec(&path, &data, redundancy, codec_to_vfs_kind(settings.codec));
+    (os.simulate_noise, os.noise_config) = before;
+
+    let result = match written {
+        Ok(result) => result,
+        Err(msg) => return failed(steps, msg),
+    };
+    steps.push(format!("✓ store into {}: {}", pool, result));
+    if let Some((years, storage)) = &settings.retain {
+        check_retention(os, &result, storage, *years, steps)?;
+    }
+    Ok((path, data))
+}
+
+/// `store <file> into <pool> { ... }`, as a statement or an expression.
+fn exec_store(op: &StoreOp, env: &HashMap<String, Value>, pools: &HashMap<String, PoolDecl>, os: &mut NucleOS, base_dir: &Path, steps: &mut Vec<String>) -> Result<Value, String> {
+    let pool = resolve_pool(&op.pool, env).ok_or_else(|| holds_no_files(&op.pool)).and_then(|name| declared_pool(name, pools));
+    let pool = match pool {
+        Ok(pool) => pool,
+        Err(msg) => {
+            steps.push(format!("✗ store into {}: {}", op.pool, msg));
+            return Err(msg);
+        }
+    };
+    let redundancy = op.options.redundancy.unwrap_or(pool.redundancy);
+    let settings = StoreSettings {
+        codec: pool.codec,
+        redundancy,
+        coverage: op.options.coverage.unwrap_or(redundancy),
+        profile: pool.profile,
+        simulate: op.simulate,
+        retain: op.options.retain_years.zip(pool.storage),
+    };
+    let (filename, _) = store_file(&Source::resolve(&op.file, env), &pool.name, &settings, os, base_dir, steps)?;
+    Ok(Value::DnaFile { filename, pool: pool.name.clone() })
+}
+
+/// `delete <file> from <pool> confirm ...`, as a statement or an expression.
+fn exec_delete(op: &DeleteOp, env: &HashMap<String, Value>, os: &mut NucleOS, steps: &mut Vec<String>) -> Result<Value, String> {
+    let source = Source::resolve(&op.file, env);
+    let pool = resolve_pool(&op.pool, env);
+    let deleted = pool.ok_or_else(|| holds_no_files(&op.pool)).and_then(|pool| {
+        let path = source.path_in(pool);
+        observe(Effect::Destructive, op.confirmed, path.clone());
+        os.dna_delete(&path)
+    });
+    let pool = pool.unwrap_or(&op.pool);
+    match deleted {
+        Ok(result) => {
+            steps.push(format!("delete from {}: removed '{}' ({} strands)", pool, result.filename, result.strands_removed));
+            Ok(Value::Deleted { filename: result.filename, strands_removed: result.strands_removed })
+        }
+        Err(msg) => {
+            steps.push(format!("✗ delete from {pool}: {msg}"));
+            Err(msg)
+        }
+    }
+}
+
+/// A `pipeline`, step by step (see `middle::lower_pipeline`): each store,
+/// and each `verify roundtrip` reading back what was stored before it. One
+/// that stores nothing has nothing to verify either.
+fn exec_pipeline(pipeline: &PipelineDecl, env: &HashMap<String, Value>, pools: &HashMap<String, PoolDecl>, os: &mut NucleOS, base_dir: &Path, steps: &mut Vec<String>) -> Result<(), String> {
+    for step in &pipeline.steps {
+        if let PipelineStep::Store { pool } = step {
+            declared_pool(resolve_pool(pool, env).ok_or_else(|| holds_no_files(pool))?, pools)?;
+        }
+    }
+    let ops = lower_pipeline(pipeline, |name| resolve_pool(name, env).and_then(|name| pools.get(name)).cloned());
+    if ops.is_empty() {
+        steps.push(format!("- pipeline {}: no store step, so nothing was stored or verified", pipeline.name));
+    }
+    let mut stored: HashMap<String, Vec<u8>> = HashMap::new();
+    for op in ops {
+        match op {
+            MirOp::Store { file, pool, codec, redundancy, coverage, profile, simulate, retain_years, storage, .. } => {
+                let settings = StoreSettings { codec, redundancy, coverage, profile, simulate, retain: retain_years.zip(storage) };
+                let (path, data) = store_file(&Source::Disk(file), &pool, &settings, os, base_dir, steps)?;
+                stored.insert(path, data);
+            }
+            MirOp::VerifyRoundtrip { file, pool } => {
+                let path = pool_path(&pool, &file);
+                if stored.get(&path) != Some(&os.dna_read(&path)?) {
+                    return Err(format!("roundtrip verification failed for '{path}'"));
+                }
+                steps.push(format!("✓ verify roundtrip: '{path}' recovered exactly"));
+            }
+            MirOp::PoolSchema { .. } | MirOp::ProbabilisticBind { .. } | MirOp::Retrieve { .. } | MirOp::Delete { .. } => {
+                unreachable!("a pipeline only stores and verifies")
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Physical copies of each sequence the retention check assumes are kept.
@@ -753,78 +703,6 @@ fn search_pool(os: &NucleOS, pool: &str, query: &str, top_k: usize) -> Vec<Strin
         .take(top_k)
         .map(|r| r.to_string())
         .collect()
-}
-
-fn eval_store_expr(op: &StoreOp, env: &HashMap<String, Value>, pools: &HashMap<String, PoolDecl>, os: &mut NucleOS, base_dir: &Path, steps: &mut Vec<String>) -> EvalOutcome {
-    let resolved = resolve_pool_arg(&op.pool, env);
-    let op = &StoreOp { pool: resolved.to_string(), ..op.clone() };
-    let Some(pool) = pools.get(&op.pool) else {
-        // Unreachable for a program that passed type-checking
-        // (`E-STORE-POOL-UNDECLARED` would already have fired) --
-        // defensive only.
-        fault(format!("store into '{}', which is not a declared pool", op.pool));
-        let msg = format!("pool '{}' is not declared", op.pool);
-        steps.push(format!("✗ store into {}: {}", op.pool, msg));
-        return EvalOutcome::Value(Value::Result(Err(msg)));
-    };
-    let redundancy = op.options.redundancy.unwrap_or(pool.redundancy);
-    let coverage = op.options.coverage.unwrap_or(redundancy);
-
-    let file = resolve_file_arg(&op.file, env);
-    let path = resolve_source_path(base_dir, file);
-    let data = match std::fs::read(&path) {
-        Ok(data) => data,
-        Err(err) => {
-            let msg = format!("failed to read '{}': {}", path.display(), err);
-            steps.push(format!("✗ store into {}: {}", op.pool, msg));
-            return EvalOutcome::Value(Value::Result(Err(msg)));
-        }
-    };
-    let filename = pool_path(&op.pool, file);
-
-    if op.simulate {
-        os.simulate_noise = true;
-        os.noise_config = SimulationConfig::realistic(profile_to_hardware(pool.profile), coverage as u32, 42);
-    }
-
-    let codec_kind = codec_to_vfs_kind(pool.codec);
-    observe(if op.simulate { Effect::Pure } else { Effect::Synthesis }, true, filename.clone());
-
-    match os.dna_write_with_codec(&filename, &data, redundancy, codec_kind) {
-        Ok(result) => {
-            steps.push(format!("✓ store into {}: {}", op.pool, result));
-            if let (Some(years), Some(storage)) = (op.options.retain_years, pool.storage) {
-                if let Err(msg) = check_retention(os, &result, &storage, years, steps) {
-                    return EvalOutcome::Value(Value::Result(Err(msg)));
-                }
-            }
-            EvalOutcome::Value(Value::Result(Ok(Box::new(Value::DnaFile { filename: result.filename, pool: op.pool.clone() }))))
-        }
-        Err(msg) => {
-            steps.push(format!("✗ store into {}: {}", op.pool, msg));
-            EvalOutcome::Value(Value::Result(Err(msg)))
-        }
-    }
-}
-
-/// `delete <file> from <pool> confirm ...` in expression position --
-/// same relationship to `execute_vfs_call`'s `VfsCall::Delete` arm as
-/// `eval_store_expr` has to its `VfsCall::Store` arm.
-fn eval_delete_expr(op: &DeleteOp, env: &HashMap<String, Value>, os: &mut NucleOS, steps: &mut Vec<String>) -> EvalOutcome {
-    let op = &DeleteOp { pool: resolve_pool_arg(&op.pool, env).to_string(), ..op.clone() };
-    let file = resolve_file_arg(&op.file, env);
-    let filename = pool_path(&op.pool, file);
-    observe(Effect::Destructive, op.confirmed, filename.clone());
-    match os.dna_delete(&filename) {
-        Ok(result) => {
-            steps.push(format!("delete from {}: removed '{}' ({} strands)", op.pool, result.filename, result.strands_removed));
-            EvalOutcome::Value(Value::Result(Ok(Box::new(Value::Deleted { filename: result.filename, strands_removed: result.strands_removed }))))
-        }
-        Err(msg) => {
-            steps.push(format!("✗ delete from {}: {}", op.pool, msg));
-            EvalOutcome::Value(Value::Result(Err(msg)))
-        }
-    }
 }
 
 /// Runs a NucleScript user function's body for real -- the first place
@@ -1011,53 +889,88 @@ fn call_closure(
     returned
 }
 
-/// `retrieve from <pool> where ...` in *statement* position inside a
-/// function body -- mirrors `execute_vfs_call`'s `VfsCall::Retrieve` arm
-/// exactly (same search + step-narration logic), reused directly since
-/// `RetrieveOp`'s `query` needs the identical rendering
-/// (`middle::query_to_mir_search`) either way. Never fails (`retrieve`
-/// has no real failure mode today -- see `Expr::RetrieveExpr`'s doc
-/// comment in ast.rs), so there's nothing to propagate.
-fn exec_retrieve_stmt(op: &RetrieveOp, os: &mut NucleOS, steps: &mut Vec<String>) {
+/// `retrieve from <pool> where ...`, as a statement or an expression. Never
+/// fails: finding nothing is logged like any other result (see
+/// `Expr::RetrieveExpr`'s doc comment in ast.rs).
+fn exec_retrieve(op: &RetrieveOp, env: &HashMap<String, Value>, os: &NucleOS, steps: &mut Vec<String>) {
     let query = crate::middle::query_to_mir_search(&op.query);
-    let results = search_pool(os, &op.pool, &query, 10);
+    let pool = resolve_pool(&op.pool, env);
+    let results = pool.map_or_else(Vec::new, |pool| search_pool(os, pool, &query, 10));
+    let pool = pool.unwrap_or(&op.pool);
     if results.is_empty() {
-        steps.push(format!("- retrieve from {} where {}: no matches", op.pool, query));
+        steps.push(format!("- retrieve from {} where {}: no matches", pool, query));
     } else {
-        steps.push(format!("✓ retrieve from {} where {}: {} match(es)", op.pool, query, results.len()));
+        steps.push(format!("✓ retrieve from {} where {}: {} match(es)", pool, query, results.len()));
         for result in results {
             steps.push(format!("  - {}", result));
         }
     }
 }
 
-/// Runs `body` sequentially against `env`, executing each declaration
-/// for real and returning early the moment one produces
-/// `EvalOutcome::Err` -- this early return *is* `?`'s short-circuit (see
-/// `eval_expr`'s `Expr::Try` arm, which is what turns a
-/// `Value::Result(Err(_))` into the `EvalOutcome::Err` this loop reacts
-/// to). The last `Let`'s value is the function's implicit return,
-/// matching `typeck::TypeChecker::check_function`'s "the body's last
-/// binding is the return value" convention -- a statement-form
-/// `Declaration::Operation` never contributes to it (`last` is
-/// untouched), only `let`-bound expression-form operations do.
+/// Runs one declaration, at the top level or in a body, and gives back the
+/// value a `let` bound. `Err` is a failure on its way out of the function
+/// it happened in: from a `?`, or from a statement, whose failure nothing
+/// in the function can catch. `call_user_function` turns it into the
+/// `Err(...)` of a function that returns a `Result`; past the top level it
+/// stops the run.
 ///
-/// `Declaration::Operation` executing here at all is itself the fix for
-/// a real, foundational gap: before this, ANY statement-form `store`/
-/// `retrieve`/`delete` inside ANY function body was silently skipped --
-/// never executed for real, regardless of whether the function was
-/// ever called -- since this loop only ever matched `Declaration::Let`.
-/// A real failure here (`store`/`delete`) is NOT caught by an enclosing
-/// `?`/`match` the way expression-form `StoreExpr`/`DeleteExpr` is --
-/// there's no in-line syntax for that -- but it still propagates via the
-/// exact same `EvalOutcome::Err` channel `?` already uses: if it crosses
-/// a `Result`-returning function's own call boundary, `call_user_function`
-/// wraps it into that function's own `Err(...)` (a reasonable, coherent
-/// reading of "this function's contract is success-or-documented-
-/// failure"); if it never crosses one, it reaches `execute_program`'s
-/// top level, which now aborts the whole run on it -- matching the
-/// statement form's existing "abort unconditionally" contract instead of
-/// silently discarding it.
+/// Every declaration is named here, none left to a catch-all, so a new one
+/// cannot be skipped without anyone deciding that it should be.
+#[allow(clippy::too_many_arguments)]
+fn exec_declaration(
+    decl: &Declaration,
+    env: &mut HashMap<String, Value>,
+    funcs: &FunctionTable,
+    pools: &HashMap<String, PoolDecl>,
+    os: &mut NucleOS,
+    base_dir: &Path,
+    steps: &mut Vec<String>,
+    calling: &mut HashSet<String>,
+) -> Result<Option<Value>, String> {
+    match decl {
+        Declaration::Let(binding) => {
+            let value = eval_expr(&binding.expr, env, funcs, pools, os, base_dir, steps, calling).into_value()?;
+            check_conforms(&value, &binding.annotation, pools, || format!("'{}'", binding.name));
+            let value = bound_into(value, &binding.annotation);
+            env.insert(binding.name.clone(), value.clone());
+            return Ok(Some(value));
+        }
+        Declaration::Operation(Operation::Store(op)) => {
+            exec_store(op, env, pools, os, base_dir, steps)?;
+        }
+        Declaration::Operation(Operation::Delete(op)) => {
+            exec_delete(op, env, os, steps)?;
+        }
+        Declaration::Operation(Operation::Retrieve(op)) => exec_retrieve(op, env, os, steps),
+        Declaration::Operation(Operation::Decode(op)) => exec_decode_reads(op, base_dir, steps)?,
+        Declaration::Pipeline(pipeline) => exec_pipeline(pipeline, env, pools, os, base_dir, steps)?,
+        Declaration::For(for_decl) if for_decl.files_of.is_some() => run_files_loop(for_decl, env, funcs, pools, os, base_dir, steps, calling)?,
+        // The checker resolves both away, in every body it returns.
+        Declaration::If(_) | Declaration::For(_) => {
+            fault("an `if` or a `for` over a list was still in the program when it ran".to_string());
+            return Err("internal error: an unresolved `if` or `for` reached execution".to_string());
+        }
+        // An `assert` is evaluated during type-checking (see
+        // `typeck::TypeChecker::check_assert`). The rest declare something,
+        // and declaring it does nothing; a `test` runs under `nucle test`.
+        Declaration::Operation(Operation::Assert(_))
+        | Declaration::Import(_)
+        | Declaration::Pool(_)
+        | Declaration::Strand(_)
+        | Declaration::Sequence(_)
+        | Declaration::Function(_)
+        | Declaration::Enum(_)
+        | Declaration::Test(_) => {}
+    }
+    Ok(None)
+}
+
+/// Runs `body` sequentially against `env`, stopping the moment a
+/// declaration fails -- this early return *is* `?`'s short-circuit (see
+/// `eval_expr`'s `Expr::Try` arm). The last `Let`'s value is the function's
+/// implicit return, matching `typeck::TypeChecker::check_function`'s "the
+/// body's last binding is the return value" convention -- a statement never
+/// contributes to it.
 #[allow(clippy::too_many_arguments)]
 fn exec_function_body(
     body: &[Declaration],
@@ -1069,97 +982,47 @@ fn exec_function_body(
     steps: &mut Vec<String>,
     calling: &mut HashSet<String>,
 ) -> EvalOutcome {
-    let mut last = EvalOutcome::Value(Value::Unit);
+    let mut last = Value::Unit;
     for decl in body {
-        match decl {
-            Declaration::Let(binding) => match eval_expr(&binding.expr, env, funcs, pools, os, base_dir, steps, calling) {
-                EvalOutcome::Err(msg) => return EvalOutcome::Err(msg),
-                EvalOutcome::Value(value) => {
-                    check_conforms(&value, &binding.annotation, pools, || format!("'{}'", binding.name));
-                    let value = bound_into(value, &binding.annotation);
-                    env.insert(binding.name.clone(), value.clone());
-                    last = EvalOutcome::Value(value);
-                }
-            },
-            // `eval_store_expr`/`eval_delete_expr` never return a raw
-            // `EvalOutcome::Err` themselves -- a real VFS failure comes
-            // back as `EvalOutcome::Value(Value::Result(Err(msg)))` (an
-            // ordinary, "successfully evaluated" `Result`, exactly like
-            // the expression-position form). The statement form has no
-            // `?`/`match` to unwrap it inline, so that's done here
-            // instead: a still-wrapped `Err` is what actually propagates
-            // as this loop's own short-circuit.
-            Declaration::Operation(Operation::Store(op)) => {
-                if let EvalOutcome::Value(Value::Result(Err(msg))) = eval_store_expr(op, env, pools, os, base_dir, steps) {
-                    return EvalOutcome::Err(msg);
-                }
-            }
-            Declaration::Operation(Operation::Delete(op)) => {
-                if let EvalOutcome::Value(Value::Result(Err(msg))) = eval_delete_expr(op, env, os, steps) {
-                    return EvalOutcome::Err(msg);
-                }
-            }
-            Declaration::Operation(Operation::Retrieve(op)) => {
-                exec_retrieve_stmt(&RetrieveOp { pool: resolve_pool_arg(&op.pool, env).to_string(), ..op.clone() }, os, steps)
-            }
-            // `assert` is evaluated during type-checking (see
-            // `typeck::TypeChecker::check_assert`), not lowered to a VFS
-            // call -- it has no runtime effect for this loop to execute,
-            // the same reason `middle::lower_program` skips it too.
-            Declaration::Operation(Operation::Assert(_)) => {}
-            Declaration::Operation(Operation::Decode(op)) => {
-                if let Err(msg) = exec_decode_reads(op, base_dir, steps) {
-                    return EvalOutcome::Err(msg);
-                }
-            }
-            Declaration::For(for_decl) if for_decl.files_of.is_some() => {
-                if let EvalOutcome::Err(msg) = run_files_loop(for_decl, env, funcs, pools, os, base_dir, steps, calling) {
-                    return EvalOutcome::Err(msg);
-                }
-            }
-            _ => {}
+        match exec_declaration(decl, env, funcs, pools, os, base_dir, steps, calling) {
+            Ok(Some(value)) => last = value,
+            Ok(None) => {}
+            Err(msg) => return EvalOutcome::Err(msg),
         }
     }
-    last
+    EvalOutcome::Value(last)
 }
 
 /// `for f in files of pool { ... }`: runs the body once for each file the
-/// pool holds when the loop starts, in name order, with `f` bound to the
-/// file's name. The list is read before the first pass, so a body that
-/// deletes or stores files changes nothing about which ones it visits.
+/// pool holds when the loop starts, in name order, with `f` bound to that
+/// file as the pool holds it. The list is read before the first pass, so a
+/// body that deletes or stores files changes nothing about which ones it
+/// visits. Each pass has its own scope: the names the body binds end with
+/// it.
 #[allow(clippy::too_many_arguments)]
 fn run_files_loop(
     for_decl: &ForDecl,
-    env: &mut HashMap<String, Value>,
+    env: &HashMap<String, Value>,
     funcs: &FunctionTable,
     pools: &HashMap<String, PoolDecl>,
     os: &mut NucleOS,
     base_dir: &Path,
     steps: &mut Vec<String>,
     calling: &mut HashSet<String>,
-) -> EvalOutcome {
-    let pool = resolve_pool_arg(for_decl.files_of.as_deref().unwrap_or_default(), env).to_string();
-    let prefix = format!("{pool}/");
-    let mut names: Vec<String> = os
-        .dna_list(&prefix)
-        .into_iter()
-        .filter_map(|info| info.filename.strip_prefix(&prefix).map(str::to_string))
-        .collect();
+) -> Result<(), String> {
+    let named = for_decl.files_of.as_deref().unwrap_or_default();
+    let pool = resolve_pool(named, env);
+    let mut names: Vec<String> = pool.map_or_else(Vec::new, |pool| os.dna_list(&format!("{pool}/"))).into_iter().map(|info| info.filename).collect();
+    let pool = pool.unwrap_or(named).to_string();
     names.sort();
     names.dedup();
     steps.push(format!("for {} in files of {pool}: {} file(s)", for_decl.binding, names.len()));
-    let shadowed = env.get(&for_decl.binding).cloned();
-    for name in names {
-        env.insert(for_decl.binding.clone(), Value::Str(name));
-        if let EvalOutcome::Err(msg) = exec_function_body(&for_decl.body, env, funcs, pools, os, base_dir, steps, calling) {
-            return EvalOutcome::Err(msg);
-        }
+    for filename in names {
+        let mut scope = env.clone();
+        scope.insert(for_decl.binding.clone(), Value::DnaFile { filename, pool: pool.clone() });
+        exec_function_body(&for_decl.body, &mut scope, funcs, pools, os, base_dir, steps, calling).into_value()?;
     }
-    match shadowed {
-        Some(previous) => { env.insert(for_decl.binding.clone(), previous); }
-        None => { env.remove(&for_decl.binding); }
-    }
-    EvalOutcome::Value(Value::Unit)
+    Ok(())
 }
 
 /// `decode reads ... against ...`: loads the reads and references next to
@@ -1264,32 +1127,5 @@ fn profile_to_hardware(profile: Profile) -> HardwareProfile {
         Profile::Nanopore => HardwareProfile::OxfordNanopore,
         Profile::Twist => HardwareProfile::TwistBioscience,
         Profile::Idt => HardwareProfile::Idt,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lowers_pipeline_to_store_call() {
-        let pool = PoolDecl { name: "archive".into(), codec: Codec::Ternary, redundancy: 3, profile: Profile::Illumina, storage: None, span: Span::default(), doc: None };
-        let pipeline = PipelineDecl {
-            name: "backup".into(),
-            steps: vec![
-                PipelineStep::Encode { path: "records.tar".into(), codec: Codec::Ternary },
-                PipelineStep::Protect { redundancy: 4 },
-                PipelineStep::Store { pool: "archive".into() },
-                PipelineStep::VerifyRoundtrip,
-            ],
-            span: Span::default(),
-            doc: None,
-        };
-        let program = Program {
-            declarations: vec![Declaration::Pool(pool), Declaration::Pipeline(pipeline)],
-        };
-        let plan = compile_program(program, TypeReport::default());
-        let call = plan.calls.first().unwrap();
-        assert!(matches!(call, VfsCall::Store { redundancy: 4, verify_roundtrip: true, .. }));
     }
 }

@@ -2,7 +2,7 @@
 
 use crate::ast::*;
 use crate::effects::{function_table, FunctionTable};
-use crate::middle::{lower_program, MirOp};
+use crate::middle::{lower_program, redundancy_written, MirOp};
 use crate::typeck::TypeReport;
 use std::collections::{HashMap, HashSet};
 
@@ -88,6 +88,9 @@ pub fn compile_simulation(program: Program, type_report: TypeReport) -> Simulati
                 profile: profile.to_string(),
                 hardware_free: simulate,
             }),
+            // Reading back what the pipeline just stored: not a step of its
+            // own in the plan.
+            MirOp::VerifyRoundtrip { .. } => {}
             MirOp::Retrieve { pool, query, .. } => {
                 steps.push(SimulationStep::Retrieve { pool, query });
             }
@@ -184,8 +187,9 @@ fn narrate_result_expr(
         Expr::EnumConstruct { payload: None, .. } => {}
         Expr::StoreExpr(op) => {
             if let Some(pool) = pools.get(&op.pool) {
-                let redundancy = op.options.redundancy.unwrap_or(pool.redundancy);
-                let coverage = op.options.coverage.unwrap_or(redundancy);
+                let asked = op.options.redundancy.unwrap_or(pool.redundancy);
+                let coverage = op.options.coverage.unwrap_or(asked);
+                let redundancy = redundancy_written(pool.profile, coverage, asked);
                 steps.push(SimulationStep::Store {
                     file: op.file.to_string(),
                     pool: op.pool.clone(),

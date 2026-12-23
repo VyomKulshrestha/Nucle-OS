@@ -51,11 +51,23 @@ NucleScript source (.nsl)
     → parser / AST
     → semantic + biological constraint checks, including
       compile-time if/for desugaring (typeck::check_and_desugar)
-    → bio-aware MIR
-    → redundancy/profile optimizer
-    → VFS backend or simulation backend
-    → NucleOS syscalls or no-hardware plan
+    → interpreter (codegen::execute_program) → NucleOS syscalls
+    → bio-aware MIR → redundancy/profile optimizer
+                    → no-hardware plan or hardware requests
 ```
+
+`nucle run` interprets the checked program itself, one declaration at a
+time, top level and function bodies through the same
+`codegen::exec_declaration`. The MIR is a summary of the top-level
+operations for `nucle plan`, `nucle explain`, `hardware export` and
+`hardware order`; the run does not go through it. It used to: the
+interpreter walked the program and took the next operation off a list
+lowered from the MIR at every statement, so a declaration that lowered to
+nothing, such as a pipeline without a store, left every later statement
+doing the operation of the one after it. The two still have to agree on what
+a store writes, so they share the two rules that decide it:
+`middle::redundancy_written`, the parity for a profile and coverage, and
+`middle::lower_pipeline`, what a pipeline's steps come to.
 
 The compiler currently supports declarative pool definitions, store/retrieve
 operations, simulation options, pipeline programs, DNA-native `Sequence`
@@ -69,9 +81,10 @@ Probabilistic pool bindings are checked for profile/state compatibility and
 propagate an error budget through consensus recovery. Effect checking
 classifies operations as `Pure`, `Synthesis`, `Sequencing`, or
 `Destructive`; hardware effects require `confirm hardware`, and destructive
-effects require `confirm physical_key`. The MIR optimizer raises insufficient
-redundancy for the selected profile and coverage before either executable VFS
-lowering or no-hardware simulation planning.
+effects require `confirm physical_key`. Redundancy that is too low for the
+pool's profile and the store's coverage is raised, by the same rule for a
+statement, a `let`, a function's body and a pipeline, when the program runs
+and in the no-hardware plan.
 
 All three grammar-level codecs execute through the VFS backend. A pool-level
 `codec: Fountain` controls ordinary `store` operations, while a pipeline's
@@ -178,9 +191,9 @@ inert placeholder) — what makes a `File`/`Str`-
 typed *parameter*'s argument become a real, bound value inside the
 callee's own `env`, which `store <ident> into <pool>`'s existing "file
 variable" syntax (accepted since it was written, never actually resolved)
-now resolves through via a new `resolve_file_arg` helper. The AST keeps
-whether the name was quoted (`ast::FileArg`), since only an unquoted one can
-be a variable.
+now resolves through (`codegen::Source::resolve`). The AST keeps whether
+the name was quoted (`ast::FileArg`), since only an unquoted one can be a
+variable.
 
 The language layer now exposes ecosystem-facing integration points:
 
@@ -635,19 +648,13 @@ whole-program flow analysis (the option not taken) could close that
 specific, narrower gap.
 
 **A second, unrelated real bug found while building the verification
-example.** `codegen.rs`'s `is_result_producing` (gating whether a
-top-level `let` is routed through the real interpreter at all) only ever
-returned `true` for a call to a `Result<_, _>`-returning function --
-correct before statement-form execution existed, wrong afterward: a
-top-level `let result: Void = do_thing()` where `do_thing`'s body has a
-real statement-form `store`/`delete` silently never ran it, with no
-error and no diagnostic, discovered because the effect-annotated-`Fn
-(...)`-types example is specifically a top-level call chain into a
-genuinely `Destructive` closure. Fixed by routing any function call
-through `eval_expr` except one returning a compile-time-only type
-(`Pool<...>`/`Strand`/`Sequence`/`File`/`Recovery`, none of which
-`value::Value` has a runtime representation for at all, so `eval_expr`
-has nothing to produce for them anyway).
+example.** A gate in `codegen.rs` decided which top-level `let`s were
+evaluated at all, and let through only calls to `Result<_, _>`-returning
+functions: a top-level `let result: Void = do_thing()` silently never ran
+`do_thing`'s body, stores and deletes included. It was widened to every
+return type but `Pool<...>`/`Strand`/`Sequence`/`File`/`Recovery`, which
+left the same hole for those five, and is now gone: a top-level `let` is
+evaluated like one in a function body.
 
 **Two holes the runtime monitor found later.** The induction above holds
 only if the effect computed at each binding site is right, and it was

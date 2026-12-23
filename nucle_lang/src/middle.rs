@@ -33,11 +33,16 @@ pub enum MirOp {
         coverage: usize,
         profile: Profile,
         simulate: bool,
-        verify_roundtrip: bool,
         /// `retain: Ny`, checked after the write against `storage`.
         retain_years: Option<f64>,
         storage: Option<StorageSpec>,
         effect: Effect,
+    },
+    /// A pipeline's `verify roundtrip`: `file`, which the same pipeline
+    /// stored into `pool`, is read back and compared.
+    VerifyRoundtrip {
+        file: String,
+        pool: String,
     },
     Retrieve {
         pool: String,
@@ -63,6 +68,7 @@ pub fn lower_program(program: &Program) -> MirProgram {
         .collect();
 
     let mut bindings: HashMap<String, (PoolState, f64)> = HashMap::new();
+    let mut files: HashMap<&str, &str> = HashMap::new();
     let mut closures = crate::effects::FunctionTable::new();
     let mut ceilings = HashMap::new();
     let mut ops = Vec::new();
@@ -80,6 +86,15 @@ pub fn lower_program(program: &Program) -> MirProgram {
             }
             Declaration::Let(binding) => {
                 crate::effects::bind_callable(&mut closures, &mut ceilings, declaration);
+                let held = match &binding.expr {
+                    Expr::StringLiteral(path) => Some(path.as_str()),
+                    Expr::Variable(other) => files.get(other.as_str()).copied(),
+                    _ => None,
+                };
+                match held {
+                    Some(path) => files.insert(&binding.name, path),
+                    None => files.remove(binding.name.as_str()),
+                };
                 let Some((state, error_rate_percent)) = infer_binding(&binding.expr, &bindings) else {
                     continue;
                 };
@@ -95,14 +110,13 @@ pub fn lower_program(program: &Program) -> MirProgram {
                 if let Some(pool) = pools.get(&store.pool) {
                     let redundancy = store.options.redundancy.unwrap_or(pool.redundancy);
                     ops.push(MirOp::Store {
-                        file: store.file.to_string(),
+                        file: named_file(&store.file, &files),
                         pool: store.pool.clone(),
                         codec: pool.codec,
                         redundancy,
                         coverage: store.options.coverage.unwrap_or(redundancy),
                         profile: pool.profile,
                         simulate: store.simulate,
-                        verify_roundtrip: false,
                         retain_years: store.options.retain_years,
                         storage: pool.storage,
                         effect: operation_effect(&Operation::Store(store.clone())),
@@ -118,7 +132,7 @@ pub fn lower_program(program: &Program) -> MirProgram {
             }
             Declaration::Operation(Operation::Delete(delete)) => {
                 ops.push(MirOp::Delete {
-                    file: delete.file.to_string(),
+                    file: named_file(&delete.file, &files),
                     pool: delete.pool.clone(),
                     effect: operation_effect(&Operation::Delete(delete.clone())),
                 });
@@ -130,11 +144,7 @@ pub fn lower_program(program: &Program) -> MirProgram {
             // Runs at `nucle run` (`codegen::exec_decode_reads`) and asks
             // nothing of the VFS.
             Declaration::Operation(Operation::Decode(_)) => {}
-            Declaration::Pipeline(pipeline) => {
-                if let Some(op) = lower_pipeline(pipeline, &pools) {
-                    ops.push(op);
-                }
-            }
+            Declaration::Pipeline(pipeline) => ops.extend(lower_pipeline(pipeline, |name| pools.get(name).cloned())),
             // `if`/`for` never reach here in the real `compile`/`compile_for_simulation`
             // pipeline -- `typeck::check_and_desugar` resolves them into their taken
             // branch/unrolled body first. This arm only matters for callers (tests,
@@ -173,13 +183,13 @@ pub fn optimise(mut program: MirProgram) -> MirProgram {
                 profile,
                 ..
             } => {
-                let recommended = recommended_redundancy(*profile, *coverage);
-                if *redundancy < recommended {
+                let written = redundancy_written(*profile, *coverage, *redundancy);
+                if written > *redundancy {
                     program.notes.push(format!(
                         "optimiser raised redundancy for '{}' from {}x to {}x under {}",
-                        file, *redundancy, recommended, profile
+                        file, *redundancy, written, profile
                     ));
-                    *redundancy = recommended;
+                    *redundancy = written;
                 }
             }
             MirOp::ProbabilisticBind {
@@ -255,42 +265,77 @@ fn infer_binding(
     }
 }
 
-fn lower_pipeline(pipeline: &PipelineDecl, pools: &HashMap<String, PoolDecl>) -> Option<MirOp> {
-    let mut file = None;
-    let mut codec = None;
-    let mut redundancy = None;
-    let mut target_pool = None;
-    let mut verify_roundtrip = false;
+/// What a pipeline does, in the order its steps are written: a store for
+/// every `store into` step, and a check for each of them at the `verify
+/// roundtrip` that follows. `pool` finds the pool a step names.
+///
+/// `encode` sets the file and codec, and `protect` the redundancy, for the
+/// stores after them, until the next. A step written after the only store it
+/// can be meant for (`store into hot, protect with redundancy 4x`) still
+/// applies to it, as it did in 1.0: a store with no `encode` or `protect`
+/// before it uses the first one after it, and a `verify roundtrip` before
+/// any store checks the first.
+pub(crate) fn lower_pipeline(pipeline: &PipelineDecl, pool: impl Fn(&str) -> Option<PoolDecl>) -> Vec<MirOp> {
+    let steps = &pipeline.steps;
+    let encoded = |step: &PipelineStep| if let PipelineStep::Encode { path, codec } = step { Some((path.clone(), *codec)) } else { None };
+    let protected = |step: &PipelineStep| if let PipelineStep::Protect { redundancy } = step { Some(*redundancy) } else { None };
 
-    for step in &pipeline.steps {
+    let mut ops = Vec::new();
+    let mut unchecked: Vec<MirOp> = Vec::new();
+    let mut check_first_store = false;
+    for (i, step) in steps.iter().enumerate() {
         match step {
-            PipelineStep::Encode { path, codec: step_codec } => {
-                file = Some(path.clone());
-                codec = Some(*step_codec);
+            PipelineStep::Store { pool: name } => {
+                // Neither is missing in a program that passed the checker.
+                let (Some((file, codec)), Some(pool)) = (in_force(steps, i, encoded), pool(name)) else { continue };
+                let redundancy = in_force(steps, i, protected).unwrap_or(pool.redundancy);
+                ops.push(MirOp::Store {
+                    file: file.clone(),
+                    pool: pool.name.clone(),
+                    codec,
+                    redundancy,
+                    coverage: redundancy,
+                    profile: pool.profile,
+                    simulate: false,
+                    retain_years: None,
+                    storage: pool.storage,
+                    effect: Effect::Synthesis,
+                });
+                unchecked.push(MirOp::VerifyRoundtrip { file, pool: pool.name });
+                if check_first_store {
+                    ops.append(&mut unchecked);
+                    check_first_store = false;
+                }
             }
-            PipelineStep::Protect { redundancy: value } => redundancy = Some(*value),
-            PipelineStep::Store { pool } => target_pool = Some(pool.clone()),
-            PipelineStep::VerifyRoundtrip => verify_roundtrip = true,
+            PipelineStep::VerifyRoundtrip if ops.is_empty() => check_first_store = true,
+            PipelineStep::VerifyRoundtrip => ops.append(&mut unchecked),
+            PipelineStep::Encode { .. } | PipelineStep::Protect { .. } => {}
         }
     }
+    ops
+}
 
-    let file = file?;
-    let target_pool = target_pool?;
-    let pool = pools.get(&target_pool)?;
-    let redundancy = redundancy.unwrap_or(pool.redundancy);
-    Some(MirOp::Store {
-        file,
-        pool: target_pool,
-        codec: codec.unwrap_or(pool.codec),
-        redundancy,
-        coverage: redundancy,
-        profile: pool.profile,
-        simulate: false,
-        verify_roundtrip,
-        retain_years: None,
-        storage: pool.storage,
-        effect: Effect::Synthesis,
-    })
+/// The setting a pipeline's step `at` works under: the last one before it,
+/// or the first one after it when there is none.
+fn in_force<T>(steps: &[PipelineStep], at: usize, setting: impl Fn(&PipelineStep) -> Option<T>) -> Option<T> {
+    steps[..at].iter().rev().find_map(&setting).or_else(|| steps[at..].iter().find_map(&setting))
+}
+
+/// The path a top-level `store` or `delete` works on, where the program
+/// spells it out: a quoted path, or a variable bound to one. A variable
+/// whose file is known only once the program runs keeps its name.
+fn named_file(file: &FileArg, files: &HashMap<&str, &str>) -> String {
+    match file {
+        FileArg::Quoted(path) => path.clone(),
+        FileArg::Name(name) => files.get(name.as_str()).map_or_else(|| name.clone(), |path| path.to_string()),
+    }
+}
+
+/// The parity every store writes: what it asks for, raised to the least its
+/// pool's profile needs at `coverage`. This is the one rule, for a statement,
+/// a `let`, a function's body and a pipeline alike.
+pub(crate) fn redundancy_written(profile: Profile, coverage: usize, asked: usize) -> usize {
+    asked.max(recommended_redundancy(profile, coverage))
 }
 
 fn recommended_redundancy(profile: Profile, coverage: usize) -> usize {
@@ -344,7 +389,6 @@ mod tests {
                 coverage: 1,
                 profile: Profile::Nanopore,
                 simulate: true,
-                verify_roundtrip: false,
                 retain_years: None,
                 storage: None,
                 effect: Effect::Pure,
@@ -357,5 +401,65 @@ mod tests {
             MirOp::Store { redundancy: 8, .. }
         ));
         assert_eq!(optimised.notes.len(), 1);
+    }
+
+    #[test]
+    fn lowers_pipeline_to_store_call() {
+        let pool = PoolDecl { name: "archive".into(), codec: Codec::Ternary, redundancy: 3, profile: Profile::Illumina, storage: None, span: Span::default(), doc: None };
+        let pipeline = PipelineDecl {
+            name: "backup".into(),
+            steps: vec![
+                PipelineStep::Encode { path: "records.tar".into(), codec: Codec::Ternary },
+                PipelineStep::Protect { redundancy: 4 },
+                PipelineStep::Store { pool: "archive".into() },
+                PipelineStep::VerifyRoundtrip,
+            ],
+            span: Span::default(),
+            doc: None,
+        };
+        let program = Program {
+            declarations: vec![Declaration::Pool(pool), Declaration::Pipeline(pipeline)],
+        };
+        let ops = lower_program(&program).ops;
+        assert!(matches!(&ops[1..], [MirOp::Store { redundancy: 4, .. }, MirOp::VerifyRoundtrip { .. }]), "{ops:?}");
+    }
+
+    fn lower(src: &str) -> Vec<MirOp> {
+        let tokens = crate::lexer::Lexer::new(src).tokenize().unwrap();
+        lower_program(&crate::parser::Parser::new(tokens).parse_program().unwrap()).ops
+    }
+
+    /// Each store and check, in the order the steps are written, with the
+    /// file, codec and redundancy in force where it stands.
+    #[test]
+    fn a_pipeline_lowers_step_by_step() {
+        let ops = lower(
+            "pool hot: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }\n\
+             pool cold: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }\n\
+             pipeline both { encode \"a.txt\" using Ternary, protect with redundancy 5x, store into hot, store into cold, verify roundtrip,\n\
+             encode \"b.txt\" using YinYang, store into hot, verify roundtrip, verify roundtrip }\n",
+        );
+        let shown: Vec<String> = ops
+            .iter()
+            .filter_map(|op| match op {
+                MirOp::Store { file, pool, codec, redundancy, .. } => Some(format!("store {file} {pool} {codec} {redundancy}")),
+                MirOp::VerifyRoundtrip { file, pool } => Some(format!("verify {file} {pool}")),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            ["store a.txt hot Ternary 5", "store a.txt cold Ternary 5", "verify a.txt hot", "verify a.txt cold", "store b.txt hot YinYang 5", "verify b.txt hot"]
+        );
+    }
+
+    #[test]
+    fn a_top_level_file_variable_lowers_to_the_file_it_names() {
+        let ops = lower(
+            "pool hot: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }\n\
+             let name: File = \"a.txt\"\nlet again: File = name\nstore again into hot\nstore \"name\" into hot\ndelete name from hot confirm physical_key\n",
+        );
+        let files: Vec<&str> = ops.iter().filter_map(|op| match op { MirOp::Store { file, .. } | MirOp::Delete { file, .. } => Some(file.as_str()), _ => None }).collect();
+        assert_eq!(files, ["a.txt", "name", "a.txt"]);
     }
 }

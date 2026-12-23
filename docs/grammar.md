@@ -313,6 +313,33 @@ arbitrary loss is guaranteed only within the separate outer Reed–Solomon bound
 droplets must form a full-rank equation set. See the runnable
 [`fountain_roundtrip.nsl`](examples/fountain_roundtrip.nsl) example.
 
+A pipeline's steps run in the order they are written, and every one of them
+runs:
+
+```nsl
+pipeline nightly {
+    encode "records.csv" using Ternary,
+    protect with redundancy 4x,
+    store into hot,
+    store into cold,
+    encode "index.csv" using YinYang,
+    store into hot,
+    verify roundtrip
+}
+```
+
+- `encode` sets the file and codec, and `protect` the redundancy, for the
+  stores after it, until the next one. Above, `records.csv` goes into both
+  pools and `index.csv` into `hot`, all three at 4x.
+- `verify roundtrip` reads back every file stored since the last one.
+- A step written after the only store it can be meant for still applies to
+  it: a store with no `encode` or `protect` before it uses the first one
+  after it, and a `verify roundtrip` before any store checks the first.
+- A pipeline without a `store into` step stores nothing, so it has nothing
+  to verify either. The run log says so.
+- A pipeline inside a function or a closure runs when the function does,
+  and can store into a pool it is passed.
+
 ### Naming a file (`"genome"` / `genome`)
 
 `store` and `delete` take a file either way, and the quotes matter:
@@ -326,8 +353,13 @@ fn put(genome: File) returns Void {
 
 - A quoted name is always that file, never a variable, a parameter or a
   loop variable that has the same name.
-- An unquoted name is a variable that holds a file, or, where there is no
-  such variable, the file called that.
+- An unquoted name is a variable that holds a file: a `File` or `Str`, or a
+  `DnaFile`. A `File` bound to a string names a file on disk, at top level
+  as in a function. A `DnaFile`, which a successful `store` gives back, is
+  the file in the pool: `store saved into cold` copies it out of the pool it
+  is in, needing nothing on disk, and `delete saved from hot` deletes it by
+  its name there. The variable of `for f in files of pool` is the same.
+- An unquoted name that is no such variable means the file called that.
 
 ### Pools are namespaces
 
@@ -455,9 +487,11 @@ for target in [archive] {
   variable's name hides it, and quoted text is never the loop variable.
 - **`for f in files of pool`** is the one loop that runs. It visits the
   files `pool` holds when the program reaches it, in name order, with `f`
-  bound to each file's name (a `File`); the list is read before the first
-  pass, so deleting or storing in the body does not change which files it
-  visits. The body is checked once, and its effects are the loop's,
+  a `File` bound to each as the pool holds it: `delete f from pool` deletes
+  it, and `store f into other` copies it from the pool, under the same
+  name, whether or not it is still on disk. The list is read before the
+  first pass, so deleting or storing in the body does not change which files
+  it visits. The body is checked once, and its effects are the loop's,
   whether it runs zero times or many. Names the body binds end with the
   loop. It works inside a function too, over a pool the function is
   passed:
@@ -561,17 +595,10 @@ fn archive_with_fallback() returns Result<DnaFile, Str> {
   contract the top-level statement form always had), which a caller
   catches via the ordinary `?`/`match` machinery if that function itself
   returns `Result<_, _>`.
-- **A top-level `let` bound to a call of a function returning anything
-  other than `Result<_, _>` (most commonly `Void`) now actually executes
-  that call**, instead of being silently skipped. This closed a real gap
-  the statement-form fix above created without covering: once a
-  function's body could have real statement-form side effects
-  regardless of its own return type, a top-level `let result: Void =
-  do_thing()` still never ran `do_thing`'s body at all -- present in the
-  source, type-checked, but inert. A call to a function returning one of
-  the five compile-time-only types (`Pool<...>`/`Strand`/`Sequence`/
-  `File`/`Recovery`, none of which has a runtime value to produce) is
-  still left alone, exactly as before, since nothing changes for those.
+- **A top-level `let` runs what it is bound to, whatever its type.** A
+  call runs the function's body, stores and deletes included, whether it
+  returns `Void`, a `Result`, a `File`, a pool or anything else, the same as
+  it would inside a function.
 - **A `File`/`Str`-typed parameter now carries its real argument value
   at runtime**, rather than being an inert, type-checked-only
   label. `store <identifier> into <pool>`'s "file variable" syntax (an
@@ -579,7 +606,8 @@ fn archive_with_fallback() returns Result<DnaFile, Str> {
   through the callee's own bound parameters, so a function like
   `fn archive_named(name: File) returns Result<DnaFile, Str> { store
   name into archive ... }` called as `archive_named("genome.fasta")`
-  really does store `genome.fasta`, not a file literally named `name`.
+  really does store `genome.fasta`, not a file literally named `name`. See
+  "Naming a file" above for what else a name can hold.
 
 See [docs/errors.md](errors.md) for the six new `E-TRY-*`/`E-BINDING-
 RESULT-*`/`E-RETURN-TYPE-*` codes plus `E-OK-CONSTRUCTOR-INVALID`/

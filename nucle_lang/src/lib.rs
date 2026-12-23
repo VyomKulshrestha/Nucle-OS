@@ -37,7 +37,7 @@ pub const LANGUAGE_VERSION: &str = "1.0";
 
 pub use ast::*;
 #[cfg(feature = "runtime")]
-pub use codegen::{execute_program, take_run_trace, CompiledPlan, ExecutionReport, ObservedEffect, RunTrace, VfsCall};
+pub use codegen::{execute_program, take_run_trace, CompiledPlan, ExecutionReport, ObservedEffect, RunTrace};
 pub use docgen::generate_docs;
 pub use formatter::{format_source, is_formatted, FormatError};
 pub use lexer::{Lexer, Token, TokenKind};
@@ -243,6 +243,12 @@ impl From<parser::ParseError> for CompileError {
 mod tests {
     use super::*;
 
+    /// How many operations the program's own statements come to.
+    fn operations(plan: &CompiledPlan) -> usize {
+        let ops = middle::lower_program(&plan.program).ops;
+        ops.iter().filter(|op| !matches!(op, middle::MirOp::PoolSchema { .. } | middle::MirOp::ProbabilisticBind { .. })).count()
+    }
+
     #[test]
     fn compiles_store_program() {
         let src = r#"
@@ -250,7 +256,7 @@ mod tests {
             store "README.md" into archive { redundancy: 4x, tag: ["medical", "critical"] }
         "#;
         let plan = compile(src).unwrap();
-        assert_eq!(plan.calls.len(), 1);
+        assert_eq!(operations(&plan), 1);
         assert!(!plan.type_report.has_errors());
     }
 
@@ -268,7 +274,7 @@ mod tests {
             let primer_p1 = seq"ATCGATCG-GCTAGCTA"
         "#;
         let plan = compile(src).unwrap();
-        assert!(plan.calls.is_empty());
+        assert_eq!(operations(&plan), 0);
         assert!(!plan.type_report.has_errors());
     }
 
@@ -287,7 +293,7 @@ mod tests {
             let recovered: Pool<Recovered> = consensus_vote(noisy, coverage: 10x)
         "#;
         let plan = compile(src).unwrap();
-        assert!(plan.calls.is_empty());
+        assert_eq!(operations(&plan), 0);
         assert!(!plan.type_report.has_errors());
     }
 

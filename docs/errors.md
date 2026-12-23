@@ -207,8 +207,8 @@ misleadingly say "if condition".
 | Code | Level | Meaning |
 |------|-------|---------|
 | `E-PIPELINE-LOW-REDUNDANCY` | warning | A pipeline's `protect` step uses `1x` redundancy. |
-| `E-PIPELINE-POOL-UNDECLARED` | error | A pipeline's `store` step targets an undeclared pool. Includes a "did you mean X?" suggestion. |
-| `E-PIPELINE-STORE-BEFORE-ENCODE` | error | A pipeline has a `store` step with no preceding `encode` step. |
+| `E-PIPELINE-POOL-UNDECLARED` | error | A pipeline's `store` step targets a pool that is neither declared nor a pool parameter or variable. Includes a "did you mean X?" suggestion. |
+| `E-PIPELINE-STORE-BEFORE-ENCODE` | error | A pipeline has a `store` step and no `encode` step to give it a file. |
 | `E-PIPELINE-STORE-WITHOUT-PROTECT` | warning | A pipeline stores without an explicit `protect` step. |
 
 **Fix:** raise redundancy, declare the target pool, or reorder/add the missing pipeline steps. `encode ... using Fountain` is supported end to end and does not produce a codec diagnostic.
