@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Identity};
-use tonic::Request;
+use tonic::{Code, Request};
 
 #[allow(clippy::all)]
 pub mod pb {
@@ -116,6 +116,9 @@ pub struct NanoporeProvider {
     runtime: Arc<tokio::runtime::Runtime>,
 }
 
+/// For an answer that does not say whether a run was started.
+const MAY_BE_RUNNING: &str = "A run may be running all the same: look at MinKNOW before starting another";
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct NanoporeResumeToken {
@@ -199,7 +202,9 @@ impl NanoporeProvider {
             for position in response.positions {
                 if position.state == PositionState::Running as i32 {
                     if let Some(ports) = position.rpc_ports {
-                        return Ok((position.name, ports.secure as u16));
+                        let port = u16::try_from(ports.secure).ok().filter(|port| *port != 0);
+                        let port = port.ok_or_else(|| format!("MinKNOW gave {} as the secure port of position '{}'", ports.secure, position.name))?;
+                        return Ok((position.name, port));
                     }
                 }
             }
@@ -251,13 +256,16 @@ impl Provider for NanoporeProvider {
             let response = self
                 .runtime
                 .block_on(client.start_protocol(request))
-                .map_err(|e| format!("start_protocol failed: {e}"))?
+                .map_err(|e| match e.code() {
+                    Code::Cancelled | Code::DeadlineExceeded | Code::Unknown | Code::Internal => format!("start_protocol failed: {e}. {MAY_BE_RUNNING}"),
+                    _ => format!("start_protocol failed: {e}"),
+                })?
                 .into_inner();
             if response.run_id.is_empty()
                 || response.run_id.len() > 512
                 || response.run_id.chars().any(char::is_control)
             {
-                return Err("MinKNOW returned an invalid run identifier".to_string());
+                return Err(format!("MinKNOW returned an invalid run identifier. {MAY_BE_RUNNING}"));
             }
             Ok((channel, response.run_id, position_port))
         })();

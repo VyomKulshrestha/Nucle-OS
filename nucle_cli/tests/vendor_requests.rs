@@ -1,5 +1,5 @@
-//! Whom `nucle hardware export` sends to, run whole and without any way to
-//! reach a vendor.
+//! Whom `nucle hardware export` sends to and what it takes for an answer, run
+//! whole and without any way to reach a vendor.
 //!
 //! Every command here gets a proxy: a listener on this machine that notes who
 //! it was asked to connect to, hangs up, and passes nothing on. The HTTP
@@ -150,6 +150,10 @@ impl Lab {
         self.dir.join("job.jsonl")
     }
 
+    fn status(&self) -> Output {
+        self.nucle().args(["--json", "hardware", "status", "job.jsonl", "--config", "config.json"]).output().unwrap()
+    }
+
     fn submit(&self, provider: &str) -> Output {
         let source = match provider {
             "twist" => "Twist.nsl",
@@ -221,6 +225,7 @@ fn a_confirmed_config_does_set_out_for_the_host() {
         let out = lab.export(provider, &url, true);
         assert!(!out.status.success(), "the proxy answers nothing");
         assert_eq!(taken(&lab.asked), [host], "{url}: {}", stderr(&out));
+        assert!(!lab.job().exists(), "{url}: nothing was ordered");
     }
 }
 
@@ -240,4 +245,147 @@ fn a_token_comes_from_where_the_config_says() {
     let out = lab.export("idt", &own, false);
     assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!((taken(&lab.asked), taken(&lab.tokens).len(), taken(&seen).len()), (Vec::new(), 1, 1));
+}
+
+/// A server the rule allows can point to one it does not, and the credentials
+/// go with the request. So a redirect is followed nowhere: not for an order,
+/// not for IDT's token, not for a job's status.
+#[test]
+fn a_redirect_does_not_lead_to_a_vendors_host() {
+    let lab = Lab::new("redirect");
+    for status in ["300 Multiple Choices", "301 Moved Permanently", "302 Found", "303 See Other", "307 Temporary Redirect", "308 Permanent Redirect"] {
+        for (provider, vendor) in [("twist", "https://twist-api.twistdna.com/orders"), ("idt", "https://www.idtdna.com/orders"), ("illumina", "https://api.basespace.illumina.com/v2/launch")] {
+            let (allowed, seen) = server(status, &format!("Location: {vendor}\r\n"), "");
+            let refused = |out: Output, what: &str| {
+                assert_eq!(taken(&lab.asked), Vec::<String>::new(), "{provider}, {status}: {what} was led to the vendor");
+                assert_eq!(taken(&seen).len(), 1, "{provider}, {status}: {what}");
+                let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), stderr(&out));
+                assert!(!out.status.success() && said.contains("redirect") && said.contains(vendor), "{provider}, {status}, {what}: {said}");
+            };
+            refused(lab.export(provider, &allowed, false), "the order");
+            assert!(!lab.job().exists(), "{provider}, {status}");
+            if provider == "idt" {
+                lab.write_config("idt", &allowed, Some(&format!("{allowed}/token")), false);
+                refused(lab.submit("idt"), "the token");
+                assert!(!lab.job().exists(), "{status}");
+            }
+
+            lab.write_config(provider, &allowed, Some(&lab.token_url), false);
+            std::fs::write(lab.job(), job_file(1, provider, "job-1")).unwrap();
+            refused(lab.status(), "the status");
+        }
+    }
+}
+
+/// Another server that a redirect points to would have said yes to whatever
+/// reached it.
+#[test]
+fn a_redirect_does_not_pass_for_an_order_taken() {
+    let lab = Lab::new("elsewhere");
+    let (elsewhere, reached) = server("200 OK", "", r#"{"id":"order-1","Id":"order-1"}"#);
+    for provider in ["twist", "idt", "illumina"] {
+        let (allowed, _) = server("302 Found", &format!("Location: {elsewhere}/orders\r\n"), "");
+        let out = lab.export(provider, &allowed, false);
+        assert!(!out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        assert_eq!(taken(&reached), Vec::<String>::new(), "{provider}");
+        assert!(!lab.job().exists());
+    }
+}
+
+/// Only a 2xx that holds the vendor's id for the order says that there is
+/// one. Whatever else comes back is a failure, and leaves no job file.
+#[test]
+fn an_answer_without_an_order_id_is_a_failure() {
+    let lab = Lab::new("answers");
+    let id = r#"{"id":"order-1","Id":"order-1"}"#;
+    // With what the command says of an order that may exist all the same.
+    let answers = [
+        ("200 OK", "", true),
+        ("200 OK", "{}", true),
+        ("200 OK", "[]", true),
+        ("200 OK", r#"{"id":"","Id":""}"#, true),
+        ("200 OK", r#"{"id":null,"Id":null}"#, true),
+        ("200 OK", r#"{"id":"a\nb","Id":"a\nb"}"#, true),
+        ("200 OK", "<html>Please sign in</html>", true),
+        ("202 Accepted", r#"{"status":"queued"}"#, true),
+        ("304 Not Modified", "", true),
+        ("401 Unauthorized", id, false),
+        ("422 Unprocessable Content", id, false),
+        ("500 Internal Server Error", id, true),
+        ("503 Service Unavailable", "", true),
+    ];
+    for provider in ["twist", "idt", "illumina"] {
+        for (status, body, maybe) in answers {
+            let (service, seen) = server(status, "", body);
+            let out = lab.export(provider, &service, false);
+            let case = format!("{provider}, {status}, {body}: {}", stderr(&out));
+            assert!(!out.status.success(), "{case}");
+            assert!(out.stdout.is_empty(), "{case}");
+            assert_eq!(taken(&seen).len(), 1, "{case}");
+            assert!(!lab.job().exists(), "{case}");
+            assert_eq!(stderr(&out).contains("before sending it again"), maybe, "{case}");
+        }
+        for status in ["200 OK", "201 Created", "202 Accepted"] {
+            let (service, _) = server(status, "", id);
+            let out = lab.export(provider, &service, false);
+            assert!(out.status.success(), "{provider}, {status}: {}", stderr(&out));
+            assert!(std::fs::read_to_string(lab.job()).unwrap().contains(r#""resume_token":"order-1""#));
+        }
+    }
+    // Without a token nothing is ordered.
+    let (service, seen) = server("200 OK", "", id);
+    for (status, body) in [("200 OK", "{}"), ("200 OK", r#"{"access_token":""}"#), ("200 OK", "<html></html>"), ("400 Bad Request", r#"{"access_token":"t"}"#), ("500 Internal Server Error", "")] {
+        let (tokens, _) = server(status, "", body);
+        lab.write_config("idt", &service, Some(&format!("{tokens}/token")), false);
+        let out = lab.submit("idt");
+        assert!(!out.status.success() && stderr(&out).contains("token"), "{status}, {body}: {}", stderr(&out));
+        assert!(!lab.job().exists() && taken(&seen).is_empty(), "{status}, {body}");
+    }
+}
+
+/// The jobs taken before a failure can only be found again by their tokens.
+#[test]
+fn a_later_failure_keeps_the_jobs_taken_before_it() {
+    let lab = Lab::new("later");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for answer in ["HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"id\":\"o1\"}", "HTTP/1.1 422 No\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"] {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut BufReader::new(&stream));
+            stream.write_all(answer.as_bytes()).unwrap();
+        }
+    });
+    lab.write_config("twist", &address, None, false);
+    std::fs::copy(lab.dir.join("Twist.nsl"), lab.dir.join("Second.nsl")).unwrap();
+    let out = lab.nucle().args(["hardware", "export", "Twist.nsl", "Second.nsl", "--provider", "twist", "--config", "config.json", "--job-file", "job.jsonl", "--confirm"]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("Second.nsl") && stderr(&out).contains("job.jsonl"), "{}", stderr(&out));
+    let kept = std::fs::read_to_string(lab.job()).unwrap();
+    assert!(kept.lines().count() == 2 && kept.contains(r#""resume_token":"o1""#), "{kept}");
+}
+
+/// A job file as 0.1.98 wrote it, and as this release does.
+fn job_file(version: u8, provider: &str, token: &str) -> String {
+    let ordered = if version == 1 { String::new() } else { format!(r#","oligos":23,"strands_sha256":"{}""#, "0".repeat(64)) };
+    format!(
+        "{{\"format\":\"nucle-hardware-job\",\"version\":{version},\"provider\":\"{provider}\"}}\n{{\"source\":\"a.nsl\",\"resume_token\":\"{token}\",\"requests_count\":1,\"effectful_requests_confirmed\":true{ordered}}}\n"
+    )
+}
+
+/// An order placed with an earlier release is still found.
+#[test]
+fn a_job_file_of_an_earlier_release_is_resumed() {
+    let lab = Lab::new("resumed");
+    for (provider, path) in [("twist", "/orders/job-1"), ("idt", "/orders/job-1"), ("illumina", "/appsessions/job-1")] {
+        let (service, seen) = server("200 OK", "", r#"{"status":"shipped","ExecutionStatus":"Complete"}"#);
+        lab.write_config(provider, &service, Some(&lab.token_url), false);
+        for version in [1, 2] {
+            std::fs::write(lab.job(), job_file(version, provider, "job-1")).unwrap();
+            let out = lab.status();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("Complete"), "{provider}, version {version}: {said}{}", stderr(&out));
+            assert_eq!(taken(&seen), [format!("GET {path}")]);
+        }
+    }
 }

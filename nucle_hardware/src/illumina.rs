@@ -26,6 +26,7 @@
 //! credentials available in this project's development environment -- but
 //! every request below is a genuine HTTP call, not a mock.
 
+use crate::http_client::{read_answer, started_job};
 use crate::provider::{ImmediateJobHandle, JobHandle, JobStatus, Provider, ProviderCapabilities, ILLUMINA_CAPABILITIES};
 use nucle_lang::hardware::HardwareRequest;
 use serde::{Deserialize, Serialize};
@@ -136,21 +137,10 @@ impl Provider for IlluminaProvider {
             .agent
             .post(&url)
             .header("x-access-token", &self.config.access_token)
-            .send_json(&body)
-            .map_err(|e| format!("BaseSpace app launch at {url} failed: {e}"))
-            .and_then(|mut response| {
-                response
-                    .body_mut()
-                    .read_json::<AppSessionCreated>()
-                    .map_err(|e| format!("BaseSpace launch response from {url} was not valid JSON: {e}"))
-            });
-
-        match result {
-            Ok(session) => self.resume(&session.id).unwrap_or_else(|error| {
-                Box::new(ImmediateJobHandle::new(Err(error)))
-            }),
-            Err(e) => Box::new(ImmediateJobHandle::new(Err(e))),
-        }
+            .send_json(&body);
+        started_job("the app launch", "BaseSpace", &url, result, |session: AppSessionCreated| session.id)
+            .and_then(|id| self.resume(&id))
+            .unwrap_or_else(|e| Box::new(ImmediateJobHandle::new(Err(e))))
     }
 }
 
@@ -167,18 +157,10 @@ impl JobHandle for IlluminaJobHandle {
             .agent
             .get(&self.status_url)
             .header("x-access-token", &self.access_token)
-            .call()
-            .map_err(|e| format!("BaseSpace AppSession status poll of {} failed: {e}", self.status_url))
-            .and_then(|mut response| {
-                response
-                    .body_mut()
-                    .read_json::<AppSessionStatus>()
-                    .map_err(|e| format!("BaseSpace AppSession status response from {} was not valid JSON: {e}", self.status_url))
-            });
-
-        match result {
+            .call();
+        match read_answer::<AppSessionStatus>("the BaseSpace AppSession's status", &self.status_url, result) {
             Ok(status) => classify_execution_status(&status.execution_status),
-            Err(e) => JobStatus::Failed(e),
+            Err(e) => JobStatus::Failed(e.into()),
         }
     }
 

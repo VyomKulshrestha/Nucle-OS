@@ -26,6 +26,7 @@
 //! available in this project's development environment -- but every
 //! request below is a genuine HTTP call, not a mock.
 
+use crate::http_client::{read_answer, started_job};
 use crate::order_sheet::Vendor;
 use crate::provider::{check_capabilities, strands_to_order, ImmediateJobHandle, JobHandle, JobStatus, Provider, ProviderCapabilities, TWIST_CAPABILITIES};
 use nucle_lang::hardware::HardwareRequest;
@@ -176,21 +177,10 @@ impl Provider for TwistProvider {
             .post(&url)
             .header(&self.config.auth_header_name, format!("Token {}", self.config.api_token))
             .header(&self.config.email_header_name, &self.config.email)
-            .send_json(&body)
-            .map_err(|e| format!("Twist order submission to {url} failed: {e}"))
-            .and_then(|mut response| {
-                response
-                    .body_mut()
-                    .read_json::<TwistOrderResponse>()
-                    .map_err(|e| format!("Twist order response from {url} was not valid JSON: {e}"))
-            });
-
-        match result {
-            Ok(order) => self.resume(&order.id).unwrap_or_else(|error| {
-                Box::new(ImmediateJobHandle::new(Err(error)))
-            }),
-            Err(e) => Box::new(ImmediateJobHandle::new(Err(e))),
-        }
+            .send_json(&body);
+        started_job("the order", "Twist", &url, result, |order: TwistOrderResponse| order.id)
+            .and_then(|id| self.resume(&id))
+            .unwrap_or_else(|e| Box::new(ImmediateJobHandle::new(Err(e))))
     }
 }
 
@@ -211,18 +201,10 @@ impl JobHandle for TwistJobHandle {
             .get(&self.status_url)
             .header(&self.auth_header_name, format!("Token {}", self.api_token))
             .header(&self.email_header_name, &self.email)
-            .call()
-            .map_err(|e| format!("Twist order status poll of {} failed: {e}", self.status_url))
-            .and_then(|mut response| {
-                response
-                    .body_mut()
-                    .read_json::<TwistOrderStatusResponse>()
-                    .map_err(|e| format!("Twist order status response from {} was not valid JSON: {e}", self.status_url))
-            });
-
-        match result {
+            .call();
+        match read_answer::<TwistOrderStatusResponse>("the Twist order's status", &self.status_url, result) {
             Ok(status) => classify_order_status(&status.status),
-            Err(e) => JobStatus::Failed(e),
+            Err(e) => JobStatus::Failed(e.into()),
         }
     }
 

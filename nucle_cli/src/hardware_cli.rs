@@ -544,6 +544,7 @@ pub struct JobEntry {
 
 pub struct JobWriter {
     writer: BufWriter<File>,
+    path: PathBuf,
 }
 
 impl JobWriter {
@@ -572,7 +573,16 @@ impl JobWriter {
             .append(true)
             .open(path)
             .map_err(|e| format!("failed to open job file '{}': {e}", path.display()))?;
-        Ok(Self { writer: BufWriter::new(file) })
+        Ok(Self { writer: BufWriter::new(file), path: path.to_path_buf() })
+    }
+
+    /// Takes the file away again, for when no job came of it: one that lists
+    /// none looks like a submission and stands in the way of the next.
+    pub fn discard(self) {
+        drop(self.writer);
+        if let Err(e) = fs::remove_file(&self.path) {
+            eprintln!("Note: '{}' lists no job and could not be removed: {e}", self.path.display());
+        }
     }
 
     pub fn append(&mut self, entry: &JobEntry) -> Result<(), String> {

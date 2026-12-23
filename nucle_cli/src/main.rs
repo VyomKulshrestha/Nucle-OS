@@ -2943,24 +2943,28 @@ fn export_vendor(sources: &[String], config_path: &std::path::Path, job_file: &s
 
     let mut submitted = Vec::new();
     for submission in &submissions {
-        let handle = match nucle_hardware::submit_with_confirmation_async(
-            provider.provider(),
-            &submission.requests,
-            confirm,
-        ) {
-            Ok(handle) => handle,
+        let handle = nucle_hardware::submit_with_confirmation_async(provider.provider(), &submission.requests, confirm);
+        let accepted = match handle {
+            Ok(handle) => handle.resume_token().ok_or_else(|| {
+                let detail = match handle.status() {
+                    nucle_hardware::JobStatus::Failed(error) => error,
+                    other => format!("provider returned non-resumable status {other:?}"),
+                };
+                format!("Vendor submission failed for '{}': {}", submission.source, detail)
+            }),
+            Err(error) => Err(format!("Refusing to submit '{}': {}", submission.source, error)),
+        };
+        let resume_token = match accepted {
+            Ok(token) => token,
             Err(error) => {
-                eprintln!("Refusing to submit '{}': {}", submission.source, error);
+                eprintln!("{error}");
+                if submitted.is_empty() {
+                    job_writer.discard();
+                } else {
+                    eprintln!("The jobs accepted before it are in '{}': {}", job_file.display(), submitted.len());
+                }
                 std::process::exit(1);
             }
-        };
-        let Some(resume_token) = handle.resume_token() else {
-            let detail = match handle.status() {
-                nucle_hardware::JobStatus::Failed(error) => error,
-                other => format!("provider returned non-resumable status {other:?}"),
-            };
-            eprintln!("Vendor submission failed for '{}': {}", submission.source, detail);
-            std::process::exit(1);
         };
         let entry = hardware_cli::JobEntry {
             source: submission.source.clone(),

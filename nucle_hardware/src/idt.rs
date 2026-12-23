@@ -25,6 +25,7 @@
 //! every request below, including the token exchange, is a genuine HTTP
 //! call, not a mock.
 
+use crate::http_client::{read_answer, started_job};
 use crate::order_sheet::Vendor;
 use crate::provider::{check_capabilities, strands_to_order, ImmediateJobHandle, JobHandle, JobStatus, Provider, ProviderCapabilities, IDT_CAPABILITIES};
 use base64::Engine;
@@ -142,19 +143,16 @@ fn fetch_access_token(agent: &ureq::Agent, config: &IdtConfig) -> Result<String,
         urlencode(&config.username),
         urlencode(&config.password),
     );
-    agent
+    let result = agent
         .post(&config.token_url)
         .header("Authorization", format!("Basic {basic}"))
         .header("Content-Type", "application/x-www-form-urlencoded")
-        .send(form.as_str())
-        .map_err(|e| format!("IDT token exchange with {} failed: {e}", config.token_url))
-        .and_then(|mut response| {
-            response
-                .body_mut()
-                .read_json::<IdtTokenResponse>()
-                .map_err(|e| format!("IDT token response was not valid JSON: {e}"))
-        })
-        .map(|token| token.access_token)
+        .send(form.as_str());
+    let token: IdtTokenResponse = read_answer("the request for an IDT token", &config.token_url, result)?;
+    if token.access_token.is_empty() {
+        return Err(format!("the request for an IDT token at {} was answered with an empty one", config.token_url));
+    }
+    Ok(token.access_token)
 }
 
 fn urlencode(value: &str) -> String {
@@ -208,24 +206,17 @@ impl Provider for IdtProvider {
             let body = IdtOrderRequest { name: format!("NucleOS oligo pool ({} oligos)", items.len()), product: "oligo pool", items };
 
             let url = format!("{}{}", self.config.api_base_url, self.config.order_path);
-            let order = self
+            let result = self
                 .agent
                 .post(&url)
                 .header("Authorization", format!("Bearer {access_token}"))
-                .send_json(&body)
-                .map_err(|e| format!("IDT order submission to {url} failed: {e}"))?
-                .body_mut()
-                .read_json::<IdtOrderResponse>()
-                .map_err(|e| format!("IDT order response from {url} was not valid JSON: {e}"))?;
-            Ok(order.id)
+                .send_json(&body);
+            started_job("the order", "IDT", &url, result, |order: IdtOrderResponse| order.id)
         })();
 
-        match outcome {
-            Ok(order_id) => self.resume(&order_id).unwrap_or_else(|error| {
-                Box::new(ImmediateJobHandle::new(Err(error)))
-            }),
-            Err(e) => Box::new(ImmediateJobHandle::new(Err(e))),
-        }
+        outcome
+            .and_then(|id| self.resume(&id))
+            .unwrap_or_else(|e| Box::new(ImmediateJobHandle::new(Err(e))))
     }
 }
 
@@ -238,22 +229,11 @@ struct IdtJobHandle {
 
 impl JobHandle for IdtJobHandle {
     fn status(&self) -> JobStatus {
-        let result = fetch_access_token(&self.agent, &self.config)
-            .and_then(|access_token| {
-                self.agent
-                    .get(&self.status_url)
-                    .header("Authorization", format!("Bearer {access_token}"))
-                    .call()
-                    .map_err(|e| format!("IDT order status poll of {} failed: {e}", self.status_url))
-            })
-            .and_then(|mut response| {
-                response
-                    .body_mut()
-                    .read_json::<IdtOrderStatusResponse>()
-                    .map_err(|e| format!("IDT order status response from {} was not valid JSON: {e}", self.status_url))
-            });
-
-        match result {
+        let status = fetch_access_token(&self.agent, &self.config).and_then(|access_token| {
+            let result = self.agent.get(&self.status_url).header("Authorization", format!("Bearer {access_token}")).call();
+            Ok(read_answer::<IdtOrderStatusResponse>("the IDT order's status", &self.status_url, result)?)
+        });
+        match status {
             Ok(status) => classify_order_status(&status.status),
             Err(e) => JobStatus::Failed(e),
         }

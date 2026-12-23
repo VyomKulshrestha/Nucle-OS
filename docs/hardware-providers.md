@@ -91,6 +91,15 @@ hardware` at the top level to have it in the batch.
   `illumina.com.cn`; no other domain was found for the two vendors of DNA,
   whose regional sites are subdomains or paths. An address that leads to a
   vendor under another name is not recognised.
+- A request goes to the address in the config and nowhere else. A redirect is
+  not followed, for an order, a token or a status: it is an error that names
+  where it points. The credentials would go along, and what another server
+  answers says nothing about the order.
+- An order counts as placed only on a 2xx answer that holds the order's id as
+  text (`id`, or `Id` for BaseSpace), and a MinKNOW run as started only on an
+  answer with the run's id. Anything else is a failure. If the vendor may have
+  taken the order all the same, as after a 2xx without an id, a redirect, a
+  5xx or a timeout, the message says to ask before sending it again.
 - Vendor endpoint paths must remain on the configured host. Status templates
   contain exactly one `{id}` placeholder, and returned job IDs are validated
   and percent-encoded before use in a URL.
@@ -102,7 +111,7 @@ hardware` at the top level to have it in the batch.
 - `--job-file` uses append-only JSON Lines and refuses to overwrite an existing
   file. Each accepted job token is flushed and synced before the next source is
   submitted, so an earlier accepted job remains resumable if a later source
-  fails. If the last record was cut short by a crash, `status` leaves it out
+  fails. If none was accepted, no job file is left. If the last record was cut short by a crash, `status` leaves it out
   with a warning and reads the others.
   A synthesis job's record also has the number of oligos ordered and
   the SHA-256 of their `name,sequence` lines, so it can be told later whether
@@ -118,10 +127,11 @@ hardware` at the top level to have it in the batch.
   timeout does not cancel the remote job; its resume token remains usable.
 
 No live credentials are needed by the test suite. Twist, IDT, and Illumina CLI
-tests use loopback HTTP stand-ins. Nanopore uses a generated test certificate
-and a loopback TLS gRPC MinKNOW stand-in to exercise discovery, submission,
-resume, and status polling without an instrument; CLI tests separately verify
-credential/config refusal.
+tests use loopback HTTP stand-ins, and those that name a vendor's host send
+what would leave to a proxy on loopback that passes nothing on. Nanopore uses
+a generated test certificate and a loopback TLS gRPC MinKNOW stand-in to
+exercise discovery, submission, resume, and status polling without an
+instrument; CLI tests separately verify credential/config refusal.
 
 ## Order sheets
 
@@ -311,7 +321,7 @@ The order is one `POST` to `order_path`:
 ```
 
 It is sent only if every request in the batch has strands and Twist's limits
-allow them. The answer must hold the order's `id`.
+allow them. The answer must be a 2xx that holds the order's `id`.
 
 **Twist's own API does not take this request, as far as is public**, so the
 command refuses to send it to a [Twist host](#safety-behavior). TAPI's
