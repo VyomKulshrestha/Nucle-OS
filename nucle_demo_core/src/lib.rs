@@ -155,22 +155,19 @@ pub fn estimate_recovery_probability(
     // The reader knows the codec and the file's size, so how long each
     // strand is.
     let lengths: Vec<usize> = encoded.strands.iter().map(DnaStrand::len).collect();
-    let data_collection = StrandCollection::from_strands(encoded.strands.clone(), data.len());
-    let parity_collection = StrandCollection::from_strands(parity_strands.clone(), 0);
+    // One simulation of all strands: two with the same seed would give parity
+    // strand `i` the losses of data strand `i`.
+    let all_strands: Vec<DnaStrand> = encoded.strands.iter().chain(&parity_strands).cloned().collect();
+    let strand_count = all_strands.len();
+    let collection = StrandCollection::from_strands(all_strands, data.len());
 
     let mut successes = 0u64;
     for t in 0..trials {
         let config = SimulationConfig::realistic(profile, RECOVERY_COVERAGE_DEPTH, 9000 + t);
-        let data_sim = NoiseEngine::new(config.clone()).simulate(&data_collection);
-        let data_groups = grouped_reads(&data_sim, RECOVERY_COVERAGE_DEPTH, encoded.strands.len());
-
-        let recovered_strands = if redundancy > 0 {
-            let parity_sim = NoiseEngine::new(config).simulate(&parity_collection);
-            let parity_groups = grouped_reads(&parity_sim, RECOVERY_COVERAGE_DEPTH, parity_strands.len());
-            consensus_then_rs_decode(&data_groups, &parity_groups, StrandLayout::new(RsConfig::new(redundancy), &lengths))
-        } else {
-            consensus_then_rs_decode(&data_groups, &[], StrandLayout::new(RsConfig::new(0), &lengths))
-        };
+        let sim = NoiseEngine::new(config).simulate(&collection);
+        let groups = grouped_reads(&sim, RECOVERY_COVERAGE_DEPTH, strand_count);
+        let (data_groups, parity_groups) = groups.split_at(encoded.strands.len());
+        let recovered_strands = consensus_then_rs_decode(data_groups, parity_groups, StrandLayout::new(RsConfig::new(redundancy), &lengths));
 
         let collection = StrandCollection::from_strands(recovered_strands, data.len());
         if let Ok(decoded) = codec.decode(&collection) {

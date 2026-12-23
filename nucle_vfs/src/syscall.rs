@@ -1313,18 +1313,14 @@ impl NucleOS {
         // and consensus-vote coverage copies of the same logical strand
         // before Reed-Solomon ever sees them -- RS alone can only recover a
         // strand that's entirely missing, never one that survived corrupted.
-        let (final_data, final_data_sources) = simulate_with_provenance(
-            self.simulate_noise,
-            &self.noise_config,
-            tagged_data,
-            data.len(),
-        );
-        let (final_parity, final_parity_sources) = simulate_with_provenance(
-            self.simulate_noise,
-            &self.noise_config,
-            tagged_parity,
-            0, // parity has no original data size
-        );
+        //
+        // Data and parity are one tube and go through one simulation. Apart,
+        // each from the start of the same random stream, parity strand `i`
+        // lost the reads data strand `i` lost.
+        let all_tagged: Vec<DnaStrand> = tagged_data.into_iter().chain(tagged_parity).collect();
+        let (mut final_data, mut final_data_sources) = simulate_with_provenance(self.simulate_noise, &self.noise_config, all_tagged, data.len());
+        let of_data = final_data_sources.partition_point(|&source| source < data_strand_count);
+        let (final_parity, final_parity_sources) = (final_data.split_off(of_data), final_data_sources.split_off(of_data));
 
         // ── Compute content hash
         let mut hasher = Sha256::new();
@@ -1396,7 +1392,7 @@ impl NucleOS {
                 strand,
                 file_id: file_id.clone(),
                 strand_index: data_strand_count + i,
-                source_index,
+                source_index: source_index - data_strand_count,
                 is_parity: true,
             });
         }
