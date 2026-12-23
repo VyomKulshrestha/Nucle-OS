@@ -16,7 +16,7 @@ pool nanopore_archive: DnaPool {
 
 /// Recovers any profile's noisy pool via consensus voting -- one function
 /// instead of one per profile.
-fn recover_from<P>(source: Pool<P, 0.35%>) returns Pool<Recovered> {
+fn recover_from<P>(source: Pool<P>) returns Pool<Recovered> {
     let recovered: Pool<Recovered> = consensus_vote(source, coverage: 10x)
 }
 
@@ -25,8 +25,8 @@ fn recover_from<P>(source: Pool<P, 0.35%>) returns Pool<Recovered> {
 /// `consensus_vote` directly -- proves a closure literal can be generic
 /// too (`fn<P>(...)`), not just a top-level `fn`, and that calling it
 /// unifies `P` exactly like a named generic function call already does.
-fn recover_via_closure<P>(source: Pool<P, 0.35%>) returns Pool<Recovered> {
-    let recover: Fn(Pool<P, 0.35%>) -> Pool<Recovered> = fn<P>(inner: Pool<P, 0.35%>) -> Pool<Recovered> {
+fn recover_via_closure<P>(source: Pool<P>) returns Pool<Recovered> {
+    let recover: Fn(Pool<P>) -> Pool<Recovered> = fn<P>(inner: Pool<P>) -> Pool<Recovered> {
         let recovered: Pool<Recovered> = consensus_vote(inner, coverage: 10x)
     }
     let recovered: Pool<Recovered> = recover(source)

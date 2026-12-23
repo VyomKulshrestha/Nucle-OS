@@ -91,6 +91,7 @@ pipeline fountain_backup: Synthesis
 
 === generic_pool_recovery.nsl
 accepted
+Warning E-ARG-RATE-MISMATCH
 pool illumina_archive: Pure
 pool nanopore_archive: Pure
 function recover_from: Pure

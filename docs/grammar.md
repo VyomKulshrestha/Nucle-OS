@@ -690,6 +690,39 @@ for a complete, runnable example.
 
 ---
 
+## Error rates across functions
+
+A pool's type can say how many of its bases are read wrong: `Pool<Nanopore,
+5%>`. The checker knows the rate of every pool a program makes, and carries it
+through calls:
+
+```nsl
+fn vote(noisy: Pool<Nanopore>) returns Pool<Recovered> {
+    let voted: Pool<Recovered> = consensus_vote(noisy, coverage: 10x)
+}
+let reads: Pool<Nanopore, 5%> = simulate archive under Nanopore
+let clean: Pool<Recovered> = vote(reads)
+assert clean < 0.2        // 0.18%, by the body of `vote`
+```
+
+- **A parameter's rate is the most errors it may have.** Passing a pool with
+  more is `E-ARG-RATE-MISMATCH`; one with fewer is fine. An `if` on the
+  parameter goes by the rate its type gives, for every call.
+- **A profile without a rate has its own.** `Pool<Nanopore>` is a pool at 5%,
+  as every pool straight from that instrument is.
+- **A return type's rate is the most the body may give back**
+  (`E-RETURN-RATE-MISMATCH`). Left out, it is worked out from the body for the
+  pools each call passes, following functions it calls up to 16 deep.
+  A closure's is only what its type says.
+- **A rate that nothing gives is not known**, which is not 0%: that of a
+  `Pool<Recovered>` parameter, for one. A condition or a type that needs it is
+  `E-RATE-UNKNOWN`. Since the branch of an `if` is chosen when the program is
+  checked, it is then the one for 0%; an `assert` is not checked.
+
+All of these are warnings, because NucleScript 1.0 took every rate that was
+left out for 0% and believed the rest. So is an `assert` or an annotation that
+only held for that reason.
+
 ## Generics (`fn name<T>(...)`)
 
 A function generic over `Pool<T>`'s profile — the actual motivating pain
@@ -701,7 +734,7 @@ point: without this, the same logic needs one hardcoded copy per profile
 pool illumina_archive: DnaPool { codec: Ternary, redundancy: 3x, profile: Illumina }
 pool nanopore_archive: DnaPool { codec: Ternary, redundancy: 3x, profile: Nanopore }
 
-fn recover_from<P>(source: Pool<P, 0.35%>) returns Pool<Recovered> {
+fn recover_from<P>(source: Pool<P>) returns Pool<Recovered> {
     let recovered: Pool<Recovered> = consensus_vote(source, coverage: 10x)
 }
 
@@ -1058,8 +1091,8 @@ fn archive_with_retry() returns Result<DnaFile, Str> {
   (`check_closure_call_args`) works exactly like a named generic
   function's:
   ```nsl
-  fn recover_via_closure<P>(source: Pool<P, 0.35%>) returns Pool<Recovered> {
-      let recover: Fn(Pool<P, 0.35%>) -> Pool<Recovered> = fn<P>(inner: Pool<P, 0.35%>) -> Pool<Recovered> {
+  fn recover_via_closure<P>(source: Pool<P>) returns Pool<Recovered> {
+      let recover: Fn(Pool<P>) -> Pool<Recovered> = fn<P>(inner: Pool<P>) -> Pool<Recovered> {
           let recovered: Pool<Recovered> = consensus_vote(inner, coverage: 10x)
       }
       let recovered: Pool<Recovered> = recover(source)

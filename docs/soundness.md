@@ -106,11 +106,13 @@ function of that name, whatever the binding's type promises. So:
 | a block `d₁ ... dₙ` | the union of E(dᵢ), where `let x = fn ...` in dᵢ puts `x` in Γ for dᵢ₊₁ ... dₙ, `let x = y` puts `x` in Γ as whatever `y` is, and `let x: Fn(...) -> T confirm k = e` puts `x` in Γ with ceiling `k`, where `e` gives a closure whose type names it |
 
 An `if` in a function is resolved once, where the function is declared. A
-pool parameter in its condition has the error rate its type declares, and 0
-if it declares none, not the rate of the pool a call passes: `if p > 1` with
-`p: Pool<Recovered, 0.1%>` takes the same branch for every caller, one that
-passes a pool at 5% included. So a function does one thing, whoever calls
-it, and its effects are known without its callers.
+pool parameter in its condition has the error rate its type declares, or its
+profile's if the type names a profile and no rate, and not the rate of the
+pool a call passes: `if p > 1` with `p: Pool<Recovered, 0.1%>` takes the same
+branch for every caller. One that passes a pool at 5% gets a warning
+(`E-ARG-RATE-MISMATCH`). If neither gives a rate, the `if` takes the branch it
+would at 0%, with a warning (`E-RATE-UNKNOWN`). So a function does one thing,
+whoever calls it, and its effects are known without its callers.
 
 A recursive call contributes ∅ to its own component, which gives the least
 fixed point: a recursive function that deletes is still Destructive, and a
@@ -781,6 +783,8 @@ that use them, found three more:
   the profile's published rate, and after `consensus_vote` that rate times
   the share of error the consensus decoder left on real reads at that
   coverage ([architecture.md](architecture.md#measured-consensus-curve)).
+  How the checker carries a rate through functions is compared with a model of
+  it on random programs (`nucle_lang/tests/error_rates.rs`).
   The runtime has no pool values to compare them with. The consensus curve
   is pinned by `nucle_lang/tests/consensus_curve.rs` instead, which reruns
   the decoder on the MinION sample in the repository.

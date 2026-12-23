@@ -1,18 +1,47 @@
 //! Probabilistic type support for NucleScript.
 
-use crate::ast::{PoolState, Profile};
+use crate::ast::{PoolState, PoolType, Profile};
 
+/// What the checker knows of a pool: its state and its error rate.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProbPoolType {
     pub state: PoolState,
-    pub error_rate_percent: f64,
+    /// The share of bases read wrong, in percent. `None` is not known: a
+    /// `Pool<Recovered>` parameter, say, says nothing of how well it was
+    /// recovered.
+    pub error_rate_percent: Option<f64>,
+    /// The rate NucleScript 1.0 went by, which took one that is not written
+    /// for 0% and believed one that is. A complaint about a program that 1.0
+    /// accepted only for that reason is a warning.
+    pub rate_in_1_0: f64,
 }
 
 impl ProbPoolType {
+    /// A pool whose error rate is known.
     pub fn new(state: PoolState, error_rate_percent: f64) -> Self {
-        Self { state, error_rate_percent }
+        Self { state, error_rate_percent: Some(error_rate_percent), rate_in_1_0: error_rate_percent }
+    }
+
+    /// A pool of which only the type is known, which a parameter or a return
+    /// type gives. Without a rate, one straight from a synthesizer or a
+    /// sequencer has the rate of its profile, as any such pool does, and that
+    /// of another is not known.
+    pub fn of_type(ty: &PoolType) -> Self {
+        let nominal = match &ty.state {
+            PoolState::Profile(profile) => Some(profile_error_rate_percent(*profile)),
+            PoolState::Amplified | PoolState::Recovered | PoolState::Var(_) => None,
+        };
+        Self { state: ty.state.clone(), error_rate_percent: ty.error_rate_percent.or(nominal), rate_in_1_0: ty.error_rate_percent.unwrap_or(0.0) }
+    }
+
+    pub fn as_type(&self) -> PoolType {
+        PoolType { state: self.state.clone(), error_rate_percent: self.error_rate_percent }
     }
 }
+
+/// Two rates written and worked out for one pool agree to within this many
+/// percentage points.
+pub const RATE_TOLERANCE_PERCENT: f64 = 0.01;
 
 pub fn profile_error_rate_percent(profile: Profile) -> f64 {
     match profile {
