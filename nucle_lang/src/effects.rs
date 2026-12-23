@@ -1160,7 +1160,7 @@ impl Checking {
         let actual = closure.under_ceiling();
         let message = match name {
             Some(name) if !closure.is_traced() => format!(
-                "'{name}' holds a closure whose body the checker cannot see (a parameter without a ceiling, a function's return value, an enum payload, or a binding of one of these), so it may do anything; give the `Fn` type it comes through a `confirm {}` ceiling",
+                "'{name}' holds a closure whose body the checker cannot see (a parameter without a ceiling, a function's return value, an enum payload, or a binding of one of these), so it may do anything; give the `Fn` type it comes through a `confirm {}` ceiling, in each enum of that name if there are several",
                 ceiling.keyword(),
             ),
             // Every kind of effect the closure may have must fit, not just

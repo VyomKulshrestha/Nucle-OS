@@ -29,7 +29,7 @@ Codes are grouped by which declaration/operation they check, matching
 | `E-POOL-DUPLICATE` | error | Two `pool` declarations use the same name in one program. |
 | `E-STORAGE-TEMPERATURE` | error / warning | A pool's `storage: ... at <T>C` is below absolute zero (error), or above 100 °C, where strands break within days and the decay extrapolation means nothing (warning). |
 | `E-POOL-LOW-REDUNDANCY` | warning | A pool declares `redundancy: 1x`. Critical files should use at least `2x` so Reed-Solomon has parity to recover from. |
-| `E-POOL-UNDECLARED` | error | A `simulate`/`synthesize`/`sequence` expression references a pool name that isn't declared (via `pool` or a prior probabilistic `let` binding). Includes a "did you mean X?" suggestion when a same-scope name is within edit distance 2. |
+| `E-POOL-UNDECLARED` | error | A `simulate`/`synthesize`/`sequence` expression references a pool name that isn't declared (via `pool` or a prior probabilistic `let` binding). Includes a "did you mean X?" suggestion when a same-scope name is within edit distance 2, or the line of the pool if it is declared further down: a pool can only be used below its declaration. The same holds of the other `-POOL-UNDECLARED` codes. |
 
 **Fix:** rename the duplicate pool, raise redundancy, or declare the referenced pool before using it. The grammar's three codec literals (`Ternary`, `Fountain`, and `YinYang`) all execute through the VFS backend.
 
@@ -77,7 +77,7 @@ Codes are grouped by which declaration/operation they check, matching
 
 | Code | Level | Meaning |
 |------|-------|---------|
-| `E-CONSENSUS-INVALID-SOURCE` | error | `consensus_vote(source, ...)`'s `source` isn't a probabilistic pool binding (i.e. wasn't produced by `simulate`/`synthesize`/`sequence`). |
+| `E-CONSENSUS-INVALID-SOURCE` | error | `consensus_vote(source, ...)`'s `source` isn't a probabilistic pool binding (i.e. wasn't produced by `simulate`/`synthesize`/`sequence`). A declared pool has no reads to vote on until one of those has read it. |
 | `E-CONSENSUS-NOOP-COVERAGE` | warning | `consensus_vote(..., coverage: 1x)` — voting across a single copy doesn't reduce the error budget at all. |
 | `E-CONSENSUS-REPEATED` | warning | `consensus_vote(source, ...)`'s `source` is a consensus already. Voting on it again brings no new reads, so the result has the error rate `source` has. `sequence` it again for more reads. |
 | `E-SIMULATE-CLEANER` | warning | `simulate pool under profile` gives a pool with fewer errors than `pool` has, as `under Twist` does for a Nanopore pool. The result has the profile's rate, whatever the pool's own is. |
@@ -212,7 +212,7 @@ misleadingly say "if condition".
 | `E-CONDITION-NOT-NUMERIC` | error | One side of a comparison inside an `if`/`assert` condition isn't a number literal or a probabilistic pool binding's name. |
 | `E-IF-UNTAKEN-BRANCH` | warning | The branch an `if` does not take would not type-check: the message gives that branch's error and its own code. The branch is skipped, so the program still compiles in NucleScript 1.x; it will be an error in 2.0. A failed `assert` in that branch is not reported. |
 | `E-FOR-POOL-UNDECLARED` | error | `for f in files of <pool>` names a pool that is neither declared nor a pool parameter. Includes a "did you mean X?" suggestion. |
-| `E-CONDITION-UNDECLARED` | error | A comparison inside an `if`/`assert` condition references a pool binding name that isn't declared. Includes a "did you mean X?" suggestion. |
+| `E-CONDITION-UNDECLARED` | error | A comparison inside an `if`/`assert` condition references a pool binding name that isn't declared, or one that has no error rate: a declared pool has none until it is simulated or sequenced. Includes a "did you mean X?" suggestion. |
 | `E-ASSERTION-FAILED` | error | An `assert`'s condition evaluated to `false`. The message is the custom one from `assert condition, "message"` if given, else the generic `"assertion failed"`. Valid anywhere a declaration is, not just inside `test { ... }` — `nucle check` reports an always-false assertion anywhere in a program as a real bug; `nucle test` additionally groups every one that falls within a given `test` block's span into that test's pass/fail result (see [`docs/grammar.md`](grammar.md#testing-test--assert)). |
 
 **Fix:** rewrite the condition as a comparison (`binding > 0.5`) or boolean combination of comparisons, ensure both sides of every comparison are a number literal or a declared probabilistic pool binding, fix any typo'd binding name, or fix whatever the assertion actually found wrong.

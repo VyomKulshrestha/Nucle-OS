@@ -34,6 +34,11 @@ impl TypeReport {
         self.diagnostics.push(Diagnostic { level: DiagnosticLevel::Warning, code: code.to_string(), message: message.into(), span });
     }
 
+    /// Whether an error has come to the first `before` diagnostics.
+    fn has_errors_since(&self, before: usize) -> bool {
+        self.diagnostics[before..].iter().any(|d| d.level == DiagnosticLevel::Error)
+    }
+
     pub fn has_errors(&self) -> bool {
         self.diagnostics.iter().any(|d| d.level == DiagnosticLevel::Error)
     }
@@ -236,6 +241,8 @@ struct TypeChecker {
     /// The enums the program declares at its top level, those further down
     /// than what is being checked included.
     program_enums: Rc<HashSet<String>>,
+    /// The line of each pool the program declares, in the same way.
+    program_pools: Rc<HashMap<String, usize>>,
     /// What the function called last gives back, with the error rate its body
     /// comes to: `infer_expr` only gives back a pool, and this is for a
     /// `Result` that has one in it.
@@ -591,12 +598,19 @@ fn each_closure(expr: &mut Expr, f: &mut dyn FnMut(&mut Vec<Declaration>)) {
     }
 }
 
-/// `found`, with each of `more` put where its place in the source says.
+/// Whether `inner` starts within `outer`.
+fn is_within(inner: Span, outer: Span) -> bool {
+    (outer.line, outer.column) <= (inner.line, inner.column) && (inner.line, inner.column) <= (outer.end_line, outer.end_column)
+}
+
+/// `found`, with each of `more` put where its place in the source says. That a
+/// `let` runs something unconfirmed comes after what is said of that.
 fn in_source_order(found: Vec<Diagnostic>, more: Vec<Diagnostic>) -> Vec<Diagnostic> {
     let mut all = found;
     for diagnostic in more {
         let place = |d: &Diagnostic| (d.span.line, d.span.column);
-        let at = all.iter().position(|other| place(other) >= place(&diagnostic)).unwrap_or(all.len());
+        let follows = diagnostic.code == "E-SYNTHESIS-UNCONFIRMED";
+        let at = all.iter().position(|other| place(other) >= place(&diagnostic) && !(follows && is_within(other.span, diagnostic.span))).unwrap_or(all.len());
         all.insert(at, diagnostic);
     }
     all
@@ -646,6 +660,7 @@ impl TypeChecker {
         let program = crate::imports::expand_imports(program);
         NEXT_NUMBER.with(|n| n.set(0));
         self.program_enums = Rc::new(enum_names(&program.declarations));
+        self.program_pools = Rc::new(program.declarations.iter().filter_map(|decl| if let Declaration::Pool(pool) = decl { Some((pool.name.clone(), pool.span.line)) } else { None }).collect());
         self.predeclare_functions(&program);
         let mut declarations = self.check_block(program.declarations);
         self.functions_predeclared = false;
@@ -1216,8 +1231,8 @@ impl TypeChecker {
         let pool = for_decl.files_of.as_deref().unwrap_or_default();
         if !self.pools.contains_key(pool) && !self.pool_bindings.contains_key(pool) {
             self.report.error(for_decl.span, "E-FOR-POOL-UNDECLARED", format!(
-                "'for {} in files of {}' names a pool that is not declared{}",
-                for_decl.binding, pool, did_you_mean(self.suggest_pool_name(pool))
+                "'for {} in files of {}': {}",
+                for_decl.binding, pool, self.undeclared_pool(pool)
             ));
         }
         let outside = self.in_scope();
@@ -1276,11 +1291,11 @@ impl TypeChecker {
                 if let Some(pool) = self.pool_bindings.get(name) {
                     Some(Operand { value: pool.error_rate_percent, in_1_0: pool.rate_in_1_0 })
                 } else {
-                    let suggestion = self.suggest_pool_name(name);
-                    self.report.error(span, "E-CONDITION-UNDECLARED", format!(
-                        "{} condition references undeclared probabilistic pool binding '{}'{}",
-                        context, name, did_you_mean(suggestion)
-                    ));
+                    let message = match self.why_no_rate(name) {
+                        Some(why) => format!("this {context} condition compares an error rate, and {why}"),
+                        None => format!("{context} condition references undeclared probabilistic pool binding '{name}'{}", did_you_mean(self.suggest_simulated_pool(name))),
+                    };
+                    self.report.error(span, "E-CONDITION-UNDECLARED", message);
                     None
                 }
             }
@@ -2492,10 +2507,7 @@ impl TypeChecker {
                         // Dropped without a word in 1.0, with whatever it was
                         // to be bound to.
                         let what = match payload_expr {
-                            Expr::Variable(name) => {
-                                let names: Vec<String> = self.bindings.keys().chain(self.pool_bindings.keys()).chain(self.pools.keys()).map(str::to_string).collect();
-                                format!("'{name}' is not declared{}", did_you_mean(suggest_name(name, &names)))
-                            }
+                            Expr::Variable(name) => self.undeclared_name(name),
                             _ => "this has no value".to_string(),
                         };
                         self.report.warning(span, "E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH", format!(
@@ -2662,6 +2674,7 @@ impl TypeChecker {
         }
 
         let desugared_body = closure_checker.check_block(body);
+        let tail_is_wrong = closure_checker.tail_is_wrong(&desugared_body);
         self.report.diagnostics.append(&mut closure_checker.report.diagnostics);
 
         // Mirrors `check_function`'s return validation, including the
@@ -2694,7 +2707,7 @@ impl TypeChecker {
         };
 
         self.check_rate_given_back(return_type, &closure_checker, &desugared_body, "this closure");
-        if !ok {
+        if !ok && !tail_is_wrong {
             self.report.error(span, "E-CLOSURE-RETURN-TYPE-MISMATCH", format!(
                 "this closure is declared to return {} but its body does not produce that",
                 crate::docgen::render_type(return_type)
@@ -2741,8 +2754,11 @@ impl TypeChecker {
         for (expected, arg) in param_types.iter().zip(args.iter()) {
             match expected {
                 TypeExpr::Pool(expected_pool) => {
+                    let before = self.report.diagnostics.len();
                     let Some(inferred_arg) = self.infer_pool_argument(arg, span) else {
-                        self.report.error(span, "E-ARG-TYPE-INVALID", format!("an argument for '{}' must be a Pool type", name));
+                        if !self.report.has_errors_since(before) {
+                            self.report.error(span, "E-ARG-TYPE-INVALID", format!("an argument for '{}' must be a Pool type", name));
+                        }
                         continue;
                     };
                     match &expected_pool.state {
@@ -2910,6 +2926,13 @@ impl TypeChecker {
         rate
     }
 
+    /// Whether the last `let` of a body this checker has been through has an
+    /// error of its own.
+    fn tail_is_wrong(&self, body: &[Declaration]) -> bool {
+        let Some(Declaration::Let(last)) = last_that_runs(body) else { return false };
+        self.report.diagnostics.iter().any(|d| d.level == DiagnosticLevel::Error && is_within(d.span, last.span))
+    }
+
     /// The pool the last `let` of a body this checker has been through holds,
     /// by itself or in a `Result`, and where that `let` is.
     fn pool_at_the_end(&self, body: &[Declaration]) -> Option<(PoolType, Span)> {
@@ -2956,6 +2979,7 @@ impl TypeChecker {
     /// declared parameter type. String literals are contextually valid
     /// `File` arguments as well as `Str`; every other shape is exact.
     fn check_value_argument(&mut self, expected: &TypeExpr, arg: &Expr, param_name: &str, span: Span) {
+        let before = self.report.diagnostics.len();
         let actual = self.argument_type(arg, span);
         // A `Recovery` guarantee is supplied as a recovered pool: the
         // `Pool<Recovered>` bindings packages export as recovery profiles.
@@ -2965,12 +2989,21 @@ impl TypeChecker {
                 || (matches!(expected, TypeExpr::Recovery)
                     && matches!(actual, TypeExpr::Pool(p) if p.state == PoolState::Recovered))
         });
-        if !compatible {
-            let actual = actual.as_ref().map(crate::docgen::render_type)
-                .unwrap_or_else(|| "an unsupported value".to_string());
+        // What has no type because something in it is wrong has been reported.
+        if !compatible && (actual.is_some() || !self.report.has_errors_since(before)) {
+            let given = match (&actual, arg) {
+                (Some(ty), _) => format!("got {}", crate::docgen::render_type(ty)),
+                (None, Expr::Variable(name)) if self.pools.contains_key(name) => format!("got the pool '{name}'"),
+                (None, Expr::Variable(name)) => self.undeclared_name(name),
+                (None, Expr::Number(_)) => "got a number".to_string(),
+                (None, Expr::BinaryOp { .. } | Expr::Chain { .. } | Expr::Not(_)) => "got a condition".to_string(),
+                (None, Expr::Closure { .. }) => "got a closure".to_string(),
+                (None, Expr::SimulatePool { .. } | Expr::SynthesizePool { .. } | Expr::SequencePool { .. }) => "got a pool".to_string(),
+                (None, _) => "got something that has no value".to_string(),
+            };
             self.report.error(span, "E-ARG-TYPE-MISMATCH", format!(
-                "argument for parameter '{}' expects {}, but got {}",
-                param_name, crate::docgen::render_type(expected), actual
+                "argument for parameter '{}' expects {}, but {}",
+                param_name, crate::docgen::render_type(expected), given
             ));
         }
     }
@@ -3080,8 +3113,7 @@ impl TypeChecker {
         match expr {
             Expr::SimulatePool { pool, profile } => {
                 if !self.pools.contains_key(pool) && !self.pool_bindings.contains_key(pool) {
-                    let suggestion = self.suggest_pool_name(pool);
-                    self.report.error(span, "E-POOL-UNDECLARED", format!("simulate source pool '{}' is not declared{}", pool, did_you_mean(suggestion)));
+                    self.report.error(span, "E-POOL-UNDECLARED", format!("simulate source pool {}", self.undeclared_pool(pool)));
                     return None;
                 }
                 self.check_simulated_rate(pool, *profile, span);
@@ -3092,8 +3124,7 @@ impl TypeChecker {
             }
             Expr::SynthesizePool { source, profile, .. } => {
                 if !self.pools.contains_key(source) && !self.pool_bindings.contains_key(source) {
-                    let suggestion = self.suggest_pool_name(source);
-                    self.report.error(span, "E-POOL-UNDECLARED", format!("synthesise source pool '{}' is not declared{}", source, did_you_mean(suggestion)));
+                    self.report.error(span, "E-POOL-UNDECLARED", format!("synthesise source pool {}", self.undeclared_pool(source)));
                     return None;
                 }
                 Some(ProbPoolType::new(
@@ -3103,8 +3134,7 @@ impl TypeChecker {
             }
             Expr::SequencePool { source, profile, .. } => {
                 if !self.pools.contains_key(source) && !self.pool_bindings.contains_key(source) {
-                    let suggestion = self.suggest_pool_name(source);
-                    self.report.error(span, "E-POOL-UNDECLARED", format!("sequence source pool '{}' is not declared{}", source, did_you_mean(suggestion)));
+                    self.report.error(span, "E-POOL-UNDECLARED", format!("sequence source pool {}", self.undeclared_pool(source)));
                     return None;
                 }
                 Some(ProbPoolType::new(
@@ -3175,11 +3205,15 @@ impl TypeChecker {
                 }
                 for (param, arg) in func.params.iter().zip(args.iter()) {
                     if let TypeExpr::Pool(expected_pool) = &param.ty {
+                        let before = self.report.diagnostics.len();
                         let Some(inferred_arg) = self.infer_pool_argument(arg, span) else {
-                            self.report.error(span, "E-ARG-TYPE-INVALID", format!(
-                                "argument for parameter '{}' must be a Pool type",
-                                param.name
-                            ));
+                            // Unless what is wrong with it has been said.
+                            if !self.report.has_errors_since(before) {
+                                self.report.error(span, "E-ARG-TYPE-INVALID", format!(
+                                    "argument for parameter '{}' must be a Pool type",
+                                    param.name
+                                ));
+                            }
                             continue;
                         };
                         match &expected_pool.state {
@@ -3265,8 +3299,12 @@ impl TypeChecker {
                 } else if self.strands.contains_key(name) || self.sequences.contains_key(name) || self.pools.contains_key(name) {
                     None
                 } else {
-                    let suggestion = self.suggest_pool_name(name);
-                    self.report.error(span, "E-VARIABLE-UNDECLARED", format!("variable '{}' is undeclared{}", name, did_you_mean(suggestion)));
+                    let message = if self.program_pools.contains_key(name) {
+                        format!("pool {}", self.undeclared_pool(name))
+                    } else {
+                        format!("variable '{}' is undeclared{}", name, did_you_mean(self.suggest_pool_name(name)))
+                    };
+                    self.report.error(span, "E-VARIABLE-UNDECLARED", message);
                     None
                 }
             }
@@ -3312,6 +3350,38 @@ impl TypeChecker {
             .collect();
         candidates.sort_unstable();
         suggest_name(target, &candidates)
+    }
+
+    fn suggest_simulated_pool(&self, target: &str) -> Option<String> {
+        let mut candidates: Vec<String> = self.pool_bindings.keys().map(|name| names::first_name(name).to_string()).collect();
+        candidates.sort_unstable();
+        suggest_name(target, &candidates)
+    }
+
+    /// `'x' is not declared`, for a pool that is not in sight, and whether that
+    /// is because it is declared further down.
+    fn undeclared_pool(&self, name: &str) -> String {
+        match self.program_pools.get(name) {
+            Some(line) if *line > 0 => format!("'{name}' is declared further down, on line {line}: a pool can only be used below its declaration, by functions too"),
+            _ => format!("'{name}' is not declared{}", did_you_mean(self.suggest_pool_name(name))),
+        }
+    }
+
+    /// `'x' is not declared`, for a name of any kind.
+    fn undeclared_name(&self, name: &str) -> String {
+        let mut names: Vec<String> =
+            self.bindings.keys().chain(self.pool_bindings.keys()).chain(self.pools.keys()).map(|name| names::first_name(name).to_string()).collect();
+        names.sort_unstable();
+        format!("'{name}' is not declared{}", did_you_mean(suggest_name(name, &names)))
+    }
+
+    /// What `name` is, if it is something that has no reads and so no error
+    /// rate.
+    fn why_no_rate(&self, name: &str) -> Option<String> {
+        if let Some(pool) = self.pools.get(name) {
+            return Some(format!("'{name}' is a declared pool, which has none until it is read: bind `simulate {name} under {}` with a `let` and use that", pool.profile));
+        }
+        self.bindings.get(name).map(|binding| format!("'{name}' is a {}", crate::docgen::render_type(&binding.annotation)))
     }
 
     /// Resolves a call target against user-declared functions first, then
@@ -3373,7 +3443,11 @@ impl TypeChecker {
             }
         };
         let Some(source_type) = self.pool_bindings.get(&source_name).cloned() else {
-            self.report.error(span, "E-CONSENSUS-INVALID-SOURCE", format!("consensus_vote source '{}' is not a probabilistic pool binding", source_name));
+            let message = match self.why_no_rate(&source_name) {
+                Some(why) => format!("consensus_vote takes the reads of a pool, and {why}"),
+                None => format!("consensus_vote source '{source_name}' is not a probabilistic pool binding{}", did_you_mean(self.suggest_simulated_pool(&source_name))),
+            };
+            self.report.error(span, "E-CONSENSUS-INVALID-SOURCE", message);
             return None;
         };
         // A consensus has used the reads up: what is left of them is one
@@ -3500,6 +3574,7 @@ impl TypeChecker {
             instances: self.instances.clone(),
             rates: self.rates.clone(),
             program_enums: self.program_enums.clone(),
+            program_pools: self.program_pools.clone(),
             in_callable: true,
             ..Default::default()
         }
@@ -3529,6 +3604,7 @@ impl TypeChecker {
             instances: self.instances.clone(),
             rates: self.rates.clone(),
             program_enums: self.program_enums.clone(),
+            program_pools: self.program_pools.clone(),
             any_profile: self.any_profile,
             type_substitution: self.type_substitution.clone(),
             nested_functions: self.nested_functions.clone(),
@@ -3736,6 +3812,10 @@ impl TypeChecker {
 
         let desugared_body = body_checker.check_block(std::mem::take(&mut func.body));
 
+        // A value that is wrong in itself is reported as that, and not again
+        // for giving nothing of the type the function returns.
+        let tail_is_wrong = body_checker.tail_is_wrong(&desugared_body);
+
         // Return-type validation: the language has no explicit `return`
         // expression (a function body is a statement sequence), so the only
         // well-defined case to check is a `Pool<...>`-returning function
@@ -3745,7 +3825,7 @@ impl TypeChecker {
         // non-`let` statement (e.g. `store ... into ...`), isn't validated:
         // there's no reliable inferred value to compare against without
         // inventing semantics the AST doesn't otherwise support.
-        if let TypeExpr::Pool(expected) = &func.return_type {
+        if let (TypeExpr::Pool(expected), false) = (&func.return_type, tail_is_wrong) {
             match last_that_runs(&desugared_body) {
                 Some(Declaration::Let(last_binding)) => {
                     match body_checker.pool_bindings.get(&last_binding.name) {
@@ -3783,7 +3863,7 @@ impl TypeChecker {
         // the actual acceptance-example shape) -- since a Result-returning
         // function auto-wraps a successful unwrapped tail into `Ok(...)`
         // at the call boundary (see `codegen::call_user_function`).
-        if let TypeExpr::Result(expected_ok, expected_err) = &func.return_type {
+        if let (TypeExpr::Result(expected_ok, expected_err), false) = (&func.return_type, tail_is_wrong) {
             match last_that_runs(&desugared_body) {
                 Some(Declaration::Let(last_binding))
                     if matches!(last_binding.expr, Expr::Try(_))
@@ -3844,7 +3924,7 @@ impl TypeChecker {
         // return convention as runtime execution: the last `let` value
         // (operations after it do not replace it). Pool and Result have
         // richer validation above; ordinary values compare directly.
-        if !matches!(func.return_type, TypeExpr::Void | TypeExpr::Pool(_) | TypeExpr::Result(_, _)) {
+        if !tail_is_wrong && !matches!(func.return_type, TypeExpr::Void | TypeExpr::Pool(_) | TypeExpr::Result(_, _)) {
             let actual = desugared_body.iter().rev().find_map(|declaration| match declaration {
                 Declaration::Let(binding) => Some((&binding.annotation, binding.span)),
                 Declaration::Sequence(sequence) => Some((&TypeExpr::Sequence, sequence.span)),
@@ -3952,8 +4032,7 @@ impl TypeChecker {
         } else if let Some(pool) = self.pools.get(&store.pool).cloned() {
             pool
         } else {
-            let suggestion = self.suggest_pool_name(&store.pool);
-            self.report.error(store.span, "E-STORE-POOL-UNDECLARED", format!("store target pool '{}' is not declared{}", store.pool, did_you_mean(suggestion)));
+            self.report.error(store.span, "E-STORE-POOL-UNDECLARED", format!("store target pool {}", self.undeclared_pool(&store.pool)));
             return;
         };
         let redundancy = store.options.redundancy.unwrap_or(pool.redundancy);
@@ -4035,8 +4114,7 @@ impl TypeChecker {
 
     fn check_delete(&mut self, delete: &DeleteOp) {
         if !self.pools.contains_key(&delete.pool) && !self.pool_bindings.contains_key(&delete.pool) {
-            let suggestion = self.suggest_pool_name(&delete.pool);
-            self.report.error(delete.span, "E-DELETE-POOL-UNDECLARED", format!("delete target pool '{}' is not declared{}", delete.pool, did_you_mean(suggestion)));
+            self.report.error(delete.span, "E-DELETE-POOL-UNDECLARED", format!("delete target pool {}", self.undeclared_pool(&delete.pool)));
         }
         if !delete_has_required_confirmation(delete) {
             self.report.error(delete.span, "E-DELETE-UNCONFIRMED", format!(
@@ -4048,8 +4126,7 @@ impl TypeChecker {
 
     fn check_retrieve(&mut self, retrieve: &RetrieveOp) {
         if !self.pools.contains_key(&retrieve.pool) && !self.pool_bindings.contains_key(&retrieve.pool) {
-            let suggestion = self.suggest_pool_name(&retrieve.pool);
-            self.report.error(retrieve.span, "E-RETRIEVE-POOL-UNDECLARED", format!("retrieve source pool '{}' is not declared{}", retrieve.pool, did_you_mean(suggestion)));
+            self.report.error(retrieve.span, "E-RETRIEVE-POOL-UNDECLARED", format!("retrieve source pool {}", self.undeclared_pool(&retrieve.pool)));
         }
         for condition in &retrieve.query {
             let Some(why) = crate::query::never_holds(condition) else { continue };
@@ -4082,8 +4159,7 @@ impl TypeChecker {
                 PipelineStep::Store { pool } => {
                     saw_store = true;
                     if !self.pools.contains_key(pool) && !self.pool_bindings.contains_key(pool) {
-                        let suggestion = self.suggest_pool_name(pool);
-                        self.report.error(pipeline.span, "E-PIPELINE-POOL-UNDECLARED", format!("pipeline '{}' stores into undeclared pool '{}'{}", pipeline.name, pool, did_you_mean(suggestion)));
+                        self.report.error(pipeline.span, "E-PIPELINE-POOL-UNDECLARED", format!("pipeline '{}' stores into an undeclared pool: {}", pipeline.name, self.undeclared_pool(pool)));
                     }
                 }
                 PipelineStep::VerifyRoundtrip => {}

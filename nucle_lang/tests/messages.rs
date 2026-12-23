@@ -3,6 +3,8 @@
 
 use nucle_lang::{analyze, analyze_source, check_source, Lexer, Parser};
 
+const POOL: &str = "pool a: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }\n";
+
 /// The errors, as `line code: message`.
 fn errors(source: &str) -> Vec<String> {
     let report = check_source(source);
@@ -64,4 +66,104 @@ fn a_program_of_mistakes_is_reported_up_to_a_point() {
         let _ = check_source(&whole[..n.min(whole.len())]);
         let _ = check_source(&whole[n.min(whole.len())..]);
     }
+}
+
+/// A `let` that is wrong gives no value of the right type either, and saying so
+/// first hid what was wrong.
+#[test]
+fn a_mistake_in_the_last_line_is_reported_once() {
+    for (source, code) in [
+        ("fn f() returns Result<Void, Str> {\n    let ok: Result<Void, Str> = Ok(\"done\")\n}\n", "3 E-BINDING-TYPE-MISMATCH"),
+        ("fn f() returns Result<DnaFile, Str> {\n    let s: DnaFile = store \"a.txt\" into a\n}\n", "3 E-BINDING-RESULT-TYPE-MISMATCH"),
+        ("fn f() returns Pool<Recovered> {\n    let r: Pool<Recovered> = consensus_vote(a, coverage: 5x)\n}\n", "3 E-CONSENSUS-INVALID-SOURCE"),
+        ("fn f() returns Str {\n    let s: DnaFile = \"x\"\n}\n", "3 E-BINDING-TYPE-MISMATCH"),
+        ("let c: Fn() -> Pool<Recovered> = fn() -> Pool<Recovered> {\n    let r: Pool<Recovered> = consensus_vote(b, coverage: 5x)\n}\n", "3 E-CONSENSUS-INVALID-SOURCE"),
+    ] {
+        let found = errors(&format!("{POOL}{source}"));
+        assert!(matches!(&found[..], [one] if one.starts_with(code)), "{source}: {found:?}");
+    }
+    // One that is right, of the wrong type, still is.
+    let found = errors("fn f() returns Pool<Recovered> {\n    let s: Str = \"x\"\n}\n");
+    assert!(matches!(&found[..], [one] if one.starts_with("2 E-RETURN-TYPE-MISMATCH")), "{found:?}");
+}
+
+/// The `delete` that lacks a confirmation comes before the `let` around it.
+#[test]
+fn the_cause_comes_before_what_follows_from_it() {
+    let found = errors(&format!("{POOL}fn act() returns Void {{\n    let g: Result<Void, Str> = delete \"a.txt\" from a\n}}\nlet z: Void = act()\n"));
+    let codes: Vec<&str> = found.iter().map(|e| e.split(':').next().unwrap()).collect();
+    assert_eq!(codes, ["3 E-DELETE-UNCONFIRMED", "3 E-SYNTHESIS-UNCONFIRMED", "5 E-SYNTHESIS-UNCONFIRMED"]);
+    assert!(found[1].contains("`confirm physical_key`") && !found.iter().any(|e| e.contains("hardware")), "{found:?}");
+}
+
+/// "undeclared pool binding 'a' (did you mean 'b'?)", of two declared pools.
+#[test]
+fn a_declared_pool_has_no_error_rate_and_no_reads() {
+    let two = format!("{POOL}pool b: DnaPool {{ codec: Ternary, redundancy: 4x, profile: Nanopore }}\n");
+    for (statement, code) in [("if a > 0.1 { }", "E-CONDITION-UNDECLARED"), ("assert 1 < a", "E-CONDITION-UNDECLARED"), ("let q: Pool<Recovered> = consensus_vote(a, coverage: 5x)", "E-CONSENSUS-INVALID-SOURCE")] {
+        let found = errors(&format!("{two}{statement}\n"));
+        assert!(matches!(&found[..], [one] if one.contains(code) && one.contains("'a' is a declared pool") && one.contains("simulate a under Illumina") && !one.contains("did you mean")), "{found:?}");
+    }
+    let file = "let r: Result<DnaFile, Str> = store \"a.txt\" into a\n";
+    for statement in ["assert r > 1", "let q: Pool<Recovered> = consensus_vote(r, coverage: 5x)"] {
+        let found = errors(&format!("{two}{file}{statement}\n"));
+        assert!(matches!(&found[..], [one] if one.contains("'r' is a Result<DnaFile, Str>")), "{found:?}");
+    }
+    // One that is not there is likely one that is.
+    let found = errors(&format!("{two}let reads: Pool<Illumina> = simulate a under Illumina\nassert raeds < 1\nlet q: Pool<Recovered> = consensus_vote(raeds, coverage: 5x)\n"));
+    assert!(found.len() == 2 && found.iter().all(|e| e.contains("did you mean 'reads'?")), "{found:?}");
+}
+
+/// Functions can be called above their declaration, and pools not used.
+#[test]
+fn a_pool_that_is_declared_too_late_is_said_to_be() {
+    let late = "pool late: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }\n";
+    for statement in [
+        "store \"a.txt\" into late",
+        "delete \"a.txt\" from late confirm physical_key",
+        "retrieve from late",
+        "for f in files of late { }",
+        "let n: Pool<Illumina> = simulate late under Illumina",
+        "let n: Pool<Illumina> = sequence late via Illumina confirm sequencing",
+        "let n: Pool<Twist> = synthesise late via Twist confirm synthesis",
+        "pipeline p { encode \"a.txt\" using Ternary, protect with redundancy 4x, store into late }",
+        "fn put() returns Void { store \"a.txt\" into late }",
+        "let n: Pool<Illumina> = same(late)\nfn same(p: Pool<Illumina>) returns Pool<Illumina> { let q: Pool<Illumina> = p }",
+    ] {
+        let source = format!("{statement}\n{late}");
+        let line = statement.lines().count() + 1;
+        let found = errors(&source);
+        assert!(found.len() == 1 && found[0].contains(&format!("'late' is declared further down, on line {line}")), "{statement}: {found:?}");
+    }
+    let found = errors(&format!("{POOL}store \"a.txt\" into b\n"));
+    assert!(matches!(&found[..], [one] if one.contains("'b' is not declared (did you mean 'a'?)")), "{found:?}");
+}
+
+/// The closure came through a type that had the ceiling the message asked for,
+/// and an enum of the same name that had not.
+#[test]
+fn a_ceiling_is_asked_for_in_every_enum_of_the_name() {
+    let found = errors(&format!(
+        "{POOL}fn run(a: Fn() -> Void confirm hardware) returns Void {{\n    let x: Void = a()\n}}\nfn note() returns Void {{ }}\nfn mk() returns L {{\n    enum L {{ Run(Fn() -> Void), Skip }}\n    let j: L = L::Run(fn() -> Void {{ delete \"a.txt\" from a confirm physical_key }})\n}}\nfn use(j: L) returns Void {{\n    enum L {{ Run(Fn() -> Void confirm hardware), Skip }}\n    let t: Void = match j {{\n        Run(g) => run(g),\n        Skip => note(),\n    }}\n}}\nlet t: Void = use(mk())\n"
+    ));
+    assert!(matches!(&found[..], [one] if one.contains("in each enum of that name if there are several")), "{found:?}");
+}
+
+/// "but got an unsupported value", of a name that was misspelt.
+#[test]
+fn an_argument_that_does_not_fit_is_named() {
+    let note = format!("{POOL}fn note(why: Str) returns Void {{ }}\nlet reason: Str = \"x\"\n");
+    for (argument, says) in [
+        ("raeson", "'raeson' is not declared (did you mean 'reason'?)"),
+        ("a", "got the pool 'a'"),
+        ("a < 1", "got a condition"),
+        ("fn() -> Void { }", "got a closure"),
+        ("store \"a.txt\" into a", "got Result<DnaFile, Str>"),
+    ] {
+        let found = errors(&format!("{note}let x: Void = note({argument})\n"));
+        assert!(matches!(&found[..], [one] if one.ends_with(&format!("parameter 'why' expects Str, but {says}"))), "{argument}: {found:?}");
+    }
+    // What is wrong inside it is the mistake.
+    let found = errors(&format!("{note}let x: Void = note(nowhere(reason))\n"));
+    assert!(matches!(&found[..], [one] if one.contains("E-FUNCTION-UNDECLARED")), "{found:?}");
 }
