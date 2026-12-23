@@ -17,7 +17,9 @@
 //! from a package, `test` blocks, loops over literal lists and over the
 //! files a pool holds, branches, pipelines and `retain`
 //! requirements, with an occasional missing confirmation or wrong ceiling
-//! the checker has to reject.
+//! the checker has to reject. Operations are written wherever their result
+//! has a use, not only as statements, and closures, parameters, patterns and
+//! loop variables take the names of functions and of one another.
 
 use nucle_codec::stable_rng::StableRng;
 use nucle_lang::effects::effect_summary;
@@ -125,6 +127,9 @@ struct Gen {
     generic_fns: Vec<String>,
     /// Functions that call themselves until the call-depth limit stops them.
     recursive_fns: Vec<String>,
+    /// Names `let`-bound in the block being written, which it cannot bind
+    /// again (`E-BINDING-DUPLICATE`).
+    bound: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -164,6 +169,7 @@ impl Gen {
             makers: vec![],
             generic_fns: vec![],
             recursive_fns: vec![],
+            bound: vec![],
         }
     }
 
@@ -174,6 +180,81 @@ impl Gen {
 
     fn chance(&mut self, p: f64) -> bool {
         self.rng.gen_f64() < p
+    }
+
+    /// A name for something that hides whatever else has it: a parameter, a
+    /// pattern or a loop's file. Half the time it is a function's, or one
+    /// that other bindings have too.
+    fn hiding_name(&mut self, usual: &str) -> String {
+        let mut names = vec!["step".to_string(), "action".to_string()];
+        names.extend(self.void_fns.iter().cloned());
+        names.extend(self.bound.iter().cloned());
+        if self.chance(0.5) {
+            self.pick(&names).to_string()
+        } else {
+            usual.to_string()
+        }
+    }
+
+    /// A name for a `let` holding a closure that takes nothing. Now and then
+    /// it is that of a function taking nothing, so that later calls to the
+    /// function in the same block mean the closure.
+    fn closure_name(&mut self, prefix: &str) -> String {
+        let free: Vec<String> = self.void_fns.iter().filter(|f| !self.bound.contains(f)).cloned().collect();
+        let name = if !free.is_empty() && self.chance(0.4) { self.pick(&free).to_string() } else { self.name(prefix) };
+        self.bound.push(name.clone());
+        name
+    }
+
+    /// Writes `write`'s block, in which nothing is `let`-bound yet but what
+    /// `inherits` says a closure's body sees of the block around it.
+    fn block(&mut self, inherits: bool, write: impl FnOnce(&mut Self) -> String) -> String {
+        let outer = self.bound.clone();
+        if !inherits {
+            self.bound.clear();
+        }
+        let block = write(self);
+        self.bound = outer;
+        block
+    }
+
+    /// A `store` or a `delete`, its result put to use in one of the places
+    /// an expression can hold it: a call's argument, an enum's or an `Ok`'s
+    /// payload, what a `match` looks at or gives, or a closure's argument.
+    fn op_in_place(&mut self, indent: &str, delete: bool) -> String {
+        let (file, pool) = (self.file(), self.pool());
+        let (op, held, sink) = if delete {
+            let confirm = self.delete_confirm();
+            (format!("delete {file} from {pool}{confirm}"), "Void", "drop_result")
+        } else {
+            (format!("store {file} into {pool}"), "DnaFile", "file_result")
+        };
+        let v = self.name("used");
+        match self.rng.gen_range(0..7) {
+            0 | 1 => format!("{indent}let {v}: Void = {sink}({op})\n"),
+            2 => format!("{indent}let {v}: Void = {sink}(match Ok({op}) {{\n{indent}    Ok(inner) => inner,\n{indent}    Err(why) => {op},\n{indent}}})\n"),
+            3 if delete => format!("{indent}let {v}: Held = Held::Removed({op})\n"),
+            3 => format!("{indent}let {v}: Held = Held::Stored({op})\n"),
+            4 => {
+                let (f, g) = (self.quiet_call(), self.quiet_call());
+                let (ok, why) = (self.hiding_name("done"), self.hiding_name("why"));
+                format!("{indent}let {v}: Void = match ({op}) {{\n{indent}    Ok({ok}) => {f},\n{indent}    Err({why}) => {g},\n{indent}}}\n")
+            }
+            5 => {
+                let c = self.name("takes");
+                format!("{indent}let {c}: Fn(Result<{held}, Str>) -> Void = fn(r: Result<{held}, Str>) -> Void {{ }}\n{indent}let {v}: Void = {c}({op})\n")
+            }
+            _ => format!("{indent}let {v}: Void = {sink}(pass_{sink}({op}))\n"),
+        }
+    }
+
+    /// A call returning nothing, for a `match` arm: often of a function
+    /// whose name the pattern may have taken.
+    fn quiet_call(&mut self) -> String {
+        if self.void_fns.is_empty() || self.chance(0.3) {
+            return "quiet()".to_string();
+        }
+        format!("{}()", self.pick(&self.void_fns.clone()))
     }
 
     fn pick<'a>(&mut self, items: &'a [String]) -> &'a str {
@@ -229,6 +310,9 @@ impl Gen {
         let (file, pool) = (self.file(), self.pool());
         if want_delete {
             effects.deletes = true;
+            if self.chance(0.25) {
+                return self.op_in_place("", true).trim_end().to_string();
+            }
             let confirm = self.delete_confirm();
             return format!("delete {file} from {pool}{confirm}");
         }
@@ -242,6 +326,9 @@ impl Gen {
             }
             _ => {
                 effects.stores = true;
+                if self.chance(0.25) {
+                    return self.op_in_place("", false).trim_end().to_string();
+                }
                 format!("store {file} into {pool}")
             }
         }
@@ -279,11 +366,14 @@ impl Gen {
 
     fn closure_literal(&mut self, ceiling: Ceiling, indent: &str, effects: &mut BodyEffects) -> String {
         let count = 1 + self.rng.gen_range(0..2);
-        let mut body = String::new();
-        for _ in 0..count {
-            let op = self.simple_op(ceiling, effects);
-            body.push_str(&format!("{indent}    {op}\n"));
-        }
+        let body = self.block(true, |gen| {
+            let mut body = String::new();
+            for _ in 0..count {
+                let op = gen.simple_op(ceiling, effects);
+                body.push_str(&format!("{indent}    {op}\n"));
+            }
+            body
+        });
         format!("fn() -> Void {{\n{body}{indent}}}")
     }
 
@@ -293,7 +383,7 @@ impl Gen {
     fn statement(&mut self, indent: &str, in_result_fn: bool, result_vars: &mut Vec<String>) -> String {
         loop {
             let (file, pool) = (self.file(), self.pool());
-            match self.rng.gen_range(0..23) {
+            match self.rng.gen_range(0..29) {
                 0 | 1 => return format!("{indent}store {file} into {pool}\n"),
                 2 => return format!("{indent}simulate store {file} into {pool}\n"),
                 3 | 4 => {
@@ -325,7 +415,7 @@ impl Gen {
                     let mut effects = BodyEffects::default();
                     let literal = self.closure_literal(Ceiling::None, indent, &mut effects);
                     let ceiling = self.closure_ceiling(&effects);
-                    let (c, v) = (self.name("step"), self.name("done"));
+                    let (c, v) = (self.closure_name("step"), self.name("done"));
                     return format!("{indent}let {c}: Fn() -> Void{} = {literal}\n{indent}let {v}: Void = {c}()\n", ceiling.suffix());
                 }
                 11 if !self.hofs.is_empty() => {
@@ -336,7 +426,7 @@ impl Gen {
                     if self.chance(0.5) {
                         return format!("{indent}let {v}: Void = {hof}({literal})\n");
                     }
-                    let c = self.name("action");
+                    let c = self.closure_name("action");
                     return format!("{indent}let {c}: Fn() -> Void{} = {literal}\n{indent}let {v}: Void = {hof}({c})\n", ceiling.suffix());
                 }
                 12 if !self.result_fns.is_empty() => {
@@ -353,7 +443,7 @@ impl Gen {
                     // A closure out of a function: called, or handed to a
                     // higher-order function, whose ceiling it cannot meet.
                     let maker = self.pick(&self.makers.clone()).to_string();
-                    let (g, v) = (self.name("made"), self.name("done"));
+                    let (g, v) = (self.closure_name("made"), self.name("done"));
                     let call = match self.some_hof() {
                         Some(hof) => format!("{hof}({g})"),
                         None => format!("{g}()"),
@@ -364,7 +454,7 @@ impl Gen {
                     // A closure under a second name.
                     let mut effects = BodyEffects::default();
                     let literal = self.closure_literal(Ceiling::None, indent, &mut effects);
-                    let (c, h, v) = (self.name("step"), self.name("alias"), self.name("done"));
+                    let (c, h, v) = (self.closure_name("step"), self.closure_name("alias"), self.name("done"));
                     let call = match self.some_hof() {
                         Some(hof) => format!("{hof}({h})"),
                         None => format!("{h}()"),
@@ -387,8 +477,11 @@ impl Gen {
                     let g = self.pick(&self.void_fns.clone()).to_string();
                     let (j, v) = (self.name("job"), self.name("done"));
                     let variant = if self.chance(0.5) { "Job::Keep".to_string() } else { format!("Job::Wipe({file})") };
+                    // Named like the function its arm calls, the pattern is
+                    // no closure, so the call still means the function.
+                    let why = if self.chance(0.3) { g.clone() } else { self.hiding_name("why") };
                     return format!(
-                        "{indent}let {j}: Job = {variant}\n{indent}let {v}: Void = match {j} {{\n{indent}    Keep => {f}(),\n{indent}    Wipe(why) => {g}(),\n{indent}}}\n"
+                        "{indent}let {j}: Job = {variant}\n{indent}let {v}: Void = match {j} {{\n{indent}    Keep => {f}(),\n{indent}    Wipe({why}) => {g}(),\n{indent}}}\n"
                     );
                 }
                 19 => {
@@ -398,12 +491,13 @@ impl Gen {
                     let mut effects = BodyEffects::default();
                     let literal = self.closure_literal(Ceiling::None, indent, &mut effects);
                     let (t, v) = (self.name("task"), self.name("done"));
+                    let step = self.hiding_name("step");
                     let call = match self.some_hof() {
-                        Some(hof) => format!("{hof}(step)"),
-                        None => "step()".to_string(),
+                        Some(hof) => format!("{hof}({step})"),
+                        None => format!("{step}()"),
                     };
                     return format!(
-                        "{indent}let {t}: Task = Task::Run({literal})\n{indent}let {v}: Void = match {t} {{\n{indent}    Run(step) => {call},\n{indent}}}\n"
+                        "{indent}let {t}: Task = Task::Run({literal})\n{indent}let {v}: Void = match {t} {{\n{indent}    Run({step}) => {call},\n{indent}}}\n"
                     );
                 }
                 20 => {
@@ -416,13 +510,57 @@ impl Gen {
                     // A loop over the files a pool holds when the program
                     // runs: it deletes each one, or copies each into a pool.
                     let (from, to) = (self.pool(), self.pool());
-                    let body = if self.chance(0.5) {
+                    let f = self.hiding_name("f");
+                    let mut body = if self.chance(0.5) {
                         let confirm = self.delete_confirm();
-                        format!("delete f from {from}{confirm}")
+                        format!("delete {f} from {from}{confirm}")
                     } else {
-                        format!("store f into {to}")
+                        format!("store {f} into {to}")
                     };
-                    return format!("{indent}for f in files of {from} {{\n{indent}    {body}\n{indent}}}\n");
+                    if self.chance(0.4) {
+                        // A closure the pass binds, after a call to a
+                        // function that may have the same name.
+                        let call = self.quiet_call();
+                        body = self.block(true, |gen| {
+                            let literal = gen.closure_literal(Ceiling::None, &format!("{indent}    "), &mut BodyEffects::default());
+                            let (v, c) = (gen.name("done"), gen.closure_name("step"));
+                            format!("{body}\n{indent}    let {v}: Void = {call}\n{indent}    let {c}: Fn() -> Void = {literal}")
+                        });
+                    }
+                    return format!("{indent}for {f} in files of {from} {{\n{indent}    {body}\n{indent}}}\n");
+                }
+                22..=24 => {
+                    let delete = self.chance(0.5);
+                    return self.op_in_place(indent, delete);
+                }
+                25 if in_result_fn => {
+                    // `?` on an operation, whose failure ends the function.
+                    let v = self.name("got");
+                    if self.chance(0.5) {
+                        return format!("{indent}let {v}: DnaFile = (store {file} into {pool})?\n");
+                    }
+                    let confirm = self.delete_confirm();
+                    return format!("{indent}let {v}: Void = (delete {file} from {pool}{confirm})?\n");
+                }
+                26 => {
+                    // A closure whose parameter hides whatever has its name,
+                    // called with a closure or handed to a function that
+                    // calls it with one that deletes.
+                    let k = self.hiding_name("k");
+                    let (c, v, w) = (self.name("runs"), self.name("done"), self.name("inner"));
+                    let literal = format!("fn({k}: Fn() -> Void) -> Void {{\n{indent}    let {w}: Void = {k}()\n{indent}}}");
+                    let call = match self.rng.gen_range(0..3) {
+                        0 => format!("hands_a_delete({c})"),
+                        1 => format!("hands_a_delete_held({c})"),
+                        _ => format!("{c}({})", self.closure_literal(Ceiling::None, indent, &mut BodyEffects::default())),
+                    };
+                    return format!("{indent}let {c}: Fn(Fn() -> Void) -> Void = {literal}\n{indent}let {v}: Void = {call}\n");
+                }
+                27 if !self.result_fns.is_empty() => {
+                    // A call that returns a `Result`, as an argument.
+                    let f = self.pick(&self.result_fns.clone()).to_string();
+                    let v = self.name("used");
+                    return format!("{indent}let {v}: Void = file_result({f}())\n");
                 }
                 13 if in_result_fn && !result_vars.is_empty() => {
                     let r = self.pick(&result_vars.clone()).to_string();
@@ -437,23 +575,28 @@ impl Gen {
     }
 
     fn function(&mut self) -> String {
+        self.block(false, Self::function_text)
+    }
+
+    fn function_text(&mut self) -> String {
         let mut result_vars = Vec::new();
         match self.rng.gen_range(0..9) {
             8 if !self.hofs.is_empty() => {
                 // A parameter without a ceiling, forwarded to another
                 // higher-order function, by name or inside a closure.
                 let (name, v) = (self.name("relay"), self.name("done"));
+                let action = self.hiding_name("action");
                 let (target, _) = self.hofs[self.rng.gen_range(0..self.hofs.len())].clone();
                 let call = if self.chance(0.5) {
-                    format!("{target}(action)")
+                    format!("{target}({action})")
                 } else {
                     let inner = self.name("inner");
                     format!("{target}(fn() -> Void {{
-        let {inner}: Void = action()
+        let {inner}: Void = {action}()
     }})")
                 };
                 self.hofs.push((name.clone(), Ceiling::None));
-                format!("fn {name}(action: Fn() -> Void) returns Void {{
+                format!("fn {name}({action}: Fn() -> Void) returns Void {{
     let {v}: Void = {call}
 }}
 ")
@@ -533,8 +676,9 @@ impl Gen {
                     _ => Ceiling::PhysicalKey,
                 };
                 let v = self.name("done");
+                let action = self.hiding_name("action");
                 self.hofs.push((name.clone(), ceiling));
-                format!("fn {name}(action: Fn() -> Void{}) returns Void {{\n    let {v}: Void = action()\n}}\n", ceiling.suffix())
+                format!("fn {name}({action}: Fn() -> Void{}) returns Void {{\n    let {v}: Void = {action}()\n}}\n", ceiling.suffix())
             }
         }
     }
@@ -546,7 +690,15 @@ impl Gen {
              enum Task {\n    Run(Fn() -> Void),\n}\n\
              pool p0: DnaPool { codec: Ternary, redundancy: 2x, profile: Illumina }\npool p1: DnaPool { codec: Ternary, redundancy: 2x, profile: Twist }\n\
              pool p2: DnaPool { codec: Ternary, redundancy: 3x, profile: Twist, storage: encapsulated at 4C }\n\
-             let noisy: Pool<Illumina, 0.35%> = simulate p0 under Illumina\n",
+             let noisy: Pool<Illumina, 0.35%> = simulate p0 under Illumina\n\
+             enum Held {\n    Removed(Result<Void, Str>),\n    Stored(Result<DnaFile, Str>),\n}\n\
+             fn quiet() returns Void { }\n\
+             fn drop_result(r: Result<Void, Str>) returns Void { }\n\
+             fn file_result(r: Result<DnaFile, Str>) returns Void { }\n\
+             fn pass_drop_result(r: Result<Void, Str>) returns Result<Void, Str> {\n    let same: Result<Void, Str> = r\n}\n\
+             fn pass_file_result(r: Result<DnaFile, Str>) returns Result<DnaFile, Str> {\n    let same: Result<DnaFile, Str> = r\n}\n\
+             fn hands_a_delete(g: Fn(Fn() -> Void) -> Void) returns Void {\n    let wipe: Fn() -> Void = fn() -> Void {\n        delete \"f0.txt\" from p0 confirm physical_key\n    }\n    let done: Void = g(wipe)\n}\n\
+             fn hands_a_delete_held(g: Fn(Fn() -> Void) -> Void confirm hardware) returns Void {\n    let wipe: Fn() -> Void = fn() -> Void {\n        delete \"f0.txt\" from p0 confirm physical_key\n    }\n    let done: Void = g(wipe)\n}\n",
         );
         for pool in ["p0", "p1"] {
             for file in 0..4 {
@@ -595,6 +747,13 @@ impl Gen {
 
 #[test]
 fn generated_programs_keep_their_effect_and_type_promises_when_run() {
+    // A closure that calls itself from a `match` arm nests 64 calls before
+    // the interpreter's limit stops it, more than a test's thread has stack
+    // for in a debug build.
+    std::thread::Builder::new().stack_size(64 << 20).spawn(generated_programs_keep_their_promises).unwrap().join().unwrap();
+}
+
+fn generated_programs_keep_their_promises() {
     let dir = std::env::temp_dir().join(format!("nsl-soundness-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     for file in 0..4u8 {
