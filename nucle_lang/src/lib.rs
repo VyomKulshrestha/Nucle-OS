@@ -192,15 +192,24 @@ pub fn compile_for_simulation(source: &str) -> Result<SimulationPlan, CompileErr
 /// Compile and execute a NucleScript source file against a fresh in-memory NucleOS instance.
 #[cfg(feature = "runtime")]
 pub fn run_source_file(path: impl AsRef<Path>) -> Result<ExecutionReport, CompileError> {
+    load_source_file(path)?(&mut nucle_vfs::syscall::NucleOS::new(100))
+}
+
+/// Compiles a NucleScript source file and gives back what runs it, on any
+/// pool. If the run fails, what it did before that is done: whoever saves
+/// the pool decides what becomes of it (`nucle_vfs::update` saves nothing).
+#[cfg(feature = "runtime")]
+pub fn load_source_file(
+    path: impl AsRef<Path>,
+) -> Result<impl FnOnce(&mut nucle_vfs::syscall::NucleOS) -> Result<ExecutionReport, CompileError>, CompileError> {
     let path = path.as_ref();
     let source = std::fs::read_to_string(path).map_err(|source| CompileError::Io {
         path: path.display().to_string(),
         source,
     })?;
     let mut plan = compile(&source)?;
-    let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let mut os = nucle_vfs::syscall::NucleOS::new(100);
-    execute_program(&mut os, &mut plan, base_dir).map_err(CompileError::Execution)
+    let base_dir = path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
+    Ok(move |os: &mut nucle_vfs::syscall::NucleOS| execute_program(os, &mut plan, &base_dir).map_err(CompileError::Execution))
 }
 
 /// Backwards-compatible alias for callers that used the initial API name.

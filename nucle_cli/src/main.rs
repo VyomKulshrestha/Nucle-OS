@@ -516,7 +516,8 @@ enum Commands {
         json: bool,
     },
 
-    /// Run a NucleScript source file (.nsl)
+    /// Run a NucleScript source file (.nsl). Its pools are in memory and gone
+    /// when it ends, unless --pool-dir says where to keep them
     Run {
         /// NucleScript source file to compile and execute
         source: String,
@@ -847,7 +848,7 @@ fn run() {
         Commands::Explain { source } => cmd_explain(&source),
         Commands::Fmt { source, check, write } => cmd_fmt(&source, check, write),
         Commands::Test { source, json } => cmd_test(&source, cli.json || json),
-        Commands::Run { source } => cmd_run(&source),
+        Commands::Run { source } => cmd_run(&source, cli.pool_dir.is_some().then_some(&pool)),
         Commands::Doc { source, output } => cmd_doc(&source, output.as_deref()),
         Commands::New { name } => cmd_new(&name),
         Commands::Plan { source } => cmd_plan(&source),
@@ -2406,15 +2407,30 @@ fn cmd_test(source: &str, json: bool) {
     }
 }
 
-fn cmd_run(source: &str) {
+/// Runs a program on `pool` and saves that as one change, or in memory.
+fn cmd_run(source: &str, pool: Option<&PoolAt>) {
     warn_on_lock_mismatch(source);
-    match nucle_lang::run_source_file(source) {
-        Ok(report) => println!("{}", report),
-        Err(e) => {
-            eprintln!("NucleScript failed: {}", e);
-            std::process::exit(1);
+    let failed = |e: String| -> ! {
+        eprintln!("NucleScript failed: {e}");
+        std::process::exit(1);
+    };
+    let run = nucle_lang::load_source_file(source).unwrap_or_else(|e| failed(e.to_string()));
+    let Some(pool) = pool else {
+        let mut os = NucleOS::new(MAX_FILES);
+        println!("{}", run(&mut os).unwrap_or_else(|e| failed(e.to_string())));
+        if !os.catalog.is_empty() {
+            println!(
+                "The pools of this run were in memory only, and the {} file(s) in them are gone. `nucle --pool-dir DIR run {source}` keeps them.",
+                os.catalog.len()
+            );
         }
-    }
+        return;
+    };
+    let report = change_pool(pool, "NucleScript failed", "nothing the program did was saved", |os| {
+        run(os).map_err(|e| format!("{e}\nNothing the program did was saved: the pool at '{}' is as it was before the run.", pool.dir.display()))
+    });
+    println!("{report}");
+    println!("What this run did is saved in the pool at '{}'.", pool.dir.display());
 }
 
 fn cmd_doc(source: &str, output: Option<&str>) {

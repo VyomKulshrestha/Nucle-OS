@@ -14,11 +14,12 @@ to overwrite a newer state.
 A command that says a file is stored has flushed it to the disk. The state
 before the last save is kept as `state.json.previous`. If a crash or a bad disk
 leaves `state.json` missing or damaged, the next command opens the previous
-state and warns, naming the changes that are lost; store those files again. The damaged file is kept as `state.json.damaged`. To start a pool
-over, delete the pool directory: deleting `state.json` alone brings the
-previous state back. With both copies gone, `list` and every other command says
-that the pool's state is gone and exits with 1; to start an empty pool in the
-same directory, move its `audit.log` away.
+state and warns, naming the changes that are lost; store those files again. The
+damaged file is kept as `state.json.damaged`. To start a pool over, delete the
+pool directory: deleting `state.json` alone brings the previous state back.
+With both copies gone, `list` and every other command says that the pool's
+state is gone and exits with 1; to start an empty pool in the same directory,
+move its `audit.log` away.
 
 Pools of older releases open as before. The first command that saves one writes
 it in a format that takes less than a tenth of the space, and releases up to
@@ -99,6 +100,30 @@ short of the plan, and a codec that needs more parity than data on that channel
 gets a warning naming what HEDGES would need instead. `nucle parity
 report.bin --codec hedges -p array-lofi --coverage 3` prints the same plan
 without storing anything.
+
+## Programs on a pool
+
+`nucle run program.nsl` keeps the program's pools in memory. They are gone when
+the run ends, and its last line says so if there were files in them. With
+`--pool-dir` the program works on the pool in that directory:
+
+```bash
+nucle --pool-dir ./archive run nightly.nsl
+nucle --pool-dir ./archive list hot/
+nucle --pool-dir ./archive retrieve hot/report.csv --output report.csv
+```
+
+A pool `hot` of the program is the folder `hot/` there. The program finds what
+earlier runs and commands stored, and a file stored again becomes its next
+version. `NUCLEOS_POOL_DIR` and the default `.nucleos/` do not count: a run is
+kept only if the command says where.
+
+A run is one change to the pool. It waits its turn like a `store`, holds the
+pool until it ends, and is saved as a whole at the end. If a statement fails,
+the run stops there and nothing it did is saved, deletes included: the pool is
+as it was before the run. The audit log has its stores and deletes as not
+saved. The same holds if another process changed one of the program's files
+while the run waited.
 
 ## Strand files
 
