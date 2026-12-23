@@ -48,7 +48,7 @@ fn stores_in_functions_and_lets_are_in_the_batch() {
          delete \"run3.csv\" from cold confirm physical_key\n",
     );
     assert!(out.status.success(), "{}", stderr(&out));
-    assert_eq!(batch(&dir), ["Destructive run3.csv", "Synthesis manifest.csv", "Synthesis run1.csv", "Synthesis run2.csv", "Synthesis run4.csv"]);
+    assert_eq!(batch(&dir), ["Destructive cold/run3.csv", "Synthesis cold/manifest.csv", "Synthesis cold/run1.csv", "Synthesis cold/run2.csv", "Synthesis cold/run4.csv"]);
 }
 
 /// A program of plain statements is exported without its files at hand, as
@@ -63,7 +63,7 @@ fn a_file_deleted_again_is_not_synthesized() {
          delete \"older.bin\" from cold confirm physical_key\nif 1 < 2 { store \"taken.bin\" into cold } else { store \"untaken.bin\" into cold }\n",
     );
     assert!(out.status.success(), "{}", stderr(&out));
-    assert_eq!(batch(&dir), ["Destructive gone.bin", "Destructive older.bin", "Synthesis kept.bin", "Synthesis taken.bin"]);
+    assert_eq!(batch(&dir), ["Destructive cold/gone.bin", "Destructive cold/older.bin", "Synthesis cold/kept.bin", "Synthesis cold/taken.bin"]);
 }
 
 #[test]
@@ -80,7 +80,7 @@ fn a_store_that_fails_in_the_run_is_named() {
     let dir = scratch("failed");
     let out = export(&dir, &["a.csv"], "store \"a.csv\" into cold\nlet one: Result<DnaFile, Str> = store \"missing.csv\" into cold\n");
     assert!(out.status.success(), "{}", stderr(&out));
-    assert_eq!(batch(&dir), ["Synthesis a.csv"]);
+    assert_eq!(batch(&dir), ["Synthesis cold/a.csv"]);
     assert!(stderr(&out).contains("missing.csv"), "{}", stderr(&out));
 }
 
@@ -97,4 +97,17 @@ fn sequencing_inside_a_function_is_not_left_out_silently() {
     );
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(stderr(&out).contains("'reads'") && stderr(&out).contains("Sequencing"), "{}", stderr(&out));
+}
+
+/// Two pools can hold a file of one name; each request says which it is for.
+#[test]
+fn a_request_names_the_pool_its_file_is_in() {
+    let dir = scratch("pools");
+    let pools = "pool hot: DnaPool { codec: Hedges, redundancy: 3x, profile: Twist }\n";
+    let program = "store \"a.txt\" into cold\nstore \"a.txt\" into hot\ndelete \"a.txt\" from hot confirm physical_key\n";
+    for program in [program.to_string(), program.replace("store \"a.txt\" into hot", "let r: Result<DnaFile, Str> = store \"a.txt\" into hot")] {
+        let out = export(&dir, &["a.txt"], &format!("{pools}{program}"));
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert_eq!(batch(&dir), ["Destructive hot/a.txt", "Synthesis cold/a.txt"]);
+    }
 }

@@ -39,14 +39,23 @@ replace any of these gates.
 
 A program that stores and deletes only in statements of its own is read as it
 is written; its files need not be at hand. One that does so in a `let`, a
-function, a closure or a loop is run first, against pools in memory, because
-only a run shows what it does there; its files must then be readable, and an
-error in the run stops the export. The batch asks for the synthesis of each
-file the program leaves stored. A file it deletes again is not synthesized,
-though the delete is still asked for, since the lab may hold that file from
-before. Stores that fail in the run are named, and so is a `let` that
-sequences through a function: write `sequence ... confirm hardware` at the
-top level to have it in the batch.
+function, a closure or a loop, or that names one file in two folders, is run
+first, against pools in memory, because only a run shows what it does; its
+files must then be readable, and an error in the run stops the export.
+
+A request names its file as `<pool>/<file>`. Done in order, the batch leaves a
+lab with the files the program ends with, whatever the lab held before:
+
+- A file the program leaves stored is synthesized once, where the program
+  first stores it after its last delete of that name. So a copy is made before
+  the delete that follows it, as in the program.
+- A file the program deletes again is not synthesized. The last delete of a
+  name is always asked for, since the lab may hold that file from before.
+
+`nucle_lang/tests/export_model.rs` carries the batches of random programs out
+on a model of a lab and compares. Stores that fail in the run are named, and
+so is a `let` that sequences through a function: write `sequence ... confirm
+hardware` at the top level to have it in the batch.
 
 ## Safety behavior
 

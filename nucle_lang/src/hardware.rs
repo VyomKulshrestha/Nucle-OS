@@ -5,7 +5,7 @@ use crate::ast::{Effect, PoolState, Program};
 use crate::ast::{Declaration, Expr, Operation};
 use crate::middle::{lower_program, MirOp};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RequestType {
@@ -54,14 +54,20 @@ pub struct HardwareRequest {
 // duplicated that concern with zero implementations; it was removed rather
 // than kept alongside `Provider` as a second, unrelated execution trait.
 
-/// The requests of the operations written at the top level of `program`. A
-/// file stored there and stored again or deleted further down is asked for
-/// once or not at all. [`requests_of_program`] finds the rest.
+/// The requests of the operations written at the top level of `program`,
+/// those of them a lab has to carry out ([`to_carry_out`]). A store's and a
+/// delete's target is the file's name in its pool, `<pool>/<file>`.
+/// [`requests_of_program`] finds what is not written at the top level.
 pub fn collect_hardware_requests(program: &Program) -> Vec<HardwareRequest> {
-    without_replaced_stores(lower_program(program).ops)
-        .into_iter()
-        .flat_map(|op| -> Vec<HardwareRequest> {
-            match op {
+    let ops = lower_program(program).ops;
+    let steps: Vec<Option<Step>> = ops.iter().map(Step::of).collect();
+    let needed = to_carry_out(&steps);
+    ops.into_iter()
+        .zip(steps)
+        .zip(needed)
+        .filter(|(_, needed)| *needed)
+        .flat_map(|((op, step), _)| -> Vec<HardwareRequest> {
+            let mut requests = match op {
                 MirOp::ProbabilisticBind {
                     name,
                     state,
@@ -149,30 +155,65 @@ pub fn collect_hardware_requests(program: &Program) -> Vec<HardwareRequest> {
                     },
                 }],
                 _ => Vec::new(),
+            };
+            if let Some(step) = step {
+                requests.iter_mut().for_each(|request| request.target.clone_from(&step.file));
             }
+            requests
         })
         .collect()
 }
 
-/// `ops` without each store whose file a later one deletes or stores again:
-/// making it first would be paid for and thrown away. The delete stays,
-/// since the lab may hold the file from before.
-fn without_replaced_stores(ops: Vec<MirOp>) -> Vec<MirOp> {
-    let mut replaced: HashSet<(String, String)> = HashSet::new();
-    let mut kept: Vec<MirOp> = ops
-        .into_iter()
-        .rev()
-        .filter(|op| match op {
-            MirOp::Store { file, pool, simulate: false, .. } => replaced.insert((pool.clone(), file.clone())),
-            MirOp::Delete { file, pool, .. } => {
-                replaced.insert((pool.clone(), file.clone()));
-                true
-            }
-            _ => true,
-        })
-        .collect();
-    kept.reverse();
-    kept
+/// A store or a delete, as far as what is left of a file depends on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Step {
+    deletes: bool,
+    /// `<pool>/<file>`, as the pool names it.
+    file: String,
+}
+
+impl Step {
+    fn of(op: &MirOp) -> Option<Step> {
+        match op {
+            MirOp::Store { file, pool, simulate: false, .. } => Some(Step { deletes: false, file: stored_as(pool, file) }),
+            MirOp::Delete { file, pool, .. } => Some(Step { deletes: true, file: stored_as(pool, file) }),
+            _ => None,
+        }
+    }
+}
+
+/// The name `file` is stored under in `pool`, as the interpreter gives it.
+fn stored_as(pool: &str, file: &str) -> String {
+    let name = std::path::Path::new(file).file_name().and_then(|n| n.to_str()).unwrap_or(file);
+    format!("{pool}/{name}")
+}
+
+/// Which of a program's stores and deletes a lab has to carry out, in the
+/// order they are written, to end with the files the program ends with,
+/// whatever it held before.
+///
+/// Of the deletes of one file the last is enough, and it stays though the
+/// program stored the file itself, since the lab may hold one from before.
+/// Of its stores only one after that delete is of use, and the first: a file
+/// is then made no later than the program made it, so a copy is never
+/// destroyed before the copy meant to replace it exists.
+fn to_carry_out(steps: &[Option<Step>]) -> Vec<bool> {
+    let mut last_delete: HashMap<&str, usize> = HashMap::new();
+    for (i, step) in steps.iter().enumerate() {
+        if let Some(Step { deletes: true, file }) = step {
+            last_delete.insert(file, i);
+        }
+    }
+    let mut made: HashSet<&str> = HashSet::new();
+    let mut needed = Vec::with_capacity(steps.len());
+    for (i, step) in steps.iter().enumerate() {
+        needed.push(match step {
+            None => true,
+            Some(Step { deletes: true, file }) => last_delete.get(file.as_str()) == Some(&i),
+            Some(Step { deletes: false, file }) => last_delete.get(file.as_str()).is_none_or(|&deleted| deleted < i) && made.insert(file),
+        });
+    }
+    needed
 }
 
 /// What a program asks of a lab.
@@ -212,51 +253,74 @@ pub fn requests_of_program(plan: &mut crate::codegen::CompiledPlan, base_dir: &s
     for (name, _) in hidden.iter().filter(|(_, effects)| has(*effects, Effect::Sequencing)) {
         batch.notes.push(format!("'{name}' has the effect Sequencing through a function or closure, which is not in the batch; write the `sequence` at the top level to export it"));
     }
-    if !hidden.iter().any(|(_, effects)| has(*effects, Effect::Synthesis) || has(*effects, Effect::Destructive)) {
-        return Ok(batch);
-    }
+    // One file or two, by how a pool names what comes from another folder.
+    let unclear = file_of_two_paths(&lower_program(&plan.program).ops);
+    let acts = hidden.iter().any(|(_, effects)| has(*effects, Effect::Synthesis) || has(*effects, Effect::Destructive));
+    let why = match (&unclear, acts) {
+        (_, true) => "the program stores or deletes in a `let`, a function or a loop".to_string(),
+        (Some(name), false) => format!("the program names '{name}' in more than one folder"),
+        (None, false) => return Ok(batch),
+    };
 
     without_reads(&mut plan.program);
     let mut os = nucle_vfs::syscall::NucleOS::new(100);
     let report = crate::codegen::execute_program(&mut os, plan, base_dir)
-        .map_err(|e| format!("the program stores or deletes in a `let`, a function or a loop, which only a run of the program shows, and the run failed: {e}"))?;
+        .map_err(|e| format!("{why}; what becomes of that only a run of the program shows, and the run failed: {e}"))?;
     batch.notes.extend(report.steps.iter().filter(|step| step.starts_with('✗')).map(|step| format!("failed in the run: {}", step.trim_start_matches('✗').trim())));
 
     let written = |declaration: &Declaration| matches!(declaration, Declaration::Operation(_) | Declaration::Pipeline(_));
     let bindings = Program { declarations: plan.program.declarations.iter().filter(|d| !written(d)).cloned().collect() };
     let checks = batch.requests.iter().filter(|r| matches!(r.detail, RequestType::Qc { .. })).cloned();
     let mut requests: Vec<HardwareRequest> = collect_hardware_requests(&bindings).into_iter().chain(checks).collect();
-    let mut asked: HashSet<(bool, String)> = HashSet::new();
-    for done in crate::codegen::take_run_trace().effects {
-        let pool_and_file = done.target.split_once('/').unwrap_or(("", &done.target));
-        let file_name = pool_and_file.1.to_string();
-        let wanted = match done.effect {
-            Effect::Synthesis => os.catalog.contains_name(&done.target),
-            Effect::Destructive => true,
-            Effect::Sequencing | Effect::Pure => false,
-        };
-        if !wanted || !asked.insert((done.effect == Effect::Destructive, done.target.clone())) {
+    let done = crate::codegen::take_run_trace().effects;
+    let steps: Vec<Option<Step>> = done
+        .iter()
+        .map(|done| match done.effect {
+            Effect::Synthesis | Effect::Destructive => Some(Step { deletes: done.effect == Effect::Destructive, file: done.target.clone() }),
+            Effect::Sequencing | Effect::Pure => None,
+        })
+        .collect();
+    for (step, needed) in steps.iter().zip(to_carry_out(&steps)) {
+        let Some(Step { deletes, file }) = step.as_ref().filter(|_| needed) else { continue };
+        let (pool_name, file_name) = file.split_once('/').unwrap_or(("", file));
+        let file_name = file_name.to_string();
+        if *deletes {
+            requests.push(HardwareRequest { effect: Effect::Destructive, target: file.clone(), profile: None, confirmation: "physical_key".into(), detail: RequestType::Destructive { file_name } });
             continue;
         }
-        requests.push(if done.effect == Effect::Destructive {
-            HardwareRequest { effect: Effect::Destructive, target: file_name.clone(), profile: None, confirmation: "physical_key".into(), detail: RequestType::Destructive { file_name } }
-        } else {
-            let profile = plan.program.declarations.iter().find_map(|d| match d {
-                Declaration::Pool(pool) if pool.name == pool_and_file.0 => Some(pool.profile.to_string()),
-                _ => None,
-            });
-            let profile = profile.ok_or_else(|| format!("'{}' was stored into a pool the program does not declare", done.target))?;
-            HardwareRequest {
-                effect: Effect::Synthesis,
-                target: file_name.clone(),
-                profile: Some(profile.clone()),
-                confirmation: "hardware".into(),
-                detail: RequestType::Synthesis { file_name, profile },
-            }
+        // One that failed left nothing.
+        if !os.catalog.contains_name(file) {
+            continue;
+        }
+        let profile = plan.program.declarations.iter().find_map(|d| match d {
+            Declaration::Pool(pool) if pool.name == pool_name => Some(pool.profile.to_string()),
+            _ => None,
+        });
+        let profile = profile.ok_or_else(|| format!("'{file}' was stored into a pool the program does not declare"))?;
+        requests.push(HardwareRequest {
+            effect: Effect::Synthesis,
+            target: file.clone(),
+            profile: Some(profile.clone()),
+            confirmation: "hardware".into(),
+            detail: RequestType::Synthesis { file_name, profile },
         });
     }
     batch.requests = requests;
     Ok(batch)
+}
+
+/// A file name some pool's stores and deletes give in two different paths.
+#[cfg(feature = "runtime")]
+fn file_of_two_paths(ops: &[MirOp]) -> Option<String> {
+    let mut paths: HashMap<String, &str> = HashMap::new();
+    ops.iter().find_map(|op| match op {
+        MirOp::Store { file, pool, .. } | MirOp::Delete { file, pool, .. } => {
+            let name = std::path::Path::new(file).file_name().and_then(|n| n.to_str()).unwrap_or(file);
+            let first = *paths.entry(format!("{pool}/{name}")).or_insert(file);
+            (first != file).then(|| name.to_string())
+        }
+        _ => None,
+    })
 }
 
 /// Takes every `decode reads` statement out of `program` and says how many
