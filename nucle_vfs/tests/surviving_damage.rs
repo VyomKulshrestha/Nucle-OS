@@ -237,3 +237,45 @@ fn a_pool_whose_state_is_gone_is_not_an_empty_pool() {
     assert_eq!(NucleOS::open(&dir, 10).unwrap().dna_list("").len(), 0);
     let _ = fs::remove_dir_all(&dir);
 }
+
+fn primer(os: &NucleOS, name: &str) -> String {
+    os.catalog.get_by_name(name).unwrap().primer_id.clone()
+}
+
+/// The strands of a lost file may still be in the tube, and a new file with
+/// their primer pair would be read together with them.
+#[test]
+fn a_primer_pair_does_not_come_back_after_a_loss() {
+    let dir = scratch("primers");
+    let state = dir.join(STATE_FILE_NAME);
+    let mut os = NucleOS::open(&dir, 10).unwrap();
+    store(&mut os, &dir, "a.txt", b"a");
+    // Three files in one save, as a program makes it.
+    for name in ["b.txt", "c.txt", "d.txt"] {
+        os.dna_write(name, name.as_bytes(), 0).unwrap();
+    }
+    os.persist(&dir).unwrap();
+    let kept = [STATE_FILE_NAME, "state.json.previous", "audit.log", "primers.json"].map(|name| (dir.join(name), fs::read(dir.join(name)).ok()));
+    let mut losses: Vec<(&str, Vec<&str>)> = vec![("all there", vec![]), ("no log", vec!["audit.log"]), ("no count", vec!["primers.json"])];
+    // With the state gone as well, the log has to go before the pool opens.
+    losses.push(("a new pool", vec!["audit.log", "state.json.previous"]));
+    for (what, missing) in losses {
+        for (path, bytes) in &kept {
+            bytes.iter().for_each(|bytes| fs::write(path, bytes).unwrap());
+        }
+        missing.iter().for_each(|name| drop(fs::remove_file(dir.join(name))));
+        if what == "a new pool" { fs::remove_file(&state).unwrap() } else { fs::write(&state, [0; 100]).unwrap() }
+        let mut os = NucleOS::open(&dir, 10).unwrap();
+        assert!(os.catalog.get_by_name("d.txt").is_none(), "{what}");
+        store(&mut os, &dir, "e.txt", b"e");
+        assert_eq!(primer(&os, "e.txt"), "P0004", "{what}");
+        // Lost once more before the next save.
+        fs::write(&state, b"").unwrap();
+        if what != "a new pool" {
+            let mut os = NucleOS::open(&dir, 10).unwrap();
+            store(&mut os, &dir, "f.txt", b"f");
+            assert_eq!(primer(&os, "f.txt"), "P0005", "{what}");
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

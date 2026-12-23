@@ -4,12 +4,13 @@
 //! written over `state.json` takes every stored file with it, and one written
 //! over `state.json.previous` is what the pool would fall back to.
 
+use crate::syscall::{LOCK_FILE_NAME, STATE_FILE_NAME};
 use std::path::{Path, PathBuf};
 
-/// Files a pool keeps itself in. The first two also come with a suffix, for
+/// Files a pool keeps itself in. The first three also come with a suffix, for
 /// the copy, the damaged one and unfinished saves.
-const OWN: [&str; 5] = [crate::syscall::STATE_FILE_NAME, "key.json", "config.json", "audit.log", crate::syscall::LOCK_FILE_NAME];
-const WITH_COPIES: usize = 2;
+const OWN: [&str; 6] = [STATE_FILE_NAME, "key.json", crate::primers_given::FILE_NAME, "config.json", "audit.log", LOCK_FILE_NAME];
+const WITH_COPIES: usize = 3;
 
 /// Whether `path` is one of the files a pool is kept in, or would become one:
 /// it has such a file's name and is in a pool's directory.
@@ -20,7 +21,7 @@ pub fn is_pool_file(path: &Path) -> bool {
     let name = if cfg!(windows) { name.trim_end_matches(['.', ' ']) } else { &name };
     let own = OWN.iter().enumerate().any(|(i, own)| name == *own || (i < WITH_COPIES && name.strip_prefix(own).is_some_and(|rest| rest.starts_with('.'))));
     let has = |name: &str| dir.join(name).exists();
-    let is_pool = (has(OWN[0]) || has("state.json.previous")) && (has("audit.log") || has(OWN[4]));
+    let is_pool = (has(STATE_FILE_NAME) || has("state.json.previous")) && (has("audit.log") || has(LOCK_FILE_NAME));
     own && is_pool
 }
 

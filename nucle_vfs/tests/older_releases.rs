@@ -194,6 +194,8 @@ fn what_an_older_release_saved_is_among_what_is_lost() {
     os.dna_write("e.txt", b"e", 2).unwrap();
     os.persist(&dir).unwrap();
     assert!(version(&dir) > last, "version {} after {last}", version(&dir));
+    // The older release counted its primer pairs nowhere but in the state.
+    assert_eq!(os.catalog.get_by_name("e.txt").unwrap().primer_id, "P0004");
     let _ = fs::remove_dir_all(&dir);
 }
 

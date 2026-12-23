@@ -476,7 +476,8 @@ impl NucleOS {
     /// and `search` is rebuilt by replaying every file already in the
     /// restored `catalog` — only `pool`, `catalog`, and the primer-index
     /// counter (`primers_used`, which must survive deletions to avoid
-    /// ever reassigning an in-use primer) are real, undiscoverable state.
+    /// ever reassigning an in-use primer, and a lost state too, see
+    /// [`crate::primers_given`]) are real, undiscoverable state.
     pub fn open(pool_dir: &std::path::Path, max_files: usize) -> Result<Self, String> {
         Self::open_as(pool_dir, max_files, None, false)
     }
@@ -558,13 +559,19 @@ impl NucleOS {
                 return Err(gone);
             }
             let mut os = Self::new(max_files);
+            os.primers_used = crate::primers_given::count(pool_dir);
             os.audit = Some(crate::audit::Trail::new(pool_dir));
             os.dek = dek;
             os.lock_held = lock_held;
             return Ok(os);
         };
         let recovery_notice = loaded.problem.as_ref().map(|problem| recovery_message(pool_dir, problem, &loaded.value));
-        let persisted = loaded.value;
+        let mut persisted = loaded.value;
+        if loaded.problem.is_some() {
+            let events = crate::audit::read_events(pool_dir).unwrap_or_default();
+            persisted.primers_used += crate::audit::pairs_taken_after(&events, persisted.version);
+        }
+        persisted.primers_used = persisted.primers_used.max(crate::primers_given::count(pool_dir));
 
         // A caller may reopen an older pool with a smaller max_files value.
         // Generate enough of the deterministic sequence to resolve every
@@ -791,6 +798,8 @@ impl NucleOS {
             None => sealed,
         };
 
+        // Before the state, so that no pair in use is ever left uncounted.
+        crate::primers_given::raise(pool_dir, self.primers_used)?;
         let state_path = pool_dir.join(STATE_FILE_NAME);
         let failed = |e: std::io::Error| format!("failed to write pool state to '{}': {}", state_path.display(), e);
         nucle_durable::save(&state_path, &bytes, current).map_err(failed)?;

@@ -256,7 +256,7 @@ fn retrieve_does_not_write_over_a_pools_own_files() {
     let before = (files(&pool), files(&other));
     let retrieve = |out: &Path| nucle(&["--pool-dir", pool.to_str().unwrap(), "retrieve", "a.txt", "-o", out.to_str().unwrap(), "--force"]);
     let mut own = vec![other.join("state.json"), pool.join("..").join("pool").join("state.json")];
-    own.extend(["state.json", "state.json.previous", "state.json.damaged", "key.json", "key.json.previous", "config.json", "audit.log", ".lock"].map(|n| pool.join(n)));
+    own.extend(["state.json", "state.json.previous", "state.json.damaged", "key.json", "key.json.previous", "config.json", "audit.log", "primers.json", ".lock"].map(|n| pool.join(n)));
     #[cfg(windows)]
     own.push(pool.join("State.JSON"));
     for path in own {

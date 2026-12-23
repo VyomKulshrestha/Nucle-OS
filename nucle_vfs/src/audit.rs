@@ -184,8 +184,7 @@ fn ends_mid_line(file: &mut std::fs::File) -> std::io::Result<bool> {
 /// release may have made the very save this is. So it is gone only if the
 /// pool does not show it, and no later delete explains that.
 pub fn changes_after(events: &[AuditEvent], version: u64, shows: impl Fn(&AuditEvent) -> bool) -> Vec<&AuditEvent> {
-    let since = events.iter().rposition(|e| e.saved_as.is_some_and(|v| v <= version)).map_or(0, |last| last + 1);
-    let events = &events[since..];
+    let events = after(events, version);
     // A write that a later delete undid.
     let undone = |i: usize| {
         let deletes = |e: &AuditEvent| e.is_change() && e.operation == "delete" && e.filename == events[i].filename;
@@ -199,6 +198,20 @@ pub fn changes_after(events: &[AuditEvent], version: u64, shows: impl Fn(&AuditE
         })
         .map(|i| &events[i])
         .collect()
+}
+
+/// The entries after the last one that is in the pool as it was saved as
+/// `version`; all of them if none says so.
+fn after(events: &[AuditEvent], version: u64) -> &[AuditEvent] {
+    let since = events.iter().rposition(|e| e.saved_as.is_some_and(|v| v <= version)).map_or(0, |last| last + 1);
+    &events[since..]
+}
+
+/// The most primer pairs that can have been given out since the pool was
+/// saved as `version`: one for each file or version stored. Some of those can
+/// be in the pool already, and leaving out a pair too many does no harm.
+pub fn pairs_taken_after(events: &[AuditEvent], version: u64) -> usize {
+    after(events, version).iter().filter(|e| e.is_change() && ["write", "extend-fountain"].contains(&e.operation.as_str())).count()
 }
 
 /// Reads every event logged for `pool_dir`, oldest first, skipping any
