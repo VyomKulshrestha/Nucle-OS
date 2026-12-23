@@ -1534,9 +1534,9 @@ impl NucleOS {
                     name: f.filename.clone(),
                     codec: codec_id(&f.codec),
                     size: u32::try_from(f.size).unwrap_or(u32::MAX),
-                    version: u16::try_from(f.version).unwrap_or(u16::MAX),
-                    data_strands: u16::try_from(f.data_strand_count).unwrap_or(u16::MAX),
-                    parity_strands: u16::try_from(f.parity_strand_count).unwrap_or(u16::MAX),
+                    version: f.version,
+                    data_strands: u32::try_from(f.data_strand_count).unwrap_or(u32::MAX),
+                    parity_strands: u32::try_from(f.parity_strand_count).unwrap_or(u32::MAX),
                     hash_prefix,
                 }
             })
@@ -2830,7 +2830,7 @@ mod tests {
         assert_eq!((notes.size, notes.version), (20, 2));
         let current = os.catalog.get_by_name("a-notes.txt").unwrap();
         assert_eq!(notes.hash_prefix[..], current.content_hash[..4]);
-        assert_eq!(usize::from(notes.data_strands), current.data_strand_count);
+        assert_eq!(notes.data_strands as usize, current.data_strand_count);
         assert!(header.rs_parity >= 2);
         assert!(header.strand_len > 0);
 

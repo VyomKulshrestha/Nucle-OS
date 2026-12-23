@@ -37,7 +37,10 @@ use thiserror::Error;
 const ORDER: [Nucleotide; 4] = [Nucleotide::A, Nucleotide::C, Nucleotide::G, Nucleotide::T];
 const SECTOR_ZERO_TAG: [u8; 2] = *b"NU";
 const SECTOR_ONE_TAG: [u8; 2] = *b"N1";
-const FORMAT_VERSION: u8 = 1;
+/// Layout of the file table: [`NARROW`] keeps version and strand counts in
+/// 16 bits; [`WIDE`] in 32, for a table with a number that does not fit.
+const NARROW: u8 = 1;
+const WIDE: u8 = 2;
 
 /// Codec ids used in the header.
 pub const CODEC_TERNARY: u8 = 1;
@@ -75,7 +78,8 @@ const SECTOR_ZERO_BYTES: usize = 10;
 /// payload bytes of all sector-one strands, in index order, form the file
 /// table: a u16 file count, then per file a length-prefixed UTF-8 name,
 /// codec (u8), size (u32), version (u16), data and parity strand counts
-/// (u16 each) and four hash bytes, all little-endian.
+/// (u16 each) and four hash bytes, all little-endian. In format version 2,
+/// written only when one of them needs it, version and strand counts are u32.
 const SECTOR_ONE_BYTES: usize = 5 + SECTOR_ONE_PAYLOAD + 2;
 
 /// One stored file, as listed in the header's file table.
@@ -85,9 +89,9 @@ pub struct FileEntry {
     /// Codec of this file's strands (see [`ArchiveHeader::codec`]).
     pub codec: u8,
     pub size: u32,
-    pub version: u16,
-    pub data_strands: u16,
-    pub parity_strands: u16,
+    pub version: u32,
+    pub data_strands: u32,
+    pub parity_strands: u32,
     /// First four bytes of the file's content hash.
     pub hash_prefix: [u8; 4],
 }
@@ -115,20 +119,24 @@ pub enum BootstrapError {
     BadFileTable(String),
     #[error("header does not fit: {0}")]
     TooLarge(String),
+    #[error("the header is in format version {0}, which this version of NucleOS does not know")]
+    UnknownFormat(u8),
 }
 
 impl ArchiveHeader {
     /// The header as DNA: one sector-zero strand followed by the
     /// sector-one strands.
     pub fn to_strands(&self) -> Result<Vec<DnaStrand>, BootstrapError> {
-        let table = self.file_table()?;
+        let fits = |n: u32| n <= u32::from(u16::MAX);
+        let format = if self.files.iter().all(|f| fits(f.version) && fits(f.data_strands) && fits(f.parity_strands)) { NARROW } else { WIDE };
+        let table = self.file_table(format)?;
         let chunks: Vec<&[u8]> = if table.is_empty() { vec![&[][..]] } else { table.chunks(SECTOR_ONE_PAYLOAD).collect() };
         if chunks.len() > u8::MAX as usize {
             return Err(BootstrapError::TooLarge(format!("{} sector-one strands (max 255)", chunks.len())));
         }
         let mut zero = Vec::with_capacity(SECTOR_ZERO_BYTES);
         zero.extend_from_slice(&SECTOR_ZERO_TAG);
-        zero.push(FORMAT_VERSION);
+        zero.push(format);
         zero.push(self.codec);
         zero.extend_from_slice(&self.strand_len.to_le_bytes());
         zero.push(self.rs_parity);
@@ -180,6 +188,10 @@ impl ArchiveHeader {
         }
 
         let zero = zero.ok_or(BootstrapError::NoSectorZero)?;
+        let format = zero[2];
+        if format != NARROW && format != WIDE {
+            return Err(BootstrapError::UnknownFormat(format));
+        }
         let expected = zero[7] as usize;
         let found = sector_one.iter().take(expected).filter(|s| s.is_some()).count();
         if found < expected {
@@ -190,11 +202,11 @@ impl ArchiveHeader {
             codec: zero[3],
             strand_len: u16::from_le_bytes([zero[4], zero[5]]),
             rs_parity: zero[6],
-            files: parse_file_table(&table)?,
+            files: parse_file_table(&table, format)?,
         })
     }
 
-    fn file_table(&self) -> Result<Vec<u8>, BootstrapError> {
+    fn file_table(&self, format: u8) -> Result<Vec<u8>, BootstrapError> {
         if self.files.len() > u16::MAX as usize {
             return Err(BootstrapError::TooLarge("more than 65,535 files".into()));
         }
@@ -208,16 +220,18 @@ impl ArchiveHeader {
             out.extend_from_slice(name);
             out.push(f.codec);
             out.extend_from_slice(&f.size.to_le_bytes());
-            out.extend_from_slice(&f.version.to_le_bytes());
-            out.extend_from_slice(&f.data_strands.to_le_bytes());
-            out.extend_from_slice(&f.parity_strands.to_le_bytes());
+            for number in [f.version, f.data_strands, f.parity_strands] {
+                // `to_strands` picks the narrow layout only when they fit.
+                let width = if format == WIDE { 4 } else { 2 };
+                out.extend_from_slice(&number.to_le_bytes()[..width]);
+            }
             out.extend_from_slice(&f.hash_prefix);
         }
         Ok(out)
     }
 }
 
-fn parse_file_table(table: &[u8]) -> Result<Vec<FileEntry>, BootstrapError> {
+fn parse_file_table(table: &[u8], format: u8) -> Result<Vec<FileEntry>, BootstrapError> {
     let bad = |what: &str| BootstrapError::BadFileTable(what.to_string());
     let mut r = Reader { bytes: table, pos: 0 };
     let count = u16::from_le_bytes(r.take::<2>().ok_or_else(|| bad("missing file count"))?) as usize;
@@ -230,9 +244,9 @@ fn parse_file_table(table: &[u8]) -> Result<Vec<FileEntry>, BootstrapError> {
             name,
             codec: r.take::<1>().ok_or_else(|| bad("truncated codec"))?[0],
             size: u32::from_le_bytes(r.take::<4>().ok_or_else(|| bad("truncated size"))?),
-            version: u16::from_le_bytes(r.take::<2>().ok_or_else(|| bad("truncated version"))?),
-            data_strands: u16::from_le_bytes(r.take::<2>().ok_or_else(|| bad("truncated data count"))?),
-            parity_strands: u16::from_le_bytes(r.take::<2>().ok_or_else(|| bad("truncated parity count"))?),
+            version: r.number(format).ok_or_else(|| bad("truncated version"))?,
+            data_strands: r.number(format).ok_or_else(|| bad("truncated data count"))?,
+            parity_strands: r.number(format).ok_or_else(|| bad("truncated parity count"))?,
             hash_prefix: r.take::<4>().ok_or_else(|| bad("truncated hash"))?,
         });
     }
@@ -252,6 +266,14 @@ impl Reader<'_> {
     }
     fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
         self.slice(N).and_then(|s| s.try_into().ok())
+    }
+    /// A version or strand count, in the width `format` gives them.
+    fn number(&mut self, format: u8) -> Option<u32> {
+        if format == WIDE {
+            self.take::<4>().map(u32::from_le_bytes)
+        } else {
+            self.take::<2>().map(|b| u32::from(u16::from_le_bytes(b)))
+        }
     }
 }
 
@@ -420,6 +442,33 @@ mod tests {
             ArchiveHeader::from_strands(&missing_one),
             Err(BootstrapError::IncompleteSectorOne { found, expected }) if found + 1 == expected
         ));
+    }
+
+    /// A 2.4 MB ternary file has 96,001 strands, which the header used to
+    /// list as 65,535.
+    #[test]
+    fn counts_past_16_bits_are_kept_and_others_are_written_as_before() {
+        let mut h = header();
+        let format = |h: &ArchiveHeader| decode_at(h.to_strands().unwrap()[0].bases(), 0, SECTOR_ZERO_BYTES, &SECTOR_ZERO_TAG).unwrap()[2];
+        assert_eq!(format(&h), NARROW);
+        h.files[1].data_strands = 65_535;
+        assert_eq!(format(&h), NARROW);
+        assert_eq!(ArchiveHeader::from_strands(&h.to_strands().unwrap()).unwrap(), h);
+        h.files[1].data_strands = 96_001;
+        h.files[0].version = 70_000;
+        assert_eq!(format(&h), WIDE);
+        assert_eq!(ArchiveHeader::from_strands(&h.to_strands().unwrap()).unwrap(), h);
+    }
+
+    #[test]
+    fn a_header_in_a_later_format_is_refused_not_misread() {
+        let mut strands = header().to_strands().unwrap();
+        let mut zero = decode_at(strands[0].bases(), 0, SECTOR_ZERO_BYTES, &SECTOR_ZERO_TAG).unwrap();
+        zero.truncate(SECTOR_ZERO_BYTES - 2);
+        zero[2] = 3;
+        push_crc(&mut zero);
+        strands[0] = encode_bytes(&zero);
+        assert_eq!(ArchiveHeader::from_strands(&strands), Err(BootstrapError::UnknownFormat(3)));
     }
 
     #[test]

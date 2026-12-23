@@ -1786,11 +1786,15 @@ implementation.
 
 | Strand | Bytes | Length | Contents |
 |---|---:|---:|---|
-| Sector zero | 10 | 60 nt | tag `NU`, format version, default codec, data strand length, Reed-Solomon parity per stripe, sector-one strand count, CRC-16 |
+| Sector zero | 10 | 60 nt | tag `NU`, format version (1, or 2 below), default codec, data strand length, Reed-Solomon parity per stripe, sector-one strand count, CRC-16 |
 | Sector one, each | 27 | 162 nt | tag `N1`, index, count, used length, 20 bytes of the file table, CRC-16 |
 
 The file table lists every current file: name, codec, size, version, data
-and parity strand counts and the first four bytes of its content hash. Both
+and parity strand counts and the first four bytes of its content hash.
+Version and strand counts take 16 bits each. A table with one that does not
+fit, such as the 96,001 strands of a 2.4 MB ternary file, is written in
+format version 2, where they take 32; the header used to say 65,535 instead.
+A version it does not know is refused rather than misread. Both
 sectors use one code: bytes are XORed with a 32-bit linear congruential
 stream (keeping GC near 50%), split into six base-3 digits each, and every
 digit picks one of the three bases that differ from the previous base, so no
