@@ -607,8 +607,9 @@ impl Enums {
 
     /// What a pattern takes out of `variant` of a value of the type `name`,
     /// where `sight` is the enum its `match` is held to. A run stops at a
-    /// payload of another kind than that one's (`codegen::of_another_enum`),
-    /// so it is of that kind, and only its ceilings may be another enum's.
+    /// payload of another kind than that one's if the arm uses it
+    /// (`codegen::of_another_enum`), so what is used is of that kind, and only
+    /// its ceilings may be another enum's.
     fn carried(&self, name: &str, sight: &str, variant: &str) -> Carried {
         let Some(expected) = self.known.borrow().get(sight).and_then(|variants| variants.get(variant)).cloned() else { return Carried::Unknown };
         let Some(expected) = expected else { return Carried::Nothing };
@@ -1433,7 +1434,7 @@ impl Walk<'_> {
                 if let Some(checking) = self.checking {
                     if let Some(name) = self.program.enums.may_clash(scrutinee.ty.as_ref(), arms, |name| self.in_sight(name, scope)) {
                         checking.warn("E-ENUM-NAME-CLASH", format!(
-                            "the value matched here may be of another enum called '{name}', with other variants or payloads; the run stops if it is of one no arm takes, or carries something of another kind; declare '{name}' once, at the top level"
+                            "the value matched here may be of another enum called '{name}', with other variants or payloads; the run stops if no arm takes its variant, or if the arm uses what it carries and that is of another kind; declare '{name}' once, at the top level"
                         ), span);
                     }
                 }

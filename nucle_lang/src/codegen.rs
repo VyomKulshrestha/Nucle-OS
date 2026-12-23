@@ -416,13 +416,15 @@ fn eval_match(
 
 /// Why these arms, held by the checker to the enum in sight, cannot take
 /// `variant` of `of`, a value of another enum with the same name: none is for
-/// that variant, or the one that is was written for a payload of another kind.
-/// A run must not go on from there. What a pattern takes out is then always
-/// of the kind the checker said.
+/// that variant, or the one that is uses what it carries
+/// (`names::uses_payload`), and that is of another kind than it was written
+/// for. A run must not go on from there. What an arm uses is then always of
+/// the kind the checker said.
 fn of_another_enum(of: &EnumDecl, variant: &str, payload: Option<&Value>, arms: &[MatchArm], env: &Names<Value>, pools: &HashMap<String, PoolDecl>) -> Option<String> {
     let expected = enum_in_sight(&of.name, env).filter(|expected| **expected != *of)?;
     let what = |ty: Option<&TypeExpr>| ty.map_or("nothing".to_string(), |ty| format!("a {}", crate::docgen::render_type(ty)));
     let why = match arms.iter().find(|arm| arm.variant.as_deref() == Some(variant)) {
+        Some(arm) if !names::uses_payload(arm) => return None,
         Some(_) => {
             let (made, taken) = (payload_type(of, variant).flatten(), payload_type(&expected, variant).flatten());
             let fits = match (made, taken, payload) {
@@ -436,7 +438,7 @@ fn of_another_enum(of: &EnumDecl, variant: &str, payload: Option<&Value>, arms: 
             if fits {
                 return None;
             }
-            format!("its variant '{variant}' carries {}, and the one this `match` has an arm for carries {}", what(made), what(taken))
+            format!("its variant '{variant}' carries {}, where the arm for it uses {}", what(made), what(taken))
         }
         None if arms.iter().any(|arm| arm.variant.is_none()) => return None,
         None => format!("it has a variant '{variant}', which this `match` has no arm for"),

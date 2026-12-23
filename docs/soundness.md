@@ -124,7 +124,8 @@ effects come from is. `store` needs no confirmation; the checker warns
 about real (not simulated) stores instead.
 
 **Ceilings.** Binding a closure `c` into a slot with ceiling `k` (passing
-it to an annotated parameter, or `let`-binding it with an annotated type)
+it to an annotated parameter, `let`-binding it with an annotated type, or
+putting it in an enum variant whose payload is a `Fn` type with a ceiling)
 requires E(c) ⊆ allowed(k), where allowed(`hardware`) = {Synthesis,
 Sequencing}, allowed(`synthesis`) = {Synthesis}, allowed(`sequencing`) =
 {Sequencing} and allowed(`physical_key`) = {Destructive}, and requires every
@@ -176,19 +177,19 @@ confirmation or ceiling.
 Promise 4 does not hold for the value such a `match` looks at. When the
 program runs:
 
-- a variant the enum in sight of the `match` has too, with a payload of the
-  same kind, goes to its arm. Two payloads are of one kind if their types are
+- a variant with an arm goes to it, and one without goes to the wildcard arm;
+- if there is neither, the run stops;
+- if the arm uses what the variant carries, and that is of another kind than
+  in the enum in sight, the run stops. An arm uses it if the name its pattern
+  gives it is used anywhere in the text of its body, closures included, as it
+  is when the program runs. Two payloads are of one kind if their types are
   the same but for the ceilings on closures and the error rates of pools.
   File names (`Str`, `File`, `DnaFile`) and pools go by the value: it has to
-  be one the type allows;
-- any other variant goes to the wildcard arm if the `match` has one and no
-  arm for a variant of that name;
-- otherwise the run stops, with an error that names both enums and the lines
-  they are declared on. Nothing in the program can catch it, not even a
-  function that returns a `Result`.
+  be one the type allows.
 
-So what an arm takes out is of the kind its enum says, and the promise holds
-again from there. The monitor allows a run to stop like this only at a `match`
+The error names both enums and the lines they are declared on. Nothing in the
+program can catch it, not even a function that returns a `Result`. So what an
+arm uses is of the kind its enum says, and the promise holds again from there. The monitor allows a run to stop like this only at a `match`
 the checker warned of.
 
 ## How the promises are checked

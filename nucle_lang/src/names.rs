@@ -23,7 +23,7 @@
 //! - A call runs the closure its name holds. If the name holds something
 //!   else, or nothing, the call is to the program's function of that name.
 
-use crate::ast::{FnParam, MatchArm};
+use crate::ast::{Declaration, Expr, FileArg, FnParam, MatchArm, Operation, PipelineStep};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -261,6 +261,61 @@ pub(crate) fn in_arm<V>(around: &Names<V>, arm: &MatchArm, payload: Option<V>) -
     names
 }
 
+/// Whether an arm uses what the variant carries: whether the name its pattern
+/// gives it is used in the text of its body, in the closures there too. One
+/// that something in the body hides counts as used.
+pub(crate) fn uses_payload(arm: &MatchArm) -> bool {
+    arm.binding.as_deref().is_some_and(|name| used_in(&arm.body, name))
+}
+
+fn used_in(expr: &Expr, name: &str) -> bool {
+    match expr {
+        Expr::Variable(used) => used == name,
+        Expr::SimulatePool { pool: used, .. } | Expr::SynthesizePool { source: used, .. } | Expr::SequencePool { source: used, .. } => used == name,
+        Expr::FunctionCall { name: callee, args, .. } => callee == name || args.iter().any(|arg| used_in(arg, name)),
+        Expr::Closure { body, .. } => used_in_block(body, name),
+        Expr::BinaryOp { left, right, .. } => used_in(left, name) || used_in(right, name),
+        Expr::Not(inner) | Expr::Try(inner) | Expr::Ok(inner) | Expr::Err(inner) => used_in(inner, name),
+        Expr::EnumConstruct { payload, .. } => payload.as_deref().is_some_and(|inner| used_in(inner, name)),
+        Expr::Match { scrutinee, arms } => used_in(scrutinee, name) || arms.iter().any(|arm| used_in(&arm.body, name)),
+        Expr::StoreExpr(op) => file_is(&op.file, name) || op.pool == name,
+        Expr::DeleteExpr(op) => file_is(&op.file, name) || op.pool == name,
+        Expr::RetrieveExpr(op) => op.pool == name,
+        Expr::StringLiteral(_) | Expr::Number(_) => false,
+    }
+}
+
+fn used_in_block(block: &[Declaration], name: &str) -> bool {
+    block.iter().any(|decl| match decl {
+        Declaration::Let(d) => used_in(&d.expr, name),
+        Declaration::Operation(op) => match op {
+            Operation::Store(op) => file_is(&op.file, name) || op.pool == name,
+            Operation::Delete(op) => file_is(&op.file, name) || op.pool == name,
+            Operation::Retrieve(op) => op.pool == name,
+            Operation::Assert(op) => used_in(&op.condition, name),
+            // It names two files, both quoted.
+            Operation::Decode(_) => false,
+        },
+        Declaration::Pipeline(d) => d.steps.iter().any(|step| match step {
+            PipelineStep::Store { pool } => pool == name,
+            PipelineStep::Encode { .. } | PipelineStep::Protect { .. } | PipelineStep::VerifyRoundtrip => false,
+        }),
+        Declaration::If(d) => used_in(&d.condition, name) || used_in_block(&d.then_branch, name) || used_in_block(d.else_branch.as_deref().unwrap_or_default(), name),
+        Declaration::For(d) => {
+            d.files_of.as_deref() == Some(name)
+                || d.items.iter().enumerate().any(|(i, item)| item == name && d.literal_items.get(i) != Some(&true))
+                || used_in_block(&d.body, name)
+        }
+        Declaration::Test(d) => used_in_block(&d.body, name),
+        Declaration::Function(d) => used_in_block(&d.body, name),
+        Declaration::Import(_) | Declaration::Pool(_) | Declaration::Strand(_) | Declaration::Sequence(_) | Declaration::Enum(_) => false,
+    })
+}
+
+fn file_is(file: &FileArg, name: &str) -> bool {
+    matches!(file, FileArg::Name(file) if file == name)
+}
+
 /// The scope of one pass of `for file in files of ...`.
 pub(crate) fn in_pass<V>(around: &Names<V>, file: &str, value: V) -> Names<V> {
     let mut names = around.clone();
@@ -310,6 +365,62 @@ mod tests {
 
     fn arm(binding: Option<&str>) -> MatchArm {
         MatchArm { variant: Some("Ok".into()), binding: binding.map(str::to_string), body: Box::new(Expr::Number(0.0)), span: Span::default() }
+    }
+
+    #[test]
+    fn an_arm_uses_its_payload_wherever_its_name_is_used() {
+        let arm = |body: &str| {
+            let source = format!("let t: Void = match j {{ Run(g) => {body}, }}");
+            let program = crate::parser::Parser::new(crate::lexer::Lexer::new(&source).tokenize().unwrap()).parse_program().unwrap();
+            let Declaration::Let(crate::ast::LetDecl { expr: Expr::Match { arms, .. }, .. }) = &program.declarations[0] else { panic!("{source}") };
+            arms[0].clone()
+        };
+        let closure = |statement: &str| format!("run(fn() -> Void {{ {statement} }})");
+        for body in [
+            "g",
+            "g()",
+            "f(g)",
+            "f(f(g))",
+            "Ok(g)",
+            "Err(g)",
+            "f(g)?",
+            "L::Run(g)",
+            "match g { Ok(a) => a, _ => b }",
+            "match a { Ok(a) => g, _ => b }",
+            "f(store g into p)",
+            "f(store \"a\" into g)",
+            "f(delete g from p)",
+            "f(delete \"a\" from g)",
+            "simulate g under Illumina",
+            "synthesise g via Twist",
+            "sequence g via Illumina",
+            "consensus_vote(g, coverage: 3)",
+            "f(retrieve from g)",
+        ] {
+            assert!(uses_payload(&arm(body)), "{body}");
+        }
+        for statement in [
+            "let a: Void = g()",
+            "store g into p",
+            "store \"a\" into g",
+            "delete g from p",
+            "delete \"a\" from g",
+            "retrieve from g",
+            "assert g < 1.0, \"m\"",
+            "if g < 1.0 { }",
+            "if 1 < 2 { store g into p }",
+            "if 1 < 2 { } else { store g into p }",
+            "for f in files of g { }",
+            "for f in [g] { }",
+            "for f in files of p { delete g from p }",
+            "pipeline a { encode \"a\" using Ternary, protect with redundancy 2x, store into g }",
+            "let k: Fn(Str) -> Void = fn(g: Str) -> Void { let a: Void = f(g) }",
+        ] {
+            assert!(uses_payload(&arm(&closure(statement))), "{statement}");
+        }
+        for body in ["f()", "f(\"g\")", "f(store \"g\" into p)", "L::g", "run(fn(g: Str) -> Void { delete \"g\" from p })", "run(fn() -> Void { for f in [\"g\"] { } })"] {
+            assert!(!uses_payload(&arm(body)), "{body}");
+        }
     }
 
     #[test]

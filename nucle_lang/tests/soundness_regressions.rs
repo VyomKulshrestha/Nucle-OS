@@ -1091,6 +1091,7 @@ fn a_run_stops_at_a_value_of_another_enum_that_no_arm_fits() {
     let program = |made: &str, value: &str, arms: &str| {
         format!(
             "{POOL}store \"a.txt\" into archive\nfn quiet() returns Void {{ }}\nfn says(s: Str) returns Void {{ }}\n\
+             fn runs(k: Fn() -> Void) returns Void {{\n    let x: Void = k()\n}}\n\
              fn makes() returns L {{\n    enum L {{ {made} }}\n    let j: L = {value}\n}}\n\
              fn uses(j: L) returns Result<DnaFile, Str> {{\n    enum L {{ Run(Str), Skip }}\n    let t: Void = match j {{\n{arms}\n    }}\n    let r: Result<DnaFile, Str> = store \"b.txt\" into archive\n}}\n\
              let t: Void = match uses(makes()) {{\n    Ok(file) => quiet(),\n    Err(why) => quiet(),\n}}\n\
@@ -1100,9 +1101,11 @@ fn a_run_stops_at_a_value_of_another_enum_that_no_arm_fits() {
     let both = "        Run(g) => says(g),\n        Skip => quiet(),";
     let stops = [
         ("Run(Str), Skip, More", "L::More", both, "it has a variant 'More', which this `match` has no arm for"),
-        ("Run(Fn() -> Void), Skip", "L::Run(fn() -> Void { })", both, "its variant 'Run' carries a Fn() -> Void, and the one this `match` has an arm for carries a Str"),
-        ("Run(Fn() -> Void), Skip", "L::Run(fn() -> Void { })", "        Run(g) => says(g),\n        _ => quiet(),", "has an arm for carries a Str"),
-        ("Run(Fn() -> Void), Skip", "L::Run(fn() -> Void { })", "        Run => quiet(),\n        Skip => quiet(),", "has an arm for carries a Str"),
+        ("Run(Fn() -> Void), Skip", "L::Run(fn() -> Void { })", both, "its variant 'Run' carries a Fn() -> Void, where the arm for it uses a Str"),
+        ("Run(Fn() -> Void), Skip", "L::Run(fn() -> Void { })", "        Run(g) => says(g),\n        _ => quiet(),", "where the arm for it uses a Str"),
+        // Used in a closure, or by a name that something hides: the text decides.
+        ("Run(Fn() -> Void), Skip", "L::Run(fn() -> Void { })", "        Run(g) => runs(fn() -> Void { let a: Void = says(g) }),\n        Skip => quiet(),", "uses a Str"),
+        ("Run(Fn() -> Void), Skip", "L::Run(fn() -> Void { })", "        Run(g) => runs(fn() -> Void { let k: Fn(Str) -> Void = fn(g: Str) -> Void { let a: Void = says(g) } }),\n        Skip => quiet(),", "uses a Str"),
         ("Run, Skip", "L::Run", both, "its variant 'Run' carries nothing"),
     ];
     for (made, value, arms, says) in stops {
@@ -1128,12 +1131,17 @@ fn a_run_stops_at_a_value_of_another_enum_that_no_arm_fits() {
         // Only the store before it ran.
         assert_eq!((trace.effects.len(), trace.faults, trace.wrong_enum.is_some()), (1, vec![], true), "{src}");
     }
-    // An arm for whatever is left takes a variant it has never heard of, and
-    // the variants the two have in common are what they were.
+    // An arm for whatever is left takes a variant it has never heard of, one
+    // that does not use what the variant carries takes anything, as in 1.0,
+    // and the variants the two have in common are what they were.
     for (made, value, arms) in [
         ("Run(Str), Skip, More", "L::More", "        Run(g) => says(g),\n        _ => quiet(),"),
         ("Run(Str), Skip, More", "L::Run(\"x\")", both),
         ("Run(Fn() -> Void), Skip", "L::Skip", both),
+        ("Run(Fn() -> Void), Skip", "L::Run(fn() -> Void { })", "        Run => quiet(),\n        Skip => quiet(),"),
+        ("Run(Fn() -> Void), Skip", "L::Run(fn() -> Void { })", "        Run(g) => quiet(),\n        Skip => quiet(),"),
+        ("Run(Fn() -> Void), Skip", "L::Run(fn() -> Void { })", "        Run(g) => says(\"g\"),\n        Skip => quiet(),"),
+        ("Run, Skip", "L::Run", "        Run(g) => quiet(),\n        Skip => quiet(),"),
     ] {
         let trace = run(&program(made, value, arms));
         assert_eq!((trace.effects.len(), trace.faults, trace.wrong_enum), (3, vec![], None));

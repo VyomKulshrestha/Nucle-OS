@@ -781,8 +781,8 @@ let plan: RecoveryPlan = RecoveryPlan::Fallback
   `L`, but if another body has a different `enum L`, a value of one can turn
   up where the other is meant. A `match` it can reach is an
   `E-ENUM-NAME-CLASH` warning. A closure it carries has only the ceilings
-  they share, and the run stops if the variant has no arm there or carries
-  something of another kind.
+  they share, and the run stops if no arm takes the variant, or if the arm
+  uses what it carries and that is of another kind.
 - **At most one payload per variant** (`Variant` or `Variant(Type)`,
   never a tuple of several) -- mirroring `Ok(T)`/`Err(E)`'s own existing
   shape. Tuple/struct variants don't exist.
