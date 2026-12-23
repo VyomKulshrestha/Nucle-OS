@@ -7,7 +7,7 @@ use crate::tube::{Tube, PAIRS_KNOWN};
 use nucle_codec::base::DnaStrand;
 use nucle_hardware::order_sheet::{check, melting_celsius, oligo_name, render, Difficult, Flanks, Oligo, OrderCheck, Vendor, PRIMER_3P_SCREEN};
 use nucle_index::primer::PrimerPair;
-use nucle_lang::Effect;
+use nucle_lang::{Declaration, Effect};
 use nucle_vfs::catalog::Catalog;
 use nucle_vfs::file::DnaFile;
 use nucle_vfs::restore::restore_from_reads;
@@ -61,7 +61,7 @@ fn order(args: &OrderArgs, passphrase: Option<&str>) -> Result<Order, String> {
         return Err(format!("'{}' says what the tube already holds; write the new sheet beside it, not over it", args.out));
     }
     let tube = Tube::read(&args.in_tube, passphrase)?;
-    let Stored { files, mut notes } = files_left_stored(&args.source)?;
+    let Stored { files, mut notes } = files_left_stored(&args.source, vendor)?;
     let first = first_primer(args.first_primer, files.len(), &tube, &mut notes)?;
 
     // The header can be written in several ways; one the vendor can make.
@@ -91,7 +91,7 @@ fn order(args: &OrderArgs, passphrase: Option<&str>) -> Result<Order, String> {
     if !report.difficult.is_empty() {
         if !args.allow_difficult {
             return Err(format!(
-                "{} of {} oligos are past {}'s limits; no sheet written:\n{}\nA pool with `codec: Hedges` keeps every strand within them, whatever the file holds. To order these all the same, pass --allow-difficult.",
+                "{} of {} oligos are past {}'s limits; no sheet written:\n{}\nA pool with `codec: Hedges` avoids them, whatever the file holds. To order these all the same, pass --allow-difficult.",
                 report.difficult.len(),
                 report.oligos,
                 vendor.name(),
@@ -256,7 +256,7 @@ struct Stored {
 /// and gives back the files stored for real when it ends. However a file got
 /// there (a statement, a `let`, a function, a closure, a loop, a pipeline)
 /// and whatever happened to it afterwards, the pools have it or they do not.
-fn files_left_stored(path: &str) -> Result<Stored, String> {
+fn files_left_stored(path: &str, vendor: Vendor) -> Result<Stored, String> {
     let source = std::fs::read_to_string(path).map_err(|e| format!("Error reading source file '{path}': {e}"))?;
     let mut plan = nucle_lang::compile(&source).map_err(|e| e.to_string())?;
     let mut notes = Vec::new();
@@ -304,6 +304,14 @@ fn files_left_stored(path: &str) -> Result<Stored, String> {
     }
     if files.is_empty() {
         return Err("the program stores nothing to synthesize: no real file is left in its pools when it ends".to_string());
+    }
+    for declaration in &plan.program.declarations {
+        let Declaration::Pool(pool) = declaration else { continue };
+        let other = Vendor::parse(&pool.profile.to_string()).filter(|&other| other != vendor);
+        let holds_a_file = files.iter().any(|file| file.name.split('/').next() == Some(pool.name.as_str()));
+        if let Some(other) = other.filter(|_| holds_a_file) {
+            notes.push(format!("the program declares pool '{}' for {}, and its files are on this sheet for {}", pool.name, other.name(), vendor.name()));
+        }
     }
     Ok(Stored { files, notes })
 }

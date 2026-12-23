@@ -171,3 +171,15 @@ fn files_with_awkward_names_can_be_ordered_together() {
         assert!(sequence.chars().all(|c| "ACGT".contains(c)));
     }
 }
+
+/// One sheet is one order from one vendor, whatever vendors the program's
+/// pools name.
+#[test]
+fn a_pool_declared_for_another_vendor_is_named() {
+    let dir = scratch("vendor");
+    let program = "pool spare: DnaPool { codec: Hedges, redundancy: 3x, profile: IDT }\nstore \"a.txt\" into cold\nstore \"a.txt\" into spare\n";
+    let out = order(&dir, &["a.txt"], program, "order.fasta");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(listed(&dir.join("order.fasta")), ["cold/a.txt", "spare/a.txt"]);
+    assert!(text(&out.stderr).contains("pool 'spare' for IDT") && !text(&out.stderr).contains("'cold'"), "{}", text(&out.stderr));
+}

@@ -170,3 +170,39 @@ fn a_csv_sheet_can_be_inspected_and_restored() {
     json(&nucle().args(["--json", "restore", "order.csv", "--out", "restored"]).current_dir(&dir).output().unwrap());
     assert_eq!(read(dir.join("restored").join("tube").join("run1.csv")), content("run1.csv"));
 }
+
+/// Whatever the codec, a sheet's data strands under the pair the command
+/// names give the file back, in any order.
+#[test]
+fn every_codec_reads_back_from_its_sheet() {
+    use nucle_codec::base::{DnaCodec, DnaStrand, StrandCollection};
+    use nucle_index::primer::PrimerPair;
+    let dir = scratch("codecs");
+    let data = "a line of an archive that fills a few strands\n".repeat(12);
+    std::fs::write(dir.join("a.txt"), &data).unwrap();
+    let codecs: [(&str, Box<dyn DnaCodec>); 4] = [
+        ("Ternary", Box::new(nucle_codec::ternary::TernaryCodec::new(nucle_codec::ternary::TernaryConfig::no_overlap()))),
+        ("YinYang", Box::new(nucle_codec::yinyang::YinYangCodec::new(Default::default()))),
+        ("Hedges", Box::new(nucle_codec::hedges::HedgesCodec::new(Default::default()))),
+        ("Fountain", Box::new(nucle_codec::fountain::FountainCodec::new(Default::default()))),
+    ];
+    for (name, codec) in codecs {
+        std::fs::write(dir.join("p.nsl"), format!("pool p: DnaPool {{ codec: {name}, redundancy: 3x, profile: Twist }}\nstore \"a.txt\" into p\n")).unwrap();
+        for (flank, sheet) in [(None, "plain.fasta"), (Some(PAIR), "flanked.fasta")] {
+            let mut command = nucle();
+            command.args(["--json", "hardware", "order", "p.nsl", "--vendor", "twist", "--first-primer", "3", "--out", sheet]).current_dir(&dir);
+            let v = json(&command.args(flank.map_or(vec![], |pair| vec!["--flank", pair])).output().unwrap());
+            let strand = |s: &str| DnaStrand::from_str(s).unwrap();
+            let primer = |role: &str| strand(v["primers"][0][role].as_str().unwrap());
+            let pair = PrimerPair::new("file", primer("forward"), primer("reverse"));
+            let text = read(dir.join(sheet));
+            let lines: Vec<&str> = text.lines().collect();
+            let cut = if flank.is_some() { 20 } else { 0 };
+            let data_strands = lines.chunks(2).filter(|oligo| oligo[0].starts_with(">p_a.txt_d")).map(|oligo| &oligo[1][cut..oligo[1].len() - cut]);
+            let mut strands: Vec<DnaStrand> = data_strands.map(|s| pair.untag_strand(&strand(s)).unwrap()).collect();
+            strands.reverse();
+            let decoded = codec.decode(&StrandCollection::from_strands(strands, data.len())).unwrap();
+            assert_eq!(String::from_utf8(decoded).unwrap(), data, "{name} {sheet}");
+        }
+    }
+}

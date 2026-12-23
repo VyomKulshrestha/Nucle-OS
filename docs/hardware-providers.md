@@ -104,7 +104,7 @@ file the program deletes is not ordered, nor is one it only simulates
 storing. Of a file stored more than once the last version is ordered, and
 the command says so. A program that stops with an error writes no sheet; a
 store that failed inside a `let` is named, since its file is not on the
-sheet. `decode reads` is left out of the run: the reads come after the
+sheet. So is a pool the program declares for the other vendor. `decode reads` is left out of the run: the reads come after the
 order.
 
 The sheet has one oligo per strand: the archive header's strands first
