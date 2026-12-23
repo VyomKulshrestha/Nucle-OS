@@ -249,8 +249,8 @@ fn read_persisted_state(
 }
 
 /// The message for a pool whose state file was not simply opened. For one
-/// opened from the copy of the save before, it says what the audit log has as
-/// changed since.
+/// opened from the copy of a save before, it says what the audit log has as
+/// changed since. That is the least there is: the log can lack an entry.
 fn recovery_message(pool_dir: &std::path::Path, problem: &nucle_durable::Problem, state: &PersistedState) -> String {
     let why = match problem {
         nucle_durable::Problem::Previous(why) => why,
@@ -262,23 +262,35 @@ fn recovery_message(pool_dir: &std::path::Path, problem: &nucle_durable::Problem
             );
         }
     };
-    let lost: Vec<String> = crate::audit::read_events(pool_dir)
-        .unwrap_or_default()
+    let events = crate::audit::read_events(pool_dir).unwrap_or_default();
+    let holds = |event: &crate::audit::AuditEvent| {
+        let versions = state.catalog.get_by_name(&event.filename).into_iter().chain(state.catalog.history(&event.filename));
+        versions.into_iter().any(|file| file.manifest.as_ref().map(|m| &m.archive_id) == event.archive_id.as_ref())
+    };
+    let lost: Vec<String> = crate::audit::changes_after(&events, state.version, holds)
         .into_iter()
-        .filter(|e| e.saved_as.is_some_and(|version| version > state.version))
         .map(|e| format!("{} '{}'", e.operation, e.filename))
         .collect();
     let lost = if lost.is_empty() {
-        "Whatever the last save changed is lost; the audit log does not say what that was.".to_string()
+        "What was saved since is lost; the audit log does not say what that was.".to_string()
     } else {
-        format!("Lost with it, by the audit log: {}.", lost.join(", "))
+        format!("Lost with it, by the audit log, at least: {}.", lost.join(", "))
     };
     format!(
-        "{why}. The pool was opened from the copy of the save before it (version {}, {} files). {lost} The next save keeps the damaged file as '{}'.",
+        "{why}. The pool was opened from the copy of an earlier save (version {}, {} files). {lost} The next save keeps the damaged file as '{}'.",
         state.version,
         state.catalog.len(),
         nucle_durable::damaged_path(std::path::Path::new(STATE_FILE_NAME)).display()
     )
+}
+
+/// A version for the first save after some were lost, above any they had. An
+/// older release logs its saves without their versions, so what it used is
+/// not known; but a pool is not saved more than once a second from 1970 on.
+fn version_after_lost_saves(pool_dir: &std::path::Path, version: u64) -> u64 {
+    let logged = crate::audit::read_events(pool_dir).unwrap_or_default().iter().filter_map(|e| e.saved_as).max().unwrap_or(0);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    version.max(logged).saturating_add(1).max(now)
 }
 
 /// What becomes of the state a save replaces.
@@ -642,10 +654,7 @@ impl NucleOS {
                 }
                 current = existing.current();
                 if existing.problem.is_some() {
-                    // Do not use the lost saves' numbers again: the audit log
-                    // tells what was lost by them.
-                    let logged = crate::audit::read_events(pool_dir).unwrap_or_default();
-                    new_version = logged.iter().filter_map(|e| e.saved_as).fold(new_version + 1, |v, lost| v.max(lost + 1));
+                    new_version = version_after_lost_saves(pool_dir, self.loaded_version);
                 }
             }
             None if self.loaded_version != 0 => {

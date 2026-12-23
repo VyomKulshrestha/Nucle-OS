@@ -1889,7 +1889,7 @@ after the PC went down 20 seconds after a store, with no earlier copy.
   current one's name, so a save that fails has changed nothing. When the
   current file is missing or fails its checksum, the previous one is opened,
   with a warning on standard error that says what is wrong with the file and
-  what went with it. The next save moves the
+  what went with it (see [Lost saves](#lost-saves)). The next save moves the
   damaged file to `<name>.damaged` and leaves the good copy where it is. With
   no good copy, a file that fails its checksum and still parses is opened with
   a warning: parity can mend the bases of a strand, and every file in a pool is
@@ -1902,6 +1902,20 @@ or off rewrites the previous copy as well, so that no plain text stays behind;
 the key, which never changes, is kept twice. `config.json`, the list of users
 who may confirm, is flushed but has no copy to go back to: an older list could
 let in a user since taken off it.
+
+##### Lost saves
+
+When a pool is opened from the previous copy, the warning lists what the audit
+log has after the save that copy is of, and says "at least": the log can lack
+an entry. The place in the log counts, not only the version an entry was saved
+in, because releases up to v0.1.98 save `state.json` without renewing the copy
+and log changes without their version. After such a release has used the pool,
+the copy can be several saves old, and all of them are listed.
+
+No version number is used twice, so that a process that still has a lost
+version open is refused when it saves. What numbers an older release used is
+not known, so the first save after a loss takes the time in seconds since 1970
+as its version, which no count of saves reaches.
 
 Tests put every one of these files through zeros, a cut in the middle, zeros
 from the middle on, an empty file, one changed base and no file at all.
