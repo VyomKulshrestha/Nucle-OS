@@ -71,51 +71,27 @@ mod tests {
     use crate::fixtures::synthesis_request;
     use std::time::Instant;
 
+    /// Longer than any test run, so that a call which waits for the job never
+    /// comes back and one which does not is not a matter of timing.
+    const AN_HOUR: Duration = Duration::from_secs(3600);
+
     #[test]
-    fn submit_returns_immediately_even_with_a_real_delay() {
-        let provider = DelayedMockProvider::new(Duration::from_millis(200));
-        let start = Instant::now();
-        let _handle = provider.submit(&[synthesis_request("a.bin")]);
-        assert!(
-            start.elapsed() < Duration::from_millis(50),
-            "submit() should return well before the simulated delay elapses"
-        );
+    fn submit_returns_before_the_job_is_done() {
+        let handle = DelayedMockProvider::new(AN_HOUR).submit(&[synthesis_request("a.bin")]);
+        assert!(matches!(handle.status(), JobStatus::Pending | JobStatus::Running));
     }
 
+    /// Every job is under way while none is done; one after the other, the
+    /// second would stay pending for an hour.
     #[test]
     fn multiple_submissions_run_concurrently_not_sequentially() {
-        // Compare against a *measured* sequential baseline (submit, wait,
-        // submit, wait, ...) on a fresh provider instance, rather than a
-        // fixed wall-clock threshold -- this was flaky under CI/heavy-load
-        // conditions (observed 335ms against a 250ms fixed threshold on a
-        // contended macOS runner) since absolute timing isn't stable
-        // across machines/load, only the *relative* concurrency benefit
-        // is. Same fix as `nucle_blockdev::synthesis_array`'s
-        // `batched_writes_pay_latency_once_per_parallelism_chunk_not_once_per_write`
-        // test, which hit the identical problem.
-        let delay = Duration::from_millis(100);
-
-        let sequential_provider = DelayedMockProvider::new(delay);
-        let sequential_start = Instant::now();
-        sequential_provider.submit(&[synthesis_request("a.bin")]).wait().unwrap();
-        sequential_provider.submit(&[synthesis_request("b.bin")]).wait().unwrap();
-        sequential_provider.submit(&[synthesis_request("c.bin")]).wait().unwrap();
-        let sequential_elapsed = sequential_start.elapsed();
-
-        let concurrent_provider = DelayedMockProvider::new(delay);
-        let concurrent_start = Instant::now();
-        let h1 = concurrent_provider.submit(&[synthesis_request("a.bin")]);
-        let h2 = concurrent_provider.submit(&[synthesis_request("b.bin")]);
-        let h3 = concurrent_provider.submit(&[synthesis_request("c.bin")]);
-        h1.wait().unwrap();
-        h2.wait().unwrap();
-        h3.wait().unwrap();
-        let concurrent_elapsed = concurrent_start.elapsed();
-
-        assert!(
-            concurrent_elapsed < sequential_elapsed,
-            "expected concurrent submission to beat one-at-a-time (sequential {sequential_elapsed:?}, concurrent {concurrent_elapsed:?})"
-        );
+        let provider = DelayedMockProvider::new(AN_HOUR);
+        let jobs = ["a.bin", "b.bin", "c.bin"].map(|file| provider.submit(&[synthesis_request(file)]));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !jobs.iter().all(|job| job.status() == JobStatus::Running) {
+            assert!(Instant::now() < deadline, "{:?}", jobs.each_ref().map(|job| job.status()));
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     #[test]

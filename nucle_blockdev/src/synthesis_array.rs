@@ -84,6 +84,14 @@ impl SynthesisArrayConfig {
     }
 }
 
+/// One electrochemical synthesis cycle of the array: its latency, however many
+/// sites write in it.
+fn synthesis_cycle(latency: Duration) {
+    #[cfg(test)]
+    tests::CYCLES.with(|cycles| cycles.set(cycles.get() + 1));
+    std::thread::sleep(latency);
+}
+
 /// A write-once (WORM) `BlockDevice` modeled on the Atlas/imec
 /// electrochemical synthesis array approach. See the module doc comment.
 pub struct SynthesisArrayBlockDevice {
@@ -134,7 +142,7 @@ impl SynthesisArrayBlockDevice {
     pub fn write_batch(&mut self, writes: &[(u64, Vec<u8>)]) -> Vec<Result<(), BlockDeviceError>> {
         let mut results = Vec::with_capacity(writes.len());
         for chunk in writes.chunks(self.config.array_parallelism.max(1)) {
-            std::thread::sleep(self.config.write_latency);
+            synthesis_cycle(self.config.write_latency);
             for (lba, data) in chunk {
                 results.push(self.write_block_no_latency(*lba, data));
             }
@@ -262,7 +270,7 @@ impl BlockDevice for SynthesisArrayBlockDevice {
     }
 
     fn write_block(&mut self, lba: u64, data: &[u8]) -> Result<(), BlockDeviceError> {
-        std::thread::sleep(self.config.write_latency);
+        synthesis_cycle(self.config.write_latency);
         self.write_block_no_latency(lba, data)
     }
 }
@@ -270,6 +278,11 @@ impl BlockDevice for SynthesisArrayBlockDevice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// Synthesis cycles this test has run.
+        pub static CYCLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
 
     fn test_device(block_size: usize, capacity_blocks: u64) -> SynthesisArrayBlockDevice {
         let mut config = SynthesisArrayConfig::new(block_size, capacity_blocks);
@@ -363,52 +376,30 @@ mod tests {
         assert!(start.elapsed() >= Duration::from_millis(5));
     }
 
+    /// Counted, not timed: the encoding and reading back that every write does
+    /// takes longer than the latency on a busy machine.
     #[test]
     fn batched_writes_pay_latency_once_per_parallelism_chunk_not_once_per_write() {
         let mut config = SynthesisArrayConfig::new(16, 16);
-        // A larger latency than other tests use so the effect being
-        // measured (theoretical savings = 120ms) stays comfortably
-        // bigger than the real encode/noise/RS work's own run-to-run
-        // jitter under CI/full-workspace-parallel load, which this test
-        // was originally flaky against at 20ms.
-        config.write_latency = Duration::from_millis(60);
+        config.write_latency = Duration::from_millis(1);
         config.array_parallelism = 4;
         let writes: Vec<(u64, Vec<u8>)> = (0..8).map(|i| (i, vec![i as u8; 16])).collect();
+        let cycles_of = |work: &mut dyn FnMut()| {
+            let before = CYCLES.get();
+            work();
+            CYCLES.get() - before
+        };
 
-        // Compare against the same 8 writes done one at a time (no
-        // parallelism-chunk batching) on a fresh device with identical
-        // config, rather than a fixed wall-clock threshold -- this
-        // isolates the real effect being tested (chunking pays latency
-        // once per chunk, not once per write) from how fast any given
-        // machine/build happens to run the real encode/noise/RS work
-        // both paths do identically.
         let mut sequential_device = SynthesisArrayBlockDevice::new(config.clone());
-        let sequential_start = std::time::Instant::now();
-        for (lba, data) in &writes {
-            sequential_device.write_block(*lba, data).unwrap();
-        }
-        let sequential_elapsed = sequential_start.elapsed();
-
+        let sequential = cycles_of(&mut || {
+            for (lba, data) in &writes {
+                sequential_device.write_block(*lba, data).unwrap();
+            }
+        });
         let mut batched_device = SynthesisArrayBlockDevice::new(config);
-        let batched_start = std::time::Instant::now();
-        let results = batched_device.write_batch(&writes);
-        let batched_elapsed = batched_start.elapsed();
+        let batched = cycles_of(&mut || assert!(batched_device.write_batch(&writes).iter().all(Result::is_ok)));
 
-        assert!(results.iter().all(Result::is_ok));
-        // 8 writes / 4 parallelism = 2 latency-paying chunks vs. 8 --
-        // batching should save close to (8 - 2) * write_latency = 360ms
-        // of pure latency, on top of however long the real encode/
-        // noise/RS work (identical in both paths) happens to take on
-        // this machine/build -- asserting the *savings*, not an
-        // absolute time, is what isolates the actual effect being
-        // tested from build/machine speed. The required threshold is
-        // well under the 360ms theoretical max to tolerate real-work
-        // jitter under CI/parallel-test-suite load.
-        let savings = sequential_elapsed.saturating_sub(batched_elapsed);
-        assert!(
-            savings >= Duration::from_millis(150),
-            "expected batching to save close to 360ms of latency (6 fewer chunks x 60ms), saved only {savings:?} (sequential {sequential_elapsed:?}, batched {batched_elapsed:?})"
-        );
+        assert_eq!((sequential, batched), (8, 2), "8 writes one at a time, and in chunks of 4");
     }
 
     #[test]
