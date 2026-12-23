@@ -84,6 +84,28 @@ gets a line of As. CPL draws its 32 reads, and breaks ties, with a seed
 taken from the clock, so its rows move a little from run to run. BBS and
 ACOR give the same answers every time.
 
+#### Do they reproduce their published figures?
+
+On all reads of `cnr`, against ACOR's Table S1:
+
+- ACOR gives 94.33%, the published figure to the last digit.
+- CPL gives 94.95% against 95.01%; it makes random choices.
+- BBS gives 95.96% against 94.77%. The difference is the program: the table
+  was made with BBS's first version, written in C++, as the command line in
+  its supplement shows, and BBS has been rewritten in Rust since. Version
+  0.2.0, the first in Rust, gives 95.84% here at its own defaults, and
+  another paper (CCP-DP, arXiv 2610.36559) reports 95.82% for BBS. The
+  settings that changed since move little: 0.3.0 gives 95.86% with the old
+  alpha of 1, 95.96% with the old upper limit on k, and 95.92% searching in
+  one direction. The authors' notes for 0.2.0 name better handling of the
+  two ends of a read. We have not run the C++ version, whose build
+  downloads two other libraries, so that this is the reason rests on those
+  notes.
+- Trellis BMA leaves 7.4 wrong bases per strand on strands 2,001 to 2,100
+  with ten reads each, where its authors' notebook shows 8.0.
+
+That ACOR and CPL agree is also the check on our own scoring.
+
 ## Datasets
 
 | Name | Contents | Source | Licence | May be redistributed |
@@ -139,9 +161,28 @@ What that means for a score:
 - A model trained on some of these strands and tested on others has seen
   most of the test sequence.
 
-The runner prints this as a warning. For every pool it also reports the
-share of 16-mers that occur in more than one strand: 100% here, and close to
-zero for strands that do not overlap.
+The runner prints this as a warning.
+
+### What strands share in the other pools
+
+For every pool the runner reports the share of 16-mers that occur in more
+than one strand, 100% for `cnr`. Primers are cut off everywhere before this
+is counted, so none of it is primers.
+
+- `dnaformer`, 0.28% and 0.42% for its two files. Random strands would share
+  0.16% by chance, there being 55,000 of them; the rest is spread along the
+  strand and comes with a code that rules out some sequences.
+- `erp173549`, 9.25%, where chance gives 0.03%. Nearly three quarters of it
+  is the Goldman codec, which writes every stretch of the file into four
+  strands, two of them reversed, and turns some bytes into short repeats: 74%
+  of the 16-mers of its strands occur in another. The strands of HEDGES, the
+  Fountain code and Yin-Yang share 3 to 8%, in the payload; we did not trace
+  why. Those of DNA-Aeon and Reed-Solomon share 0.1% or less.
+- `mgcplus`, 1.62%; the other pools under 0.1%.
+
+This helps no decoder here, since none of the five looks at the reads of
+more than one strand at a time. It would help one that does. It does make
+reads harder to assign: one that fits two strands equally well is left out.
 
 ## Results
 
