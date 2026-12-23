@@ -75,6 +75,10 @@ fn decode(reads: &[DnaStrand], length: usize) -> [(Option<DnaStrand>, Duration);
 pub struct Score {
     /// [`Decoder::name`], or the name given to [`score_answers`].
     pub decoder: String,
+    /// The commit the decoder was built from; for whoever keeps the score to
+    /// fill in.
+    #[serde(default)]
+    pub version: String,
     /// Most reads used per strand; `None` for all of them.
     pub cap: Option<usize>,
     /// Strands designed.
@@ -245,6 +249,7 @@ pub fn score<E: Send>(
         for (d, decoder) in Decoder::ALL.into_iter().enumerate() {
             scores.push(Score {
                 decoder: decoder.name().to_string(),
+                version: String::new(),
                 cap,
                 strands: sum(&|t| t.strands),
                 strands_with_reads: sum(&|t| t.with_reads),
@@ -276,7 +281,18 @@ pub fn score_answers<E>(
     cap: Option<usize>,
     decode_seconds: f64,
 ) -> Result<Score, E> {
-    let mut score = Score { decoder: decoder.to_string(), cap, strands: 0, strands_with_reads: 0, reads: 0, exact: 0, edits: 0, bases: 0, decode_seconds };
+    let mut score = Score {
+        decoder: decoder.to_string(),
+        version: String::new(),
+        cap,
+        strands: 0,
+        strands_with_reads: 0,
+        reads: 0,
+        exact: 0,
+        edits: 0,
+        bases: 0,
+        decode_seconds,
+    };
     for cluster in clusters {
         let cluster = cluster?;
         let answer = answers.next().flatten();

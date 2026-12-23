@@ -3,9 +3,9 @@
 //!
 //! ```text
 //! cargo run --release -p nucle_ecc --example read_benchmark -- <prepared folder>
-//!     [--out FILE.json] [--threads N] [--caps all,1,2,3,5,10,20] [--seed N] [--idle]
+//!     [--out FILE.json] [--threads N] [--caps all,1,2,3,5,10,20] [--seed N] [--version COMMIT] [--idle]
 //! read_benchmark <prepared folder> --caps N --export FILE
-//! read_benchmark <prepared folder> --caps N --answers FILE --decoder NAME [--seconds S] [--out FILE.json]
+//! read_benchmark <prepared folder> --caps N --answers FILE --decoder NAME [--version COMMIT] [--seconds S] [--out FILE.json]
 //! ```
 //!
 //! The folder holds `Centers.txt` and `Clusters.txt` in the layout of the
@@ -14,6 +14,7 @@
 //! Prints a Markdown table; `--out` also writes everything as JSON. If that
 //! file already holds scores of the same dataset at the same seed, the new
 //! rows are added to it, so a large dataset can be scored one cap at a time.
+//! `--version` goes into every row, to say which code it came from.
 //! `--idle` says that nothing else was running, which is what it takes for
 //! the times to be worth quoting; without it they are marked as not.
 //!
@@ -50,6 +51,7 @@ struct Options {
     export: Option<PathBuf>,
     answers: Option<PathBuf>,
     decoder: Option<String>,
+    version: String,
     seconds: f64,
     threads: usize,
     caps: Vec<Option<usize>>,
@@ -64,6 +66,7 @@ fn options() -> Options {
         export: None,
         answers: None,
         decoder: None,
+        version: String::new(),
         seconds: 0.0,
         threads: std::thread::available_parallelism().map_or(1, |n| n.get()),
         caps: std::iter::once(None).chain(CAPS.map(Some)).collect(),
@@ -78,6 +81,7 @@ fn options() -> Options {
             "--export" => o.export = Some(value().into()),
             "--answers" => o.answers = Some(value().into()),
             "--decoder" => o.decoder = Some(value()),
+            "--version" => o.version = value(),
             "--seconds" => o.seconds = need(value().parse(), &arg),
             "--threads" => o.threads = need(value().parse(), &arg),
             "--seed" => o.seed = need(value().parse(), &arg),
@@ -152,6 +156,7 @@ fn main() {
         (outcome.scores, json!(raw), json!(shared))
     };
 
+    scores.iter_mut().for_each(|s| s.version.clone_from(&o.version));
     let Some(first) = scores.first() else { fail("no caps given") };
     println!("## {}\n", dataset["title"].as_str().unwrap_or("untitled dataset"));
     println!("{} strands, {} with a read; raw error {raw}, share of {SHARED_K}-mers in more than one strand {shared}\n", first.strands, first.strands_with_reads);

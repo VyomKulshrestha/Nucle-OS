@@ -109,7 +109,7 @@ def acor(program, reads, length, folder):
 def trellis_bma(program, reads, length, folder):
     shares = [folder / f"{i}.txt" for i in range(THREADS)]
     # One thread each: the numerical libraries would otherwise take them all.
-    environment = {**ENVIRONMENT, "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "NUMBA_NUM_THREADS": "1"}
+    environment = {**ENVIRONMENT, "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "NUMBA_NUM_THREADS": "1", "MPLCONFIGDIR": str(folder)}
     python, source = program
     running = [subprocess.Popen([python, str(HERE / "trellis_bma.py"), source, str(reads), str(length), str(i), str(THREADS), str(s)], env=environment, **POLITE) for i, s in enumerate(shares)]
     if any([r.wait() for r in running]):
@@ -163,16 +163,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("targets", nargs="*", metavar="dataset[/pool]", help="all of them if none is given")
     parser.add_argument("--keep", action="store_true", help="keep the prepared copy")
-    parser.add_argument("--clean", action="store_true", help="only delete the prepared copies")
     parser.add_argument("--program", action="append", default=[], metavar="NAME=COMMAND", help=f"a built program, any of {', '.join(DECODERS)}; words of a longer command are separated by |. For trellis_bma: a Python with its imports|its folder")
     parser.add_argument("--data", type=pathlib.Path, default=default_data_dir(), help="where fetch.py put the data (default: %(default)s)")
     parser.add_argument("--runner", type=pathlib.Path, help="a built read_benchmark, instead of running cargo")
     parser.add_argument("--caps", default="all,20,10,5,3,2,1", help="default: %(default)s")
     args = parser.parse_args()
-    if args.clean:
-        for dataset, pool in selected(args.targets, args.data):
-            shutil.rmtree(args.data / dataset / "prepared" / pool, ignore_errors=True)
-        return
     if not args.program:
         parser.error("name at least one --program")
     programs = {}
@@ -190,10 +185,7 @@ def main():
         result = RESULTS / f"{dataset}.{pool}.json"
         if not result.exists():
             sys.exit(f"score our own decoders on {dataset}/{pool} first: run.py {dataset}/{pool}")
-        folder = args.data / dataset / "prepared" / pool
-        # dataset.json is written last, so with it the rest is there too.
-        if not (folder / "dataset.json").exists():
-            adapters.prepare(dataset, pool, args.data)
+        folder, _ = adapters.prepare(dataset, pool, args.data)
         lengths = {len(line) for line in adapters.lines(folder / "Centers.txt")}
         if len(lengths) != 1:
             sys.exit(f"{dataset}/{pool} has strands of several lengths; these programs take one")
@@ -207,7 +199,7 @@ def main():
                     start = time.monotonic()
                     answers = DECODERS[name]["run"](command, temporary / "reads.txt", min(lengths), work)
                     seconds = (time.monotonic() - start) * THREADS
-                    benchmark(folder, "--caps", cap, "--answers", answers, "--decoder", name, "--seconds", f"{seconds:.1f}", "--out", result)
+                    benchmark(folder, "--caps", cap, "--answers", answers, "--decoder", name, "--version", DECODERS[name]["commit"][:12], "--seconds", f"{seconds:.1f}", "--out", result)
                     print(f"{dataset}/{pool}, {cap} reads, {name}: {seconds:.0f} thread-seconds at most", flush=True)
         if not args.keep:
             shutil.rmtree(folder)

@@ -22,6 +22,7 @@ Standard library only. Nothing that comes with a dataset is run.
 import argparse
 import functools
 import gzip
+import hashlib
 import importlib.util
 import json
 import pathlib
@@ -536,10 +537,23 @@ def write(pool, dataset, folder):
     return record
 
 
+def made_by():
+    """Names the code that decides what a prepared folder holds."""
+    code = [HERE / "adapters.py", HERE / "inserts.py", HERE.parent / "erp173549" / "prepare.py"]
+    return hashlib.sha256(b"".join(p.read_bytes() for p in code)).hexdigest()
+
+
 def prepare(dataset, name, data):
-    """Read one pool and write it; return its folder and record."""
+    """Read one pool and write it; return its folder and record. A folder
+    that this same code has written already is used as it is."""
     folder = data / dataset / "prepared" / name
-    return folder, write(ADAPTERS[dataset](data / dataset / "raw")[name](), dataset, folder)
+    stamp = folder / "made_by.txt"
+    if stamp.exists() and stamp.read_text() == made_by():
+        return folder, json.loads((folder / "dataset.json").read_text())
+    stamp.unlink(missing_ok=True)
+    record = write(ADAPTERS[dataset](data / dataset / "raw")[name](), dataset, folder)
+    stamp.write_text(made_by())
+    return folder, record
 
 
 def main():

@@ -39,16 +39,26 @@ def selected(targets, data):
         yield from ((dataset, name) for name in ([pool] if pool else pools))
 
 
+def checked_out():
+    """The commit of this checkout, marked if the decoders differ from it."""
+    git = lambda *a: subprocess.run(["git", *a], cwd=HERE.parents[1], check=True, capture_output=True, text=True).stdout.strip()
+    return git("rev-parse", "--short=12", "HEAD") + ("-changed" if git("status", "--porcelain", "--", "nucle_ecc", "nucle_codec") else "")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("targets", nargs="*", metavar="dataset[/pool]", help="all of them if none is given")
     parser.add_argument("--data", type=pathlib.Path, default=default_data_dir(), help="where fetch.py put the data (default: %(default)s)")
-    parser.add_argument("--runner", type=pathlib.Path, help="a built read_benchmark, instead of running cargo")
+    parser.add_argument("--runner", type=pathlib.Path, help="a built read_benchmark, instead of running cargo; needs --version")
+    parser.add_argument("--version", help="the commit the decoders come from (default: this checkout's)")
     parser.add_argument("--threads", type=int, default=4, help="decoding threads (default: %(default)s)")
     parser.add_argument("--idle", action="store_true", help="nothing else is running, so the times are worth quoting")
     parser.add_argument("--caps", help="only these caps, such as all,5,10; other rows of an existing result stay")
-    parser.add_argument("--keep", action="store_true", help="keep the prepared copy, for decoders.py to use and delete")
+    parser.add_argument("--keep", action="store_true", help="keep the prepared copy; the next run of the same adapters uses it")
     args = parser.parse_args()
+    if args.runner and not args.version:
+        parser.error("--runner needs --version, the commit it was built from")
+    version = args.version or checked_out()
     RESULTS.mkdir(exist_ok=True)
 
     for dataset, pool in selected(args.targets, args.data):
@@ -56,7 +66,7 @@ def main():
         print(f"{dataset}/{pool}: {record['reads']}", flush=True)
         command = [str(args.runner.resolve())] if args.runner else CARGO
         command += [str(folder.resolve()), "--out", str(RESULTS / f"{dataset}.{pool}.json")]
-        command += ["--threads", str(args.threads)] + (["--idle"] if args.idle else [])
+        command += ["--version", version, "--threads", str(args.threads)] + (["--idle"] if args.idle else [])
         command += ["--caps", args.caps] if args.caps else []
         subprocess.run(command, check=True, cwd=HERE.parents[1], **({} if args.idle else POLITE))
         if not args.keep:

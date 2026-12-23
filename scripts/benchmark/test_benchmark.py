@@ -195,6 +195,17 @@ class Adapters(Folder):
             self.assertEqual(list(adapters.grouped(iter(pairs), strands)), wanted)
         self.assertEqual(list(adapters.grouped(iter([(0, "A")]), 1)), [["A"]])
 
+    def test_a_prepared_pool_is_used_again_until_the_adapters_change(self):
+        raw = self.raw / "cnr" / "raw"
+        raw.mkdir(parents=True)
+        (raw / "Centers.txt").write_text("ACGT\n")
+        (raw / "Clusters.txt").write_text("=====\nACGT\nACG\n")
+        folder, record = adapters.prepare("cnr", "minion", self.raw)
+        (raw / "Clusters.txt").write_text("=====\nACGT\n")
+        self.assertEqual(adapters.prepare("cnr", "minion", self.raw), (folder, record))
+        (folder / "made_by.txt").write_text("other code")
+        self.assertEqual(adapters.prepare("cnr", "minion", self.raw)[1]["reads"]["assigned"], 1)
+
     def test_writing_gives_the_clustered_reads_layout(self):
         pool = adapters.Pool("p", "Title", [("x", "ACGT", ["ACGT", "ACNT", ""]), ("y", "CCCC", [])], "by hand", {"unassigned": 4}, source=[pathlib.Path("a/f.jpg")])
         record = adapters.write(pool, "made_up", self.raw / "out")

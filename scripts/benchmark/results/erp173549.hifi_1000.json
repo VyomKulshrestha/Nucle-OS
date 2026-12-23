@@ -26,7 +26,8 @@
       "exact": 10788,
       "reads": 704242,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "93a00d8dcdc0"
     },
     {
       "bases": 1445961,
@@ -37,7 +38,8 @@
       "exact": 11186,
       "reads": 704242,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "2690d13e2810"
     },
     {
       "bases": 1445961,
@@ -48,7 +50,8 @@
       "exact": 11162,
       "reads": 704242,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "167a68261719"
     },
     {
       "bases": 1445961,
@@ -59,7 +62,8 @@
       "exact": 11175,
       "reads": 704242,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "f8eb535"
     },
     {
       "bases": 1445961,
@@ -70,7 +74,8 @@
       "exact": 11180,
       "reads": 704242,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "f8eb535"
     },
     {
       "bases": 1445961,
@@ -81,7 +86,8 @@
       "exact": 9668,
       "reads": 11209,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "93a00d8dcdc0"
     },
     {
       "bases": 1445961,
@@ -92,7 +98,8 @@
       "exact": 10104,
       "reads": 11209,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "2690d13e2810"
     },
     {
       "bases": 1445961,
@@ -103,7 +110,8 @@
       "exact": 10045,
       "reads": 11209,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "f8eb535"
     },
     {
       "bases": 1445961,
@@ -114,7 +122,8 @@
       "exact": 10045,
       "reads": 11209,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "f8eb535"
     },
     {
       "bases": 1445961,
@@ -125,7 +134,8 @@
       "exact": 10027,
       "reads": 22361,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "93a00d8dcdc0"
     },
     {
       "bases": 1445961,
@@ -136,7 +146,8 @@
       "exact": 10526,
       "reads": 22361,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "2690d13e2810"
     },
     {
       "bases": 1445961,
@@ -147,7 +158,8 @@
       "exact": 10130,
       "reads": 22361,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "f8eb535"
     },
     {
       "bases": 1445961,
@@ -158,7 +170,8 @@
       "exact": 10277,
       "reads": 22361,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "f8eb535"
     },
     {
       "bases": 1445961,
@@ -169,7 +182,8 @@
       "exact": 10612,
       "reads": 33467,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "93a00d8dcdc0"
     },
     {
       "bases": 1445961,
@@ -180,7 +194,8 @@
       "exact": 11148,
       "reads": 33467,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "2690d13e2810"
     },
     {
       "bases": 1445961,
@@ -191,7 +206,8 @@
       "exact": 9581,
       "reads": 33467,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "167a68261719"
     },
     {
       "bases": 1445961,
@@ -202,7 +218,8 @@
       "exact": 11077,
       "reads": 33467,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "f8eb535"
     },
     {
       "bases": 1445961,
@@ -213,7 +230,8 @@
       "exact": 11122,
       "reads": 33467,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "f8eb535"
     },
     {
       "bases": 1445961,
@@ -224,7 +242,8 @@
       "exact": 10642,
       "reads": 55440,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "93a00d8dcdc0"
     },
     {
       "bases": 1445961,
@@ -235,7 +254,8 @@
       "exact": 11182,
       "reads": 55440,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "2690d13e2810"
     },
     {
       "bases": 1445961,
@@ -246,7 +266,8 @@
       "exact": 11101,
       "reads": 55440,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "167a68261719"
     },
     {
       "bases": 1445961,
@@ -257,7 +278,8 @@
       "exact": 11144,
       "reads": 55440,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "f8eb535"
     },
     {
       "bases": 1445961,
@@ -268,7 +290,8 @@
       "exact": 11168,
       "reads": 55440,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "f8eb535"
     },
     {
       "bases": 1445961,
@@ -279,7 +302,8 @@
       "exact": 10649,
       "reads": 109125,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "93a00d8dcdc0"
     },
     {
       "bases": 1445961,
@@ -290,7 +314,8 @@
       "exact": 11184,
       "reads": 109125,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "2690d13e2810"
     },
     {
       "bases": 1445961,
@@ -301,7 +326,8 @@
       "exact": 11161,
       "reads": 109125,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "167a68261719"
     },
     {
       "bases": 1445961,
@@ -312,7 +338,8 @@
       "exact": 11172,
       "reads": 109125,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "f8eb535"
     },
     {
       "bases": 1445961,
@@ -323,7 +350,8 @@
       "exact": 11179,
       "reads": 109125,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "f8eb535"
     },
     {
       "bases": 1445961,
@@ -334,7 +362,8 @@
       "exact": 10768,
       "reads": 211552,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "93a00d8dcdc0"
     },
     {
       "bases": 1445961,
@@ -345,7 +374,8 @@
       "exact": 11185,
       "reads": 211552,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "2690d13e2810"
     },
     {
       "bases": 1445961,
@@ -356,7 +386,8 @@
       "exact": 11174,
       "reads": 211552,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "f8eb535"
     },
     {
       "bases": 1445961,
@@ -367,7 +398,8 @@
       "exact": 11179,
       "reads": 211552,
       "strands": 11293,
-      "strands_with_reads": 11209
+      "strands_with_reads": 11209,
+      "version": "f8eb535"
     }
   ],
   "seed": 2021,
