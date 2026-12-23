@@ -69,6 +69,17 @@ program, is logged below and recorded by running the test with
 
 ## Log
 
+- **24 December 2026, NucleOS v0.1.99:** run-time fixes to reading a file
+  back. The strands a file is stored as are the same as before.
+  - Parity restores a small file that has lost every full-length data
+    strand. At parity 1 and 2, 198 of 2,541 ternary reads and 314 of 1,994
+    Yin-Yang reads failed though no more strands were missing than the
+    parity covers.
+  - A Yin-Yang file without parity comes back from noisy reads. Its short
+    last strand was stretched to the length of the others, so none of 20
+    files of 1,000 bytes came back from 10 Illumina reads per strand.
+  - Storing and reading take far less time: 1 MB with the ternary codec at
+    16 parity strands is encoded in 1.1 s where it took 768 s.
 - **23 December 2026, NucleOS v0.1.98:** run-time fixes to `store`,
   `retrieve` and pipelines. The checker gives the 33 programs of the 1.0
   corpus the same record as before.
