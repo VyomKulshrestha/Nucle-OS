@@ -69,6 +69,47 @@ program, is logged below and recorded by running the test with
 
 ## Log
 
+- **24 December 2026, NucleOS v0.1.99:** changes to `nucle hardware` and
+  `nucle bootstrap`, outside the language. What the checker accepts and what
+  a program does when it runs are the same.
+  - `nucle hardware order` runs the program and orders the files it leaves
+    stored. It read the top-level statements, so files stored by a `let`, a
+    function, a closure or a loop were missing from the sheet without a
+    warning, and files the program deletes were ordered. A program that
+    stops with an error writes no sheet. The files come in the order the
+    program stored them; two runs used to give two orders.
+  - Two sheets for one tube used the same primer pairs, and `nucle restore`
+    gave back one file of the mixture, or none. `--in-tube` and
+    `--first-primer` give the second sheet other pairs, and an archive
+    header that is told apart from the first. A sheet for `--in-tube` that
+    has lost its header is refused. A sheet written without the two options
+    starts with the same pair as before.
+  - An oligo past what the vendor says it can make well (GC content, runs of
+    one base) stops the sheet, with the oligos listed. `--allow-difficult`
+    writes it with those oligos named `..._over-limits`. Oligos that fold
+    back on themselves over 20 bases or more are listed in a note.
+  - `nucle hardware export` gives a batch that ends, carried out in order,
+    with the files the program ends with. A file stored, deleted and stored
+    again was destroyed and not made, and files stored in functions, `let`s
+    and loops were missing. A request names its file as `pool/file`.
+  - A synthesis request holds the sequences to make. It named the file and
+    nothing else. No vendor publishes a request for ordering a pool, so
+    nothing is sent to the hosts of Twist, IDT or Illumina unless the config
+    says `"order_format_confirmed": true`. MinKNOW gets the names as the
+    run's `sample_id`; they were passed to its script as arguments. A
+    redirect is an error, and an order counts only with the vendor's id for
+    it: one that was redirected arrived empty and was reported as submitted.
+  - Job files are version 2 and record the oligo count and a SHA-256 of the
+    order. Version 1 is read as before; earlier releases refuse version 2.
+  - `nucle bootstrap export` holds the current version of each file, by
+    name, version and strand, and its header lists exactly those;
+    `--all-versions` adds the older ones, which `nucle restore` writes as
+    `<name>.v<version>`. The order was random, and older versions were in it
+    that the header did not list. A FASTA record is named after its strand's
+    file, version and place (`>strand_4 data notes.txt v2 d0`).
+  - `nucle list`, `pool`, `scan`, `search` and the log of `nucle run` name
+    files in alphabetical order. The order was random, and a search that
+    matched more files than it shows gave different ones each time.
 - **24 December 2026, NucleOS v0.1.99:** soundness fixes, which may reject
   a program 1.0 accepted.
   - An operation written inside an expression is held to the
