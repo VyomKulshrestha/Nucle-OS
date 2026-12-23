@@ -30,7 +30,7 @@ pub fn cmd_restore(reads_path: &str, out: &str, flank: Option<&str>, json: bool)
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent).unwrap_or_else(|e| fail(format!("Error creating '{}': {e}", parent.display())));
             }
-            std::fs::write(&path, bytes).unwrap_or_else(|e| fail(format!("Error writing '{}': {e}", path.display())));
+            nucle_durable::write_atomic(&path, bytes).unwrap_or_else(|e| fail(format!("Error writing '{}': {e}", path.display())));
             path
         });
         written.push(path);

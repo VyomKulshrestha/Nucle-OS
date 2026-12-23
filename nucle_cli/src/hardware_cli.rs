@@ -5,7 +5,7 @@ use nucle_hardware::{
 use nucle_lang::hardware::HardwareRequest;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 const CONFIG_SIZE_LIMIT: u64 = 1024 * 1024;
@@ -499,32 +499,20 @@ impl JobWriter {
                 )
             })?;
         }
-        let file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(path)
+        let header = JobHeader {
+            format: "nucle-hardware-job".to_string(),
+            version: 1,
+            provider: provider.to_string(),
+        };
+        let mut line = serde_json::to_vec(&header).map_err(|e| format!("failed to serialize job header: {e}"))?;
+        line.push(b'\n');
+        nucle_durable::write_new(path, &line)
             .map_err(|e| format!("refusing to overwrite job file '{}': {e}", path.display()))?;
-        let mut writer = BufWriter::new(file);
-        serde_json::to_writer(
-            &mut writer,
-            &JobHeader {
-                format: "nucle-hardware-job".to_string(),
-                version: 1,
-                provider: provider.to_string(),
-            },
-        )
-        .map_err(|e| format!("failed to serialize job header: {e}"))?;
-        writer
-            .write_all(b"\n")
-            .map_err(|e| format!("failed to write job header: {e}"))?;
-        writer
-            .flush()
-            .map_err(|e| format!("failed to flush job header: {e}"))?;
-        writer
-            .get_ref()
-            .sync_all()
-            .map_err(|e| format!("failed to sync job header: {e}"))?;
-        Ok(Self { writer })
+        let file = OpenOptions::new()
+            .append(true)
+            .open(path)
+            .map_err(|e| format!("failed to open job file '{}': {e}", path.display()))?;
+        Ok(Self { writer: BufWriter::new(file) })
     }
 
     pub fn append(&mut self, entry: &JobEntry) -> Result<(), String> {
@@ -544,7 +532,16 @@ impl JobWriter {
     }
 }
 
-pub fn load_job_file(path: &Path) -> Result<(String, Vec<JobEntry>), String> {
+/// The jobs a job file records.
+pub struct JobFile {
+    pub provider: String,
+    pub entries: Vec<JobEntry>,
+    /// Set when the last record was cut short, by a crash or a power cut
+    /// while it was written. The records before it are whole.
+    pub cut_short: Option<String>,
+}
+
+pub fn load_job_file(path: &Path) -> Result<JobFile, String> {
     let metadata = fs::metadata(path)
         .map_err(|e| format!("failed to read job file '{}': {e}", path.display()))?;
     if !metadata.is_file() || metadata.len() > JOB_FILE_SIZE_LIMIT {
@@ -553,14 +550,26 @@ pub fn load_job_file(path: &Path) -> Result<(String, Vec<JobEntry>), String> {
             path.display()
         ));
     }
-    let file = File::open(path)
+    let mut bytes = fs::read(path)
         .map_err(|e| format!("failed to read job file '{}': {e}", path.display()))?;
-    let mut lines = BufReader::new(file).lines();
+    // Every record ends its line, so what follows the last line end was
+    // being written when the writing stopped. It is kept if it is whole.
+    let whole = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |end| end + 1);
+    let mut cut_short = None;
+    if whole > 0 && whole < bytes.len() && serde_json::from_slice::<JobEntry>(&bytes[whole..]).is_err() {
+        bytes.truncate(whole);
+        cut_short = Some(format!(
+            "the last record in '{}' was cut short and is left out; the records before it are whole. A job may have been submitted that is not listed here: ask the vendor",
+            path.display()
+        ));
+    }
+    let text = String::from_utf8(bytes)
+        .map_err(|e| format!("failed to read job file '{}': {e}", path.display()))?;
+    let mut lines = text.lines();
     let header_line = lines
         .next()
-        .ok_or_else(|| format!("job file '{}' is empty", path.display()))?
-        .map_err(|e| format!("failed to read job file '{}': {e}", path.display()))?;
-    let header: JobHeader = serde_json::from_str(&header_line)
+        .ok_or_else(|| format!("job file '{}' is empty", path.display()))?;
+    let header: JobHeader = serde_json::from_str(header_line)
         .map_err(|e| format!("invalid job-file header '{}': {e}", path.display()))?;
     if header.format != "nucle-hardware-job"
         || header.version != 1
@@ -581,8 +590,6 @@ pub fn load_job_file(path: &Path) -> Result<(String, Vec<JobEntry>), String> {
                 JOB_ENTRY_LIMIT
             ));
         }
-        let line =
-            line.map_err(|e| format!("failed to read job file '{}': {e}", path.display()))?;
         if line.trim().is_empty() {
             return Err(format!(
                 "job file '{}' contains an empty record at line {}",
@@ -590,7 +597,7 @@ pub fn load_job_file(path: &Path) -> Result<(String, Vec<JobEntry>), String> {
                 index + 2
             ));
         }
-        let entry: JobEntry = serde_json::from_str(&line).map_err(|e| {
+        let entry: JobEntry = serde_json::from_str(line).map_err(|e| {
             format!(
                 "invalid job record at '{}:{}': {e}",
                 path.display(),
@@ -618,14 +625,64 @@ pub fn load_job_file(path: &Path) -> Result<(String, Vec<JobEntry>), String> {
         entries.push(entry);
     }
     if entries.is_empty() {
-        return Err(format!(
-            "job file '{}' contains no submitted jobs",
-            path.display()
-        ));
+        return Err(match cut_short {
+            Some(cut_short) => format!("job file '{}' contains no whole record: {cut_short}", path.display()),
+            None => format!("job file '{}' contains no submitted jobs", path.display()),
+        });
     }
-    Ok((header.provider, entries))
+    Ok(JobFile { provider: header.provider, entries, cut_short })
 }
 
 pub fn is_vendor_provider(provider: &str) -> bool {
     matches!(provider, "twist" | "idt" | "illumina" | "nanopore")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(n: usize) -> JobEntry {
+        JobEntry {
+            source: format!("order-{n}.nsl"),
+            resume_token: format!("token-{n}"),
+            requests_count: 1,
+            effectful_requests_confirmed: true,
+        }
+    }
+
+    /// The tokens in a job file are the only way back to orders already
+    /// placed and paid for, so a crash while one is written must not cost
+    /// the ones before it.
+    #[test]
+    fn a_record_cut_short_costs_that_record_only() {
+        let path = std::env::temp_dir().join(format!("nucle_job_file_{}.jsonl", std::process::id()));
+        let _ = fs::remove_file(&path);
+        let mut writer = JobWriter::create(&path, "twist").unwrap();
+        writer.append(&entry(1)).unwrap();
+        writer.append(&entry(2)).unwrap();
+        drop(writer);
+        assert!(JobWriter::create(&path, "twist").is_err(), "a job file is never overwritten");
+        let good = fs::read(&path).unwrap();
+        let tokens = |file: &JobFile| file.entries.iter().map(|e| e.resume_token.clone()).collect::<Vec<_>>();
+        let file = load_job_file(&path).unwrap();
+        assert_eq!((file.provider.as_str(), tokens(&file)), ("twist", vec!["token-1".to_string(), "token-2".to_string()]));
+        assert!(file.cut_short.is_none());
+
+        let half_a_record = [&good[..], b"{\"source\": \"order-3.nsl\", \"resume_"].concat();
+        let zeros = [&good[..], &[0; 200]].concat();
+        for damaged in [half_a_record, zeros] {
+            fs::write(&path, damaged).unwrap();
+            let file = load_job_file(&path).unwrap();
+            assert_eq!(tokens(&file), ["token-1", "token-2"]);
+            assert!(file.cut_short.unwrap().contains("ask the vendor"));
+        }
+        // A record that is whole but for its line end counts.
+        fs::write(&path, &good[..good.len() - 1]).unwrap();
+        let file = load_job_file(&path).unwrap();
+        assert!(tokens(&file).len() == 2 && file.cut_short.is_none());
+        // Damage before the end is still an error.
+        fs::write(&path, String::from_utf8(good).unwrap().replacen("token-1\"", "token-1", 1)).unwrap();
+        assert!(load_job_file(&path).is_err());
+        let _ = fs::remove_file(&path);
+    }
 }

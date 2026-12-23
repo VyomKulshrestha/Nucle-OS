@@ -848,7 +848,7 @@ fn cmd_encode(file: &str, output: Option<&str>) {
     };
 
     if let Some(out) = output {
-        if let Err(e) = fs::write(out, &result) {
+        if let Err(e) = nucle_durable::write_atomic(out.as_ref(), result.as_bytes()) {
             eprintln!("Error writing '{}': {}", out, e);
             std::process::exit(1);
         }
@@ -887,7 +887,7 @@ fn cmd_decode(file: &str, output: Option<&str>, size: usize) {
                 std::process::exit(1);
             }
             if let Some(out) = output {
-                if let Err(e) = fs::write(out, &data) {
+                if let Err(e) = nucle_durable::write_atomic(out.as_ref(), &data) {
                     eprintln!("Error writing '{}': {}", out, e);
                     std::process::exit(1);
                 }
@@ -2246,7 +2246,7 @@ fn cmd_fmt(source: &str, check: bool, write: bool) {
     if write {
         if formatted == source_content {
             println!("{} is already formatted", source);
-        } else if let Err(e) = std::fs::write(source, &formatted) {
+        } else if let Err(e) = nucle_durable::write_atomic(source.as_ref(), formatted.as_bytes()) {
             eprintln!("Error writing file '{}': {}", source, e);
             std::process::exit(1);
         } else {
@@ -2386,7 +2386,7 @@ fn cmd_doc(source: &str, output: Option<&str>) {
     let docs = nucle_lang::generate_docs(&program);
     match output {
         Some(path) => {
-            if let Err(e) = fs::write(path, &docs) {
+            if let Err(e) = nucle_durable::write_atomic(path.as_ref(), docs.as_bytes()) {
                 eprintln!("Error writing '{}': {}", path, e);
                 std::process::exit(1);
             }
@@ -2632,7 +2632,7 @@ fn cmd_package(action: PackageAction, json: bool) {
                 lock.upsert(nucle_lang::lockfile::generate(&manifest, manifest_json, &sources));
             }
             let content = lock.to_json().unwrap();
-            if let Err(e) = fs::write(nucle_lang::lockfile::LOCK_FILE_NAME, &content) {
+            if let Err(e) = nucle_durable::write_atomic(nucle_lang::lockfile::LOCK_FILE_NAME.as_ref(), content.as_bytes()) {
                 eprintln!("Failed to write {}: {}", nucle_lang::lockfile::LOCK_FILE_NAME, e);
                 std::process::exit(1);
             }
@@ -2907,13 +2907,16 @@ fn export_vendor(
 }
 
 fn vendor_status(job_file: &std::path::Path, config_path: &std::path::Path, json: bool) {
-    let (provider_name, entries) = match hardware_cli::load_job_file(job_file) {
+    let hardware_cli::JobFile { provider: provider_name, entries, cut_short } = match hardware_cli::load_job_file(job_file) {
         Ok(contents) => contents,
         Err(error) => {
             eprintln!("{}", error);
             std::process::exit(1);
         }
     };
+    if let Some(cut_short) = cut_short {
+        eprintln!("Warning: {}", cut_short);
+    }
     let provider = match hardware_cli::load_vendor_config(config_path, &provider_name) {
         Ok(provider) => provider,
         Err(error) => {

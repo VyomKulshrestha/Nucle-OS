@@ -16,7 +16,7 @@ pub fn cmd_export(out: &str, pool_dir: &std::path::Path, passphrase: Option<&str
         let label = if i < header_strands { "header" } else { "data" };
         fasta.push_str(&format!(">strand_{i} {label}\n{s}\n"));
     }
-    if let Err(e) = std::fs::write(out, fasta) {
+    if let Err(e) = nucle_durable::write_atomic(out.as_ref(), fasta.as_bytes()) {
         eprintln!("Error writing '{out}': {e}");
         std::process::exit(1);
     }

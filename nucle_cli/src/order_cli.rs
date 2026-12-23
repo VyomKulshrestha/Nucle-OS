@@ -33,7 +33,7 @@ pub fn cmd_order(source: &str, vendor: &str, out: &str, flank: Option<&str>, jso
     if !report.problems.is_empty() {
         fail(format!("{} would not take this order; no sheet written:\n  {}", vendor.name(), report.problems.join("\n  ")));
     }
-    if let Err(e) = std::fs::write(out, render(format, &oligos)) {
+    if let Err(e) = nucle_durable::write_atomic(out.as_ref(), render(format, &oligos).as_ref()) {
         fail(format!("Error writing '{out}': {e}"));
     }
 

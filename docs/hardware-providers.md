@@ -55,7 +55,8 @@ replace any of these gates.
 - `--job-file` uses append-only JSON Lines and refuses to overwrite an existing
   file. Each accepted job token is flushed and synced before the next source is
   submitted, so an earlier accepted job remains resumable if a later source
-  fails.
+  fails. If the last record was cut short by a crash, `status` leaves it out
+  with a warning and reads the others.
 - A successful vendor export means `Submitted`, not `Complete`. Use
   `hardware status` until the provider reports a terminal state. A polling or
   transport error exits non-zero but does not remove the job file; retrying the
