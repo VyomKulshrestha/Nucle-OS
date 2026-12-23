@@ -37,6 +37,11 @@ can change their APIs between releases; the language does not. `nucle
   (as the ones in [soundness.md](soundness.md) did), a 1.x release may
   reject it. That is the one exception to "no new errors", and each such
   fix is logged below.
+- **Run-time fixes:** if 1.0 does something other than what the program
+  says when it runs, such as reporting a file as stored that cannot be
+  read back, a 1.x release may correct it. An operation that cannot do
+  what it says then fails with a message where it used to report success.
+  Each such fix is logged below.
 - **Wording:** diagnostic messages, `nucle explain` prose and CLI text
   other than `--json` output.
 - **Numbers that come from measurement:** the simulator's noise profiles,
@@ -64,6 +69,35 @@ program, is logged below and recorded by running the test with
 
 ## Log
 
+- **23 December 2026, NucleOS v0.1.98:** run-time fixes to `store`,
+  `retrieve` and pipelines. The checker gives the 33 programs of the 1.0
+  corpus the same record as before.
+  - A stored Fountain file always decodes, with any two of its droplets
+    lost. Before, 227 of 1,000 files of 16 bytes were reported as stored
+    and could not be read. A small file now takes more droplets: 8 where
+    `fountain_roundtrip.nsl` took 5.
+  - Every file is read back from its strands before `store` reports
+    success. A file that does not come back is an error, and the pool is
+    left as it was.
+  - A file too large for its codec's strand numbers is refused, with the
+    limit and a codec that takes it. Yin-Yang stored files past 2,326,524
+    bytes that could not be read back; those files can be read now.
+  - More than 255 parity strands per stripe is refused. It used to be
+    stored, and every read of the file panicked. Such files are read from
+    their data strands.
+  - Yin-Yang files whose last strand holds two payload bases (32 bytes,
+    103, 174 and so on) can be read without parity.
+  - Ternary and Yin-Yang strands are placed by their numbers. A missing or
+    disputed strand is an error; it used to shift what came after it, and
+    other bytes were returned.
+- **23 December 2026, NucleOS v0.1.98:** changes to the CLI, outside the
+  language. `nucle decode` checks its result against checksums that
+  `nucle encode` now writes, and gives back the encoded file or exits with
+  an error. A strand file written by an older version still decodes, with
+  a warning that it cannot be verified; for such a file a wrong `--size`
+  is an error. `nucle restore` refuses header counts that no file could
+  have. The archive header has a second format version, written only for
+  pools with a version or strand count past 65,535.
 - **26 November 2026, NucleOS v0.1.94:** fix. A parameter of enum type
   can be given a second name (`let again: Job = job`); it was reported as
   an undeclared variable. Programs 1.0 rejected for this are now
