@@ -1153,6 +1153,9 @@ A test body sees everything the program declared at top level before it:
 pools, functions, enums, and top-level `let` bindings, including simulated
 pools, so a test can assert on a pool the program itself built
 (`assert recovered < noisy`). A test's own `let`s stay private to that test.
+When it runs, the program's own statements run first, those written after the
+test included, but its names keep the meaning they have where the test is: a
+closure bound further down does not answer for a function the test calls.
 
 `nucle test` runs every `test { ... }` block against a fresh, isolated VFS
 instance per test (real `store`/`retrieve`/`delete` operations inside a

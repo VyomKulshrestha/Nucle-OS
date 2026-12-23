@@ -156,6 +156,27 @@ pub fn execute_program(
     plan: &mut CompiledPlan,
     base_dir: &Path,
 ) -> Result<ExecutionReport, String> {
+    let steps = run(os, &plan.program, None, base_dir)?;
+    Ok(ExecutionReport { type_report: plan.type_report.clone(), steps, pool_status: os.dna_stat() })
+}
+
+/// Runs the `test` block at index `at` of `program`'s declarations, which
+/// must come from the checker like the ones `execute_program` runs. The
+/// program's own statements run first, those written after the test too.
+/// The names in the test mean what they mean where it is written: a `let`
+/// further down the file does not take one over, as it does not for the
+/// checker.
+pub fn execute_test(os: &mut NucleOS, program: &Program, at: usize, base_dir: &Path) -> Result<Vec<String>, String> {
+    run(os, program, Some(at), base_dir)
+}
+
+fn run(os: &mut NucleOS, program: &Program, test: Option<usize>, base_dir: &Path) -> Result<Vec<String>, String> {
+    let test = test.and_then(|at| match program.declarations.get(at) {
+        Some(Declaration::Test(test)) => Some((at, test)),
+        _ => None,
+    });
+    // What a test declares exists while it runs.
+    let declared = || program.declarations.iter().chain(test.iter().flat_map(|(_, test)| &test.body));
     let mut steps = Vec::new();
     RUN_TRACE.with(|t| *t.borrow_mut() = RunTrace::default());
     CEILINGS.with(|c| c.borrow_mut().clear());
@@ -163,7 +184,7 @@ pub fn execute_program(
     ENUM_PAYLOADS.with(|e| {
         let mut payloads = e.borrow_mut();
         payloads.clear();
-        for decl in &plan.program.declarations {
+        for decl in declared() {
             if let Declaration::Enum(enum_decl) = decl {
                 for variant in &enum_decl.variants {
                     if let Some(ty) = &variant.payload {
@@ -173,27 +194,34 @@ pub fn execute_program(
             }
         }
     });
-    let funcs = function_table(&plan.program);
-    let pools: HashMap<String, PoolDecl> = plan
-        .program
-        .declarations
-        .iter()
+    let mut funcs = function_table(program);
+    funcs.extend(declared().filter_map(|decl| if let Declaration::Function(func) = decl { Some((func.name.clone(), func.clone())) } else { None }));
+    let pools: HashMap<String, PoolDecl> = declared()
         .filter_map(|decl| match decl {
             Declaration::Pool(pool) => Some((pool.name.clone(), pool.clone())),
             _ => None,
         })
         .collect();
     let mut env: HashMap<String, Value> = HashMap::new();
+    let mut in_test = HashMap::new();
     // Top-level `?` is impossible: typeck rejects it outside a
     // `Result`-returning function (`E-TRY-OUTSIDE-RESULT-FN`). A failed
     // statement, here or in a function that does not return a `Result`,
     // stops the run.
-    for (index, declaration) in plan.program.declarations.iter().enumerate() {
+    for (index, declaration) in program.declarations.iter().enumerate() {
         CURRENT_DECLARATION.with(|d| d.set(index));
+        if test.is_some_and(|(at, _)| at == index) {
+            in_test = env.clone();
+        }
         exec_declaration(declaration, &mut env, &funcs, &pools, os, base_dir, &mut steps, &mut HashSet::new())?;
     }
-
-    Ok(ExecutionReport { type_report: plan.type_report.clone(), steps, pool_status: os.dna_stat() })
+    if let Some((at, test)) = test {
+        CURRENT_DECLARATION.with(|d| d.set(at));
+        for declaration in &test.body {
+            exec_declaration(declaration, &mut in_test, &funcs, &pools, os, base_dir, &mut steps, &mut HashSet::new())?;
+        }
+    }
+    Ok(steps)
 }
 
 /// Evaluates one `Expr` to a `Value`/short-circuiting `Err` -- the core

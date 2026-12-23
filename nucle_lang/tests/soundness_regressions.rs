@@ -709,6 +709,26 @@ fn a_function_in_a_block_does_not_replace_one_of_the_programs() {
     }
 }
 
+/// A test calls what its names meant where it is written. A `let` further
+/// down took them over: here a delete that was reported Pure.
+#[test]
+fn a_test_does_not_see_a_let_that_comes_after_it() {
+    let dir = std::env::temp_dir().join(format!("nsl_test_names_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), "x").unwrap();
+    let step = |before: &str, after: &str| {
+        format!("{POOL}fn step() returns Void {{ }}\n{before}test \"t\" {{\n    let x: Void = step()\n}}\n{after}store \"a.txt\" into archive\n")
+    };
+    let deleting = format!("let step: Fn() -> Void = {DELETES}\n");
+    for (src, effect, deletes) in [(step("", &deleting), Effect::Pure, 0), (step(&deleting, ""), Effect::Destructive, 1)] {
+        assert_eq!(effect_of(&src, "t"), effect);
+        let report = nucle_lang::run_tests(&parse(&src), &dir);
+        assert!(report.all_passed(), "{report:?}");
+        assert_eq!(take_run_trace().effects.iter().filter(|seen| seen.effect == Effect::Destructive).count(), deletes, "{src}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A `let` in the body of a loop over a pool's files ends with the pass, and
 /// what the name meant outside comes back. The checker forgot it instead.
 #[test]

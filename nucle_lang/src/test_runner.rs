@@ -19,7 +19,6 @@
 //! one test's pass/fail result.
 
 use crate::ast::{Declaration, Program, Span, TestDecl};
-use crate::codegen::compile_program;
 use crate::typeck::{check_and_desugar, Diagnostic, DiagnosticLevel, TypeReport};
 use nucle_vfs::syscall::NucleOS;
 use std::path::Path;
@@ -72,20 +71,15 @@ pub fn run_tests(program: &Program, base_dir: &Path) -> TestRunReport {
         return TestRunReport { compile_errors, results: Vec::new() };
     }
 
-    // Every non-test top-level declaration (pools, lets, functions, ...)
-    // is in scope for every test, the same way it would be for any other
-    // declaration in the file -- each test still gets built into its own
-    // "virtual program" below so its `store`/`retrieve`/`delete`
-    // operations run against a fresh `NucleOS`, isolated from every other
-    // test.
-    let outer_context: Vec<Declaration> =
-        desugared.declarations.iter().filter(|d| !matches!(d, Declaration::Test(_))).cloned().collect();
-
+    // Each test runs the program's own statements and then its body against
+    // a fresh `NucleOS`, isolated from every other test (see
+    // `codegen::execute_test`).
     let results = desugared
         .declarations
         .iter()
-        .filter_map(|decl| match decl {
-            Declaration::Test(test) => Some(run_one_test(test, &outer_context, &report, base_dir)),
+        .enumerate()
+        .filter_map(|(at, decl)| match decl {
+            Declaration::Test(test) => Some(run_one_test(test, at, &desugared, &report, base_dir)),
             _ => None,
         })
         .collect();
@@ -93,7 +87,7 @@ pub fn run_tests(program: &Program, base_dir: &Path) -> TestRunReport {
     TestRunReport { compile_errors: Vec::new(), results }
 }
 
-fn run_one_test(test: &TestDecl, outer_context: &[Declaration], report: &TypeReport, base_dir: &Path) -> TestResult {
+fn run_one_test(test: &TestDecl, at: usize, program: &Program, report: &TypeReport, base_dir: &Path) -> TestResult {
     let mut failures: Vec<TestFailure> = report
         .diagnostics
         .iter()
@@ -101,11 +95,8 @@ fn run_one_test(test: &TestDecl, outer_context: &[Declaration], report: &TypeRep
         .map(|d| TestFailure { message: d.message.clone(), span: d.span })
         .collect();
 
-    let mut virtual_program = Program { declarations: outer_context.to_vec() };
-    virtual_program.declarations.extend(test.body.clone());
-    let mut plan = compile_program(virtual_program, TypeReport::default());
     let mut os = NucleOS::new(100);
-    if let Err(err) = crate::codegen::execute_program(&mut os, &mut plan, base_dir) {
+    if let Err(err) = crate::codegen::execute_test(&mut os, program, at, base_dir) {
         failures.push(TestFailure { message: err, span: test.span });
     }
 

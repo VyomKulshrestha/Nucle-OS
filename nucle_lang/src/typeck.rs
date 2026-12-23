@@ -533,10 +533,9 @@ impl TypeChecker {
     /// program declared at top level before it: pools, functions, enums,
     /// and top-level `let`/`strand`/`seq` bindings, including probabilistic
     /// pools, so `assert noisy < 1.0` can inspect a pool the program
-    /// simulated. That matches `test_runner::run_tests`, which puts every
-    /// non-test top-level declaration in scope for every test. Each test
-    /// still gets its own copy, so one test's local `let`s are never
-    /// visible to another.
+    /// simulated. `codegen::execute_test` runs it with the same names. Each
+    /// test gets its own copy, so one test's local `let`s are never visible
+    /// to another.
     fn check_test(&mut self, test: &TestDecl) -> TestDecl {
         let mut body_checker = TypeChecker {
             pools: self.pools.clone(),
