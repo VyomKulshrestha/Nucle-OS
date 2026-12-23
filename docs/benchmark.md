@@ -197,59 +197,69 @@ zero for strands that do not overlap.
 | DNAFormer Illumina | BBS | quoted | 99.94 | 0.008 |
 | DNAFormer Illumina | ACOR | quoted | 99.92 | 0.010 |
 
-### Head to head on the same reads: all reads
+### Head to head, all reads
 
-Recovered exactly, % of the strands with a read; all run here, best in bold.
+Recovered exactly, % of the strands with a read. All run here on the same reads; best in bold.
 
 | Pool | NucleOS | BBS | CPL | ACOR | Trellis BMA |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 94.60 | **96.60** | 95.00 | 94.90 |  |
 | Clustered Nanopore Reads, MinION | 94.10 | **95.96** | 94.95 | 94.33 |  |
 | ERP173549, high fidelity, 1000 copies per strand | 99.74 | **99.79** | 99.58 | 96.24 |  |
-| ERP173549, high fidelity, 2 copies per strand | 96.12 | **96.27** |  |  |  |
 | ERP173549, low fidelity, 1000 copies per strand | **96.95** | 96.81 | 96.21 | 92.69 |  |
 | ERP173549, low fidelity, 5 copies per strand | **80.25** | 78.81 |  | 76.69 |  |
 
-### Head to head on the same reads: at most 10 reads per strand
+### Head to head, at most 10 reads per strand
 
-Recovered exactly, % of the strands with a read; all run here, best in bold.
+Recovered exactly, % of the strands with a read. All run here on the same reads; best in bold.
 
 | Pool | NucleOS | BBS | CPL | ACOR | Trellis BMA |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 91.60 | **92.80** | 92.30 | 90.70 | 55.90 |
 | Clustered Nanopore Reads, MinION | 90.65 | **92.69** | 91.75 | 89.87 |  |
 | ERP173549, high fidelity, 1000 copies per strand | 99.73 | **99.78** | 99.57 | 95.00 |  |
-| ERP173549, high fidelity, 2 copies per strand | 95.29 | **95.58** |  |  |  |
 | ERP173549, low fidelity, 1000 copies per strand | **96.60** | 96.53 | 95.96 | 92.45 |  |
 | ERP173549, low fidelity, 5 copies per strand | **74.06** | 72.76 |  | 70.15 |  |
 
-### Head to head on the same reads: at most 5 reads per strand
+### Head to head, at most 5 reads per strand
 
-Recovered exactly, % of the strands with a read; all run here, best in bold.
+Recovered exactly, % of the strands with a read. All run here on the same reads; best in bold.
 
 | Pool | NucleOS | BBS | CPL | ACOR | Trellis BMA |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 72.90 | **73.80** | 67.30 | 67.60 | 20.60 |
 | Clustered Nanopore Reads, MinION | 71.43 | **74.13** |  | 68.69 |  |
 | ERP173549, high fidelity, 1000 copies per strand | 99.63 | **99.76** | 99.04 | 94.94 |  |
-| ERP173549, high fidelity, 2 copies per strand | 94.35 | **94.69** |  |  |  |
 | ERP173549, low fidelity, 1000 copies per strand | **95.01** | 94.18 | 88.48 | 90.44 |  |
 | ERP173549, low fidelity, 5 copies per strand | **66.70** | 64.13 |  | 61.00 |  |
 
-### Head to head on the same reads: at most 3 reads per strand
+### Head to head, at most 3 reads per strand
 
-Recovered exactly, % of the strands with a read; all run here, best in bold.
+Recovered exactly, % of the strands with a read. All run here on the same reads; best in bold.
 
 | Pool | NucleOS | BBS | CPL | ACOR | Trellis BMA |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 32.50 | **36.40** | 1.00 | 31.10 | 3.00 |
 | Clustered Nanopore Reads, MinION | 31.93 | **37.52** |  | 32.39 |  |
 | ERP173549, high fidelity, 1000 copies per strand | 99.22 | **99.46** | 85.48 | 94.67 |  |
-| ERP173549, high fidelity, 2 copies per strand | 93.21 | **93.73** |  |  |  |
 | ERP173549, low fidelity, 1000 copies per strand | **86.72** | 83.00 | 11.86 | 77.60 |  |
 | ERP173549, low fidelity, 5 copies per strand | **55.16** | 52.90 |  | 49.42 |  |
 
-### Recovered exactly, % of the strands with a read (vote + length-aware polish)
+### NucleOS and BBS on every pool
+
+Recovered exactly, % of the strands with a read, at most 3, 5 and 10 reads per strand and all.
+
+| Pool | NucleOS, 3 | BBS, 3 | NucleOS, 5 | BBS, 5 | NucleOS, 10 | BBS, 10 | NucleOS, all | BBS, all |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Clustered Nanopore Reads, MinION | 31.93 | **37.52** | 71.43 | **74.13** | 90.65 | **92.69** | 94.10 | **95.96** |
+| ERP173549, high fidelity, 1000 copies per strand | 99.22 | **99.46** | 99.63 | **99.76** | 99.73 | **99.78** | 99.74 | **99.79** |
+| ERP173549, high fidelity, 2 copies per strand | 93.21 | **93.73** | 94.35 | **94.69** | 95.29 | **95.58** | 96.12 | **96.27** |
+| ERP173549, low fidelity, 1000 copies per strand | **86.72** | 83.00 | **95.01** | 94.18 | **96.60** | 96.53 | **96.95** | 96.81 |
+| ERP173549, low fidelity, 5 copies per strand | **55.16** | 52.90 | **66.70** | 64.13 | **74.06** | 72.76 | **80.25** | 78.81 |
+
+### NucleOS by reads per strand
+
+Vote + length-aware polish. Recovered exactly, % of the strands with a read:
 
 | Pool | 1 | 2 | 3 | 5 | 10 | 20 | all |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -267,7 +277,7 @@ Recovered exactly, % of the strands with a read; all run here, best in bold.
 | ERP173549, low fidelity, 10 copies per strand | 14.25 | 19.84 | 58.56 | 71.47 | 77.97 | 81.84 | 83.36 |
 | ERP173549, low fidelity, 5 copies per strand | 14.31 | 17.98 | 55.16 | 66.70 | 74.06 | 78.40 | 80.25 |
 
-### Recovered exactly, % of all strands designed (vote + length-aware polish)
+Recovered exactly, % of all strands designed:
 
 | Pool | 1 | 2 | 3 | 5 | 10 | 20 | all |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -285,7 +295,7 @@ Recovered exactly, % of the strands with a read; all run here, best in bold.
 | ERP173549, low fidelity, 10 copies per strand | 12.90 | 17.96 | 53.02 | 64.70 | 70.59 | 74.09 | 75.47 |
 | ERP173549, low fidelity, 5 copies per strand | 12.47 | 15.66 | 48.05 | 58.10 | 64.51 | 68.28 | 69.89 |
 
-### Errors left, % of bases (vote + length-aware polish)
+<details><summary>Errors left, % of bases</summary>
 
 | Pool | 1 | 2 | 3 | 5 | 10 | 20 | all |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -303,7 +313,9 @@ Recovered exactly, % of the strands with a read; all run here, best in bold.
 | ERP173549, low fidelity, 10 copies per strand | 3.688 | 2.549 | 1.475 | 1.141 | 0.973 | 0.874 | 0.822 |
 | ERP173549, low fidelity, 5 copies per strand | 2.960 | 2.319 | 1.365 | 1.091 | 0.959 | 0.882 | 0.855 |
 
-### Recovered exactly, % of the strands with a read (vote alone)
+</details>
+
+<details><summary>The vote alone: recovered exactly, % of the strands with a read</summary>
 
 | Pool | 1 | 2 | 3 | 5 | 10 | 20 | all |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -321,8 +333,14 @@ Recovered exactly, % of the strands with a read; all run here, best in bold.
 | ERP173549, low fidelity, 10 copies per strand | 14.25 | 16.81 | 51.32 | 62.25 | 72.42 | 77.09 | 79.71 |
 | ERP173549, low fidelity, 5 copies per strand | 14.31 | 15.44 | 47.85 | 58.14 | 68.29 | 73.13 | 76.06 |
 
-### Decoding time, thread-seconds per 1,000 strands read (vote + length-aware polish)
+</details>
 
-To be re-measured on an idle machine (`run.py --idle`): Clustered Nanopore Reads, MinION; DNAformer, MinION R9.4.1; DNAformer, Illumina; ERP173549, high fidelity, 1000 copies per strand; ERP173549, high fidelity, 25 copies per strand; ERP173549, high fidelity, 10 copies per strand; ERP173549, high fidelity, 5 copies per strand; ERP173549, high fidelity, 2 copies per strand; ERP173549, low fidelity, 1000 copies per strand; ERP173549, low fidelity, 50 copies per strand; ERP173549, low fidelity, 25 copies per strand; ERP173549, low fidelity, 10 copies per strand; ERP173549, low fidelity, 5 copies per strand.
+### Time
+
+Thread-seconds per 1,000 strands read, vote + length-aware polish.
+
+All pools are still to be re-measured on an idle machine (`run.py --idle`).
+
+NucleOS rows were made with commit 754f386cf689.
 
 <!-- end of tables -->

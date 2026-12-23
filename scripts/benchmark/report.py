@@ -109,34 +109,55 @@ def tables():
     for cap in (None, 10, 5, 3):
         body = []
         for _, label, row in list(rows([SAMPLE])) + data:
-            scores = {d: row["scores"].get((d, cap)) for d in (POLISH, *OTHERS)}
-            if not any(scores[d] for d in OTHERS):
-                continue
-            shares = {d: round(100 * s["exact"] / s["strands_with_reads"], 2) for d, s in scores.items() if s}
-            best = max(shares.values())
-            body.append([label] + ["" if d not in shares else f"**{shares[d]:.2f}**" if shares[d] == best else f"{shares[d]:.2f}" for d in scores])
+            shares = {d: share(row, d, cap) for d in (POLISH, *OTHERS)}
+            # Pools where only BBS was run have a table of their own.
+            if sum(s is not None for s in shares.values()) > 2:
+                body.append([label, *best_in_bold(shares.values())])
         if body:
             reads = "all reads" if cap is None else f"at most {cap} reads per strand"
-            out += [f"### Head to head on the same reads: {reads}", f"Recovered exactly, % of the strands with a read; all run here, best in bold.", table(["Pool", "NucleOS", *OTHERS.values()], body)]
+            out += [f"### Head to head, {reads}", "Recovered exactly, % of the strands with a read. All run here on the same reads; best in bold.", table(["Pool", "NucleOS", *OTHERS.values()], body)]
+
+    caps = (3, 5, 10, None)
+    body = [[label, *(cell for cap in caps for cell in best_in_bold([share(row, POLISH, cap), share(row, "bbs", cap)]))] for _, label, row in data if share(row, "bbs", None) is not None]
+    if body:
+        header = ["Pool"] + [f"{name}, {'all' if c is None else c}" for c in caps for name in ("NucleOS", "BBS")]
+        out += ["### NucleOS and BBS on every pool", "Recovered exactly, % of the strands with a read, at most 3, 5 and 10 reads per strand and all.", table(header, body)]
+
+    def folded(title, text):
+        return f"<details><summary>{title}</summary>\n\n{text}\n\n</details>"
 
     out += [
-        "### Recovered exactly, % of the strands with a read (vote + length-aware polish)",
+        "### NucleOS by reads per strand",
+        "Vote + length-aware polish. Recovered exactly, % of the strands with a read:",
         by_cap(data, POLISH, lambda s: percent(s["exact"], s["strands_with_reads"])),
-        "### Recovered exactly, % of all strands designed (vote + length-aware polish)",
+        "Recovered exactly, % of all strands designed:",
         by_cap(data, POLISH, lambda s: percent(s["exact"], s["strands"])),
-        "### Errors left, % of bases (vote + length-aware polish)",
-        by_cap(data, POLISH, lambda s: percent(s["edits"], s["bases"], 3)),
-        "### Recovered exactly, % of the strands with a read (vote alone)",
-        by_cap(data, VOTE, lambda s: percent(s["exact"], s["strands_with_reads"])),
-        "### Decoding time, thread-seconds per 1,000 strands read (vote + length-aware polish)",
-        by_cap([r for r in data if r[2]["idle"]], POLISH, lambda s: f"{1000 * s['decode_seconds'] / max(s['strands_with_reads'], 1):.1f}")
-        if any(row["idle"] for _, _, row in data)
-        else "",
+        folded("Errors left, % of bases", by_cap(data, POLISH, lambda s: percent(s["edits"], s["bases"], 3))),
+        folded("The vote alone: recovered exactly, % of the strands with a read", by_cap(data, VOTE, lambda s: percent(s["exact"], s["strands_with_reads"]))),
     ]
-    if busy := [label for _, label, row in data if not row["idle"]]:
-        out.append(f"To be re-measured on an idle machine (`run.py --idle`): {'; '.join(busy)}.")
-    out = [block for block in out if block]
+
+    timed = [row for row in data if row[2]["idle"]]
+    out += ["### Time", "Thread-seconds per 1,000 strands read, vote + length-aware polish."]
+    if timed:
+        out.append(by_cap(timed, POLISH, lambda s: f"{1000 * s['decode_seconds'] / max(s['strands_with_reads'], 1):.1f}"))
+    if len(timed) < len(data):
+        waiting = "All pools are" if not timed else f"{len(data) - len(timed)} of {len(data)} pools are"
+        out.append(f"{waiting} still to be re-measured on an idle machine (`run.py --idle`).")
+
+    versions = sorted({s["version"] for _, _, row in data for part in row["parts"] for s in part["scores"] if s["decoder"] in (VOTE, POLISH)})
+    out.append(f"NucleOS rows were made with commit {', '.join(versions)}.")
     return "\n\n".join(out)
+
+
+def share(row, decoder, cap):
+    s = row["scores"].get((decoder, cap))
+    return round(100 * s["exact"] / s["strands_with_reads"], 2) if s else None
+
+
+def best_in_bold(shares):
+    shares = list(shares)
+    best = max(s for s in shares if s is not None)
+    return ["" if s is None else f"**{s:.2f}**" if s == best else f"{s:.2f}" for s in shares]
 
 
 def main():
