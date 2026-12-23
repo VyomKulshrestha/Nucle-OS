@@ -19,6 +19,7 @@ import subprocess
 import sys
 
 import adapters
+import pairs
 from fetch import HERE, default_data_dir
 
 RESULTS = HERE / "results"
@@ -64,11 +65,13 @@ def main():
     for dataset, pool in selected(args.targets, args.data):
         folder, record = adapters.prepare(dataset, pool, args.data)
         print(f"{dataset}/{pool}: {record['reads']}", flush=True)
+        result, fates = RESULTS / f"{dataset}.{pool}.json", pairs.folder(args.data, dataset, pool)
         command = [str(args.runner.resolve())] if args.runner else CARGO
-        command += [str(folder.resolve()), "--out", str(RESULTS / f"{dataset}.{pool}.json")]
+        command += [str(folder.resolve()), "--out", str(result), "--fates", str(fates.resolve())]
         command += ["--version", version, "--threads", str(args.threads)] + (["--idle"] if args.idle else [])
         command += ["--caps", args.caps] if args.caps else []
         subprocess.run(command, check=True, cwd=HERE.parents[1], **({} if args.idle else POLITE))
+        pairs.add_pairs(result, fates)
         if not args.keep:
             shutil.rmtree(folder)
 

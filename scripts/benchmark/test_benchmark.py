@@ -22,6 +22,7 @@ import cnr_cycle
 import decoders
 import fetch
 import inserts
+import pairs
 import report
 
 
@@ -349,6 +350,50 @@ class Cycle(unittest.TestCase):
         self.assertEqual(cnr_cycle.kmer_counts("ACAC", 2), {2: 2})
         self.assertEqual(cnr_cycle.turn("AACC", 2), {"A": "C", "C": "A"})
         self.assertIsNone(cnr_cycle.turn("AACC", 1))
+
+
+class Pairs(Folder):
+    def result(self, **exact):
+        scores = [{"decoder": d, "version": "v1", "cap": None, "strands": 6, "strands_with_reads": 5, "exact": e} for d, e in exact.items()]
+        (self.raw / "result.json").write_text(json.dumps({"scores": scores}))
+        return self.raw / "result.json"
+
+    def test_strands_that_only_one_decoder_gets_right_are_counted(self):
+        (self.raw / "bbs-v1-all.txt").write_text("1101-1\n")
+        (self.raw / "vote-v1-all.txt").write_text("1010-0\n")
+        result = self.result(bbs=4, vote=2)
+        pairs.add_pairs(result, self.raw)
+        self.assertEqual(json.loads(result.read_text())["pairs"], [{"cap": None, "a": "bbs", "b": "vote", "only_a": 3, "only_b": 1}])
+        # A file that is not the one the row was counted from is left out.
+        result = self.result(bbs=5, vote=2)
+        pairs.add_pairs(result, self.raw)
+        self.assertEqual(json.loads(result.read_text())["pairs"], [])
+
+    def test_the_interval_covers_the_true_difference_19_times_in_20(self):
+        # A is right on 97% of strands and B on 96%, mostly the same ones.
+        r = random.Random(1)
+        covered = 0
+        for _ in range(400):
+            only_a = only_b = 0
+            for x in (r.random() for _ in range(2000)):
+                only_a += x < 0.02
+                only_b += 0.02 <= x < 0.03
+            low, high = pairs.interval(only_a, only_b, 2000)
+            covered += low < 0.01 < high
+        self.assertTrue(370 <= covered <= 392, covered)
+        low, high = pairs.interval(0, 0, 1000)
+        self.assertTrue(low < 0 < high < 0.003)
+
+    def test_only_a_decoder_ahead_of_all_the_others_is_best(self):
+        score = lambda exact: {"strands_with_reads": 1000, "exact": exact}
+        row = {"scores": {("vote_and_polish", None): score(900), ("bbs", None): score(950), ("cpl", None): score(949)}}
+        row["apart"] = {("bbs", "vote_and_polish", None): [60, 10], ("cpl", "vote_and_polish", None): [59, 10], ("bbs", "cpl", None): [5, 4]}
+        three = ("vote_and_polish", "bbs", "cpl")
+        self.assertIsNone(report.ahead_of_all(row, three, None))
+        row["apart"]["bbs", "cpl", None] = [30, 4]
+        self.assertEqual(report.ahead_of_all(row, three, None), "bbs")
+        self.assertEqual(report.against_ours(row, "bbs", None, "bbs"), "**95.00** (+3.37 to +6.61)")
+        self.assertEqual(report.against_ours(row, "vote_and_polish", None, "bbs"), "90.00")
 
 
 class Report(unittest.TestCase):

@@ -3,9 +3,10 @@
 //!
 //! ```text
 //! cargo run --release -p nucle_ecc --example read_benchmark -- <prepared folder>
-//!     [--out FILE.json] [--threads N] [--caps all,1,2,3,5,10,20] [--seed N] [--version COMMIT] [--idle]
+//!     [--out FILE.json] [--fates FOLDER] [--threads N] [--caps all,1,2,3,5,10,20] [--seed N] [--version COMMIT] [--idle]
 //! read_benchmark <prepared folder> --caps N --export FILE
 //! read_benchmark <prepared folder> --caps N --answers FILE --decoder NAME [--version COMMIT] [--seconds S] [--out FILE.json]
+//!     [--fates FOLDER]
 //! ```
 //!
 //! The folder holds `Centers.txt` and `Clusters.txt` in the layout of the
@@ -14,6 +15,9 @@
 //! Prints a Markdown table; `--out` also writes everything as JSON. If that
 //! file already holds scores of the same dataset at the same seed, the new
 //! rows are added to it, so a large dataset can be scored one cap at a time.
+//! `--fates` writes, for every row, one character per strand to
+//! `FOLDER/<decoder>-<version>-<cap>.txt`: 1 for exact, 0 for wrong, - for no
+//! reads. `scripts/benchmark/pairs.py` compares decoders with them.
 //! `--version` goes into every row, to say which code it came from.
 //! `--idle` says that nothing else was running, which is what it takes for
 //! the times to be worth quoting; without it they are marked as not.
@@ -49,6 +53,7 @@ struct Options {
     folder: PathBuf,
     out: Option<PathBuf>,
     export: Option<PathBuf>,
+    fates: Option<PathBuf>,
     answers: Option<PathBuf>,
     decoder: Option<String>,
     version: String,
@@ -64,6 +69,7 @@ fn options() -> Options {
         folder: PathBuf::new(),
         out: None,
         export: None,
+        fates: None,
         answers: None,
         decoder: None,
         version: String::new(),
@@ -79,6 +85,7 @@ fn options() -> Options {
         match arg.as_str() {
             "--out" => o.out = Some(value().into()),
             "--export" => o.export = Some(value().into()),
+            "--fates" => o.fates = Some(value().into()),
             "--answers" => o.answers = Some(value().into()),
             "--decoder" => o.decoder = Some(value()),
             "--version" => o.version = value(),
@@ -130,13 +137,13 @@ fn main() {
 
     // Raw error and overlap are of the pool, so another program's answers
     // can take them from the scores already there.
-    let (mut scores, raw, shared) = if let Some(path) = &o.answers {
+    let (mut scores, fates, raw, shared) = if let Some(path) = &o.answers {
         let name = o.decoder.as_deref().unwrap_or_else(|| fail("--answers needs --decoder NAME"));
         // Anything that is not bases is no answer.
         let answers = open(path).lines().map(|line| DnaStrand::from_str(need(line, path.display()).trim()).ok().filter(|s| !s.is_empty()));
-        let score = need(score_answers(clusters(), answers, name, o.caps[0], o.seconds), o.folder.display());
+        let (score, fates) = need(score_answers(clusters(), answers, name, o.caps[0], o.seconds), o.folder.display());
         let known = |key: &str| earlier.as_ref().map_or(Value::Null, |e| e[key].clone());
-        (vec![score], known("raw_error"), known("shared_16mers"))
+        (vec![score], vec![fates], known("raw_error"), known("shared_16mers"))
     } else {
         if let Some(warning) = dataset["warning"].as_str() {
             eprintln!("WARNING: {warning}");
@@ -153,10 +160,17 @@ fn main() {
         });
         let outcome = need(score(counted, &o.caps, o.seed, o.threads), o.folder.display());
         let raw = outcome.raw_error();
-        (outcome.scores, json!(raw), json!(shared))
+        (outcome.scores, outcome.fates, json!(raw), json!(shared))
     };
 
     scores.iter_mut().for_each(|s| s.version.clone_from(&o.version));
+    if let Some(folder) = &o.fates {
+        need(std::fs::create_dir_all(folder), folder.display());
+        for (s, fates) in scores.iter().zip(&fates) {
+            let path = folder.join(format!("{}-{}-{}.txt", s.decoder, s.version, s.cap.map_or("all".into(), |c| c.to_string())));
+            need(std::fs::write(&path, fates.iter().map(|f| f.symbol()).chain(['\n']).collect::<String>()), path.display());
+        }
+    }
     let Some(first) = scores.first() else { fail("no caps given") };
     println!("## {}\n", dataset["title"].as_str().unwrap_or("untitled dataset"));
     println!("{} strands, {} with a read; raw error {raw}, share of {SHARED_K}-mers in more than one strand {shared}\n", first.strands, first.strands_with_reads);

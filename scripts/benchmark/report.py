@@ -13,6 +13,7 @@ import json
 import sys
 
 from fetch import HERE
+from pairs import interval
 
 PAGE = HERE.parents[1] / "docs" / "benchmark.md"
 BEGIN, END = "<!-- tables: scripts/benchmark/report.py --write -->", "<!-- end of tables -->"
@@ -54,9 +55,18 @@ def merge(parts):
             into = scores.setdefault((s["decoder"], s["cap"]), dict.fromkeys(("strands", "strands_with_reads", "reads", "exact", "edits", "bases", "decode_seconds"), 0))
             for key in into:
                 into[key] += s[key]
+    # Strands only one of two decoders gets right, where every part has them.
+    apart = {}
+    for part in parts:
+        for p in part.get("pairs", []):
+            into = apart.setdefault((p["a"], p["b"], p["cap"]), [0, 0, 0])
+            into[0] += p["only_a"]
+            into[1] += p["only_b"]
+            into[2] += 1
+    apart = {k: v[:2] for k, v in apart.items() if v[2] == len(parts)}
     reads = sum(sum(v for k, v in p["dataset"]["reads"].items() if k == "assigned") for p in parts)
     raw = sum(p["raw_error"] * p["dataset"]["reads"]["assigned"] for p in parts) / max(reads, 1)
-    return {"scores": scores, "raw_error": raw, "shared": max(p["shared_16mers"] for p in parts), "idle": all(p["idle_machine"] for p in parts), "parts": parts}
+    return {"scores": scores, "apart": apart, "raw_error": raw, "shared": max(p["shared_16mers"] for p in parts), "idle": all(p["idle_machine"] for p in parts), "parts": parts}
 
 
 def rows(wanted=ROWS):
@@ -109,19 +119,27 @@ def tables():
     for cap in (None, 10, 5, 3):
         body = []
         for _, label, row in list(rows([SAMPLE])) + data:
-            shares = {d: share(row, d, cap) for d in (POLISH, *OTHERS)}
+            there = [d for d in (POLISH, *OTHERS) if share(row, d, cap) is not None]
             # Pools where only BBS was run have a table of their own.
-            if sum(s is not None for s in shares.values()) > 2:
-                body.append([label, *best_in_bold(shares.values())])
+            if len(there) > 2:
+                best = ahead_of_all(row, there, cap)
+                body.append([label] + [against_ours(row, d, cap, best) if d in there else "" for d in (POLISH, *OTHERS)])
         if body:
             reads = "all reads" if cap is None else f"at most {cap} reads per strand"
-            out += [f"### Head to head, {reads}", "Recovered exactly, % of the strands with a read. All run here on the same reads; best in bold.", table(["Pool", "NucleOS", *OTHERS.values()], body)]
+            out += [f"### Head to head, {reads}", HEAD_TO_HEAD, table(["Pool", "NucleOS", *OTHERS.values()], body)]
 
     caps = (3, 5, 10, None)
-    body = [[label, *(cell for cap in caps for cell in best_in_bold([share(row, POLISH, cap), share(row, "bbs", cap)]))] for _, label, row in data if share(row, "bbs", None) is not None]
+    body = []
+    for _, label, row in data:
+        if share(row, "bbs", None) is not None:
+            cells = []
+            for cap in caps:
+                best = ahead_of_all(row, (POLISH, "bbs"), cap)
+                cells.append(f"{against_ours(row, POLISH, cap, best)} / {against_ours(row, 'bbs', cap, best)}")
+            body.append([label, *cells])
     if body:
-        header = ["Pool"] + [f"{name}, {'all' if c is None else c}" for c in caps for name in ("NucleOS", "BBS")]
-        out += ["### NucleOS and BBS on every pool", "Recovered exactly, % of the strands with a read, at most 3, 5 and 10 reads per strand and all.", table(header, body)]
+        header = ["Pool", "3 reads", "5 reads", "10 reads", "all reads"]
+        out += ["### NucleOS and BBS on every pool", "NucleOS / BBS, in the same form as above.", table(header, body)]
 
     def folded(title, text):
         return f"<details><summary>{title}</summary>\n\n{text}\n\n</details>"
@@ -154,10 +172,38 @@ def share(row, decoder, cap):
     return round(100 * s["exact"] / s["strands_with_reads"], 2) if s else None
 
 
-def best_in_bold(shares):
-    shares = list(shares)
-    best = max(s for s in shares if s is not None)
-    return ["" if s is None else f"**{s:.2f}**" if s == best else f"{s:.2f}" for s in shares]
+HEAD_TO_HEAD = (
+    "Recovered exactly, % of the strands with a read. All run here on the same reads. In brackets, how many points the decoder is ahead "
+    "of NucleOS (behind, if negative), as a 95% interval over the strands that only one of the two gets right. A figure is bold only if "
+    "its decoder is ahead of every other in the row by an interval that leaves out zero."
+)
+
+
+def difference(row, a, b, cap):
+    """95% interval for a's share of strands minus b's, in points."""
+    first, second = sorted((a, b))
+    if (first, second, cap) not in row["apart"]:
+        return None
+    only_first, only_second = row["apart"][first, second, cap]
+    low, high = interval(only_first, only_second, row["scores"][a, cap]["strands_with_reads"])
+    return (100 * low, 100 * high) if a == first else (-100 * high, -100 * low)
+
+
+def ahead_of_all(row, decoders, cap):
+    """The decoder that is better than each of the others beyond chance."""
+    for a in decoders:
+        others = [difference(row, a, b, cap) for b in decoders if b != a]
+        if all(d is not None and d[0] > 0 for d in others):
+            return a
+    return None
+
+
+def against_ours(row, decoder, cap, best):
+    figure = f"{share(row, decoder, cap):.2f}"
+    if decoder == best:
+        figure = f"**{figure}**"
+    gap = None if decoder == POLISH else difference(row, decoder, POLISH, cap)
+    return figure if gap is None else f"{figure} ({gap[0]:+.2f} to {gap[1]:+.2f})"
 
 
 def main():

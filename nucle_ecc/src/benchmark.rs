@@ -108,6 +108,34 @@ pub struct Outcome {
     pub raw_bases: usize,
     /// For each cap in the order asked for, one score per [`Decoder`].
     pub scores: Vec<Score>,
+    /// For each score, what became of every strand, in order.
+    pub fates: Vec<Vec<Fate>>,
+}
+
+/// What a decoder made of one strand. Two decoders scored on the same reads
+/// can be compared strand by strand with these, which tells a real
+/// difference from chance far better than their two totals do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fate {
+    /// There was nothing to decode.
+    NoReads,
+    Wrong,
+    Exact,
+}
+
+impl Fate {
+    /// One character for each fate: `-`, `0` and `1`.
+    pub fn symbol(self) -> char {
+        match self {
+            Fate::NoReads => '-',
+            Fate::Wrong => '0',
+            Fate::Exact => '1',
+        }
+    }
+
+    fn of(edits: usize) -> Self {
+        if edits == 0 { Fate::Exact } else { Fate::Wrong }
+    }
 }
 
 impl Outcome {
@@ -191,8 +219,10 @@ pub fn score<E: Send>(
         raw_bases: usize,
         // Per cap: the reads used, and what each decoder made of them.
         caps: Vec<(usize, [Tally; 2])>,
+        // The strands with reads: number, then per cap and decoder its fate.
+        fates: Vec<(usize, Vec<Fate>)>,
     }
-    let empty = Total { strands: 0, with_reads: 0, bases: 0, raw_edits: 0, raw_bases: 0, caps: vec![(0, [Tally::default(); 2]); caps.len()] };
+    let empty = Total { strands: 0, with_reads: 0, bases: 0, raw_edits: 0, raw_bases: 0, caps: vec![(0, [Tally::default(); 2]); caps.len()], fates: Vec::new() };
 
     let measure = |reads: &[DnaStrand], reference: &[Nucleotide]| {
         decode(reads, reference.len()).map(|(decoded, time)| {
@@ -218,6 +248,7 @@ pub fn score<E: Send>(
             total.raw_bases += cluster.reads.len() * reference.len();
             // Caps the strand does not reach all give the same result.
             let mut all: Option<[Tally; 2]> = None;
+            let mut fates = Vec::with_capacity(2 * caps.len());
             for (cap, (reads, tallies)) in caps.iter().zip(&mut total.caps) {
                 let found = match *cap {
                     Some(cap) if cap < cluster.reads.len() => {
@@ -233,8 +264,10 @@ pub fn score<E: Send>(
                     sum.exact += one.exact;
                     sum.edits += one.edits;
                     sum.time += one.time;
+                    fates.push(Fate::of(one.edits));
                 }
             }
+            total.fates.push((i, fates));
         }
         Ok(total)
     };
@@ -261,7 +294,13 @@ pub fn score<E: Send>(
             });
         }
     }
-    Ok(Outcome { raw_edits: sum(&|t| t.raw_edits), raw_bases: sum(&|t| t.raw_bases), scores })
+    let mut fates = vec![vec![Fate::NoReads; sum(&|t| t.strands)]; scores.len()];
+    for (strand, of_strand) in totals.iter().flat_map(|t| &t.fates) {
+        for (row, &fate) in fates.iter_mut().zip(of_strand) {
+            row[*strand] = fate;
+        }
+    }
+    Ok(Outcome { raw_edits: sum(&|t| t.raw_edits), raw_bases: sum(&|t| t.raw_bases), scores, fates })
 }
 
 /// The reads of strand number `strand` that a cap keeps, as [`score`] gives
@@ -280,7 +319,8 @@ pub fn score_answers<E>(
     decoder: &str,
     cap: Option<usize>,
     decode_seconds: f64,
-) -> Result<Score, E> {
+) -> Result<(Score, Vec<Fate>), E> {
+    let mut fates = Vec::new();
     let mut score = Score {
         decoder: decoder.to_string(),
         version: String::new(),
@@ -298,6 +338,7 @@ pub fn score_answers<E>(
         let answer = answers.next().flatten();
         score.strands += 1;
         if cluster.reads.is_empty() {
+            fates.push(Fate::NoReads);
             continue;
         }
         let reference = cluster.reference.bases();
@@ -307,8 +348,9 @@ pub fn score_answers<E>(
         score.exact += usize::from(edits == 0);
         score.edits += edits;
         score.bases += reference.len();
+        fates.push(Fate::of(edits));
     }
-    Ok(score)
+    Ok((score, fates))
 }
 
 /// Reads a `Centers.txt` / `Clusters.txt` pair one strand at a time, for
@@ -468,6 +510,8 @@ mod tests {
         assert_eq!(score.recovered_of_all(), 1.0 / 3.0);
         assert_eq!(score.residual_error(), 0.05);
         assert_eq!(outcome.raw_error(), 2.0 / 40.0);
+        assert_eq!(outcome.fates[0], [Fate::Exact, Fate::NoReads, Fate::Wrong]);
+        assert_eq!(outcome.fates[0].iter().map(|f| f.symbol()).collect::<String>(), "1-0");
     }
 
     #[test]
@@ -480,7 +524,9 @@ mod tests {
         let together = without_time(run(tiny(), &caps, 7, 1));
         assert_eq!(together, without_time(run(tiny(), &caps, 7, 5)));
         for (c, cap) in caps.into_iter().enumerate() {
-            assert_eq!(together.scores[2 * c..2 * c + 2], without_time(run(tiny(), &[cap], 7, 2)).scores);
+            let alone = without_time(run(tiny(), &[cap], 7, 2));
+            assert_eq!(together.scores[2 * c..2 * c + 2], alone.scores);
+            assert_eq!(together.fates[2 * c..2 * c + 2], alone.fates);
         }
         // Three reads are all the reads.
         assert_eq!(together.scores[0].edits, together.scores[6].edits);
@@ -494,12 +540,12 @@ mod tests {
                 .enumerate()
                 .map(|(i, c)| build_consensus(&kept_reads(c, cap, SAMPLE_SEED, i).cloned().collect::<Vec<_>>()).map(|r| r.sequence))
                 .collect();
-            let ours = run(tiny(), &[cap], SAMPLE_SEED, 1).scores.remove(0);
-            let theirs = score_answers(tiny().into_iter().map(Ok::<_, ()>), answers.into_iter(), "vote", cap, ours.decode_seconds).unwrap();
-            assert_eq!(ours, theirs);
+            let ours = run(tiny(), &[cap], SAMPLE_SEED, 1);
+            let theirs = score_answers(tiny().into_iter().map(Ok::<_, ()>), answers.into_iter(), "vote", cap, ours.scores[0].decode_seconds).unwrap();
+            assert_eq!((&ours.scores[0], &ours.fates[0]), (&theirs.0, &theirs.1));
         }
         // No answers at all: every base of the strands with reads is wrong.
-        let silent = score_answers(tiny().into_iter().map(Ok::<_, ()>), std::iter::empty(), "silent", None, 0.0).unwrap();
+        let silent = score_answers(tiny().into_iter().map(Ok::<_, ()>), std::iter::empty(), "silent", None, 0.0).unwrap().0;
         assert_eq!((silent.strands, silent.strands_with_reads, silent.exact, silent.edits, silent.bases), (3, 2, 0, 20, 20));
     }
 

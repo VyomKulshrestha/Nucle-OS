@@ -26,6 +26,7 @@ import tempfile
 import time
 
 import adapters
+import pairs
 from fetch import HERE, default_data_dir
 from run import CARGO, POLITE, RESULTS, selected
 
@@ -196,7 +197,9 @@ def main():
         lengths = {len(line) for line in adapters.lines(folder / "Centers.txt")}
         if len(lengths) != 1:
             sys.exit(f"{dataset}/{pool} has strands of several lengths; these programs take one")
-        done = {(s["decoder"], s["version"], s["cap"]) for s in json.loads(result.read_text(encoding="utf-8"))["scores"]}
+        fates = pairs.folder(args.data, dataset, pool)
+        on_file = lambda s: (fates / f"{s['decoder']}-{s['version']}-{s['cap'] or 'all'}.txt").exists()
+        done = {(s["decoder"], s["version"], s["cap"]) for s in json.loads(result.read_text(encoding="utf-8"))["scores"] if on_file(s)}
         for cap in args.caps.split(","):
             missing = {n: c for n, c in programs.items() if args.again or (n, version(n), None if cap == "all" else int(cap)) not in done}
             if not missing:
@@ -210,8 +213,9 @@ def main():
                     start = time.monotonic()
                     answers = DECODERS[name]["run"](command, temporary / "reads.txt", min(lengths), work)
                     seconds = (time.monotonic() - start) * THREADS
-                    benchmark(folder, "--caps", cap, "--answers", answers, "--decoder", name, "--version", version(name), "--seconds", f"{seconds:.1f}", "--out", result)
+                    benchmark(folder, "--caps", cap, "--answers", answers, "--decoder", name, "--version", version(name), "--seconds", f"{seconds:.1f}", "--out", result, "--fates", fates.resolve())
                     print(f"{dataset}/{pool}, {cap} reads, {name}: {seconds:.0f} thread-seconds at most", flush=True)
+        pairs.add_pairs(result, fates)
         if not args.keep:
             shutil.rmtree(folder)
 

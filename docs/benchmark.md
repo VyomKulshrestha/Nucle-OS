@@ -164,6 +164,22 @@ zero for strands that do not overlap.
 | ERP173549, low fidelity, 25 copies per strand | 11,293 | 510 | 1,107,018 | 102.7 | 1.90% | 9.25% |
 | ERP173549, low fidelity, 10 copies per strand | 11,293 | 1,069 | 1,202,948 | 117.7 | 2.99% | 9.25% |
 | ERP173549, low fidelity, 5 copies per strand | 11,293 | 1,457 | 1,017,671 | 103.5 | 2.19% | 9.25% |
+| DNA-MGC+ in vitro, six codecs, Illumina | 11,787 | 58 | 3,235,132 | 275.8 | 0.47% | 1.62% |
+| DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, super-accurate calls | 11,787 | 44 | 683,974 | 58.2 | 1.76% | 1.62% |
+| DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, high-accuracy calls | 11,787 | 56 | 591,964 | 50.5 | 2.68% | 1.62% |
+| DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, fast calls | 11,787 | 73 | 436,464 | 37.3 | 6.99% | 1.62% |
+| LCRC, high-fidelity synthesis, Illumina | 11,745 | 17 | 230,975 | 19.7 | 0.12% | 0.06% |
+| LCRC, high-fidelity synthesis, MinION, fast calls | 11,745 | 39 | 124,845 | 10.7 | 6.44% | 0.06% |
+| LCRC, high-fidelity synthesis, MinION, fast calls, real-time run | 11,745 | 857 | 43,768 | 4.0 | 7.41% | 0.06% |
+| LCRC, low-cost synthesis, Illumina | 11,745 | 18 | 186,972 | 15.9 | 0.71% | 0.06% |
+| LCRC, low-cost synthesis, MinION, super-accurate calls | 11,745 | 13 | 192,511 | 16.4 | 1.87% | 0.06% |
+| LCRC, low-cost synthesis after accelerated ageing, Illumina | 11,745 | 268 | 60,574 | 5.3 | 1.40% | 0.06% |
+| Ageing series, Genscript, GC content free, not aged, first library | 12,472 | 110 | 1,065,745 | 86.2 | 2.00% | 0.05% |
+| Ageing series, Genscript, GC content free, not aged, second library | 12,472 | 137 | 925,708 | 75.0 | 2.38% | 0.05% |
+| Ageing series, Genscript, GC content 50%, not aged, first library | 12,402 | 0 | 1,169,935 | 94.3 | 2.57% | 0.03% |
+| Ageing series, Genscript, GC content 50%, not aged, second library | 12,402 | 0 | 1,137,014 | 91.7 | 2.58% | 0.03% |
+| Ageing series, Twist, GC content free, not aged, first library | 12,000 | 9 | 1,152,303 | 96.1 | 0.94% | 0.02% |
+| Ageing series, Twist, GC content 50%, not aged, first library | 12,000 | 13 | 962,070 | 80.3 | 0.89% | 0.03% |
 
 ### All reads, next to published figures
 
@@ -199,63 +215,63 @@ zero for strands that do not overlap.
 
 ### Head to head, all reads
 
-Recovered exactly, % of the strands with a read. All run here on the same reads; best in bold.
+Recovered exactly, % of the strands with a read. All run here on the same reads. In brackets, how many points the decoder is ahead of NucleOS (behind, if negative), as a 95% interval over the strands that only one of the two gets right. A figure is bold only if its decoder is ahead of every other in the row by an interval that leaves out zero.
 
 | Pool | NucleOS | BBS | CPL | ACOR | Trellis BMA |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 94.60 | **96.60** | 95.00 | 94.90 |  |
-| Clustered Nanopore Reads, MinION | 94.10 | **95.96** | 94.95 | 94.33 |  |
-| ERP173549, high fidelity, 1000 copies per strand | 99.74 | **99.79** | 99.58 | 96.24 |  |
-| ERP173549, low fidelity, 1000 copies per strand | **96.95** | 96.81 | 96.21 | 92.69 |  |
-| ERP173549, low fidelity, 5 copies per strand | **80.25** | 78.81 |  | 76.69 |  |
+| Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 94.60 | 96.60 | 95.00 | 94.90 |  |
+| Clustered Nanopore Reads, MinION | 94.10 | 95.96 | 94.95 | 94.33 |  |
+| ERP173549, high fidelity, 1000 copies per strand | 99.74 | 99.79 | 99.58 | 96.24 |  |
+| ERP173549, low fidelity, 1000 copies per strand | 96.95 | 96.81 | 96.21 | 92.69 |  |
+| ERP173549, low fidelity, 5 copies per strand | 80.25 | 78.81 |  | 76.69 |  |
 
 ### Head to head, at most 10 reads per strand
 
-Recovered exactly, % of the strands with a read. All run here on the same reads; best in bold.
+Recovered exactly, % of the strands with a read. All run here on the same reads. In brackets, how many points the decoder is ahead of NucleOS (behind, if negative), as a 95% interval over the strands that only one of the two gets right. A figure is bold only if its decoder is ahead of every other in the row by an interval that leaves out zero.
 
 | Pool | NucleOS | BBS | CPL | ACOR | Trellis BMA |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 91.60 | **92.80** | 92.30 | 90.70 | 55.90 |
-| Clustered Nanopore Reads, MinION | 90.65 | **92.69** | 91.75 | 89.87 |  |
-| ERP173549, high fidelity, 1000 copies per strand | 99.73 | **99.78** | 99.57 | 95.00 |  |
-| ERP173549, low fidelity, 1000 copies per strand | **96.60** | 96.53 | 95.96 | 92.45 |  |
-| ERP173549, low fidelity, 5 copies per strand | **74.06** | 72.76 |  | 70.15 |  |
+| Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 91.60 | 92.80 | 92.30 | 90.70 | 55.90 |
+| Clustered Nanopore Reads, MinION | 90.65 | 92.69 | 91.75 | 89.87 |  |
+| ERP173549, high fidelity, 1000 copies per strand | 99.73 | 99.78 | 99.57 | 95.00 |  |
+| ERP173549, low fidelity, 1000 copies per strand | 96.60 | 96.53 | 95.96 | 92.45 |  |
+| ERP173549, low fidelity, 5 copies per strand | 74.06 | 72.76 |  | 70.15 |  |
 
 ### Head to head, at most 5 reads per strand
 
-Recovered exactly, % of the strands with a read. All run here on the same reads; best in bold.
+Recovered exactly, % of the strands with a read. All run here on the same reads. In brackets, how many points the decoder is ahead of NucleOS (behind, if negative), as a 95% interval over the strands that only one of the two gets right. A figure is bold only if its decoder is ahead of every other in the row by an interval that leaves out zero.
 
 | Pool | NucleOS | BBS | CPL | ACOR | Trellis BMA |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 72.90 | **73.80** | 67.30 | 67.60 | 20.60 |
-| Clustered Nanopore Reads, MinION | 71.43 | **74.13** |  | 68.69 |  |
-| ERP173549, high fidelity, 1000 copies per strand | 99.63 | **99.76** | 99.04 | 94.94 |  |
-| ERP173549, low fidelity, 1000 copies per strand | **95.01** | 94.18 | 88.48 | 90.44 |  |
-| ERP173549, low fidelity, 5 copies per strand | **66.70** | 64.13 |  | 61.00 |  |
+| Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 72.90 | 73.80 | 67.30 | 67.60 | 20.60 |
+| Clustered Nanopore Reads, MinION | 71.43 | 74.13 |  | 68.69 |  |
+| ERP173549, high fidelity, 1000 copies per strand | 99.63 | 99.76 | 99.04 | 94.94 |  |
+| ERP173549, low fidelity, 1000 copies per strand | 95.01 | 94.18 | 88.48 | 90.44 |  |
+| ERP173549, low fidelity, 5 copies per strand | 66.70 | 64.13 |  | 61.00 |  |
 
 ### Head to head, at most 3 reads per strand
 
-Recovered exactly, % of the strands with a read. All run here on the same reads; best in bold.
+Recovered exactly, % of the strands with a read. All run here on the same reads. In brackets, how many points the decoder is ahead of NucleOS (behind, if negative), as a 95% interval over the strands that only one of the two gets right. A figure is bold only if its decoder is ahead of every other in the row by an interval that leaves out zero.
 
 | Pool | NucleOS | BBS | CPL | ACOR | Trellis BMA |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 32.50 | **36.40** | 1.00 | 31.10 | 3.00 |
-| Clustered Nanopore Reads, MinION | 31.93 | **37.52** |  | 32.39 |  |
-| ERP173549, high fidelity, 1000 copies per strand | 99.22 | **99.46** | 85.48 | 94.67 |  |
-| ERP173549, low fidelity, 1000 copies per strand | **86.72** | 83.00 | 11.86 | 77.60 |  |
-| ERP173549, low fidelity, 5 copies per strand | **55.16** | 52.90 |  | 49.42 |  |
+| Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 32.50 | 36.40 | 1.00 | 31.10 | 3.00 |
+| Clustered Nanopore Reads, MinION | 31.93 | 37.52 |  | 32.39 |  |
+| ERP173549, high fidelity, 1000 copies per strand | 99.22 | 99.46 | 85.48 | 94.67 |  |
+| ERP173549, low fidelity, 1000 copies per strand | 86.72 | 83.00 | 11.86 | 77.60 |  |
+| ERP173549, low fidelity, 5 copies per strand | 55.16 | 52.90 |  | 49.42 |  |
 
 ### NucleOS and BBS on every pool
 
-Recovered exactly, % of the strands with a read, at most 3, 5 and 10 reads per strand and all.
+NucleOS / BBS, in the same form as above.
 
-| Pool | NucleOS, 3 | BBS, 3 | NucleOS, 5 | BBS, 5 | NucleOS, 10 | BBS, 10 | NucleOS, all | BBS, all |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Clustered Nanopore Reads, MinION | 31.93 | **37.52** | 71.43 | **74.13** | 90.65 | **92.69** | 94.10 | **95.96** |
-| ERP173549, high fidelity, 1000 copies per strand | 99.22 | **99.46** | 99.63 | **99.76** | 99.73 | **99.78** | 99.74 | **99.79** |
-| ERP173549, high fidelity, 2 copies per strand | 93.21 | **93.73** | 94.35 | **94.69** | 95.29 | **95.58** | 96.12 | **96.27** |
-| ERP173549, low fidelity, 1000 copies per strand | **86.72** | 83.00 | **95.01** | 94.18 | **96.60** | 96.53 | **96.95** | 96.81 |
-| ERP173549, low fidelity, 5 copies per strand | **55.16** | 52.90 | **66.70** | 64.13 | **74.06** | 72.76 | **80.25** | 78.81 |
+| Pool | 3 reads | 5 reads | 10 reads | all reads |
+| --- | ---: | ---: | ---: | ---: |
+| Clustered Nanopore Reads, MinION | 31.93 / 37.52 | 71.43 / 74.13 | 90.65 / 92.69 | 94.10 / 95.96 |
+| ERP173549, high fidelity, 1000 copies per strand | 99.22 / 99.46 | 99.63 / 99.76 | 99.73 / 99.78 | 99.74 / 99.79 |
+| ERP173549, high fidelity, 2 copies per strand | 93.21 / 93.73 | 94.35 / 94.69 | 95.29 / 95.58 | 96.12 / 96.27 |
+| ERP173549, low fidelity, 1000 copies per strand | 86.72 / 83.00 | 95.01 / 94.18 | 96.60 / 96.53 | 96.95 / 96.81 |
+| ERP173549, low fidelity, 5 copies per strand | 55.16 / 52.90 | 66.70 / 64.13 | 74.06 / 72.76 | 80.25 / 78.81 |
 
 ### NucleOS by reads per strand
 
@@ -276,6 +292,22 @@ Vote + length-aware polish. Recovered exactly, % of the strands with a read:
 | ERP173549, low fidelity, 25 copies per strand | 15.62 | 21.80 | 71.51 | 83.04 | 87.61 | 89.24 | 89.69 |
 | ERP173549, low fidelity, 10 copies per strand | 14.25 | 19.84 | 58.56 | 71.47 | 77.97 | 81.84 | 83.36 |
 | ERP173549, low fidelity, 5 copies per strand | 14.31 | 17.98 | 55.16 | 66.70 | 74.06 | 78.40 | 80.25 |
+| DNA-MGC+ in vitro, six codecs, Illumina | 65.38 | 66.17 | 97.19 | 98.64 | 98.84 | 98.89 | 98.90 |
+| DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, super-accurate calls | 33.16 | 48.85 | 90.06 | 98.36 | 99.02 | 99.05 | 99.07 |
+| DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, high-accuracy calls | 20.70 | 32.71 | 79.37 | 96.66 | 98.64 | 98.74 | 98.76 |
+| DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, fast calls | 0.74 | 1.60 | 17.45 | 56.04 | 86.02 | 92.74 | 93.49 |
+| LCRC, high-fidelity synthesis, Illumina | 86.12 | 87.59 | 99.71 | 99.86 | 99.90 | 99.90 | 99.90 |
+| LCRC, high-fidelity synthesis, MinION, fast calls | 0.50 | 0.89 | 12.80 | 42.92 | 67.41 | 70.61 | 70.83 |
+| LCRC, high-fidelity synthesis, MinION, fast calls, real-time run | 0.12 | 0.23 | 4.74 | 15.37 | 20.51 | 20.74 | 20.74 |
+| LCRC, low-cost synthesis, Illumina | 52.01 | 75.54 | 98.10 | 99.38 | 99.47 | 99.51 | 99.51 |
+| LCRC, low-cost synthesis, MinION, super-accurate calls | 31.25 | 49.43 | 90.29 | 98.93 | 99.69 | 99.72 | 99.72 |
+| LCRC, low-cost synthesis after accelerated ageing, Illumina | 32.94 | 48.84 | 85.29 | 88.55 | 88.66 | 88.66 | 88.66 |
+| Ageing series, Genscript, GC content free, not aged, first library | 19.75 | 38.16 | 85.28 | 94.85 | 95.75 | 95.89 | 96.54 |
+| Ageing series, Genscript, GC content free, not aged, second library | 16.04 | 31.73 | 82.42 | 93.34 | 94.47 | 94.77 | 95.31 |
+| Ageing series, Genscript, GC content 50%, not aged, first library | 14.36 | 33.77 | 85.02 | 97.05 | 98.17 | 98.40 | 99.28 |
+| Ageing series, Genscript, GC content 50%, not aged, second library | 13.98 | 32.22 | 84.65 | 96.76 | 97.96 | 98.27 | 99.08 |
+| Ageing series, Twist, GC content free, not aged, first library | 49.32 | 52.09 | 96.66 | 98.97 | 99.08 | 99.16 | 99.53 |
+| Ageing series, Twist, GC content 50%, not aged, first library | 48.79 | 51.14 | 96.59 | 98.87 | 99.02 | 99.08 | 99.29 |
 
 Recovered exactly, % of all strands designed:
 
@@ -294,6 +326,22 @@ Recovered exactly, % of all strands designed:
 | ERP173549, low fidelity, 25 copies per strand | 14.91 | 20.82 | 68.28 | 79.29 | 83.65 | 85.21 | 85.64 |
 | ERP173549, low fidelity, 10 copies per strand | 12.90 | 17.96 | 53.02 | 64.70 | 70.59 | 74.09 | 75.47 |
 | ERP173549, low fidelity, 5 copies per strand | 12.47 | 15.66 | 48.05 | 58.10 | 64.51 | 68.28 | 69.89 |
+| DNA-MGC+ in vitro, six codecs, Illumina | 65.06 | 65.84 | 96.71 | 98.16 | 98.35 | 98.41 | 98.41 |
+| DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, super-accurate calls | 33.04 | 48.66 | 89.73 | 98.00 | 98.65 | 98.68 | 98.70 |
+| DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, high-accuracy calls | 20.60 | 32.55 | 78.99 | 96.20 | 98.18 | 98.27 | 98.29 |
+| DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, fast calls | 0.74 | 1.59 | 17.34 | 55.69 | 85.48 | 92.17 | 92.92 |
+| LCRC, high-fidelity synthesis, Illumina | 85.99 | 87.46 | 99.57 | 99.71 | 99.75 | 99.75 | 99.75 |
+| LCRC, high-fidelity synthesis, MinION, fast calls | 0.49 | 0.89 | 12.75 | 42.78 | 67.19 | 70.38 | 70.59 |
+| LCRC, high-fidelity synthesis, MinION, fast calls, real-time run | 0.11 | 0.21 | 4.39 | 14.25 | 19.01 | 19.23 | 19.23 |
+| LCRC, low-cost synthesis, Illumina | 51.93 | 75.42 | 97.95 | 99.23 | 99.32 | 99.35 | 99.35 |
+| LCRC, low-cost synthesis, MinION, super-accurate calls | 31.21 | 49.37 | 90.19 | 98.82 | 99.58 | 99.61 | 99.61 |
+| LCRC, low-cost synthesis after accelerated ageing, Illumina | 32.18 | 47.72 | 83.35 | 86.53 | 86.63 | 86.63 | 86.63 |
+| Ageing series, Genscript, GC content free, not aged, first library | 19.57 | 37.82 | 84.53 | 94.01 | 94.90 | 95.04 | 95.69 |
+| Ageing series, Genscript, GC content free, not aged, second library | 15.86 | 31.38 | 81.52 | 92.31 | 93.43 | 93.73 | 94.27 |
+| Ageing series, Genscript, GC content 50%, not aged, first library | 14.36 | 33.77 | 85.02 | 97.05 | 98.17 | 98.40 | 99.28 |
+| Ageing series, Genscript, GC content 50%, not aged, second library | 13.98 | 32.22 | 84.65 | 96.76 | 97.96 | 98.27 | 99.08 |
+| Ageing series, Twist, GC content free, not aged, first library | 49.28 | 52.05 | 96.59 | 98.89 | 99.01 | 99.08 | 99.46 |
+| Ageing series, Twist, GC content 50%, not aged, first library | 48.73 | 51.08 | 96.48 | 98.76 | 98.92 | 98.97 | 99.18 |
 
 <details><summary>Errors left, % of bases</summary>
 
@@ -312,6 +360,22 @@ Recovered exactly, % of all strands designed:
 | ERP173549, low fidelity, 25 copies per strand | 2.295 | 1.720 | 0.720 | 0.504 | 0.401 | 0.365 | 0.357 |
 | ERP173549, low fidelity, 10 copies per strand | 3.688 | 2.549 | 1.475 | 1.141 | 0.973 | 0.874 | 0.822 |
 | ERP173549, low fidelity, 5 copies per strand | 2.960 | 2.319 | 1.365 | 1.091 | 0.959 | 0.882 | 0.855 |
+| DNA-MGC+ in vitro, six codecs, Illumina | 0.510 | 0.535 | 0.037 | 0.021 | 0.020 | 0.019 | 0.019 |
+| DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, super-accurate calls | 1.806 | 1.134 | 0.146 | 0.028 | 0.020 | 0.020 | 0.020 |
+| DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, high-accuracy calls | 2.726 | 1.879 | 0.332 | 0.058 | 0.035 | 0.034 | 0.034 |
+| DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, fast calls | 7.063 | 5.953 | 2.373 | 0.800 | 0.260 | 0.175 | 0.168 |
+| LCRC, high-fidelity synthesis, Illumina | 0.126 | 0.099 | 0.002 | 0.001 | 0.001 | 0.001 | 0.001 |
+| LCRC, high-fidelity synthesis, MinION, fast calls | 6.418 | 5.737 | 2.382 | 1.027 | 0.571 | 0.531 | 0.529 |
+| LCRC, high-fidelity synthesis, MinION, fast calls, real-time run | 7.373 | 6.825 | 4.267 | 3.511 | 3.379 | 3.376 | 3.376 |
+| LCRC, low-cost synthesis, Illumina | 0.705 | 0.345 | 0.027 | 0.009 | 0.008 | 0.008 | 0.008 |
+| LCRC, low-cost synthesis, MinION, super-accurate calls | 1.906 | 1.249 | 0.137 | 0.016 | 0.008 | 0.008 | 0.008 |
+| LCRC, low-cost synthesis after accelerated ageing, Illumina | 1.430 | 0.964 | 0.262 | 0.223 | 0.223 | 0.223 | 0.223 |
+| Ageing series, Genscript, GC content free, not aged, first library | 2.459 | 1.418 | 0.452 | 0.268 | 0.206 | 0.168 | 0.122 |
+| Ageing series, Genscript, GC content free, not aged, second library | 2.792 | 1.560 | 0.415 | 0.228 | 0.190 | 0.156 | 0.133 |
+| Ageing series, Genscript, GC content 50%, not aged, first library | 2.769 | 1.538 | 0.430 | 0.216 | 0.130 | 0.090 | 0.029 |
+| Ageing series, Genscript, GC content 50%, not aged, second library | 2.737 | 1.563 | 0.417 | 0.199 | 0.126 | 0.092 | 0.034 |
+| Ageing series, Twist, GC content free, not aged, first library | 0.926 | 0.812 | 0.133 | 0.102 | 0.093 | 0.070 | 0.026 |
+| Ageing series, Twist, GC content 50%, not aged, first library | 0.905 | 0.924 | 0.233 | 0.181 | 0.123 | 0.099 | 0.056 |
 
 </details>
 
@@ -332,6 +396,22 @@ Recovered exactly, % of all strands designed:
 | ERP173549, low fidelity, 25 copies per strand | 15.62 | 17.90 | 63.38 | 75.71 | 84.73 | 86.95 | 87.68 |
 | ERP173549, low fidelity, 10 copies per strand | 14.25 | 16.81 | 51.32 | 62.25 | 72.42 | 77.09 | 79.71 |
 | ERP173549, low fidelity, 5 copies per strand | 14.31 | 15.44 | 47.85 | 58.14 | 68.29 | 73.13 | 76.06 |
+| DNA-MGC+ in vitro, six codecs, Illumina | 65.38 | 62.17 | 95.02 | 97.58 | 98.58 | 98.61 | 98.64 |
+| DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, super-accurate calls | 33.16 | 42.77 | 73.32 | 93.01 | 98.28 | 98.52 | 98.55 |
+| DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, high-accuracy calls | 20.70 | 27.30 | 56.34 | 86.86 | 97.35 | 98.08 | 98.12 |
+| DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, fast calls | 0.74 | 0.98 | 5.11 | 27.44 | 65.78 | 82.56 | 85.39 |
+| LCRC, high-fidelity synthesis, Illumina | 86.12 | 86.23 | 99.55 | 99.82 | 99.89 | 99.89 | 99.89 |
+| LCRC, high-fidelity synthesis, MinION, fast calls | 0.50 | 0.56 | 2.73 | 20.04 | 47.31 | 53.02 | 53.25 |
+| LCRC, high-fidelity synthesis, MinION, fast calls, real-time run | 0.12 | 0.13 | 0.81 | 5.32 | 9.57 | 9.95 | 9.94 |
+| LCRC, low-cost synthesis, Illumina | 52.01 | 65.17 | 92.39 | 98.62 | 99.25 | 99.31 | 99.32 |
+| LCRC, low-cost synthesis, MinION, super-accurate calls | 31.25 | 38.17 | 65.33 | 91.62 | 98.59 | 98.87 | 98.87 |
+| LCRC, low-cost synthesis after accelerated ageing, Illumina | 32.94 | 42.21 | 75.69 | 83.65 | 84.73 | 84.75 | 84.75 |
+| Ageing series, Genscript, GC content free, not aged, first library | 19.75 | 34.78 | 70.87 | 91.51 | 94.78 | 94.99 | 95.03 |
+| Ageing series, Genscript, GC content free, not aged, second library | 16.04 | 28.16 | 67.69 | 89.34 | 92.78 | 92.98 | 93.02 |
+| Ageing series, Genscript, GC content 50%, not aged, first library | 14.36 | 29.86 | 66.96 | 92.96 | 97.45 | 98.19 | 98.28 |
+| Ageing series, Genscript, GC content 50%, not aged, second library | 13.98 | 28.41 | 66.45 | 92.63 | 97.24 | 97.92 | 98.21 |
+| Ageing series, Twist, GC content free, not aged, first library | 49.32 | 47.64 | 94.43 | 96.58 | 98.62 | 98.85 | 99.05 |
+| Ageing series, Twist, GC content 50%, not aged, first library | 48.79 | 46.88 | 82.69 | 95.39 | 98.16 | 98.89 | 99.10 |
 
 </details>
 
