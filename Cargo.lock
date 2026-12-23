@@ -1325,6 +1325,7 @@ dependencies = [
  "nucle_synth",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
 ]
 

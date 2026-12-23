@@ -28,10 +28,9 @@
 //!   parallelism to hide per-operation latency behind.
 //!
 //! Both implement the shared [`BlockDevice`] trait and compose the same
-//! real encode/decode (`nucle_codec`'s ternary codec) and
-//! error-correction (`nucle_ecc`'s Reed-Solomon, real combined
-//! error-and-erasure Berlekamp-Welch decoding) layers `nucle_vfs`
-//! already uses at the file level -- this crate doesn't reinvent
+//! real encode/decode (`nucle_codec`'s HEDGES codec) and
+//! error-correction (`nucle_ecc`'s Reed-Solomon over the strands' bytes)
+//! layers `nucle_vfs` already uses at the file level -- this crate doesn't reinvent
 //! either, it exposes them through block addressing instead of
 //! filenames. [`blob`] demonstrates a minimal filesystem-like consumer
 //! built generically against the trait, proving a real driver could

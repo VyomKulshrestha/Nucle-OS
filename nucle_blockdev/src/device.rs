@@ -22,6 +22,8 @@ pub enum BlockDeviceError {
     NeverWritten { lba: u64 },
     #[error("block {lba} could not be read back correctly -- error correction was exhausted")]
     UncorrectableError { lba: u64 },
+    #[error("block {lba} was not written: what was written could not be read back, and the block is as it was before")]
+    WriteNotReadable { lba: u64 },
 }
 
 /// A fixed-block-size, address-addressed storage device.

@@ -20,15 +20,12 @@
 //! Atlas/imec announcement nor imec's press materials publish their own
 //! per-base error rate. Those errors are permanent from that point on,
 //! exactly like a real synthesized molecule -- reading it back doesn't
-//! reroll them, it just recovers what's actually physically there via
-//! consensus + Reed-Solomon (real coverage-depth redundancy, storing
-//! several independently-noised copies per logical strand -- the array's
+//! reroll them, it just recovers what's actually physically there, from
+//! several independently-noised copies per logical strand (the array's
 //! massive parallelism plausibly supports exactly this kind of redundant
-//! synthesis, and it's also load-bearing: `TwistBioscience`'s errors are
-//! deletion-dominant, which plain Reed-Solomon alone can't correct at
-//! all since a deletion desyncs its fixed-width symbol alignment --
-//! only consensus voting across independent copies can, see
-//! `crate::support`'s module doc comment for how this was discovered).
+//! synthesis) and Reed-Solomon parity; see `crate::support`. A write
+//! decodes the block from those copies before it reports success, and
+//! synthesizes it again if they do not give it back.
 //!
 //! On the latency and coverage figures: neither public source states a
 //! real per-write cycle time, parallelism count, or redundancy factor
@@ -40,12 +37,16 @@ use crate::device::{BlockDevice, BlockDeviceError};
 use crate::persistence::{origin_at, Origin, Stored};
 use crate::ImageDevice;
 use crate::support::{self, StoredGroups};
+use nucle_codec::base::DnaStrand;
 use nucle_synth::profiles::HardwareProfile;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::Duration;
 
 const IMAGE_FORMAT_VERSION: u32 = 1;
+
+/// Times a block is synthesized before a write gives up on reading it back.
+const SYNTHESIS_ATTEMPTS: u64 = 3;
 
 /// Configuration for a [`SynthesisArrayBlockDevice`].
 #[derive(Clone, Serialize, Deserialize)]
@@ -159,22 +160,27 @@ impl SynthesisArrayBlockDevice {
 
         // Permanent write-time noise, stored as `coverage_depth`
         // independently-noised copies per strand -- baked in from now
-        // on, per the module doc comment.
-        let data_groups = support::noisy_copies(
-            &encoded.data_strands,
-            HardwareProfile::TwistBioscience,
-            self.config.coverage_depth,
-            self.config.seed ^ lba,
-        );
-        let parity_groups = support::noisy_copies(
-            &encoded.parity_strands,
-            HardwareProfile::TwistBioscience,
-            self.config.coverage_depth,
-            self.config.seed ^ lba ^ 0xA5A5,
-        );
+        // on, per the module doc comment. A block that does not read back
+        // from its copies never will, so it is synthesized again, and after
+        // a few times the write fails with the block still unwritten.
+        for attempt in 0..SYNTHESIS_ATTEMPTS {
+            let seed = self.config.seed ^ lba ^ (attempt << 48);
+            let copies = |strands: &[DnaStrand], seed| {
+                support::noisy_copies(strands, HardwareProfile::TwistBioscience, self.config.coverage_depth, seed)
+            };
+            let stored = encoded.stored(copies(&encoded.data_strands, seed), copies(&encoded.parity_strands, seed ^ 0xA5A5));
+            if self.decode(&stored).is_ok_and(|back| back == data) {
+                self.blocks[lba as usize] = Some(stored);
+                return Ok(());
+            }
+        }
+        Err(BlockDeviceError::WriteNotReadable { lba })
+    }
 
-        self.blocks[lba as usize] = Some(StoredGroups { data_groups, parity_groups, original_size: encoded.original_size });
-        Ok(())
+    /// Permanent storage: no additional noise at read time, just recovering
+    /// what's physically there.
+    fn decode(&self, stored: &StoredGroups) -> Result<Vec<u8>, String> {
+        support::decode(stored, &stored.data_groups, &stored.parity_groups, self.config.parity_strands_per_block)
     }
 
     fn validate_lba(&self, lba: u64) -> Result<(), BlockDeviceError> {
@@ -258,10 +264,7 @@ impl BlockDevice for SynthesisArrayBlockDevice {
         self.validate_lba(lba)?;
         let stored = self.blocks[lba as usize].as_ref().ok_or(BlockDeviceError::NeverWritten { lba })?;
 
-        // Permanent storage: no additional noise at read time, just
-        // recovering what's physically there via consensus + RS.
-        support::decode(&stored.data_groups, &stored.parity_groups, stored.original_size, self.config.parity_strands_per_block)
-            .map_err(|_| BlockDeviceError::UncorrectableError { lba })
+        self.decode(stored).map_err(|_| BlockDeviceError::UncorrectableError { lba })
     }
 
     fn write_block(&mut self, lba: u64, data: &[u8]) -> Result<(), BlockDeviceError> {
@@ -278,6 +281,21 @@ mod tests {
         let mut config = SynthesisArrayConfig::new(block_size, capacity_blocks);
         config.write_latency = Duration::from_millis(5); // keep tests fast
         SynthesisArrayBlockDevice::new(config)
+    }
+
+    /// One copy of each of 256 strands, of which some are always lost or
+    /// cut, and no parity. The write used to use the block up for good.
+    #[test]
+    fn a_write_that_does_not_read_back_fails_and_leaves_the_block_unwritten() {
+        let mut device = test_device(4_096, 1);
+        let good = device.config.clone();
+        device.config.coverage_depth = 1;
+        device.config.parity_strands_per_block = 0;
+        assert_eq!(device.write_block(0, &[7; 4_096]), Err(BlockDeviceError::WriteNotReadable { lba: 0 }));
+        assert_eq!(device.read_block(0), Err(BlockDeviceError::NeverWritten { lba: 0 }));
+        device.config = good;
+        device.write_block(0, &[7; 4_096]).unwrap();
+        assert_eq!(device.read_block(0), Ok(vec![7; 4_096]));
     }
 
     #[test]

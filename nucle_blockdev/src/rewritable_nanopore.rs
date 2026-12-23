@@ -32,11 +32,10 @@
 //! mechanism ("nanopore duplex interruption decoding") -- rather than
 //! baking noise in once at write time the way the write-once Atlas/imec
 //! backend does, since every access here is a new pass through the
-//! physical sensor, not a permanent one-time event. Recovery is
-//! consensus voting across `coverage_depth` freshly-noised copies
-//! followed by Reed-Solomon, not plain RS alone -- `OxfordNanopore`'s
-//! errors are indel-dominant, which desyncs plain RS's fixed-width
-//! symbol alignment (see `crate::support`'s module doc comment).
+//! physical sensor, not a permanent one-time event. Recovery is from
+//! `coverage_depth` freshly-noised copies of each strand and Reed-Solomon
+//! parity; see `crate::support`. A write reads the block through the sensor
+//! before it reports success.
 //!
 //! On the latency and coverage figures: Mizzou's public reporting
 //! doesn't state a per-operation latency or redundancy factor this
@@ -47,12 +46,16 @@ use crate::device::{BlockDevice, BlockDeviceError};
 use crate::persistence::{origin_at, Origin, Stored};
 use crate::ImageDevice;
 use crate::support::{self, StoredGroups};
+use nucle_codec::base::DnaStrand;
 use nucle_synth::profiles::HardwareProfile;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::Duration;
 
 const IMAGE_FORMAT_VERSION: u32 = 1;
+
+/// Reads a write makes before it gives up on reading the block back.
+const VERIFYING_READS: u32 = 3;
 
 /// Configuration for a [`RewritableNanoporeBlockDevice`].
 #[derive(Clone, Serialize, Deserialize)]
@@ -240,34 +243,7 @@ impl BlockDevice for RewritableNanoporeBlockDevice {
         self.validate_lba(lba)?;
         std::thread::sleep(self.config.op_latency);
         let stored = self.blocks[lba as usize].as_ref().ok_or(BlockDeviceError::NeverWritten { lba })?;
-
-        let read_call = self.read_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let read_seed = self
-            .config
-            .seed
-            .wrapping_mul(31)
-            .wrapping_add(lba)
-            .wrapping_add(self.write_generation[lba as usize])
-            .wrapping_mul(2654435761) // Knuth's multiplicative hash constant, just to mix read_call in well
-            .wrapping_add(read_call);
-        // Fresh noise on every read, applied per-copy (not fanned out
-        // into more copies -- these are already `coverage_depth` stored
-        // copies from write time) -- see the module doc comment.
-        let data_groups: Vec<Vec<_>> = stored
-            .data_groups
-            .iter()
-            .enumerate()
-            .map(|(i, group)| support::refresh_noise(group, HardwareProfile::OxfordNanopore, read_seed ^ i as u64))
-            .collect();
-        let parity_groups: Vec<Vec<_>> = stored
-            .parity_groups
-            .iter()
-            .enumerate()
-            .map(|(i, group)| support::refresh_noise(group, HardwareProfile::OxfordNanopore, read_seed ^ 0x5A5A ^ i as u64))
-            .collect();
-
-        support::decode(&data_groups, &parity_groups, stored.original_size, self.config.parity_strands_per_block)
-            .map_err(|_| BlockDeviceError::UncorrectableError { lba })
+        self.sense(stored, lba, self.write_generation[lba as usize]).map_err(|_| BlockDeviceError::UncorrectableError { lba })
     }
 
     fn write_block(&mut self, lba: u64, data: &[u8]) -> Result<(), BlockDeviceError> {
@@ -281,12 +257,50 @@ impl BlockDevice for RewritableNanoporeBlockDevice {
         // noise, see the module doc comment.
         let encoded = support::encode(data, self.config.parity_strands_per_block)
             .map_err(|_| BlockDeviceError::UncorrectableError { lba })?;
-        let data_groups = support::noisy_copies(&encoded.data_strands, HardwareProfile::Pristine, self.config.coverage_depth, self.config.seed);
-        let parity_groups = support::noisy_copies(&encoded.parity_strands, HardwareProfile::Pristine, self.config.coverage_depth, self.config.seed);
+        let copies = |strands| support::noisy_copies(strands, HardwareProfile::Pristine, self.config.coverage_depth, self.config.seed);
+        let stored = encoded.stored(copies(&encoded.data_strands), copies(&encoded.parity_strands));
 
-        self.blocks[lba as usize] = Some(StoredGroups { data_groups, parity_groups, original_size: encoded.original_size });
-        self.write_generation[lba as usize] += 1;
+        // The write itself is clean, so what can go wrong is reading it. A
+        // block that cannot be read a moment after it was written is not
+        // stored, and what the block held before stays.
+        let generation = self.write_generation[lba as usize] + 1;
+        let readable = (0..VERIFYING_READS).any(|_| {
+            std::thread::sleep(self.config.op_latency);
+            self.sense(&stored, lba, generation).is_ok_and(|back| back == data)
+        });
+        if !readable {
+            return Err(BlockDeviceError::WriteNotReadable { lba });
+        }
+        self.blocks[lba as usize] = Some(stored);
+        self.write_generation[lba as usize] = generation;
         Ok(())
+    }
+}
+
+impl RewritableNanoporeBlockDevice {
+    /// One pass of a block's strands through the sensor, decoded.
+    fn sense(&self, stored: &StoredGroups, lba: u64, generation: u64) -> Result<Vec<u8>, String> {
+        let read_call = self.read_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let read_seed = self
+            .config
+            .seed
+            .wrapping_mul(31)
+            .wrapping_add(lba)
+            .wrapping_add(generation)
+            .wrapping_mul(2654435761) // Knuth's multiplicative hash constant, just to mix read_call in well
+            .wrapping_add(read_call);
+        // Fresh noise on every read, applied per-copy (not fanned out
+        // into more copies -- these are already `coverage_depth` stored
+        // copies from write time) -- see the module doc comment.
+        let sensed = |groups: &[Vec<DnaStrand>], seed: u64| -> Vec<Vec<DnaStrand>> {
+            groups.iter().enumerate().map(|(i, group)| support::refresh_noise(group, HardwareProfile::OxfordNanopore, seed ^ i as u64)).collect()
+        };
+        support::decode(
+            stored,
+            &sensed(&stored.data_groups, read_seed),
+            &sensed(&stored.parity_groups, read_seed ^ 0x5A5A),
+            self.config.parity_strands_per_block,
+        )
     }
 }
 
@@ -361,6 +375,20 @@ mod tests {
         // error with AlreadyWritten like SynthesisArrayBlockDevice would.
         device.write_block(0, &[2u8; 16]).unwrap();
         assert_eq!(device.read_block(0).unwrap(), vec![2u8; 16]);
+    }
+
+    /// One read of each strand and no parity is too little for nanopore
+    /// noise. Such a write used to succeed and every read of it fail.
+    #[test]
+    fn a_write_that_does_not_read_back_fails_and_leaves_the_block() {
+        let mut device = test_device(256, 1);
+        device.write_block(0, &[1; 256]).unwrap();
+        let good = device.config.clone();
+        device.config.coverage_depth = 1;
+        device.config.parity_strands_per_block = 0;
+        assert_eq!(device.write_block(0, &[2; 256]), Err(BlockDeviceError::WriteNotReadable { lba: 0 }));
+        device.config = good;
+        assert_eq!(device.read_block(0), Ok(vec![1; 256]));
     }
 
     #[test]

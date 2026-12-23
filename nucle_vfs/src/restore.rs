@@ -14,12 +14,13 @@
 //! reads sort themselves. The other codecs need the strand order the pool
 //! directory keeps and are reported as not rebuilt.
 
-use crate::syscall::{hedges_rebuild_data_strands, HEDGES_PER_READ_EXPANSIONS, MIN_PRIMER_CAPACITY, PRIMER_LENGTH, PRIMER_SEED};
+use crate::syscall::{MIN_PRIMER_CAPACITY, PRIMER_LENGTH, PRIMER_SEED};
 use nucle_codec::base::{DnaCodec, DnaStrand, StrandCollection};
 use nucle_codec::bootstrap::{codec_name, ArchiveHeader, FileEntry, CODEC_HEDGES};
 use nucle_codec::hedges::{HedgesCodec, HedgesConfig};
 use nucle_ecc::cluster::{cluster_reads, ClusterConfig};
 use nucle_ecc::consensus::{build_consensus, build_consensus_with_length};
+use nucle_ecc::hedges_strands::{hedges_rebuild_data_strands, HEDGES_PER_READ_EXPANSIONS};
 use nucle_ecc::reed_solomon::{ReedSolomon, RsConfig, MAX_PARITY};
 use nucle_index::primer::{PrimerLibrary, PrimerPair};
 use sha2::{Digest, Sha256};
