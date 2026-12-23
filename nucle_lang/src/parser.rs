@@ -18,9 +18,22 @@ pub const MAX_NESTING: usize = 128;
 /// `!!a` or `x??`. The terms of `a && b && c` are a list and count for nothing.
 pub const MAX_HEIGHT: usize = 256;
 
+/// The most errors [`Parser::parse_or_errors`] gives back.
+pub const MAX_ERRORS: usize = 20;
+
+/// The words a declaration or a statement can start with.
+const STARTS: [&str; 17] = [
+    "import", "pool", "strand", "seq", "let", "fn", "enum", "store", "retrieve", "delete", "assert", "decode", "simulate", "pipeline", "if", "for", "test",
+];
+
 pub struct Parser {
     tokens: Vec<Token>,
     index: usize,
+    /// The errors so far, for a parser that goes on after one.
+    found: Option<Vec<ParseError>>,
+    /// Set while the parser backs out of every block it is in, to go on at a
+    /// declaration that belongs to none of them, or to stop.
+    leaving: bool,
     /// How many expressions, blocks' declarations and types the parser is
     /// inside of.
     depth: usize,
@@ -39,7 +52,7 @@ pub struct Parser {
 
 impl Parser {
     pub fn new(tokens: Vec<Token>) -> Self {
-        Self { tokens, index: 0, depth: 0, tallest: 0, type_params_in_scope: Vec::new() }
+        Self { tokens, index: 0, found: None, leaving: false, depth: 0, tallest: 0, type_params_in_scope: Vec::new() }
     }
 
     pub fn parse_program(&mut self) -> Result<Program, ParseError> {
@@ -48,9 +61,89 @@ impl Parser {
             if self.consume_comma() {
                 continue;
             }
-            declarations.push(self.parse_declaration()?);
+            self.declaration_into(&mut declarations, false)?;
         }
         Ok(Program { declarations })
+    }
+
+    /// The program, or everything in it that does not parse, up to
+    /// [`MAX_ERRORS`]: after an error the parser goes on at what looks like the
+    /// next declaration. The first error is the one `parse_program` gives.
+    pub fn parse_or_errors(mut self) -> Result<Program, Vec<ParseError>> {
+        self.found = Some(Vec::new());
+        let program = self.parse_program();
+        let found = self.found.take().unwrap_or_default();
+        match program {
+            Ok(program) if found.is_empty() => Ok(program),
+            Err(error) if found.is_empty() => Err(vec![error]),
+            _ => Err(found),
+        }
+    }
+
+    /// Parses one more declaration of the program or, `in_block`, of a block.
+    fn declaration_into(&mut self, block: &mut Vec<Declaration>, in_block: bool) -> Result<(), ParseError> {
+        let start = self.index;
+        let nesting = (self.depth, self.tallest);
+        match self.parse_declaration() {
+            Ok(declaration) => {
+                block.push(declaration);
+                Ok(())
+            }
+            Err(error) => self.go_on(error, start, nesting, in_block),
+        }
+    }
+
+    /// Keeps `error`, which the declaration at `start` has, and moves on to the
+    /// next one: a line that starts no further to the right, with every brace
+    /// opened since closed again. A block ends at its `}`, and also where a
+    /// line at the very left starts a declaration though the block's own are
+    /// indented: its `}` is missing.
+    #[cold]
+    #[inline(never)]
+    fn go_on(&mut self, error: ParseError, start: usize, nesting: (usize, usize), in_block: bool) -> Result<(), ParseError> {
+        let Some(found) = &mut self.found else { return Err(error) };
+        (self.depth, self.tallest) = nesting;
+        if self.leaving {
+            self.leaving = in_block;
+            return if in_block { Err(error) } else { Ok(()) };
+        }
+        found.push(error.clone());
+        let full = found.len() == MAX_ERRORS;
+        let end = self.tokens.len() - 1;
+        let first_on_line = |at: usize| at == 0 || self.tokens[at - 1].line < self.tokens[at].line;
+        let first = (0..=start).rev().find(|&at| first_on_line(at)).unwrap_or(start);
+        let left = self.tokens[first].column;
+        let mut open = 0usize;
+        let mut at = start;
+        while at < end && !full {
+            let token = &self.tokens[at];
+            if at > start && token.line >= error.line && first_on_line(at) {
+                let starts = match &token.kind {
+                    TokenKind::DocComment(_) => true,
+                    TokenKind::Ident(word) => STARTS.contains(&word.as_str()),
+                    _ => false,
+                };
+                if token.column == 1 && starts && (!in_block || left > 1) {
+                    self.leaving = in_block;
+                    break;
+                }
+                if open == 0 && token.column <= left && token.kind != TokenKind::RBrace {
+                    break;
+                }
+            }
+            match token.kind {
+                TokenKind::LBrace => open += 1,
+                TokenKind::RBrace if open > 0 => open -= 1,
+                TokenKind::RBrace if in_block => break,
+                _ => {}
+            }
+            at += 1;
+        }
+        self.index = if full { end } else { at };
+        if self.index == end {
+            self.leaving = in_block;
+        }
+        if self.leaving { Err(error) } else { Ok(()) }
     }
 
     /// Steps into an expression, a declaration or a type. What it gives back
@@ -264,7 +357,7 @@ impl Parser {
             if self.consume_comma() {
                 continue;
             }
-            declarations.push(self.parse_declaration()?);
+            self.declaration_into(&mut declarations, true)?;
         }
         Ok(declarations)
     }
@@ -377,7 +470,7 @@ impl Parser {
             if self.consume_comma() {
                 continue;
             }
-            body.push(self.parse_declaration()?);
+            self.declaration_into(&mut body, true)?;
         }
         self.expect(TokenKind::RBrace, "'}' to end function body")?;
 
@@ -1097,7 +1190,7 @@ impl Parser {
             if self.consume_comma() {
                 continue;
             }
-            body.push(self.parse_declaration()?);
+            self.declaration_into(&mut body, true)?;
         }
         self.expect(TokenKind::RBrace, "'}' to end closure body")?;
         Ok(Expr::Closure { type_params, params, return_type, body, span: self.span_since(start) })

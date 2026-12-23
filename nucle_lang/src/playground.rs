@@ -45,17 +45,20 @@ pub fn analyze_source(source: &str) -> PlaygroundReport {
         }
     };
 
-    let program = match Parser::new(tokens).parse_program() {
+    let program = match Parser::new(tokens).parse_or_errors() {
         Ok(program) => program,
-        Err(err) => {
+        Err(errors) => {
             return PlaygroundReport {
                 ok: false,
-                diagnostics: vec![PlaygroundDiagnostic {
-                    level: "error".into(),
-                    code: "E-PARSE-ERROR".into(),
-                    message: format!("parse error: {}", err),
-                    span: Span::point(err.line, err.column),
-                }],
+                diagnostics: errors
+                    .iter()
+                    .map(|err| PlaygroundDiagnostic {
+                        level: "error".into(),
+                        code: "E-PARSE-ERROR".into(),
+                        message: format!("parse error: {}", err),
+                        span: Span::point(err.line, err.column),
+                    })
+                    .collect(),
                 simulation_steps: Vec::new(),
                 optimiser_notes: Vec::new(),
                 vfs_call_count: 0,

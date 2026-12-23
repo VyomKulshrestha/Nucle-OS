@@ -60,6 +60,15 @@ pub struct CheckReport {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+fn parse_error(err: &parser::ParseError) -> Diagnostic {
+    Diagnostic {
+        level: DiagnosticLevel::Error,
+        code: "E-PARSE-ERROR".to_string(),
+        message: format!("parse error: {}", err),
+        span: Span::point(err.line, err.column),
+    }
+}
+
 /// Run lex -> parse -> typeck -> effect-check on source text.
 pub fn check_source(source: &str) -> CheckReport {
     let tokens = match Lexer::new(source).tokenize() {
@@ -77,19 +86,9 @@ pub fn check_source(source: &str) -> CheckReport {
         }
     };
 
-    let program = match Parser::new(tokens).parse_program() {
+    let program = match Parser::new(tokens).parse_or_errors() {
         Ok(program) => program,
-        Err(err) => {
-            return CheckReport {
-                ok: false,
-                diagnostics: vec![Diagnostic {
-                    level: DiagnosticLevel::Error,
-                    code: "E-PARSE-ERROR".to_string(),
-                    message: format!("parse error: {}", err),
-                    span: Span::point(err.line, err.column),
-                }],
-            };
-        }
+        Err(errors) => return CheckReport { ok: false, diagnostics: errors.iter().map(parse_error).collect() },
     };
 
     let report = typeck::check_program(&program);
@@ -132,19 +131,11 @@ pub fn analyze(source: &str) -> Analysis {
         }
     };
 
-    let program = match Parser::new(tokens).parse_program() {
+    let program = match Parser::new(tokens).parse_or_errors() {
         Ok(program) => program,
-        Err(err) => {
+        Err(errors) => {
             return Analysis {
-                report: CheckReport {
-                    ok: false,
-                    diagnostics: vec![Diagnostic {
-                        level: DiagnosticLevel::Error,
-                        code: "E-PARSE-ERROR".to_string(),
-                        message: format!("parse error: {}", err),
-                        span: Span::point(err.line, err.column),
-                    }],
-                },
+                report: CheckReport { ok: false, diagnostics: errors.iter().map(parse_error).collect() },
                 symbols: SymbolTable::default(),
             };
         }
