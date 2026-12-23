@@ -1,8 +1,11 @@
 //! Hardware bridge boundary for effectful NucleScript plans.
 
 use crate::ast::{Effect, PoolState, Program};
+#[cfg(feature = "runtime")]
+use crate::ast::{Declaration, Expr, Operation};
 use crate::middle::{lower_program, MirOp};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RequestType {
@@ -51,9 +54,11 @@ pub struct HardwareRequest {
 // duplicated that concern with zero implementations; it was removed rather
 // than kept alongside `Provider` as a second, unrelated execution trait.
 
+/// The requests of the operations written at the top level of `program`. A
+/// file stored there and stored again or deleted further down is asked for
+/// once or not at all. [`requests_of_program`] finds the rest.
 pub fn collect_hardware_requests(program: &Program) -> Vec<HardwareRequest> {
-    lower_program(program)
-        .ops
+    without_replaced_stores(lower_program(program).ops)
         .into_iter()
         .flat_map(|op| -> Vec<HardwareRequest> {
             match op {
@@ -147,6 +152,132 @@ pub fn collect_hardware_requests(program: &Program) -> Vec<HardwareRequest> {
             }
         })
         .collect()
+}
+
+/// `ops` without each store whose file a later one deletes or stores again:
+/// making it first would be paid for and thrown away. The delete stays,
+/// since the lab may hold the file from before.
+fn without_replaced_stores(ops: Vec<MirOp>) -> Vec<MirOp> {
+    let mut replaced: HashSet<(String, String)> = HashSet::new();
+    let mut kept: Vec<MirOp> = ops
+        .into_iter()
+        .rev()
+        .filter(|op| match op {
+            MirOp::Store { file, pool, simulate: false, .. } => replaced.insert((pool.clone(), file.clone())),
+            MirOp::Delete { file, pool, .. } => {
+                replaced.insert((pool.clone(), file.clone()));
+                true
+            }
+            _ => true,
+        })
+        .collect();
+    kept.reverse();
+    kept
+}
+
+/// What a program asks of a lab.
+#[cfg(feature = "runtime")]
+#[derive(Debug, Clone, Default)]
+pub struct Batch {
+    pub requests: Vec<HardwareRequest>,
+    /// What the program does or tries that `requests` does not hold.
+    pub notes: Vec<String>,
+}
+
+/// Every request `plan`'s program makes. The operations written at its top
+/// level are read off it, as [`collect_hardware_requests`] does. One that a
+/// `let`, a function, a closure or a loop does shows only when the program
+/// runs, so a program that has any is run, against pools in memory, with the
+/// files it names looked for under `base_dir`; the stores and deletes are
+/// then the ones that happened.
+#[cfg(feature = "runtime")]
+pub fn requests_of_program(plan: &mut crate::codegen::CompiledPlan, base_dir: &std::path::Path) -> Result<Batch, String> {
+    use crate::effects::{effect_summary, EffectSet};
+    let summary = effect_summary(&plan.program).declarations;
+    let hidden: Vec<(String, EffectSet)> = plan
+        .program
+        .declarations
+        .iter()
+        .zip(summary)
+        .filter(|(declaration, _)| match declaration {
+            Declaration::Let(binding) => !matches!(binding.expr, Expr::SynthesizePool { .. } | Expr::SequencePool { .. }),
+            Declaration::For(_) => true,
+            _ => false,
+        })
+        .map(|(_, does)| (does.name, does.effects))
+        .collect();
+    let has = |effects: EffectSet, effect: Effect| effects.union(EffectSet::of(effect)) == effects;
+
+    let mut batch = Batch { requests: collect_hardware_requests(&plan.program), notes: Vec::new() };
+    for (name, _) in hidden.iter().filter(|(_, effects)| has(*effects, Effect::Sequencing)) {
+        batch.notes.push(format!("'{name}' has the effect Sequencing through a function or closure, which is not in the batch; write the `sequence` at the top level to export it"));
+    }
+    if !hidden.iter().any(|(_, effects)| has(*effects, Effect::Synthesis) || has(*effects, Effect::Destructive)) {
+        return Ok(batch);
+    }
+
+    without_reads(&mut plan.program);
+    let mut os = nucle_vfs::syscall::NucleOS::new(100);
+    let report = crate::codegen::execute_program(&mut os, plan, base_dir)
+        .map_err(|e| format!("the program stores or deletes in a `let`, a function or a loop, which only a run of the program shows, and the run failed: {e}"))?;
+    batch.notes.extend(report.steps.iter().filter(|step| step.starts_with('✗')).map(|step| format!("failed in the run: {}", step.trim_start_matches('✗').trim())));
+
+    let written = |declaration: &Declaration| matches!(declaration, Declaration::Operation(_) | Declaration::Pipeline(_));
+    let bindings = Program { declarations: plan.program.declarations.iter().filter(|d| !written(d)).cloned().collect() };
+    let checks = batch.requests.iter().filter(|r| matches!(r.detail, RequestType::Qc { .. })).cloned();
+    let mut requests: Vec<HardwareRequest> = collect_hardware_requests(&bindings).into_iter().chain(checks).collect();
+    let mut asked: HashSet<(bool, String)> = HashSet::new();
+    for done in crate::codegen::take_run_trace().effects {
+        let pool_and_file = done.target.split_once('/').unwrap_or(("", &done.target));
+        let file_name = pool_and_file.1.to_string();
+        let wanted = match done.effect {
+            Effect::Synthesis => os.catalog.contains_name(&done.target),
+            Effect::Destructive => true,
+            Effect::Sequencing | Effect::Pure => false,
+        };
+        if !wanted || !asked.insert((done.effect == Effect::Destructive, done.target.clone())) {
+            continue;
+        }
+        requests.push(if done.effect == Effect::Destructive {
+            HardwareRequest { effect: Effect::Destructive, target: file_name.clone(), profile: None, confirmation: "physical_key".into(), detail: RequestType::Destructive { file_name } }
+        } else {
+            let profile = plan.program.declarations.iter().find_map(|d| match d {
+                Declaration::Pool(pool) if pool.name == pool_and_file.0 => Some(pool.profile.to_string()),
+                _ => None,
+            });
+            let profile = profile.ok_or_else(|| format!("'{}' was stored into a pool the program does not declare", done.target))?;
+            HardwareRequest {
+                effect: Effect::Synthesis,
+                target: file_name.clone(),
+                profile: Some(profile.clone()),
+                confirmation: "hardware".into(),
+                detail: RequestType::Synthesis { file_name, profile },
+            }
+        });
+    }
+    batch.requests = requests;
+    Ok(batch)
+}
+
+/// Takes every `decode reads` statement out of `program` and says how many
+/// there were. It reads what a sequencer writes after the order, and touches
+/// no pool, so it has no place in a run that finds out what to order.
+#[cfg(feature = "runtime")]
+pub fn without_reads(program: &mut Program) -> usize {
+    fn take_out(declarations: &mut Vec<Declaration>) -> usize {
+        let before = declarations.len();
+        declarations.retain(|d| !matches!(d, Declaration::Operation(Operation::Decode(_))));
+        let mut taken = before - declarations.len();
+        for declaration in declarations {
+            taken += match declaration {
+                Declaration::Function(function) => take_out(&mut function.body),
+                Declaration::For(each) => take_out(&mut each.body),
+                _ => 0,
+            };
+        }
+        taken
+    }
+    take_out(&mut program.declarations)
 }
 
 #[cfg(test)]

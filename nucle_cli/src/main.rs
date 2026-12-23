@@ -2733,23 +2733,19 @@ fn cmd_package(action: PackageAction, json: bool) {
 
 /// Compiles one NucleScript source file down to its hardware requests —
 /// shared by both the single- and multi-source export paths so the
-/// lex/parse/typecheck/collect sequence (in particular, the typecheck
-/// confirm-gate) can't silently diverge between them.
+/// compile/collect sequence (in particular, the typecheck confirm-gate: a
+/// program missing `confirm hardware`/`confirm physical_key` in source must
+/// never reach the export step) can't silently diverge between them. What
+/// the batch leaves out goes to stderr.
 fn compile_source(source: &str) -> Result<Vec<nucle_lang::hardware::HardwareRequest>, String> {
     let content = fs::read_to_string(source).map_err(|e| format!("Error reading source file '{}': {}", source, e))?;
-
-    let tokens = nucle_lang::Lexer::new(&content).tokenize().map_err(|e| format!("Lexing error: {}", e))?;
-    let program = nucle_lang::Parser::new(tokens).parse_program().map_err(|e| format!("Parsing error: {}", e))?;
-
-    // Reuse the compiler's own effect/confirmation check — a program missing
-    // `confirm hardware`/`confirm physical_key` in source must never reach
-    // the export step.
-    let report = nucle_lang::typeck::check_program(&program);
-    if report.has_errors() {
-        return Err(format!("NucleScript type check failed:\n{}", report));
+    let mut plan = nucle_lang::compile(&content).map_err(|e| format!("NucleScript {}", e))?;
+    let base_dir = std::path::Path::new(source).parent().unwrap_or_else(|| std::path::Path::new("."));
+    let batch = nucle_lang::hardware::requests_of_program(&mut plan, base_dir)?;
+    for note in &batch.notes {
+        eprintln!("Note: {}: {}", source, note);
     }
-
-    Ok(nucle_lang::hardware::collect_hardware_requests(&program))
+    Ok(batch.requests)
 }
 
 /// Inserts `_<index>` before a path's extension, so multiple concurrent

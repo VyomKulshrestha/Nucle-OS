@@ -7,7 +7,7 @@ use crate::tube::{Tube, PAIRS_KNOWN};
 use nucle_codec::base::DnaStrand;
 use nucle_hardware::order_sheet::{check, melting_celsius, oligo_name, render, Difficult, Flanks, Oligo, OrderCheck, Vendor, PRIMER_3P_SCREEN};
 use nucle_index::primer::PrimerPair;
-use nucle_lang::{Declaration, Effect, Operation};
+use nucle_lang::Effect;
 use nucle_vfs::catalog::Catalog;
 use nucle_vfs::file::DnaFile;
 use nucle_vfs::restore::restore_from_reads;
@@ -260,7 +260,7 @@ fn files_left_stored(path: &str) -> Result<Stored, String> {
     let source = std::fs::read_to_string(path).map_err(|e| format!("Error reading source file '{path}': {e}"))?;
     let mut plan = nucle_lang::compile(&source).map_err(|e| e.to_string())?;
     let mut notes = Vec::new();
-    let left_out = leave_out_reads(&mut plan.program.declarations);
+    let left_out = nucle_lang::hardware::without_reads(&mut plan.program);
     if left_out > 0 {
         notes.push(format!("{left_out} `decode reads` left out: there is nothing to sequence before the order"));
     }
@@ -315,22 +315,6 @@ fn newest_real_version<'a>(catalog: &'a Catalog, file: &'a DnaFile) -> Option<&'
 
 fn is_real(file: &DnaFile) -> bool {
     file.manifest.as_ref().is_none_or(|m| m.simulation_assumptions.is_none())
-}
-
-/// Takes every `decode reads` out of `declarations` and says how many. It
-/// reads files a sequencer writes after the order, and touches no pool.
-fn leave_out_reads(declarations: &mut Vec<Declaration>) -> usize {
-    let before = declarations.len();
-    declarations.retain(|d| !matches!(d, Declaration::Operation(Operation::Decode(_))));
-    let mut left_out = before - declarations.len();
-    for declaration in declarations {
-        left_out += match declaration {
-            Declaration::Function(function) => leave_out_reads(&mut function.body),
-            Declaration::For(each) => leave_out_reads(&mut each.body),
-            _ => 0,
-        };
-    }
-    left_out
 }
 
 /// What synthesis has to make, before any outer primers go on.

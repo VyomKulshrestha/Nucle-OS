@@ -35,6 +35,19 @@ any cost-bearing or destructive batch. A configured `confirm-users` policy is
 also checked before any provider request. Config loading does not bypass or
 replace any of these gates.
 
+## What a batch holds
+
+A program that stores and deletes only in statements of its own is read as it
+is written; its files need not be at hand. One that does so in a `let`, a
+function, a closure or a loop is run first, against pools in memory, because
+only a run shows what it does there; its files must then be readable, and an
+error in the run stops the export. The batch asks for the synthesis of each
+file the program leaves stored. A file it deletes again is not synthesized,
+though the delete is still asked for, since the lab may hold that file from
+before. Stores that fail in the run are named, and so is a `let` that
+sequences through a function: write `sequence ... confirm hardware` at the
+top level to have it in the batch.
+
 ## Safety behavior
 
 - Vendor configs are strict JSON: missing, unknown, or provider-mismatched

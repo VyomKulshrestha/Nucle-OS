@@ -1133,8 +1133,9 @@ fn run_cleanup() returns Void {
 - **Still a ceiling, not full hardware-request precision** — a ceiling
   can tell synthesis from sequencing (`confirm synthesis`, `confirm
   sequencing`), but hardware-request collection (`nucle hardware export`)
-  never walks into any function or closure body at all, indirect calls
-  included, so ceilings don't change what that pipeline sees.
+  never walks into a function or closure body: it runs a program that
+  stores or deletes in one and asks for what happened, so ceilings don't
+  change what that pipeline sees.
 - **Narration follows the real closure, not the ceiling** — see the
   note on `nucle plan` above; a declared ceiling tells the compiler what
   confirmation is needed, and the call site supplies the body to
