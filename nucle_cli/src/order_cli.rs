@@ -242,7 +242,7 @@ fn first_primer(asked: Option<usize>, files: usize, tube: &Tube, notes: &mut Vec
     for (pair, a, b) in tube.shared_pairs() {
         notes.push(format!("{a} and {b} both use primer pair P{pair:04}: no PCR can tell those two files apart"));
     }
-    for part in tube.parts.iter().filter(|part| part.pairs.len() > part.files.len()) {
+    for part in tube.parts.iter().filter(|part| part.is_sheet && part.pairs.len() > part.files.len()) {
         notes.push(format!(
             "{} holds strands under {} primer pairs, and its header lists {} files: the others are older versions, or from an order whose header is missing. In that case name that order's whole sheet too",
             part.label,

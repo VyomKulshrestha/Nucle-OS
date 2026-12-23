@@ -8,6 +8,7 @@ use nucle_codec::base::DnaStrand;
 use nucle_codec::bootstrap::ArchiveHeader;
 use nucle_ecc::realdata::parse_sequences;
 use nucle_index::primer::DEFAULT_PRIMER_LENGTH;
+use nucle_vfs::export::{export, ExportedFile};
 use nucle_vfs::syscall::{NucleOS, STATE_FILE_NAME};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -32,6 +33,9 @@ pub struct Part {
     pub files: Vec<String>,
     /// How many sector-one strands each of its archive headers has.
     pub header_sizes: Vec<usize>,
+    /// Whether it is a sheet, whose header lists a file for every pair. A
+    /// pool directory also counts the pairs of what it no longer lists.
+    pub is_sheet: bool,
     /// Why an archive header that belongs to its files cannot be read.
     pub unread_header: Option<String>,
     /// Its strands without any outer primers, each with the number of its
@@ -70,6 +74,7 @@ impl Tube {
             pairs: order.files.iter().map(|file| file.pair).collect(),
             files: order.files.iter().map(|file| file.name.clone()).collect(),
             header_sizes: ArchiveHeader::sector_one_counts(&strands),
+            is_sheet: true,
             unread_header: None,
             strands: order.strands.clone(),
             unknown: 0,
@@ -111,15 +116,21 @@ fn read_pool(path: &str, passphrase: Option<&str>) -> Result<Part, String> {
         return Err(format!("'{path}' is not a pool directory: it has no {STATE_FILE_NAME}"));
     }
     let os: NucleOS = crate::open_pool(Path::new(path), passphrase);
-    let strands = os.strands_with_header().map_err(|e| format!("the archive header of '{path}' cannot be written: {e}"))?;
-    let found = Sites::of_first(os.primers_used()).find_all(&strands);
+    // Whichever of its versions were made, their strands and header are kept
+    // apart from.
+    let unwritten = |e: String| format!("the archive header of '{path}' cannot be written: {e}");
+    let (current, all) = (export(&os, false).map_err(unwritten)?, export(&os, true).map_err(unwritten)?);
+    let headers: Vec<DnaStrand> = current.header_strands.iter().chain(&all.header_strands).cloned().collect();
+    let pair_of = |file: &ExportedFile| os.primers.primers.iter().position(|p| p.id == file.primer_id);
+    let of_files = all.files.iter().flat_map(|file| file.strands().map(move |strand| (pair_of(file), strand.clone())));
     Ok(Part {
         label: path.to_string(),
         pairs: (0..os.primers_used()).collect(),
-        files: os.catalog.list().into_iter().map(|f| f.filename.clone()).collect(),
-        header_sizes: ArchiveHeader::sector_one_counts(&strands),
+        files: current.files.iter().map(|f| f.name.clone()).collect(),
+        header_sizes: ArchiveHeader::sector_one_counts(&headers),
+        is_sheet: false,
         unread_header: None,
-        strands: strands.into_iter().zip(found).map(|(strand, at)| (at.map(|(pair, _)| pair), strand)).collect(),
+        strands: current.header_strands.iter().map(|s| (None, s.clone())).chain(of_files).collect(),
         unknown: 0,
     })
 }
@@ -149,6 +160,7 @@ fn read_sheet(path: &str) -> Result<Part, String> {
         pairs,
         files: headers.into_iter().flatten().flat_map(|h| h.files).map(|f| f.name).collect(),
         header_sizes,
+        is_sheet: true,
         unread_header,
         unknown: strands.iter().zip(&found).filter(|(strand, at)| at.is_none() && !is_header(strand)).count(),
         strands: strands.into_iter().zip(found).map(|(strand, at)| at.map_or((None, strand), |(pair, inside)| (Some(pair), inside))).collect(),

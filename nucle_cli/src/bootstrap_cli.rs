@@ -4,19 +4,22 @@
 use nucle_codec::base::DnaStrand;
 use nucle_codec::bootstrap::{codec_name, ArchiveHeader};
 use nucle_ecc::realdata::parse_sequences;
+use nucle_vfs::export::export;
 
-pub fn cmd_export(out: &str, pool_dir: &std::path::Path, passphrase: Option<&str>, json: bool) {
+pub fn cmd_export(out: &str, all_versions: bool, pool_dir: &std::path::Path, passphrase: Option<&str>, json: bool) {
     let os = crate::open_pool(pool_dir, passphrase);
-    let strands = os.strands_with_header().unwrap_or_else(|e| {
+    let export = export(&os, all_versions).unwrap_or_else(|e| {
         eprintln!("Could not build the archive header: {e}");
         std::process::exit(1);
     });
-    let header_strands = os.archive_header().to_strands().map(|s| s.len()).unwrap_or(0);
-    let mut fasta = String::new();
-    for (i, s) in strands.iter().enumerate() {
-        let label = if i < header_strands { "header" } else { "data" };
-        fasta.push_str(&format!(">strand_{i} {label}\n{s}\n"));
+    // Each strand's name says what it is. Readers go by the strands alone.
+    let mut names: Vec<String> = vec!["header".to_string(); export.header_strands.len()];
+    for file in &export.files {
+        let name = file.name.escape_debug();
+        names.extend((0..file.data.len()).map(|i| format!("data {name} v{} d{i}", file.version)));
+        names.extend((0..file.parity.len()).map(|i| format!("data {name} v{} p{}", file.version, file.data.len() + i)));
     }
+    let fasta: String = names.iter().zip(export.strands()).enumerate().map(|(i, (name, s))| format!(">strand_{i} {name}\n{s}\n")).collect();
     if let Err(e) = nucle_durable::write_atomic(out.as_ref(), fasta.as_bytes()) {
         eprintln!("Error writing '{out}': {e}");
         std::process::exit(1);
@@ -24,10 +27,24 @@ pub fn cmd_export(out: &str, pool_dir: &std::path::Path, passphrase: Option<&str
     if os.is_encrypted() {
         eprintln!("Note: the pool's state file is encrypted, but DNA is not: anyone with {out}, or with the strands made from it, can read the files.");
     }
+    let left_out: Vec<String> = export.left_out.iter().map(|(name, version)| format!("{name} v{version}")).collect();
+    if !left_out.is_empty() {
+        eprintln!("Note: {} older version(s) are not in the export: {}. --all-versions puts them in, and in its header.", left_out.len(), left_out.join(", "));
+    }
+    let (header_strands, total) = (export.header_strands.len(), names.len());
     if json {
-        println!("{}", serde_json::json!({ "out": out, "header_strands": header_strands, "total_strands": strands.len() }));
+        let files: Vec<serde_json::Value> = export
+            .files
+            .iter()
+            .map(|f| serde_json::json!({ "name": f.name, "version": f.version, "current": f.current, "strands": f.strands().count(), "primer": f.primer_id }))
+            .collect();
+        let left_out: Vec<serde_json::Value> = export.left_out.iter().map(|(name, version)| serde_json::json!({ "name": name, "version": version })).collect();
+        println!("{}", serde_json::json!({ "out": out, "header_strands": header_strands, "total_strands": total, "files": files, "older_versions_left_out": left_out }));
     } else {
-        println!("Wrote {} strands to {} ({} header + {} data).", strands.len(), out, header_strands, strands.len() - header_strands);
+        println!("Wrote {total} strands to {out} ({header_strands} header + {} data).", total - header_strands);
+        for f in &export.files {
+            println!("  {} v{}{}: {} strands under {}", f.name, f.version, if f.current { "" } else { " (older)" }, f.strands().count(), f.primer_id);
+        }
         println!("`nucle bootstrap inspect {out}` recovers the file table from the strands alone.");
     }
 }

@@ -23,10 +23,15 @@ pub fn cmd_restore(reads_path: &str, out: &str, flank: Option<&str>, json: bool)
     });
     let report = restore_from_reads(&reads, flanks.as_ref()).unwrap_or_else(|e| fail(e));
 
+    // The header can list several versions of one name. The newest is the
+    // file; an older one gets its version after the name.
+    let versions = &report.header.files;
+    let newest = |name: &str| versions.iter().filter(|f| f.name == name).map(|f| f.version).max();
     let mut written = Vec::new();
-    for file in &report.files {
+    for (file, listed) in report.files.iter().zip(versions) {
         let path = file.bytes.as_ref().map(|bytes| {
-            let path = safe_path(Path::new(out), &file.name).unwrap_or_else(|| fail(format!("refusing to write '{}': the name leaves the output directory", file.name)));
+            let name = if newest(&file.name) == Some(listed.version) { file.name.clone() } else { format!("{}.v{}", file.name, listed.version) };
+            let path = safe_path(Path::new(out), &name).unwrap_or_else(|| fail(format!("refusing to write '{}': the name leaves the output directory", file.name)));
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent).unwrap_or_else(|e| fail(format!("Error creating '{}': {e}", parent.display())));
             }
@@ -42,9 +47,11 @@ pub fn cmd_restore(reads_path: &str, out: &str, flank: Option<&str>, json: bool)
             .files
             .iter()
             .zip(&written)
-            .map(|(f, path)| {
+            .zip(versions)
+            .map(|((f, path), listed)| {
                 serde_json::json!({
                     "name": f.name,
+                    "version": listed.version,
                     "size": f.size,
                     "codec": f.codec,
                     "reads": f.reads,

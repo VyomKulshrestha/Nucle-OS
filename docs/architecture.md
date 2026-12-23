@@ -2115,8 +2115,14 @@ an error: their strands used to be put together as they came, so the file
 table was a mixture of both.
 
 `NucleOS::archive_header()` builds the header from the catalog (default codec
-= the one most files use) and `strands_with_header()` returns it ahead of
-every stored strand. `nucle bootstrap export <out.fasta>` writes that FASTA;
+= the one most files use). `nucle bootstrap export <out.fasta>` writes a
+pool's strands behind a header that lists exactly those (`nucle_vfs::export`):
+the current version of each file, or every version with `--all-versions`. They
+come file by file, by name, version and strand number, so one pool always
+gives the same file, and the command names the older versions it left out.
+Before, an export also held the strands of older versions, which its header
+did not list, in an order that changed each time; such exports read as they
+did. `nucle restore` writes an older version as `<name>.v<version>`.
 `nucle bootstrap inspect <reads>` recovers the file table from FASTA, an
 order sheet's CSV or one sequence per line, with no pool or `state.json`.
 

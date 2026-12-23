@@ -654,10 +654,14 @@ enum HardwareSubcommand {
 
 #[derive(Subcommand, Debug, Clone)]
 enum BootstrapAction {
-    /// Write every pool strand, header strands first, as FASTA
+    /// Write the strands of every file's current version, with a header that
+    /// lists them, as FASTA
     Export {
         /// Output FASTA path
         out: String,
+        /// Write older versions too, and list them in the header
+        #[arg(long)]
+        all_versions: bool,
     },
     /// Recover the file table from a FASTA or one-sequence-per-line dump
     Inspect {
@@ -770,7 +774,7 @@ fn run() {
         Commands::Tenants => cmd_tenants(&resolve_base_pool_dir(cli.pool_dir.as_deref()), cli.json),
         Commands::Block { action } => cmd_block(action, cli.json),
         Commands::Bootstrap { action } => match action {
-            BootstrapAction::Export { out } => bootstrap_cli::cmd_export(&out, &pool_dir, passphrase.as_deref(), cli.json),
+            BootstrapAction::Export { out, all_versions } => bootstrap_cli::cmd_export(&out, all_versions, &pool_dir, passphrase.as_deref(), cli.json),
             BootstrapAction::Inspect { file, flank } => bootstrap_cli::cmd_inspect(&file, flank.as_deref(), cli.json),
         },
         Commands::Simulate { file, profile, coverage, years, celsius, medium } => {
