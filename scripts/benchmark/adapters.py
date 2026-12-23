@@ -27,6 +27,7 @@ import json
 import pathlib
 import sys
 import tempfile
+import zipfile
 from collections import Counter
 
 from fetch import HERE, default_data_dir
@@ -93,8 +94,12 @@ def lines(path):
 
 def fasta(path):
     """(name, sequence) of every record."""
+    return fasta_records(lines(path))
+
+
+def fasta_records(text):
     name, parts = None, []
-    for line in lines(path):
+    for line in text:
         if line.startswith(">"):
             if name is not None:
                 yield name, "".join(parts)
@@ -106,7 +111,7 @@ def fasta(path):
 
 
 def fastq(path):
-    """The base calls of a gzipped FASTQ file."""
+    """The base calls of a gzipped FASTQ file, given by path or opened."""
     with gzip.open(path, "rt", encoding="ascii") as f:
         for n, line in enumerate(f):
             if n % 4 == 1:
@@ -322,6 +327,58 @@ def erp173549(raw):
     return {name: lambda name=name: erp173549_pool(raw, name) for name in ERP173549_RUNS}
 
 
+# --- DNA-MGC+ ------------------------------------------------------------
+
+MGCPLUS_ZIP = "DNA-MGC+ in vitro experiment data.zip"
+MGCPLUS_CODECS = ("MGC+(A,filtered)", "MGC+(A,unfiltered)", "MGC+(B,filtered)", "MGC+(B,unfiltered)", "DNAAeon", "Hedges")
+MGCPLUS_READS = {
+    "illumina": ("Illumina", "Illumina"),
+    "nanopore_fast": ("Oxford Nanopore/dorado-fast", "nanopore, fast calls"),
+    "nanopore_hac": ("Oxford Nanopore/dorado-hac", "nanopore, high-accuracy calls"),
+    "nanopore_sup": ("Oxford Nanopore/dorado-sup", "nanopore, super-accurate calls"),
+}
+
+
+def mgcplus_clusters(archive, folder, counts):
+    """The strands of the six codecs, one codec after the other. The reads
+    come sorted by codec, by a tag at the end of each strand, so a read is
+    only compared with the strands of its own."""
+    with zipfile.ZipFile(archive) as z:
+        for codec in MGCPLUS_CODECS:
+            with z.open(f"Payloads/{codec}.fasta") as f:
+                names, references = zip(*fasta_records(line.decode("ascii").strip() for line in f))
+            index = KmerIndex(references)
+
+            def assigned():
+                with z.open(f"{folder}/{codec}.fastq.gz") as f:
+                    for read in single_reads(f, counts):
+                        if (strand := index.strand(read)) is None:
+                            counts["unassigned"] += 1
+                        else:
+                            yield strand, read
+
+            yield from zip(names, references, grouped(assigned(), len(references)), strict=True)
+
+
+def mgcplus_pool(raw, name):
+    folder, label = MGCPLUS_READS[name]
+    counts = Counter()
+    return Pool(
+        name,
+        f"DNA-MGC+ in vitro, six codecs, {label}",
+        mgcplus_clusters(raw / MGCPLUS_ZIP, folder, counts),
+        "in two parts. The publishers merged read pairs, cut the primers, kept inserts of 120 to 140 bases (130 ordered) and sorted "
+        "them by codec by the last four bases. We gave each read to the strand of its codec most of its 12-mers come from, if at "
+        "least 10 do and no other strand has as many",
+        counts,
+        source=[raw / MGCPLUS_ZIP / "Source file" / "udhr_4.zlib"],
+    )
+
+
+def mgcplus(raw):
+    return {name: lambda name=name: mgcplus_pool(raw, name) for name in MGCPLUS_READS}
+
+
 # --- LCRC ----------------------------------------------------------------
 
 LCRC_PRIMERS = "ATAATTGGCTCCTGCTTGCA", "AATGTAGGCGGAAAGTGCAA"
@@ -424,7 +481,7 @@ def ageing(raw):
     return {name: lambda name=name: ageing_pool(raw, name) for name in AGEING_RUNS}
 
 
-ADAPTERS = {"cnr": cnr, "dnaformer": dnaformer, "erp173549": erp173549, "lcrc": lcrc, "ageing": ageing}
+ADAPTERS = {"cnr": cnr, "dnaformer": dnaformer, "erp173549": erp173549, "mgcplus": mgcplus, "lcrc": lcrc, "ageing": ageing}
 
 
 # --- Writing -------------------------------------------------------------

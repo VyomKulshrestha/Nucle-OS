@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import zipfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
@@ -145,6 +146,18 @@ class Adapters(Folder):
         self.assertEqual(pool.counts, {"sequenced": 5, "with_n": 1, "unassigned": 1})
         self.assertEqual(self.names, ("hedges_0000", "rs_max_0000"))
         self.assertIn("low fidelity, 5 copies", pool.title)
+
+    def test_mgcplus_reads_every_codec_from_the_archive(self):
+        strands = {codec: [strand(10 * i + j, 130) for j in range(2)] for i, codec in enumerate(adapters.MGCPLUS_CODECS)}
+        with zipfile.ZipFile(self.raw / adapters.MGCPLUS_ZIP, "w") as z:
+            for codec, (a, b) in strands.items():
+                z.writestr(f"Payloads/{codec}.fasta", f">{codec}_0\n{a}\n>{codec}_1\n{b}\n")
+                write_fastq(self.raw / "reads", [b, a[:60] + a[61:], b, strand(99, 130)])
+                z.write(self.raw / "reads", f"Oxford Nanopore/dorado-fast/{codec}.fastq.gz")
+        pool, clusters = self.pool("mgcplus", "nanopore_fast")
+        self.assertEqual(clusters, [c for a, b in strands.values() for c in ((a, [a[:60] + a[61:]]), (b, [b, b]))])
+        self.assertEqual(self.names[-1], "Hedges_1")
+        self.assertEqual(pool.counts, {"sequenced": 24, "unassigned": 6})
 
     def test_lcrc_merges_pairs_and_cuts_out_what_lies_between_the_primers(self):
         forward, reverse = adapters.LCRC_PRIMERS

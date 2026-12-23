@@ -83,7 +83,8 @@ def download(entry, path):
                 with open(partial, "ab" if resumed else "wb") as out:
                     shutil.copyfileobj(response, out, CHUNK)
         except (urllib.error.URLError, OSError) as error:
-            if isinstance(error, urllib.error.HTTPError) and error.code in (401, 403, 404, 410):
+            # ENA now and then answers 403 for a file it serves a minute later.
+            if isinstance(error, urllib.error.HTTPError) and error.code in (401, 404, 410):
                 raise
             print(f"  {entry['name']}: {error}; retrying", flush=True)
             time.sleep(min(60, 2**attempt))
