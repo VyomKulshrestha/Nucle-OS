@@ -23,6 +23,7 @@
 //! low-maintenance information storage in synthesized DNA."
 //! Nature, 494(7435), 77-80.
 
+use crate::assemble::{in_order, Numbered};
 use crate::base::{DnaCodec, DnaError, DnaStrand, Nucleotide, StrandCollection};
 use serde::{Serialize, Deserialize};
 
@@ -45,6 +46,12 @@ use serde::{Serialize, Deserialize};
 /// a few tens of KB (e.g. this very README, once it grew past ~2KB of
 /// no-overlap-encoded payload).
 const STRAND_INDEX_TRITS: usize = 12;
+
+/// Strands that many trits can number.
+const MAX_STRANDS: usize = 3usize.pow(STRAND_INDEX_TRITS as u32);
+
+/// Trits to a byte.
+const TRITS_PER_BYTE: usize = 6;
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -126,6 +133,51 @@ impl TernaryCodec {
         &self.config
     }
 
+    /// Trits from the start of one strand to the start of the next.
+    fn step(&self) -> usize {
+        if self.config.overlap >= self.config.strand_length {
+            1 // Prevent zero or negative step
+        } else {
+            self.config.strand_length - self.config.overlap
+        }
+    }
+
+    /// Strands a file of `len` bytes takes.
+    fn strands_for(&self, len: usize) -> usize {
+        let trits = len.saturating_add(4).saturating_mul(TRITS_PER_BYTE);
+        1 + trits.saturating_sub(self.config.strand_length).div_ceil(self.step())
+    }
+
+    /// The largest file this codec can number the strands of. The payload
+    /// is the file after its 4-byte length, 6 trits to a byte.
+    pub fn max_bytes(&self) -> usize {
+        ((MAX_STRANDS - 1) * self.step() + self.config.strand_length) / TRITS_PER_BYTE - 4
+    }
+
+    /// The payload trits of strand `number`.
+    fn payload_trits(&self, number: usize, payload: &[Nucleotide]) -> Result<Vec<u8>, DnaError> {
+        let mut trits = Self::nucleotides_to_trits(payload, self.config.seed_base)?;
+        // Reverse the whitening `encode` applied, using this strand's own
+        // number for its absolute position -- see `whiten_segment`'s doc
+        // comment for why this is done strand by strand.
+        Self::whiten_segment(&mut trits, number * self.step(), true);
+        Ok(trits)
+    }
+
+    /// The file's length, which its first 24 trits hold.
+    fn length_in<'a>(&self, strand: &dyn Fn(usize) -> Option<&'a [Nucleotide]>) -> Option<usize> {
+        const LENGTH_TRITS: usize = 4 * TRITS_PER_BYTE;
+        let mut head = Vec::new();
+        let mut number = 0;
+        while head.len() < LENGTH_TRITS {
+            let trits = self.payload_trits(number, strand(number)?).ok()?;
+            head.extend(trits.into_iter().take(self.step()));
+            number += 1;
+        }
+        let length = Self::trits_to_bytes(&head[..LENGTH_TRITS]).ok()?;
+        usize::try_from(u32::from_be_bytes(length.try_into().ok()?)).ok().filter(|&len| self.strands_for(len) <= MAX_STRANDS)
+    }
+
     /// Convert a byte slice to a vector of ternary (base-3) digits.
     ///
     /// Each byte (0–255) is converted to base-3 representation.
@@ -133,13 +185,11 @@ impl TernaryCodec {
     ///
     /// We prepend the original data length as a 4-byte (u32) header
     /// so decoding knows where the real data ends.
-    fn bytes_to_trits(data: &[u8]) -> Vec<u8> {
+    fn bytes_to_trits(length: u32, data: &[u8]) -> Vec<u8> {
         let mut trits = Vec::new();
 
         // Encode data length as a 4-byte header (u32 big-endian)
-        let len = data.len() as u32;
-        let len_bytes = len.to_be_bytes();
-        for &byte in &len_bytes {
+        for &byte in &length.to_be_bytes() {
             Self::byte_to_trits(byte, &mut trits);
         }
 
@@ -238,11 +288,7 @@ impl TernaryCodec {
     /// Split ternary data into overlapping segments for strand encoding.
     fn segment_trits(&self, trits: &[u8]) -> Vec<Vec<u8>> {
         let strand_len = self.config.strand_length;
-        let step = if self.config.overlap >= strand_len {
-            1 // Prevent zero or negative step
-        } else {
-            strand_len - self.config.overlap
-        };
+        let step = self.step();
 
         let mut segments = Vec::new();
 
@@ -365,8 +411,18 @@ impl DnaCodec for TernaryCodec {
             return Err(DnaError::EncodingError("empty input data".into()));
         }
 
+        let length = u32::try_from(data.len()).ok().filter(|_| data.len() <= self.max_bytes()).ok_or_else(|| {
+            DnaError::EncodingError(format!(
+                "the ternary codec numbers its strands with {STRAND_INDEX_TRITS} base-3 digits, so it takes files up to {} bytes \
+                 ({MAX_STRANDS} strands); this one is {}. Split it into parts: only the fountain codec has no such limit, and \
+                 its encoding time grows too fast for a file this size",
+                self.max_bytes(),
+                data.len()
+            ))
+        })?;
+
         // Step 1: Convert bytes → ternary digits (with length header)
-        let trits = Self::bytes_to_trits(data);
+        let trits = Self::bytes_to_trits(length, data);
 
         // Step 2: Segment the trits into strand-length chunks
         let mut segments = self.segment_trits(&trits);
@@ -375,27 +431,13 @@ impl DnaCodec for TernaryCodec {
         // rotating cipher ever sees it -- see `whiten_segment`'s doc
         // comment for why a plain length-header + data trit stream is not
         // safe to feed it directly.
-        let step = if self.config.overlap >= self.config.strand_length {
-            1
-        } else {
-            self.config.strand_length - self.config.overlap
-        };
+        let step = self.step();
         for (idx, segment) in segments.iter_mut().enumerate() {
             Self::whiten_segment(segment, idx * step, false);
         }
 
         // Step 3: Encode each segment into nucleotides
         let mut collection = StrandCollection::new(data.len());
-
-        if segments.len() > 3usize.pow(STRAND_INDEX_TRITS as u32) {
-            return Err(DnaError::EncodingError(format!(
-                "input requires {} strands, which exceeds this codec's index \
-                 header capacity of {} (STRAND_INDEX_TRITS = {})",
-                segments.len(),
-                3usize.pow(STRAND_INDEX_TRITS as u32),
-                STRAND_INDEX_TRITS
-            )));
-        }
 
         for (idx, segment) in segments.iter().enumerate() {
             let nucleotides =
@@ -425,147 +467,61 @@ impl DnaCodec for TernaryCodec {
             return Err(DnaError::DecodingError("no strands to decode".into()));
         }
 
-        // Step 1: Extract strand indices and payload nucleotides
-        let mut indexed_payloads: Vec<(usize, Vec<Nucleotide>)> = Vec::new();
-
-        for strand in &strands.strands {
-            let bases = strand.bases();
-            if bases.len() < STRAND_INDEX_TRITS + 1 {
-                return Err(DnaError::DecodingError(
-                    "strand too short for header".into(),
-                ));
-            }
-
-            // Decode the fixed-width index header
-            let idx_nucs = &bases[0..STRAND_INDEX_TRITS];
-            let idx_trits =
-                Self::nucleotides_to_trits(idx_nucs, self.config.seed_base)?;
-            let idx = idx_trits
-                .iter()
-                .fold(0usize, |acc, &t| acc * 3 + t as usize);
-
-            // Payload is everything after the index header
-            let payload = bases[STRAND_INDEX_TRITS..].to_vec();
-            indexed_payloads.push((idx, payload));
-        }
-
-        // Step 2: Sort by index and reconstruct
-        indexed_payloads.sort_by_key(|(idx, _)| *idx);
-
-        let step = if self.config.overlap >= self.config.strand_length {
-            1
-        } else {
-            self.config.strand_length - self.config.overlap
-        };
-
-        // Step 3: Use the first strand set (no overlap reconstruction needed
-        // for basic decoding — overlap provides redundancy for error correction)
-        if self.config.overlap == 0 {
-            // No overlap: concatenate all payloads in order
-            let mut all_trits = Vec::new();
-
-            for (idx, payload) in &indexed_payloads {
-                let mut trits = Self::nucleotides_to_trits(
-                    payload,
-                    self.config.seed_base,
-                )?;
-                // Reverse the per-segment whitening `encode` applied,
-                // using this strand's own index for its absolute
-                // position -- see `whiten_segment`'s doc comment for why
-                // this has to happen per-strand rather than once after
-                // reassembly.
-                Self::whiten_segment(&mut trits, *idx * step, true);
-                all_trits.extend(trits);
-            }
-
-            // Decode trits to bytes
-            // First 24 trits (4 bytes) are the length header
-            if all_trits.len() < 24 {
-                return Err(DnaError::DecodingError(
-                    "insufficient data for length header".into(),
-                ));
-            }
-
-            let all_bytes = Self::trits_to_bytes(&all_trits)?;
-
-            // Extract original length from header
-            if all_bytes.len() < 4 {
-                return Err(DnaError::DecodingError(
-                    "insufficient bytes for length header".into(),
-                ));
-            }
-
-            let original_len = u32::from_be_bytes([
-                all_bytes[0],
-                all_bytes[1],
-                all_bytes[2],
-                all_bytes[3],
-            ]) as usize;
-
-            // Extract the original data
-            let data_start = 4;
-            let data_end = data_start + original_len;
-
-            if data_end > all_bytes.len() {
-                return Err(DnaError::DecodingError(format!(
-                    "claimed length {} exceeds decoded data ({} bytes available)",
-                    original_len,
-                    all_bytes.len() - data_start
-                )));
-            }
-
-            Ok(all_bytes[data_start..data_end].to_vec())
-        } else {
-            // With overlap: use the non-overlapping portions of each strand
-            let mut all_trits = Vec::new();
-
-            for (i, (idx, payload)) in indexed_payloads.iter().enumerate() {
-                let mut trits = Self::nucleotides_to_trits(
-                    payload,
-                    self.config.seed_base,
-                )?;
-                Self::whiten_segment(&mut trits, *idx * step, true);
-
-                if i == indexed_payloads.len() - 1 {
-                    // Last strand: take all remaining trits
-                    all_trits.extend(&trits);
-                } else {
-                    // Take only the non-overlapping portion
-                    let take = step.min(trits.len());
-                    all_trits.extend(&trits[..take]);
+        // Step 1: Split each strand into its number and its payload
+        let arrived: Vec<Numbered> = strands
+            .strands
+            .iter()
+            .map(|strand| match strand.bases().split_at_checked(STRAND_INDEX_TRITS) {
+                Some((number, payload)) if !payload.is_empty() => {
+                    let number = Self::nucleotides_to_trits(number, self.config.seed_base).ok();
+                    (number.map(|trits| trits.iter().fold(0, |acc, &t| acc * 3 + usize::from(t))), payload)
                 }
-            }
+                _ => (None, &[][..]),
+            })
+            .collect();
 
-            // Ensure trit count is a multiple of 6 for byte conversion
-            let usable_len = (all_trits.len() / 6) * 6;
-            let all_bytes = Self::trits_to_bytes(&all_trits[..usable_len])?;
-
-            if all_bytes.len() < 4 {
-                return Err(DnaError::DecodingError(
-                    "insufficient bytes for length header".into(),
-                ));
-            }
-
-            let original_len = u32::from_be_bytes([
-                all_bytes[0],
-                all_bytes[1],
-                all_bytes[2],
-                all_bytes[3],
-            ]) as usize;
-
-            let data_start = 4;
-            let data_end = data_start + original_len;
-
-            if data_end > all_bytes.len() {
-                return Err(DnaError::DecodingError(format!(
-                    "claimed length {} exceeds decoded data ({} bytes available)",
-                    original_len,
-                    all_bytes.len() - data_start
-                )));
-            }
-
-            Ok(all_bytes[data_start..data_end].to_vec())
+        // Step 2: Put the payloads in order. The file starts with its
+        // length, which says how many strands there should be.
+        let placed = in_order(&arrived, |strand| self.length_in(strand).map(|len| self.strands_for(len)))?;
+        let length = self
+            .length_in(&|k| placed.get(k).copied())
+            .ok_or_else(|| DnaError::DecodingError("the first strands do not hold the file's length".into()))?;
+        if strands.original_size > 0 && length != strands.original_size {
+            return Err(DnaError::DecodingError(format!(
+                "the strands say the file is {length} bytes, not {}",
+                strands.original_size
+            )));
         }
+
+        // Step 3: Join them. Strands overlap by the configured length, which
+        // is redundancy for error correction: each gives the trits up to
+        // where the next one starts, and the last gives all it has.
+        let step = self.step();
+        let total = (4 + length) * TRITS_PER_BYTE;
+        let strand_error = |number: usize, what: String| {
+            DnaError::DecodingError(format!("strand {number} of {} (from 0) is damaged: {what}", placed.len()))
+        };
+        let mut all_trits = Vec::with_capacity(total);
+        for (number, payload) in placed.iter().enumerate() {
+            let full = self.config.strand_length;
+            let take = if number + 1 == placed.len() { full } else { step }.min(total - all_trits.len());
+            // An extra or missing base in the part another strand repeats
+            // does no harm.
+            if payload.len() < take || (step == full && payload.len() != full) {
+                return Err(strand_error(number, format!("{} bases where {full} belong", payload.len())));
+            }
+            let trits = self.payload_trits(number, payload).map_err(|e| strand_error(number, e.to_string()))?;
+            all_trits.extend_from_slice(&trits[..take]);
+        }
+
+        // Step 4: Turn the trits back into bytes, leaving the filler after
+        // them out of it.
+        let mut bytes = Vec::with_capacity(4 + length);
+        for (i, group) in all_trits.chunks(TRITS_PER_BYTE).enumerate() {
+            let number = (i * TRITS_PER_BYTE / step).min(placed.len() - 1);
+            bytes.extend(Self::trits_to_bytes(group).map_err(|e| strand_error(number, e.to_string()))?);
+        }
+        Ok(bytes.split_off(4))
     }
 }
 
@@ -696,6 +652,92 @@ mod tests {
             "bits_per_nucleotide {} outside expected range",
             bpn
         );
+    }
+
+    /// The strands used to be sorted by number and run together, so a copy
+    /// or a gap shifted everything after it into other bytes.
+    #[test]
+    fn strands_that_are_missing_or_copied_are_not_run_together() {
+        for config in [TernaryConfig::no_overlap(), TernaryConfig::default()] {
+            let codec = TernaryCodec::new(config);
+            let data: Vec<u8> = (0..200u8).map(|i| i.wrapping_mul(37)).collect();
+            let encoded = codec.encode(&data).unwrap();
+            let n = encoded.strand_count();
+            let mut copied = encoded.clone();
+            copied.strands.insert(0, encoded.strands[3].clone());
+            assert_eq!(codec.decode(&copied).unwrap(), data);
+            for lost in 1..n {
+                let mut missing = encoded.clone();
+                missing.strands.remove(lost);
+                missing.strands.push(encoded.strands[lost - 1].clone());
+                let err = codec.decode(&missing).unwrap_err().to_string();
+                assert!(err.contains(&format!("1 of {n} strands are missing (numbers from 0: {lost})")), "{err}");
+            }
+        }
+    }
+
+    /// Bases that no byte could have been written as name their strand.
+    #[test]
+    fn a_damaged_strand_is_named() {
+        let codec = TernaryCodec::new(TernaryConfig::no_overlap());
+        let encoded = codec.encode(&[9; 100]).unwrap();
+        let mut bases = encoded.strands[2].bases().to_vec();
+        bases[40] = bases[39];
+        let mut damaged = encoded.clone();
+        damaged.strands[2] = DnaStrand::new(bases.clone());
+        let err = codec.decode(&damaged).unwrap_err().to_string();
+        assert!(err.contains("strand 2 of 5 (from 0) is damaged"), "{err}");
+        bases.pop();
+        damaged.strands[2] = DnaStrand::new(bases);
+        let err = codec.decode(&damaged).unwrap_err().to_string();
+        assert!(err.contains("strand 2 of 5 (from 0) is damaged: 149 bases where 150 belong"), "{err}");
+    }
+
+    /// Only the first half of an overlapped strand is read, so noise that
+    /// changes the length of the other half does not lose the file.
+    #[test]
+    fn an_overlapped_strand_may_be_longer_or_shorter_past_the_part_that_counts() {
+        let codec = TernaryCodec::default_codec();
+        let data: Vec<u8> = (0..100u8).map(|i| i.wrapping_mul(53)).collect();
+        let encoded = codec.encode(&data).unwrap();
+        let mut noisy = encoded.clone();
+        let mut shorter = encoded.strands[1].bases().to_vec();
+        shorter.truncate(150);
+        noisy.strands[1] = DnaStrand::new(shorter);
+        let mut longer = encoded.strands[2].bases().to_vec();
+        let last = *longer.last().unwrap();
+        longer.push(if last == Nucleotide::A { Nucleotide::C } else { Nucleotide::A });
+        noisy.strands[2] = DnaStrand::new(longer);
+        assert_eq!(codec.decode(&noisy).unwrap(), data);
+    }
+
+    /// A strand length that is not a whole number of bytes used to encode
+    /// into strands that would not decode.
+    #[test]
+    fn every_strand_length_decodes() {
+        for strand_length in [7, 25, 100, 149] {
+            for overlap in [0, 3, strand_length / 2] {
+                let codec = TernaryCodec::new(TernaryConfig { strand_length, overlap, seed_base: Nucleotide::G });
+                for size in [1, 2, 13, 77] {
+                    let data: Vec<u8> = (0..size as u8).map(|i| i.wrapping_mul(91)).collect();
+                    let encoded = codec.encode(&data).unwrap();
+                    assert_eq!(encoded.strand_count(), codec.strands_for(size), "{strand_length}/{overlap}, {size} bytes");
+                    assert_eq!(codec.decode(&encoded).as_ref(), Ok(&data), "{strand_length}/{overlap}, {size} bytes");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_size_limit_is_the_one_the_strand_numbers_give() {
+        let codec = TernaryCodec::new(TernaryConfig::no_overlap());
+        assert_eq!(codec.max_bytes(), 13_286_021);
+        assert_eq!(codec.strands_for(codec.max_bytes()), MAX_STRANDS);
+        assert_eq!(codec.strands_for(codec.max_bytes() + 1), MAX_STRANDS + 1);
+        let err = codec.encode(&vec![0; codec.max_bytes() + 1]).unwrap_err().to_string();
+        assert!(err.contains("up to 13286021 bytes"), "{err}");
+        let overlapped = TernaryCodec::default_codec();
+        assert_eq!(overlapped.strands_for(overlapped.max_bytes() + 1), MAX_STRANDS + 1);
     }
 
     #[test]

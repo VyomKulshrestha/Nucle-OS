@@ -22,6 +22,7 @@
 //! assert_eq!(strand.len(), 8);
 //! ```
 
+mod assemble;
 pub mod base;
 pub mod constraints;
 pub mod ternary;

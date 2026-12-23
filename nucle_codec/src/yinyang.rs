@@ -27,8 +27,10 @@
 //! archiving using the yin-yang codec system." Nature Computational Science,
 //! 2, 234–242.
 
+use crate::assemble::{in_order, Numbered};
 use crate::base::{DnaCodec, DnaError, DnaStrand, Nucleotide, StrandCollection};
 use crate::constraints::{ConstraintConfig, ConstraintValidator};
+use crate::ternary::{TernaryCodec, TernaryConfig};
 use serde::{Serialize, Deserialize};
 
 // ---------------------------------------------------------------------------
@@ -244,6 +246,45 @@ impl YinYangCodec {
 /// The virtual initial base used for the Yin rule's context.
 const VIRTUAL_BASE: Nucleotide = Nucleotide::A;
 
+/// Bases of the 2-byte strand number each strand starts with.
+const INDEX_BASES: usize = 8;
+
+/// Strands a 2-byte number can tell apart.
+const MAX_STRANDS: usize = 1 << 16;
+
+impl YinYangCodec {
+    /// Payload bases per strand, after its number.
+    fn payload_bases(&self) -> usize {
+        if self.config.strand_length > INDEX_BASES {
+            self.config.strand_length - INDEX_BASES
+        } else {
+            4 // minimum
+        }
+    }
+
+    /// The largest file this codec can number the strands of. The payload
+    /// is the file after its 4-byte length, 4 bases to a byte.
+    pub fn max_bytes(&self) -> usize {
+        MAX_STRANDS * self.payload_bases() / 4 - 4
+    }
+
+    /// Strands a file of `len` bytes takes.
+    fn strands_for(&self, len: usize) -> usize {
+        len.saturating_add(4).saturating_mul(4).div_ceil(self.payload_bases())
+    }
+
+    /// The file's length, which its first 16 payload bases hold.
+    fn length_in<'a>(&self, strand: &dyn Fn(usize) -> Option<&'a [Nucleotide]>) -> Option<usize> {
+        let payload_bases = self.payload_bases();
+        let mut head: Vec<Nucleotide> = Vec::new();
+        for k in 0..16usize.div_ceil(payload_bases) {
+            head.extend(strand(k)?.iter().take(payload_bases));
+        }
+        let length = Self::decode_bits(head.get(..16)?, VIRTUAL_BASE).ok()?;
+        usize::try_from(u32::from_be_bytes(length.try_into().ok()?)).ok()
+    }
+}
+
 impl DnaCodec for YinYangCodec {
     fn name(&self) -> &str {
         "yin-yang"
@@ -254,9 +295,20 @@ impl DnaCodec for YinYangCodec {
             return Err(DnaError::EncodingError("empty input data".into()));
         }
 
+        // The 2-byte strand number runs out long before the 4-byte length.
+        // It used to wrap, and the file came back scrambled.
+        let length = u32::try_from(data.len()).ok().filter(|_| data.len() <= self.max_bytes()).ok_or_else(|| {
+            DnaError::EncodingError(format!(
+                "yin-yang numbers its strands with 16 bits, so it takes files up to {} bytes ({MAX_STRANDS} strands); this one is {}. \
+                 The ternary codec takes files up to {} bytes",
+                self.max_bytes(),
+                data.len(),
+                TernaryCodec::new(TernaryConfig::no_overlap()).max_bytes()
+            ))
+        })?;
+
         // Step 1: Prepend a 4-byte (u32) length header
-        let len = data.len() as u32;
-        let mut payload = len.to_be_bytes().to_vec();
+        let mut payload = length.to_be_bytes().to_vec();
         payload.extend_from_slice(data);
 
         // Step 2: Encode the entire payload to nucleotides
@@ -264,11 +316,7 @@ impl DnaCodec for YinYangCodec {
 
         // Step 3: Segment into strands with index headers
         // Strand structure: [2-byte index → 8 nt (direct 2-bit map)] [payload nucleotides]
-        let strand_payload_len = if self.config.strand_length > 8 {
-            self.config.strand_length - 8
-        } else {
-            4 // minimum
-        };
+        let strand_payload_len = self.payload_bases();
 
         let validator = if self.config.screen_constraints {
             Some(ConstraintValidator::new(self.config.constraint_config.clone()))
@@ -280,8 +328,9 @@ impl DnaCodec for YinYangCodec {
 
         for (idx, chunk) in all_nucs.chunks(strand_payload_len).enumerate() {
             // Encode strand index as 2 bytes → 8 nucleotides using direct encoding
-            let idx_u16 = idx as u16;
-            let idx_bytes = idx_u16.to_be_bytes();
+            let idx_bytes = u16::try_from(idx)
+                .map_err(|_| DnaError::EncodingError(format!("strand {idx} is past the 16-bit strand number")))?
+                .to_be_bytes();
             let idx_nucs = Self::encode_bits(&idx_bytes, VIRTUAL_BASE)?;
 
             // Assemble strand: [index nt][payload nt]
@@ -307,64 +356,65 @@ impl DnaCodec for YinYangCodec {
             return Err(DnaError::DecodingError("no strands to decode".into()));
         }
 
-        // Step 1: Parse each strand — extract index and payload nucleotides
-        let mut indexed_payloads: Vec<(usize, Vec<Nucleotide>)> = Vec::new();
-
-        for strand in &strands.strands {
-            let bases = strand.bases();
-
-            if bases.len() < 12 {
-                return Err(DnaError::DecodingError(
-                    "strand too short for yin-yang header".into(),
-                ));
-            }
-
-            // Decode 8-nt index header → 2 bytes
-            let idx_nucs = &bases[0..8];
-            let idx_bytes = Self::decode_bits(idx_nucs, VIRTUAL_BASE)?;
-            let idx = u16::from_be_bytes([idx_bytes[0], idx_bytes[1]]) as usize;
-
-            // Payload is everything after the 8-nt header
-            let payload = bases[8..].to_vec();
-            indexed_payloads.push((idx, payload));
+        // Step 1: Split each strand into its number and its payload. A last
+        // strand can carry as little as two bases.
+        let mut arrived: Vec<Numbered> = strands
+            .strands
+            .iter()
+            .map(|strand| match strand.bases().split_at_checked(INDEX_BASES) {
+                Some((number, payload)) if !payload.is_empty() => {
+                    let number = Self::decode_bits(number, VIRTUAL_BASE).ok();
+                    (number.map(|b| usize::from(u16::from_be_bytes([b[0], b[1]]))), payload)
+                }
+                _ => (None, &[][..]),
+            })
+            .collect();
+        if self.strands_for(strands.original_size) > MAX_STRANDS {
+            unwrap_numbers(&mut arrived);
         }
 
-        // Step 2: Sort by index and concatenate nucleotides
-        indexed_payloads.sort_by_key(|(idx, _)| *idx);
-
-        let mut all_nucs: Vec<Nucleotide> = Vec::new();
-        for (_idx, payload) in &indexed_payloads {
-            all_nucs.extend(payload);
-        }
-
-        // Step 3: Decode nucleotides back to bytes
-        // Ensure nucleotide count is a multiple of 4 (trim padding if needed)
-        let usable_len = (all_nucs.len() / 4) * 4;
-        let all_bytes = Self::decode_bits(&all_nucs[..usable_len], VIRTUAL_BASE)?;
-
-        // Step 4: Extract length header and return original data
-        if all_bytes.len() < 4 {
-            return Err(DnaError::DecodingError(
-                "decoded data too short for length header".into(),
-            ));
-        }
-
-        let original_len = u32::from_be_bytes([
-            all_bytes[0],
-            all_bytes[1],
-            all_bytes[2],
-            all_bytes[3],
-        ]) as usize;
-
-        if all_bytes.len() < 4 + original_len {
+        // Step 2: Put the payloads in order. The file starts with its
+        // length, which says how many strands there should be.
+        let placed = in_order(&arrived, |strand| self.length_in(strand).map(|len| self.strands_for(len)))?;
+        let length = self
+            .length_in(&|k| placed.get(k).copied())
+            .ok_or_else(|| DnaError::DecodingError("the first strands do not hold the file's length".into()))?;
+        if strands.original_size > 0 && length != strands.original_size {
             return Err(DnaError::DecodingError(format!(
-                "decoded {} bytes but header says {} expected",
-                all_bytes.len() - 4,
-                original_len
+                "the strands say the file is {length} bytes, not {}",
+                strands.original_size
             )));
         }
 
-        Ok(all_bytes[4..4 + original_len].to_vec())
+        // Step 3: Join them. Every strand but the last is full, and the last
+        // may come out of error correction padded to the others' length.
+        let payload_bases = self.payload_bases();
+        let total = 4 * (4 + length);
+        let mut all_nucs: Vec<Nucleotide> = Vec::with_capacity(total);
+        for (number, payload) in placed.iter().enumerate() {
+            let expected = payload_bases.min(total - all_nucs.len());
+            let last = number + 1 == placed.len();
+            if payload.len() < expected || (!last && payload.len() > expected) {
+                return Err(DnaError::DecodingError(format!(
+                    "strand {number} of {} (from 0) carries {} bases where {expected} belong",
+                    placed.len(),
+                    payload.len()
+                )));
+            }
+            all_nucs.extend_from_slice(&payload[..expected]);
+        }
+        Ok(Self::decode_bits(&all_nucs, VIRTUAL_BASE)?.split_off(4))
+    }
+}
+
+/// Undoes the wrap of 16-bit strand numbers in a file of more than
+/// [`MAX_STRANDS`] strands, as written before the encoder refused them. The
+/// strands have to come in the order they were written, as a pool keeps
+/// them; one whose number does not fit its place loses it, and
+/// [`in_order`] goes by the place.
+fn unwrap_numbers(arrived: &mut [Numbered]) {
+    for (place, (number, _)) in arrived.iter_mut().enumerate() {
+        *number = number.filter(|&n| n == place % MAX_STRANDS).map(|_| place);
     }
 }
 
@@ -528,6 +578,76 @@ mod tests {
             "bits_per_nucleotide {:.3} too low for yin-yang",
             bpn
         );
+    }
+
+    fn random_bytes(size: usize, seed: u64) -> Vec<u8> {
+        let mut rng = crate::stable_rng::StableRng::seed_from_u64(seed);
+        (0..size).map(|_| rng.gen_u8()).collect()
+    }
+
+    /// The last strand of a 32-byte file carries two bases, which the
+    /// decoder used to call too short: one size in 71 could not be read.
+    #[test]
+    fn every_length_of_last_strand_decodes() {
+        let codec = YinYangCodec::default_codec();
+        for size in 1..=150 {
+            let data = random_bytes(size, size as u64);
+            assert_eq!(codec.decode(&codec.encode(&data).unwrap()).as_ref(), Ok(&data), "{size} bytes");
+        }
+    }
+
+    /// Past 65,536 strands the number wrapped and the file came back
+    /// scrambled.
+    #[test]
+    fn a_file_with_more_strands_than_numbers_is_refused() {
+        let codec = YinYangCodec::default_codec();
+        assert_eq!(codec.max_bytes(), 2_326_524);
+        let err = codec.encode(&vec![7; codec.max_bytes() + 1]).unwrap_err().to_string();
+        assert!(err.contains("up to 2326524 bytes") && err.contains("ternary codec"), "{err}");
+
+        let data = random_bytes(codec.max_bytes(), 1);
+        let encoded = codec.encode(&data).unwrap();
+        assert_eq!(encoded.strand_count(), MAX_STRANDS);
+        assert!(codec.decode(&encoded).unwrap() == data);
+    }
+
+    /// Such files are in existing pools, whose strands are kept in order.
+    #[test]
+    fn a_file_stored_with_wrapped_numbers_can_still_be_read() {
+        let codec = YinYangCodec::default_codec();
+        let data = random_bytes(2_400_000, 2);
+        let mut payload = (data.len() as u32).to_be_bytes().to_vec();
+        payload.extend_from_slice(&data);
+        let bases = YinYangCodec::encode_bits(&payload, VIRTUAL_BASE).unwrap();
+        let mut stored = StrandCollection::new(data.len());
+        for (i, chunk) in bases.chunks(142).enumerate() {
+            let mut strand = YinYangCodec::encode_bits(&(i as u16).to_be_bytes(), VIRTUAL_BASE).unwrap();
+            strand.extend_from_slice(chunk);
+            stored.push(DnaStrand::new(strand));
+        }
+        assert_eq!(stored.strand_count(), 67_606);
+        assert!(codec.decode(&stored).unwrap() == data);
+        // One damaged number does not lose the file.
+        let mut bases = stored.strands[66_000].bases().to_vec();
+        bases[7] = bases[7].complement();
+        stored.strands[66_000] = DnaStrand::new(bases);
+        assert!(codec.decode(&stored).unwrap() == data);
+    }
+
+    #[test]
+    fn strands_that_are_missing_or_copied_are_not_run_together() {
+        let codec = YinYangCodec::default_codec();
+        let data = random_bytes(200, 3);
+        let encoded = codec.encode(&data).unwrap();
+        let mut copied = encoded.clone();
+        copied.strands.push(encoded.strands[1].clone());
+        assert_eq!(codec.decode(&copied).unwrap(), data);
+        let mut missing = encoded.clone();
+        missing.strands.remove(2);
+        for strands in [&missing.strands[..], &[&missing.strands[..], &encoded.strands[1..2]].concat()] {
+            let err = codec.decode(&StrandCollection::from_strands(strands.to_vec(), data.len())).unwrap_err().to_string();
+            assert!(err.contains("1 of 6 strands are missing (numbers from 0: 2)"), "{err}");
+        }
     }
 
     #[test]

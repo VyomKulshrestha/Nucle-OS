@@ -1166,6 +1166,20 @@ reads is limited by coverage, not decoding: that pool's coverage spread
 leaves more strands with no read at all than 16 parity strands can replace.
 Parity planned for the channel brings it to 10 of 10 (see
 [Parity planning](#parity-planning)).
+### Putting strands back in order
+
+Ternary and Yin-Yang strands are placed by their numbers
+(`nucle_codec::assemble`), and the length at the start of the file says how
+many there should be. Copies that agree count once, a majority settles
+copies that do not, and strands past the end are ignored. When the right
+number of strands arrives in order, as from a pool, a strand whose number
+was misread is still taken for the one at its place. Anything else that is
+missing or disputed is an error that lists the strand numbers. The decoders
+used to sort by number and join what they had, so a duplicate or a gap
+shifted everything after it and other bytes came back as the file. The
+Yin-Yang decoder also called a last strand of two payload bases too short,
+so without parity one file size in 71 (32 bytes, 103, 174 and so on) was
+stored and could not be read.
 
 ## Error Correction Architecture
 
