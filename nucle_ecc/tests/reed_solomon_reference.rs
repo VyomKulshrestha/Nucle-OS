@@ -2,9 +2,9 @@
 //!
 //! Parity written by earlier versions is in stored pools, so the encoder
 //! has to go on making the same bytes, and the decoder has to accept and
-//! refuse the same words. `reference` is the earlier code: bitwise field
-//! arithmetic, a full Lagrange interpolation for every parity byte, and
-//! Gao's decoder at every byte position.
+//! refuse the same words. `reference` is the earlier algorithm, as free
+//! functions: bitwise field arithmetic, a full Lagrange interpolation for
+//! every parity byte, and Gao's decoder at every byte position.
 
 use nucle_codec::stable_rng::StableRng;
 use nucle_ecc::reed_solomon::{ReedSolomon, RsConfig, GF256};
@@ -266,16 +266,22 @@ fn parity_bytes_are_unchanged() {
     // Every stripe size, with all the parity that fits: the first parity
     // strand, the last and one between. Strand i's share of the parity at
     // point x depends on x and the number of data strands, not on how many
-    // parity strands there are.
+    // parity strands there are. With NUCLE_RS_ALL set, every one of the
+    // 32,640 parity strands there can be.
+    let all = std::env::var_os("NUCLE_RS_ALL").is_some();
+    let mut compared = 0;
     for k in 1..=255 {
         let data = random_rows(&mut rng, k, 1);
         let most = 256 - k;
         let made = ReedSolomon::new(RsConfig::new(most)).encode_block(&data).unwrap();
         assert_eq!(made.len(), most);
-        for j in [0, rng.gen_range(0..most), most - 1] {
+        let some = [0, rng.gen_range(0..most), most - 1];
+        for j in (0..most).filter(|j| all || some.contains(j)) {
             assert_eq!(made[j], reference::parity_strand(&data, j), "{k} data strands, parity strand {j}");
+            compared += 1;
         }
     }
+    println!("{compared} parity strands, all as before");
     assert_same_parity(&mut rng, 240, 16, 1);
     for _ in 0..20 {
         let k = rng.gen_range(1..100);
@@ -293,20 +299,23 @@ fn parity_over_a_short_last_strand_is_unchanged() {
     assert_eq!(ReedSolomon::new(RsConfig::new(5)).encode_block(&data).unwrap(), reference::encode(&data, 5));
 }
 
-/// Random damage from none to past what the parity can correct, erasures
-/// included: the same words decode, to the same data, and the same fail.
+/// Random damage from none to well past what the parity can correct,
+/// erasures included: the same words decode, to the same data, and the same
+/// fail. NUCLE_RS_CASES sets how many words a longer run tries.
 #[test]
 fn the_same_words_decode_to_the_same_data() {
     let mut rng = StableRng::seed_from_u64(3);
     let (mut decoded, mut refused) = (0, 0);
-    let mut shapes: Vec<(usize, usize)> = (0..400).map(|_| (rng.gen_range(1..30), rng.gen_range(1..17))).collect();
+    let cases = std::env::var("NUCLE_RS_CASES").ok().and_then(|n| n.parse().ok()).unwrap_or(400);
+    let mut shapes: Vec<(usize, usize)> = (0..cases).map(|_| (rng.gen_range(1..30), rng.gen_range(1..17))).collect();
     shapes.extend([(240, 16), (255, 1), (254, 2), (250, 6), (3, 253)]);
+    let shapes_tried = shapes.len();
     for (k, parity) in shapes {
         let data = random_rows(&mut rng, k, 2);
         let rs = ReedSolomon::new(RsConfig::new(parity));
         let mut word: Vec<Option<Vec<u8>>> = data.iter().cloned().chain(rs.encode_block(&data).unwrap()).map(Some).collect();
         let erased = rng.gen_range(0..parity + 1);
-        let wrong = rng.gen_range(0..(parity - erased) / 2 + 2);
+        let wrong = rng.gen_range(0..(parity - erased) / 2 + 4);
         for damage in 0..erased + wrong {
             // Point 0 often: the decoder handles it apart.
             let at = if damage == 0 && rng.gen_range(0..4) == 0 { 0 } else { rng.gen_range(0..word.len()) };
@@ -324,5 +333,6 @@ fn the_same_words_decode_to_the_same_data() {
             None => refused += 1,
         }
     }
-    assert!(decoded > 200 && refused > 20, "{decoded} decoded, {refused} refused");
+    println!("{decoded} decoded, {refused} refused, all as before");
+    assert!(decoded > shapes_tried / 4 && refused > shapes_tried / 20, "{decoded} decoded, {refused} refused");
 }

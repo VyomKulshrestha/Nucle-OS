@@ -1282,10 +1282,12 @@ then, and a missing strand is another weighted sum. Only a byte position
 with a nonzero syndrome is corrected, with the Berlekamp-Massey algorithm
 and Forney's formula. Up to half the parity the correction is unique, so
 the answers are Gao's: the parity bytes are the same for all 32,640
-combinations of stripe size and parity, and 6,000 randomly damaged stripes
-decode, or fail, alike. `nucle_ecc/tests/reed_solomon_reference.rs` keeps
-the earlier code to compare with. Processing a file at 16 parity strands
-per stripe, before and after (one core, release build, no noise):
+combinations of stripe size and parity strand, and 20,005 randomly damaged
+stripes decode, or fail, alike. `nucle_ecc/tests/reed_solomon_reference.rs`
+keeps the earlier algorithm to compare with; it tries a sample, and all of
+them with `NUCLE_RS_ALL=1 NUCLE_RS_CASES=20000`. Processing a file at 16
+parity strands per stripe, before and after (one core, release build, no
+noise):
 
 | File | Codec | Write | Clean read |
 |---:|---|---:|---:|
