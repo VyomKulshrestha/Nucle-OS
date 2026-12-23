@@ -69,6 +69,31 @@ program, is logged below and recorded by running the test with
 
 ## Log
 
+- **24 December 2026, NucleOS v0.1.99:** run-time fixes to keeping a file.
+  - A saved pool is flushed to the disk, holds its own checksum and keeps
+    the save before it. A damaged pool opens from that one, with a warning
+    that lists what the audit log says was lost. A system crash used to be
+    able to leave the whole pool as zeros.
+  - The audit log records a change once it is saved, or as not saved. It
+    recorded success first, so a refused store was logged as written.
+  - Two versions of a file stored in the same second get separate archive
+    ids. Each used to list the other's strands as its own.
+  - A read that fails goes on for about a minute, with at least eight
+    retries. It could go on for hours.
+- **24 December 2026, NucleOS v0.1.99:** changes to the CLI, outside the
+  language.
+  - `nucle retrieve` gives back the exact bytes of any file, or fails, and
+    `--output` writes them to a file. A binary file used to be described
+    and not delivered, with exit code 0.
+  - Block devices write blocks as HEDGES strands with a checksum and read
+    each one back before reporting it. At the default settings 20 of 200
+    blocks of 64 bytes could not be read from a rewritable-nanopore image.
+    An image that holds such a block is a version 2 image, which v0.1.98
+    and earlier refuse. A block they wrote has no checksum, and reading it
+    prints a warning until it is written again.
+  - Writes to one image by several processes at once are all kept. Most of
+    twelve were lost, each reported as written.
+  - `encrypt-pool` leaves no plain copy of the pool beside it, or fails.
 - **24 December 2026, NucleOS v0.1.99:** run-time fixes to reading a file
   back. The strands a file is stored as are the same as before.
   - Parity restores a small file that has lost every full-length data
