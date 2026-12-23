@@ -194,6 +194,9 @@ struct TypeChecker {
     /// collecting every top-level function signature. A `test` block's
     /// functions are still registered as its fresh body checker meets them.
     functions_predeclared: bool,
+    /// The annotation of the `let` whose value the `match` about to be checked
+    /// is. Its arms can leave out what this says.
+    expected: Option<TypeExpr>,
     /// Bindings whose inferred type is `Result<Ok, Err>` -- parallel to
     /// `pool_bindings`, but for the structurally different "this is a
     /// Result, not a pool" shape `infer_expr` has no room for (see
@@ -1175,6 +1178,7 @@ impl TypeChecker {
     /// the outer binding would still answer for the name there.
     fn hide_name(&mut self, name: &str) {
         self.forget_binding(name);
+        self.earlier_copy.remove(name);
         self.strands.remove(name);
         self.sequences.remove(name);
         self.loop_vars.iter_mut().for_each(|var| var.hidden |= var.name == name);
@@ -1343,7 +1347,8 @@ impl TypeChecker {
 
     fn check_let_resolved(&mut self, binding: &LetDecl) {
         if self.is_taken(&binding.name) && self.earlier_copy.remove(&binding.name).is_some() {
-            self.forget_binding(&binding.name);
+            self.hide_name(&binding.name);
+            self.pools.remove(&binding.name);
         }
         if self.is_taken(&binding.name) {
             self.report.error(binding.span, "E-BINDING-DUPLICATE", format!("binding '{}' is declared more than once", binding.name));
@@ -1406,14 +1411,14 @@ impl TypeChecker {
         // whatever T is.
         if let Expr::Try(inner) = &binding.expr {
             if let Some(ok_ty) = self.check_try(inner, binding.span) {
-                if ok_ty != binding.annotation {
+                if !agrees(&binding.annotation, &ok_ty) {
                     self.report.error(binding.span, "E-BINDING-TYPE-MISMATCH", format!(
                         "binding '{}' is annotated as {} but '?' unwraps to {}",
                         binding.name, crate::docgen::render_type(&binding.annotation), crate::docgen::render_type(&ok_ty)
                     ));
                 } else {
-                    self.bindings.insert(&binding.name, self.as_bound(binding));
-                    self.bind_closure_value(binding);
+                    let pool = if let TypeExpr::Pool(ty) = &ok_ty { Some(ProbPoolType::of_type(ty)) } else { None };
+                    self.bind_value(binding, pool);
                 }
             }
             return;
@@ -1425,6 +1430,7 @@ impl TypeChecker {
         // the same `binding.expr` shape) since `match` needs its own
         // arm-unification logic, not either of the other two dispatches.
         if let Expr::Match { .. } = &binding.expr {
+            self.expected = Some(binding.annotation.clone());
             if let Some(matched_ty) = self.check_match(&binding.expr, binding.span) {
                 if let Some((expected, matched)) = same_state(&binding.annotation, &matched_ty) {
                     // A pool-valued match is a probabilistic pool binding
@@ -1435,19 +1441,14 @@ impl TypeChecker {
                     if let Some(expected) = expected.error_rate_percent {
                         self.check_binding_rate(binding, expected, &mut pool, "E-BINDING-TYPE-MISMATCH");
                     }
-                    self.pool_bindings.insert(binding.name.clone(), pool);
-                    self.bindings.insert(&binding.name, self.as_bound(binding));
-                } else if binding.annotation != matched_ty {
+                    self.bind_value(binding, Some(pool));
+                } else if !agrees(&binding.annotation, &matched_ty) {
                     self.report.error(binding.span, "E-BINDING-TYPE-MISMATCH", format!(
                         "binding '{}' is annotated as {} but 'match' produces {}",
                         binding.name, crate::docgen::render_type(&binding.annotation), crate::docgen::render_type(&matched_ty)
                     ));
                 } else {
-                    if let TypeExpr::Result(ok, err) = &matched_ty {
-                        self.result_bindings.insert(binding.name.clone(), ((**ok).clone(), (**err).clone()));
-                    }
-                    self.bindings.insert(&binding.name, self.as_bound(binding));
-                    self.bind_closure_value(binding);
+                    self.bind_value(binding, None);
                 }
             }
             return;
@@ -1459,24 +1460,21 @@ impl TypeChecker {
         // `check_err_expr`). Checked before the un-unwrapped Result path
         // below for the same reason `Match`/`Closure` are.
         if let Expr::Ok(inner) = &binding.expr {
-            let expected_err = if let TypeExpr::Result(_, err) = &binding.annotation { Some(err.as_ref()) } else { None };
-            if let Some((ok, err)) = self.check_ok_expr(inner, expected_err, binding.span) {
+            if let Some((ok, err)) = self.check_ok_expr(inner, Some(&binding.annotation), binding.span) {
                 let constructed = TypeExpr::Result(Box::new(ok.clone()), Box::new(err.clone()));
-                if constructed != binding.annotation {
+                if !agrees(&binding.annotation, &constructed) {
                     self.report.error(binding.span, "E-BINDING-TYPE-MISMATCH", format!(
                         "binding '{}' is annotated as {} but Ok(...) produces {}",
                         binding.name, crate::docgen::render_type(&binding.annotation), crate::docgen::render_type(&constructed)
                     ));
                 } else {
-                    self.result_bindings.insert(binding.name.clone(), (ok, err));
-                    self.bindings.insert(&binding.name, self.as_bound(binding));
+                    self.bind_value(binding, None);
                 }
             }
             return;
         }
         if let Expr::Err(inner) = &binding.expr {
-            let expected_ok = if let TypeExpr::Result(ok, _) = &binding.annotation { Some(ok.as_ref()) } else { None };
-            if let Some((ok, err)) = self.check_err_expr(inner, expected_ok, binding.span) {
+            if let Some((ok, err)) = self.check_err_expr(inner, Some(&binding.annotation), binding.span) {
                 let constructed = TypeExpr::Result(Box::new(ok.clone()), Box::new(err.clone()));
                 if constructed != binding.annotation {
                     self.report.error(binding.span, "E-BINDING-TYPE-MISMATCH", format!(
@@ -1567,7 +1565,7 @@ impl TypeChecker {
         if let Some((ok, err)) = self.infer_result_expr(&binding.expr, binding.span) {
             match &binding.annotation {
                 TypeExpr::Result(expected_ok, expected_err) => {
-                    if &ok != expected_ok.as_ref() || &err != expected_err.as_ref() {
+                    if !agrees(expected_ok, &ok) || !agrees(expected_err, &err) {
                         self.report.error(binding.span, "E-BINDING-RESULT-TYPE-MISMATCH", format!(
                             "binding '{}' is annotated as Result<{}, {}> but expression produces Result<{}, {}>",
                             binding.name,
@@ -1714,6 +1712,14 @@ impl TypeChecker {
                 ));
                 return true;
             }
+            // Another name for a pool: a simulated one, or one the program
+            // declares.
+            Expr::Variable(name) if matches!(binding.annotation, TypeExpr::Pool(_)) && (self.pool_bindings.contains_key(name) || self.pools.contains_key(name)) => {
+                let declared = !self.pool_bindings.contains_key(name);
+                let Some(pool) = self.infer_pool_argument(&binding.expr, binding.span) else { return true };
+                self.bind_second_name(binding, pool, declared);
+                return true;
+            }
             Expr::Variable(name) => match self.bindings.get(name) {
                 Some(existing) => existing.annotation.clone(),
                 None => return false,
@@ -1750,7 +1756,7 @@ impl TypeChecker {
             _ => return false,
         };
 
-        if actual != binding.annotation {
+        if !agrees(&binding.annotation, &actual) {
             self.report.error(binding.span, "E-BINDING-TYPE-MISMATCH", format!(
                 "binding '{}' is annotated as {} but the expression produces {}",
                 binding.name,
@@ -1758,13 +1764,51 @@ impl TypeChecker {
                 crate::docgen::render_type(&actual)
             ));
         } else {
-            if let TypeExpr::Enum(name) = &actual {
-                self.enum_bindings.insert(binding.name.clone(), name.clone());
-            }
-            self.bind_closure_value(binding);
-            self.bindings.insert(&binding.name, self.as_bound(binding));
+            self.bind_value(binding, None);
         }
         true
+    }
+
+    /// `let again: Pool<...> = pool`. NucleScript 1.0 dropped a second name
+    /// for a pool the program declares without a word, so what is wrong with
+    /// one is a warning there.
+    fn bind_second_name(&mut self, binding: &LetDecl, mut pool: ProbPoolType, declared: bool) {
+        let TypeExpr::Pool(expected) = &binding.annotation else { return };
+        if expected.state != pool.state {
+            let message = format!("binding '{}' is annotated as Pool<{}> but this is a Pool<{}>", binding.name, expected.state, pool.state);
+            if declared {
+                self.report.warning(binding.span, "E-BINDING-TYPE-MISMATCH", format!("{message}, and nothing can be done with the name"));
+            } else {
+                self.report.error(binding.span, "E-BINDING-TYPE-MISMATCH", message);
+            }
+            return;
+        }
+        if let Some(expected) = expected.error_rate_percent {
+            if declared {
+                pool.rate_in_1_0 = expected;
+            }
+            self.check_binding_rate(binding, expected, &mut pool, "E-BINDING-ERROR-RATE-MISMATCH");
+        }
+        self.bind_value(binding, Some(pool));
+    }
+
+    /// Puts a `let` whose value fits its annotation into every table that
+    /// answers for a name of that type, whatever its value comes from.
+    /// `pool` is what is known of it if it is a pool.
+    fn bind_value(&mut self, binding: &LetDecl, pool: Option<ProbPoolType>) {
+        match &binding.annotation {
+            TypeExpr::Pool(ty) => {
+                self.pool_bindings.insert(binding.name.clone(), pool.unwrap_or_else(|| ProbPoolType::of_type(ty)));
+            }
+            TypeExpr::Result(ok, err) => {
+                self.result_bindings.insert(binding.name.clone(), ((**ok).clone(), (**err).clone()));
+            }
+            TypeExpr::Enum(name) => {
+                self.enum_bindings.insert(binding.name.clone(), name.clone());
+            }
+            _ => self.bind_closure_value(binding),
+        }
+        self.bindings.insert(&binding.name, self.as_bound(binding));
     }
 
     /// A closure value obtained from a call (`let f: Fn() -> T = make_f()`),
@@ -1942,6 +1986,7 @@ impl TypeChecker {
             unreachable!("check_match called on a non-Match expression");
         };
 
+        let expected = self.expected.take();
         let Some(kind) = self.infer_scrutinee_kind(scrutinee, span) else {
             self.report.error(span, "E-MATCH-UNRECOGNIZED-SCRUTINEE", "'match' can only scrutinize a Result<T, E>-typed expression or a declared enum-typed expression");
             return None;
@@ -1995,6 +2040,7 @@ impl TypeChecker {
             let pattern_ty = arm.variant.as_ref().and_then(|n| declared_variants.iter().find(|v| &v.name == n)).and_then(|v| v.payload_ty.clone());
             let around = self.in_scope();
             self.bind_arm(arm, &declared_variants);
+            self.expected = expected.clone();
             let checked = self.check_match_arm_general(&arm.body, arm.binding.as_deref(), pattern_ty.as_ref(), &declared_variants, arm.span);
             self.back_to(around);
             match checked {
@@ -2038,13 +2084,14 @@ impl TypeChecker {
     /// that the name of a pool in scope can still be written after `into`.
     /// The caller puts back what the name stood for (`back_to`).
     fn bind_pattern(&mut self, name: &str, ty: &TypeExpr, span: Span) {
-        let around = self.in_scope();
+        let (around, earlier_copy) = (self.in_scope(), self.earlier_copy.clone());
         self.bind_param(&FnParam { name: name.to_string(), ty: ty.clone() }, span);
         if matches!(ty, TypeExpr::Pool(_) | TypeExpr::Strand | TypeExpr::Sequence) {
             self.pool_bindings = around.pool_bindings;
             self.strands = around.strands;
             self.sequences = around.sequences;
         }
+        self.earlier_copy = earlier_copy;
     }
 
     /// A match arm's body is one of: the pattern variable itself (the
@@ -2081,6 +2128,9 @@ impl TypeChecker {
         declared_variants: &[VariantSignature],
         span: Span,
     ) -> Option<TypeExpr> {
+        // What the `let` this `match` is the value of expects, if there is
+        // one. It is for this arm's body itself and not for anything in it.
+        let expected = self.expected.take();
         // 1. The pattern's own bound name, used directly.
         if let (Some(pattern), Expr::Variable(name)) = (binding, body) {
             if name == pattern {
@@ -2110,7 +2160,8 @@ impl TypeChecker {
         }
         if let (Some(pattern), Expr::Err(inner)) = (binding, body) {
             if matches!(inner.as_ref(), Expr::Variable(name) if name == pattern) {
-                let Some(ok_ty) = declared_variants.iter().find(|v| v.name == "Ok").and_then(|v| v.payload_ty.clone()) else {
+                let wanted = if let Some(TypeExpr::Result(ok, _)) = &expected { Some((**ok).clone()) } else { None };
+                let Some(ok_ty) = wanted.or_else(|| declared_variants.iter().find(|v| v.name == "Ok").and_then(|v| v.payload_ty.clone())) else {
                     self.report.error(span, "E-ERR-CONSTRUCTOR-AMBIGUOUS", "cannot infer Err(...)'s Ok type here -- this match's scrutinee has no declared Ok side");
                     return None;
                 };
@@ -2146,9 +2197,26 @@ impl TypeChecker {
         // produces a still-wrapped `Result` -- exactly the same
         // "unwrapped vs. still-wrapped" choice a single arm already has.
         if let Expr::Match { .. } = body {
+            self.expected = expected;
             return self.check_match(body, span);
         }
+        // A quoted path where a `File` is expected.
+        if matches!(body, Expr::StringLiteral(_)) && expected == Some(TypeExpr::File) {
+            return Some(TypeExpr::File);
+        }
+        // A pool by its name, with what is known of its error rate.
+        if let Expr::Variable(name) = body {
+            if let Some(pool) = self.pool_bindings.get(name) {
+                return Some(TypeExpr::Pool(pool.as_type()));
+            }
+        }
         // 6. Result-shaped body.
+        if let (Expr::Ok(inner), Some(_)) = (body, &expected) {
+            return self.check_ok_expr(inner, expected.as_ref(), span).map(|(ok, err)| TypeExpr::Result(Box::new(ok), Box::new(err)));
+        }
+        if let (Expr::Err(inner), Some(_)) = (body, &expected) {
+            return self.check_err_expr(inner, expected.as_ref(), span).map(|(ok, err)| TypeExpr::Result(Box::new(ok), Box::new(err)));
+        }
         if let Some((ok, err)) = self.infer_result_expr(body, span) {
             return Some(TypeExpr::Result(Box::new(ok), Box::new(err)));
         }
@@ -2213,8 +2281,8 @@ impl TypeChecker {
                 self.check_fn_typed_arg(params, ret, payload_expr, &format!("{enum_name}::{variant}"), span);
                 Some(TypeExpr::Enum(enum_name.to_string()))
             }
-            (Some(expected_ty), Some(payload_expr)) => match self.infer_value_type(payload_expr, span) {
-                Some(ref ty) if ty == expected_ty => Some(TypeExpr::Enum(enum_name.to_string())),
+            (Some(expected_ty), Some(payload_expr)) => match self.infer_payload_type(payload_expr, Some(expected_ty), span) {
+                Some(ref ty) if agrees(expected_ty, ty) => Some(TypeExpr::Enum(enum_name.to_string())),
                 Some(ty) => {
                     self.report.error(span, "E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH", format!(
                         "'{}::{}' expects a payload of type {}, got {}",
@@ -2233,6 +2301,16 @@ impl TypeChecker {
                 }
             },
         }
+    }
+
+    /// The type of what goes into an `Ok(...)` or an enum's variant. A quoted
+    /// path is a `File` where one is expected, as it is for a `let` or a
+    /// parameter, and a `Str` anywhere else.
+    fn infer_payload_type(&mut self, expr: &Expr, expected: Option<&TypeExpr>, span: Span) -> Option<TypeExpr> {
+        if matches!(expr, Expr::StringLiteral(_)) && expected == Some(&TypeExpr::File) {
+            return Some(TypeExpr::File);
+        }
+        self.infer_value_type(expr, span)
     }
 
     /// Infers a value type for constructors and match arms: scalar
@@ -2292,13 +2370,13 @@ impl TypeChecker {
     }
 
     /// `Ok(<expr>)`'s validity: `<expr>`'s own type becomes the `Ok`
-    /// side (via `infer_value_type`); the `Err` side is `expected_err`
-    /// if the caller has context (`check_let`'s annotation,
-    /// `check_function`/`check_closure_body`'s declared return type) or
+    /// side (via `infer_value_type`); the `Err` side is that of `expected`,
+    /// the `Result` the caller has from context (a `let`'s annotation), or
     /// defaults to `Str` -- the only error type anywhere in the language
     /// -- when it doesn't (`infer_result_expr`'s own generic path).
-    fn check_ok_expr(&mut self, inner: &Expr, expected_err: Option<&TypeExpr>, span: Span) -> Option<(TypeExpr, TypeExpr)> {
-        let Some(ok_ty) = self.infer_value_type(inner, span) else {
+    fn check_ok_expr(&mut self, inner: &Expr, expected: Option<&TypeExpr>, span: Span) -> Option<(TypeExpr, TypeExpr)> {
+        let (expected_ok, expected_err) = if let Some(TypeExpr::Result(ok, err)) = expected { (Some(ok.as_ref()), Some(err.as_ref())) } else { (None, None) };
+        let Some(ok_ty) = self.infer_payload_type(inner, expected_ok, span) else {
             self.report.error(span, "E-OK-CONSTRUCTOR-INVALID", "Ok(...)'s payload must be a typed NucleScript value expression");
             return None;
         };
@@ -2306,9 +2384,10 @@ impl TypeChecker {
     }
 
     /// `Err(<expr>)`'s validity: `<expr>` must resolve to `Str`. The `Ok`
-    /// side has no sensible default and must come from `expected_ok`
+    /// side has no sensible default and must come from `expected`, a `Result`
     /// (context) -- `E-ERR-CONSTRUCTOR-AMBIGUOUS` if there isn't any.
-    fn check_err_expr(&mut self, inner: &Expr, expected_ok: Option<&TypeExpr>, span: Span) -> Option<(TypeExpr, TypeExpr)> {
+    fn check_err_expr(&mut self, inner: &Expr, expected: Option<&TypeExpr>, span: Span) -> Option<(TypeExpr, TypeExpr)> {
+        let expected_ok = if let Some(TypeExpr::Result(ok, _)) = expected { Some(ok.as_ref()) } else { None };
         if self.infer_value_type(inner, span) != Some(TypeExpr::Str) {
             self.report.error(span, "E-ERR-CONSTRUCTOR-INVALID", "Err(...)'s payload must be a Str value");
             return None;
@@ -2372,12 +2451,12 @@ impl TypeChecker {
                     if matches!(last_binding.expr, Expr::Try(_))
                         || (matches!(last_binding.expr, Expr::Match { .. }) && !matches!(last_binding.annotation, TypeExpr::Result(_, _))) =>
                 {
-                    &last_binding.annotation == expected_ok.as_ref()
+                    agrees(expected_ok, &last_binding.annotation)
                 }
                 Some(Declaration::Let(last_binding)) => closure_checker
                     .result_bindings
                     .get(&last_binding.name)
-                    .is_some_and(|(ok, err)| ok == expected_ok.as_ref() && err == expected_err.as_ref()),
+                    .is_some_and(|(ok, err)| agrees(expected_ok, ok) && agrees(expected_err, err)),
                 _ => false,
             },
             TypeExpr::Pool(expected) => match last_that_runs(&desugared_body) {
@@ -3114,7 +3193,11 @@ impl TypeChecker {
     /// constants, but no top-level run-time values,
     /// because each call starts from an empty run-time environment.
     fn function_body_checker(&self, constants: Constants) -> TypeChecker {
+        // A `let` in the body can take the name of one of them.
+        let mut earlier_copy = Names::new();
+        earlier_copy.extend(constants.pools.keys().chain(constants.pool_bindings.keys()).map(|name| (name, ())));
         TypeChecker {
+            earlier_copy,
             pools: constants.pools.clone(),
             pool_bindings: constants.pool_bindings.clone(),
             strands: constants.strands.clone(),
@@ -3430,7 +3513,7 @@ impl TypeChecker {
                     // (both arms still-wrapped) instead falls through to
                     // the generic arm below, since `check_let`'s `Match`
                     // branch already populated `result_bindings` for it.
-                    if &last_binding.annotation != expected_ok.as_ref() {
+                    if !agrees(expected_ok, &last_binding.annotation) {
                         self.report.error(last_binding.span, "E-RETURN-TYPE-RESULT-MISMATCH", format!(
                             "function '{}' is declared to return Result<{}, {}> but its unwrapped tail produces {}",
                             func.name, crate::docgen::render_type(expected_ok), crate::docgen::render_type(expected_err),
@@ -3440,7 +3523,7 @@ impl TypeChecker {
                 }
                 Some(Declaration::Let(last_binding)) => match body_checker.result_bindings.get(&last_binding.name) {
                     Some((actual_ok, actual_err)) => {
-                        if actual_ok != expected_ok.as_ref() || actual_err != expected_err.as_ref() {
+                        if !agrees(expected_ok, actual_ok) || !agrees(expected_err, actual_err) {
                             self.report.error(last_binding.span, "E-RETURN-TYPE-RESULT-MISMATCH", format!(
                                 "function '{}' is declared to return Result<{}, {}> but its body produces Result<{}, {}>",
                                 func.name,
@@ -3472,6 +3555,8 @@ impl TypeChecker {
         if !matches!(func.return_type, TypeExpr::Void | TypeExpr::Pool(_) | TypeExpr::Result(_, _)) {
             let actual = desugared_body.iter().rev().find_map(|declaration| match declaration {
                 Declaration::Let(binding) => Some((&binding.annotation, binding.span)),
+                Declaration::Sequence(sequence) => Some((&TypeExpr::Sequence, sequence.span)),
+                Declaration::Strand(strand) => Some((&TypeExpr::Strand, strand.span)),
                 _ => None,
             });
             if actual.is_none_or(|(actual, _)| actual != &func.return_type) {
@@ -3549,9 +3634,13 @@ impl TypeChecker {
                 store.file
             ));
         }
-        let pool = if let Some(pool) = self.pools.get(&store.pool).cloned() {
-            pool
-        } else if let Some(binding) = self.pool_bindings.get(&store.pool).cloned() {
+        // Whether the pool is one this name only stands for, a parameter or a
+        // second name, so that its storage conditions are not known here. The
+        // run looks at those of the pool it is given.
+        let mut passed = false;
+        // A binding hides a declared pool of its name.
+        let pool = if let Some(binding) = self.pool_bindings.get(&store.pool).cloned() {
+            passed = true;
             let profile = match binding.state {
                 PoolState::Profile(p) => p,
                 _ => Profile::Illumina,
@@ -3568,6 +3657,8 @@ impl TypeChecker {
                 span: store.span,
                 doc: None,
             }
+        } else if let Some(pool) = self.pools.get(&store.pool).cloned() {
+            pool
         } else {
             let suggestion = self.suggest_pool_name(&store.pool);
             self.report.error(store.span, "E-STORE-POOL-UNDECLARED", format!("store target pool '{}' is not declared{}", store.pool, did_you_mean(suggestion)));
@@ -3586,7 +3677,7 @@ impl TypeChecker {
                     "store '{}' asks to retain for {} years; retention must be positive",
                     store.file, years
                 ));
-            } else if pool.storage.is_none() {
+            } else if pool.storage.is_none() && !passed {
                 self.report.error(store.span, "E-RETAIN-WITHOUT-STORAGE", format!(
                     "store '{}' sets retain: {}y but pool '{}' declares no storage conditions; add e.g. `storage: encapsulated at 4C`",
                     store.file, years, store.pool
@@ -3888,6 +3979,19 @@ fn join_arm_types(a: &TypeExpr, b: &TypeExpr) -> Option<TypeExpr> {
             Some(TypeExpr::Pool(PoolType { state: x.state.clone(), error_rate_percent }))
         }
         _ => None,
+    }
+}
+
+/// Whether a value of type `inferred` can be bound under `annotation`: the
+/// same type, but for error rates that one of the two leaves out.
+fn agrees(annotation: &TypeExpr, inferred: &TypeExpr) -> bool {
+    match (annotation, inferred) {
+        (TypeExpr::Pool(want), TypeExpr::Pool(got)) => {
+            want.state == got.state
+                && want.error_rate_percent.zip(got.error_rate_percent).is_none_or(|(want, got)| (want - got).abs() <= RATE_TOLERANCE_PERCENT)
+        }
+        (TypeExpr::Result(ok, err), TypeExpr::Result(got_ok, got_err)) => agrees(ok, got_ok) && agrees(err, got_err),
+        _ => annotation == inferred,
     }
 }
 

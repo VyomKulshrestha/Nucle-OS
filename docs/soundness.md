@@ -253,6 +253,9 @@ reported effect, and no fault was recorded. It runs two sets of programs:
     makes a value, passes one on or takes one apart, with different ceilings
     on what they carry, and now and then a string in place of the closure or
     a third variant. One program in five holds nothing else;
+  - values bound from a `match`, a `?` or another name and then put to use by
+    their type: an enum matched again, a `Result` unwrapped again, a closure
+    called, a pool stored into or deleted from;
   - `test` blocks that call things, run the way `nucle test` runs them, with
     the same names bound again further down;
   - names used again: a closure bound by `let`, a parameter, a pattern or
@@ -263,13 +266,13 @@ reported effect, and no fault was recorded. It runs two sets of programs:
   closure in twenty is given a ceiling its body does not fit, so the
   checker's rejections are exercised too. Some functions take a closure
   without a ceiling and pass it on to one that has a ceiling, by name or
-  inside a closure of their own. Of the 300, 155 were accepted; they ran
-  1,332 stores and 167 deletes.
+  inside a closure of their own. Of the 300, 166 were accepted; they ran
+  1,493 stores and 192 deletes.
 
 A longer run of 5,000 programs (`NSL_SOUNDNESS_PROGRAMS=5000`) on 24
-December 2026 accepted 2,614, ran 21,758 stores and 3,094 deletes, and broke
-no promise. The reports are also close to exact: of the 21,447 top-level
-declarations that ran an operation, 619 were reported with a worse effect
+December 2026 accepted 2,633, ran 22,418 stores and 3,146 deletes, and broke
+no promise. The reports are also close to exact: of the 21,760 top-level
+declarations that ran an operation, 647 were reported with a worse effect
 than they performed. The rules allow that: a closure the analysis cannot
 trace may do anything, every arm counts whether it runs or not, and a run
 that stops early never reaches its later operations.

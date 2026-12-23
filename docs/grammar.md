@@ -466,7 +466,9 @@ redundancy with `match`/`?`; a statement-level store with an unmet
 requirement fails the run. The file stays written either way, since rolling
 back a versioned write would also remove the versions before it.
 
-`retain` on a pool without `storage` is `E-RETAIN-WITHOUT-STORAGE`, a
+`retain` on a pool without `storage` is `E-RETAIN-WITHOUT-STORAGE`; if the pool
+is a parameter or another name for one, that is only known when the program
+runs, and the store fails before it writes. A
 non-positive retention is `E-RETAIN-INVALID`, and a temperature below
 absolute zero is `E-STORAGE-TEMPERATURE` (a warning above 100 °C).
 

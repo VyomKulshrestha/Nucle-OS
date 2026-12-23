@@ -713,6 +713,13 @@ fn exec_store(op: &StoreOp, env: &Names<Value>, pools: &HashMap<String, PoolDecl
             return Err(msg);
         }
     };
+    // The checker refuses this for a pool named outright; one a parameter
+    // stands for is only known here.
+    if let (Some(years), None) = (op.options.retain_years, pool.storage) {
+        let msg = format!("retain: {years}y was asked for, but pool '{}' declares no storage conditions; add e.g. `storage: encapsulated at 4C`", pool.name);
+        steps.push(format!("✗ store into {}: {}", pool.name, msg));
+        return Err(msg);
+    }
     let redundancy = op.options.redundancy.unwrap_or(pool.redundancy);
     let settings = StoreSettings {
         codec: pool.codec,

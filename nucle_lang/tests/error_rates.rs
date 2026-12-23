@@ -232,7 +232,7 @@ fn random_programs_come_to_the_rate_a_model_gives_them() {
             let body = match rng.gen_range(0..3) {
                 0 => format!("    let r: Pool<Recovered> = {}\n", arm(&mut rng)),
                 1 => format!("    let how: How = How::One\n    let r: Pool<Recovered> = match how {{\n        One => {},\n        Other => {},\n    }}\n", arm(&mut rng), arm(&mut rng)),
-                _ => format!("    if 1 < 2 {{\n        let r: Pool<Recovered> = {}\n    }}\n", arm(&mut rng)),
+                _ => format!("    let first: Pool<Recovered> = {}\n    if 1 < 2 {{\n        let r: Pool<Recovered> = first\n    }}\n", arm(&mut rng)),
             };
             // A rate that is right, or half of it. A generic one is a claim
             // about whatever it is passed; here that is 5%.

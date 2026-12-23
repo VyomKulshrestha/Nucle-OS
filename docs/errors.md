@@ -61,7 +61,7 @@ Codes are grouped by which declaration/operation they check, matching
 
 | Code | Level | Meaning |
 |------|-------|---------|
-| `E-BINDING-DUPLICATE` | error | Two bindings (or a binding and a pool) share the same name. |
+| `E-BINDING-DUPLICATE` | error | Two bindings (or a binding and a pool) share the same name. A `let` in a function can take the name of one at top level, which it hides there. |
 | `E-SYNTHESIS-UNCONFIRMED` | error | The binding's expression has a `Synthesis`/`Sequencing`/`Destructive` effect (directly, in an argument or any other part of it, or transitively through a function call) but an operation it comes from lacks its confirmation. The message names each: `confirm physical_key` for a `delete`, `confirm hardware` for a `synthesise` or a `sequence`. |
 | `E-BINDING-TYPE-MISMATCH` | error | A binding's annotation does not match the expression's value type. Pool bindings also validate state/error budget; `let x: T = <fallible>?` uses this code when the unwrapped type does not match `T`. So does a `Fn(...)` annotation on an expression that gives no closure, such as a pool. |
 | `E-BINDING-ERROR-RATE-MISMATCH` | error, or warning | The binding's annotated error-rate percentage differs from the inferred rate by more than 0.01 percentage points. A warning if NucleScript 1.0 accepted it, which took the rate of a call's result from the function's type, and one that is not there for 0%. |
@@ -149,7 +149,7 @@ A diagnostic that a generic body raises only for one concrete profile is reporte
 | `E-STORE-POOL-SIMULATED` | error | `store ... into <pool>`, or a pipeline's `store into <pool>`, names a pool that `simulate`, `synthesise`, `sequence` or `consensus_vote` gave back. Such a pool exists only while checking and holds no files. Also reported for a call that passes one to a function or closure that is certain to store into it; where the store is in a `match` arm or a loop over a pool's files, and may never run, it fails when it does. |
 | `E-FILE-NAME-UNDECLARED` | warning | `store name into ...` or `delete name from ...` where `name`, written without quotes, is not a variable that holds a file. It means the file called `name`, as it did in 1.0, which is also what a misspelt variable looks like. Includes a "did you mean X?" suggestion. |
 | `E-STORE-CRITICAL-LOW-REDUNDANCY` | warning | A store tagged `"critical"` uses only `1x` redundancy. |
-| `E-RETAIN-WITHOUT-STORAGE` | error | A `store` sets `retain: Ny` but its pool declares no `storage:` conditions, so there is no decay rate to check against. |
+| `E-RETAIN-WITHOUT-STORAGE` | error | A `store` sets `retain: Ny` but its pool declares no `storage:` conditions, so there is no decay rate to check against. Where the pool is a parameter, the store fails with this when it runs. |
 | `E-RETAIN-INVALID` | error | `retain:` is zero or negative. |
 | `E-STORE-UNSATISFIABLE-RECOVERY` | warning | `expect recovery > 99.5%` is requested for a Nanopore-profile pool at `1x` or less coverage — statistically unreachable at that coverage. |
 | `E-STORE-IMPLICIT-COVERAGE` | warning | A `simulate store` doesn't set `coverage` explicitly, so it silently inherits the redundancy value as the assumed coverage. |

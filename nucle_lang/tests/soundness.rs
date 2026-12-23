@@ -554,7 +554,7 @@ impl Gen {
     fn statement(&mut self, indent: &str, in_result_fn: bool, result_vars: &mut Vec<String>) -> String {
         loop {
             let (file, pool) = (self.file(), self.pool());
-            match self.rng.gen_range(0..36) {
+            match self.rng.gen_range(0..38) {
                 0 | 1 => return format!("{indent}store {file} into {pool}\n"),
                 2 => return format!("{indent}simulate store {file} into {pool}\n"),
                 3 | 4 => {
@@ -728,6 +728,7 @@ impl Gen {
                     return format!("{indent}let {c}: Fn(Fn() -> Void) -> Void = {literal}\n{indent}let {v}: Void = {call}\n");
                 }
                 34 | 35 => return self.nested_loops(indent),
+                36 | 37 => return self.bound_from(indent, in_result_fn),
                 33 => {
                     if let Some(statement) = self.hides_a_delete(indent) {
                         return statement;
@@ -899,6 +900,45 @@ impl Gen {
         }
     }
 
+    /// A `let` whose value comes out of a `match`, a `?` or another name, and
+    /// then what its type allows done with it: an enum matched again, a
+    /// `Result` unwrapped again, a closure called, a pool stored into.
+    fn bound_from(&mut self, indent: &str, in_result_fn: bool) -> String {
+        let (file, v) = (self.file(), self.name("done"));
+        match self.rng.gen_range(0..4) {
+            0 => {
+                let (first, second) = (self.name("job"), self.name("job"));
+                let (f, g) = (self.quiet_call(), self.quiet_call());
+                format!(
+                    "{indent}let {first}: Job = Job::Wipe({file})\n\
+                     {indent}let {second}: Job = match {first} {{\n{indent}    Keep => {first},\n{indent}    Wipe(why) => Job::Keep,\n{indent}}}\n\
+                     {indent}let {v}: Void = match {second} {{\n{indent}    Keep => {f},\n{indent}    Wipe(why) => {g},\n{indent}}}\n"
+                )
+            }
+            1 => {
+                // Another name for a pool the program declares.
+                let (again, (pool, profile)) = (self.name("again"), if self.chance(0.5) { ("p0", "Illumina") } else { ("p1", "Twist") });
+                let confirm = self.delete_confirm();
+                let op = if self.chance(0.5) { format!("delete {file} from {again}{confirm}") } else { format!("store {file} into {again}") };
+                format!("{indent}let {again}: Pool<{profile}> = {pool}\n{indent}{op}\n")
+            }
+            2 if in_result_fn => {
+                let (once, twice) = (self.name("once"), self.name("twice"));
+                format!("{indent}let {once}: Result<DnaFile, Str> = deeper()?\n{indent}let {twice}: DnaFile = {once}?\n")
+            }
+            _ => {
+                let mut effects = BodyEffects::default();
+                let literal = self.closure_literal(Ceiling::None, indent, &mut effects);
+                let (t, s) = (self.name("task"), self.closure_name("step"));
+                let call = match self.some_hof() {
+                    Some(hof) => format!("{hof}({s})"),
+                    None => format!("{s}()"),
+                };
+                format!("{indent}let {t}: Task = Task::Run({literal})\n{indent}let {s}: Fn() -> Void = match {t} {{\n{indent}    Run(inner) => inner,\n{indent}}}\n{indent}let {v}: Void = {call}\n")
+            }
+        }
+    }
+
     /// A program of a few nested loops and nothing else, where nothing else
     /// can get it refused or stop its run: at the top level, in a function
     /// or in a `test`.
@@ -1030,6 +1070,7 @@ impl Gen {
              enum Held {\n    Removed(Result<Void, Str>),\n    Stored(Result<DnaFile, Str>),\n}\n\
              fn quiet() returns Void { }\n\
              fn wipe() returns Void {\n    delete \"f0.txt\" from p0 confirm physical_key\n}\n\
+             fn deeper() returns Result<Result<DnaFile, Str>, Str> {\n    let kept: Result<DnaFile, Str> = store \"f1.txt\" into p0\n    let both: Result<Result<DnaFile, Str>, Str> = Ok(kept)\n}\n\
              fn note(r: Void) returns Void { }\n\
              fn pick_file() returns File {\n    let g: File = \"f0.txt\"\n}\n\
              fn drop_result(r: Result<Void, Str>) returns Void { }\n\
