@@ -145,6 +145,27 @@ fn a_store_into_a_parameter_can_ask_how_long_the_file_keeps() {
     assert!(errors("store \"a.txt\" into a { retain: 10y }\n")[0].starts_with("E-RETAIN-WITHOUT-STORAGE"));
 }
 
+/// A pool a pattern takes out is one: it can be stored into, passed on and
+/// compared, under the name of another pool too.
+#[test]
+fn a_pool_from_a_pattern_is_a_pool() {
+    does(
+        "enum Tier { In(Pool<Illumina>), Nowhere }\nfn put(p: Pool<Illumina>) returns Result<DnaFile, Str> {\n    let r: Result<DnaFile, Str> = store \"b.txt\" into p\n}\nfn keep(t: Tier) returns Void {\n    let r: Result<DnaFile, Str> = match t {\n        In(a) => store \"a.txt\" into a,\n        Nowhere => Err(\"nowhere\"),\n    }\n    let s: Result<DnaFile, Str> = match t {\n        In(p) => put(p),\n        Nowhere => Err(\"nowhere\"),\n    }\n}\nlet x: Void = keep(Tier::In(cold))\nlet y: Void = keep(Tier::Nowhere)\n",
+        &["cold/a.txt", "cold/b.txt"],
+    );
+}
+
+/// Every `let` at top level is evaluated, whatever its type and whatever else
+/// has the name of what it calls.
+#[test]
+fn a_top_level_let_is_evaluated_whatever_its_type() {
+    let put = "fn put(r: Result<File, Str>) returns Void {\n    let x: Void = match r {\n        Ok(f) => keep(f),\n        Err(why) => note(why),\n    }\n}\nfn keep(f: File) returns Void {\n    store f into a\n}\n";
+    for value in ["let r: Result<File, Str> = Ok(\"a.txt\")", "let f: File = \"a.txt\"\nlet r: Result<File, Str> = Ok(f)", "let q: Result<File, Str> = Ok(\"a.txt\")\nlet r: Result<File, Str> = q"] {
+        does(&format!("{put}{value}\nlet x: Void = put(r)\n"), &["a/a.txt"]);
+    }
+    does("fn act() returns File {\n    let name: File = \"b.txt\"\n}\nlet act: Fn() -> Void = fn() -> Void {\n    store \"a.txt\" into a\n}\nlet x: Void = act()\n", &["a/a.txt"]);
+}
+
 #[test]
 fn a_function_can_give_back_a_sequence_it_writes() {
     does("fn pick() returns Sequence {\n    let s: Sequence = seq\"ACCTGATTGCAG\"\n}\nfn use_it(s: Sequence) returns Void { }\nlet x: Void = use_it(pick())\n", &[]);

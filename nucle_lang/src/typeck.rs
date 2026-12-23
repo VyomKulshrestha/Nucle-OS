@@ -194,6 +194,9 @@ struct TypeChecker {
     /// collecting every top-level function signature. A `test` block's
     /// functions are still registered as its fresh body checker meets them.
     functions_predeclared: bool,
+    /// The enums the program declares at its top level, those further down
+    /// than what is being checked included.
+    program_enums: Rc<HashSet<String>>,
     /// The annotation of the `let` whose value the `match` about to be checked
     /// is. Its arms can leave out what this says.
     expected: Option<TypeExpr>,
@@ -590,6 +593,7 @@ impl TypeChecker {
     fn check(&mut self, program: &Program) -> Program {
         let program = crate::imports::expand_imports(program);
         NEXT_NUMBER.with(|n| n.set(0));
+        self.program_enums = Rc::new(enum_names(&program.declarations));
         self.predeclare_functions(&program);
         let mut declarations = self.check_block(program.declarations);
         self.functions_predeclared = false;
@@ -1314,6 +1318,35 @@ impl TypeChecker {
             }
         }
         self.enums.insert(decl.name.clone(), decl.clone());
+        for variant in &decl.variants {
+            if let Some(payload) = &variant.payload {
+                self.check_type_names(payload, variant.span);
+            }
+        }
+    }
+
+    /// Warns of a type nothing declares, which is most often one misspelled:
+    /// the parser takes any name it does not know for an enum's. In 1.0 that
+    /// was found only where a value met the type, if one did.
+    fn check_type_names(&mut self, ty: &TypeExpr, span: Span) {
+        match ty {
+            TypeExpr::Enum(name) if !self.enums.contains_key(name) && !self.program_enums.contains(name) => {
+                let known = ["Pool", "Strand", "Sequence", "File", "DnaFile", "Recovery", "Void", "Result", "Str", "Fn"];
+                let candidates: Vec<String> =
+                    known.iter().map(|name| name.to_string()).chain(self.enums.keys().map(str::to_string)).chain(self.program_enums.iter().cloned()).collect();
+                let suggestion = suggest_name(name, &candidates);
+                self.report.warning(span, "E-ENUM-UNKNOWN", format!("'{name}' is no type, and no enum of that name is declared here{}", did_you_mean(suggestion)));
+            }
+            TypeExpr::Result(ok, err) => {
+                self.check_type_names(ok, span);
+                self.check_type_names(err, span);
+            }
+            TypeExpr::Fn(params, returns, _) => {
+                params.iter().for_each(|param| self.check_type_names(param, span));
+                self.check_type_names(returns, span);
+            }
+            _ => {}
+        }
     }
 
     fn check_import(&mut self, import: &ImportDecl) {
@@ -1355,6 +1388,7 @@ impl TypeChecker {
             return;
         }
 
+        self.check_type_names(&binding.annotation, binding.span);
         self.check_operations(&binding.expr);
         self.check_binding_type(binding);
         // The name may have stood for an enum value before.
@@ -1613,7 +1647,21 @@ impl TypeChecker {
             }
             return;
         }
-        let Some(mut inferred) = inferred else { return };
+        let Some(mut inferred) = inferred else {
+            // `retrieve` prints what it finds and gives nothing. 1.0 took a
+            // name of any type for it, and dropped the name.
+            if matches!(binding.expr, Expr::RetrieveExpr(_)) {
+                if binding.annotation == TypeExpr::Void {
+                    self.bind_value(binding, None);
+                } else {
+                    self.report.warning(binding.span, "E-BINDING-TYPE-MISMATCH", format!(
+                        "binding '{}' is annotated as {} but `retrieve` gives no value; annotate it as Void",
+                        binding.name, crate::docgen::render_type(&binding.annotation)
+                    ));
+                }
+            }
+            return;
+        };
 
         if let TypeExpr::Pool(expected) = &binding.annotation {
             if expected.state != inferred.state {
@@ -2079,14 +2127,14 @@ impl TypeChecker {
     /// callable and can be passed on like any other closure; its body is
     /// out of sight, so it counts as doing anything unless its type names a
     /// ceiling, which it was held to where the enum value was built. A
-    /// payload with no table of values here (a pool, a strand
-    /// or a sequence) only hides what the name stood for as a value, so
-    /// that the name of a pool in scope can still be written after `into`.
+    /// payload with no table of values here (a strand or a sequence) only
+    /// hides what the name stood for as a value, so that the name of a pool
+    /// in scope can still be written after `into`.
     /// The caller puts back what the name stood for (`back_to`).
     fn bind_pattern(&mut self, name: &str, ty: &TypeExpr, span: Span) {
         let (around, earlier_copy) = (self.in_scope(), self.earlier_copy.clone());
         self.bind_param(&FnParam { name: name.to_string(), ty: ty.clone() }, span);
-        if matches!(ty, TypeExpr::Pool(_) | TypeExpr::Strand | TypeExpr::Sequence) {
+        if matches!(ty, TypeExpr::Strand | TypeExpr::Sequence) {
             self.pool_bindings = around.pool_bindings;
             self.strands = around.strands;
             self.sequences = around.sequences;
@@ -2262,6 +2310,7 @@ impl TypeChecker {
             self.report.error(span, "E-ENUM-CONSTRUCT-UNKNOWN-VARIANT", format!("'{}' is not a variant of enum '{}'", variant, enum_name));
             return None;
         };
+        let complaints = self.report.diagnostics.len();
         match (&variant_decl.payload, payload) {
             (None, None) => Some(TypeExpr::Enum(enum_name.to_string())),
             (None, Some(_)) => {
@@ -2296,6 +2345,20 @@ impl TypeChecker {
                             "'{}::{}' expects a payload of type {}, got a closure",
                             enum_name, variant, crate::docgen::render_type(expected_ty)
                         ));
+                    } else if self.report.diagnostics.len() == complaints {
+                        // Dropped without a word in 1.0, with whatever it was
+                        // to be bound to.
+                        let what = match payload_expr {
+                            Expr::Variable(name) => {
+                                let names: Vec<String> = self.bindings.keys().chain(self.pool_bindings.keys()).chain(self.pools.keys()).map(str::to_string).collect();
+                                format!("'{name}' is not declared{}", did_you_mean(suggest_name(name, &names)))
+                            }
+                            _ => "this has no value".to_string(),
+                        };
+                        self.report.warning(span, "E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH", format!(
+                            "'{}::{}' expects a payload of type {}, but {}; nothing is made of it",
+                            enum_name, variant, crate::docgen::render_type(expected_ty), what
+                        ));
                     }
                     None
                 }
@@ -2309,6 +2372,10 @@ impl TypeChecker {
     fn infer_payload_type(&mut self, expr: &Expr, expected: Option<&TypeExpr>, span: Span) -> Option<TypeExpr> {
         if matches!(expr, Expr::StringLiteral(_)) && expected == Some(&TypeExpr::File) {
             return Some(TypeExpr::File);
+        }
+        // The name of a pool stands for the pool.
+        if let (Expr::Variable(_), Some(TypeExpr::Pool(_))) = (expr, expected) {
+            return self.infer_pool_argument(expr, span).map(|pool| TypeExpr::Pool(pool.as_type()));
         }
         self.infer_value_type(expr, span)
     }
@@ -2419,6 +2486,10 @@ impl TypeChecker {
             if !param_names.insert(&param.name) {
                 self.report.error(span, "E-PARAM-DUPLICATE", format!("duplicate parameter name '{}' in this closure", param.name));
             }
+        }
+
+        for ty in params.iter().map(|param| &param.ty).chain([return_type]) {
+            self.check_type_names(ty, span);
         }
 
         // Capture: the closure's own checker starts as a full snapshot of
@@ -2557,7 +2628,7 @@ impl TypeChecker {
                 TypeExpr::Fn(expected_params, expected_return, _) => {
                     self.check_fn_typed_arg(expected_params, expected_return, arg, name, span);
                 }
-                TypeExpr::Void => self.check_void_argument(arg, name, span),
+                TypeExpr::Void => self.check_void_argument(arg, name, false, span),
                 _ => self.check_value_argument(expected, arg, name, span),
             }
         }
@@ -2764,11 +2835,17 @@ impl TypeChecker {
     /// typed parameters `Void`), but the argument runs like any other, so
     /// everything in it is checked, a call's own arguments included. And it
     /// cannot be a closure itself, since a call in the callee to a function
-    /// with the parameter's name would run it instead.
-    fn check_void_argument(&mut self, arg: &Expr, param_name: &str, span: Span) {
+    /// with the parameter's name would run it instead. Any other value is lost
+    /// on a function of the program's, which is worth a warning.
+    fn check_void_argument(&mut self, arg: &Expr, param_name: &str, built_in: bool, span: Span) {
         let ty = self.argument_type(arg, span);
         if matches!(arg, Expr::Closure { .. }) || matches!(ty, Some(TypeExpr::Fn(..))) {
             self.report.error(span, "E-ARG-TYPE-MISMATCH", format!("argument for parameter '{}' expects Void, but got a closure", param_name));
+        }
+        if let Some(ty) = ty.filter(|ty| !built_in && !matches!(ty, TypeExpr::Void | TypeExpr::Fn(..))) {
+            self.report.warning(span, "E-ARG-TYPE-MISMATCH", format!(
+                "argument for parameter '{}' expects Void, which carries nothing, but got {}; give the parameter that type", param_name, crate::docgen::render_type(&ty)
+            ));
         }
     }
 
@@ -2950,7 +3027,7 @@ impl TypeChecker {
                     } else if param.ty != TypeExpr::Void {
                         self.check_value_argument(&param.ty, arg, &param.name, span);
                     } else {
-                        self.check_void_argument(arg, &param.name, span);
+                        self.check_void_argument(arg, &param.name, func.body.is_empty() && !self.functions.contains_key(name), span);
                     }
                 }
 
@@ -3208,6 +3285,7 @@ impl TypeChecker {
             enums: self.enums.clone(),
             instances: self.instances.clone(),
             rates: self.rates.clone(),
+            program_enums: self.program_enums.clone(),
             in_callable: true,
             ..Default::default()
         }
@@ -3234,6 +3312,7 @@ impl TypeChecker {
             enum_bindings: self.enum_bindings.clone(),
             instances: self.instances.clone(),
             rates: self.rates.clone(),
+            program_enums: self.program_enums.clone(),
             any_profile: self.any_profile,
             type_substitution: self.type_substitution.clone(),
             nested_functions: self.nested_functions.clone(),
@@ -3416,6 +3495,10 @@ impl TypeChecker {
             if !param_names.insert(&param.name) {
                 self.report.error(func.span, "E-PARAM-DUPLICATE", format!("duplicate parameter name '{}' in function '{}'", param.name, func.name));
             }
+        }
+
+        for ty in func.params.iter().map(|param| &param.ty).chain([&func.return_type]) {
+            self.check_type_names(ty, func.span);
         }
 
         let constants = self.constants_here();
@@ -3993,6 +4076,26 @@ fn agrees(annotation: &TypeExpr, inferred: &TypeExpr) -> bool {
         (TypeExpr::Result(ok, err), TypeExpr::Result(got_ok, got_err)) => agrees(ok, got_ok) && agrees(err, got_err),
         _ => annotation == inferred,
     }
+}
+
+/// The names of the enums a program declares at its top level, there or in an
+/// `if` or a loop.
+fn enum_names(declarations: &[Declaration]) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for declaration in declarations {
+        match declaration {
+            Declaration::Enum(decl) => {
+                names.insert(decl.name.clone());
+            }
+            Declaration::If(d) => {
+                names.extend(enum_names(&d.then_branch));
+                names.extend(enum_names(d.else_branch.as_deref().unwrap_or_default()));
+            }
+            Declaration::For(d) => names.extend(enum_names(&d.body)),
+            _ => {}
+        }
+    }
+    names
 }
 
 /// The two pools, if both types are of one in the same state. Their error

@@ -39,12 +39,13 @@ Codes are grouped by which declaration/operation they check, matching
 |------|-------|---------|
 | `E-ENUM-DUPLICATE` | error | Two `enum` declarations share a name. |
 | `E-ENUM-NAME-CLASH` | warning | A `match` on a value that may be of any of several enums with the same name, declared in different bodies with different variants or payloads. The run stops there, with an error that names both enums, if no arm takes the value's variant, or if the arm uses what it carries and that is of another kind than in the enum in sight. A closure it carries counts as every effect unless all of them give it the same ceiling. Declare the enum once, at the top level. |
+| `E-ENUM-UNKNOWN` | warning | A type names something that is no built-in type and no enum declared at top level or in the body it is written in: most often a type misspelled (`name: Flie`), or an enum that only a function's body declares, named in its signature. |
 | `E-ENUM-RESERVED-NAME` | error | `enum Result { ... }` — `Result` is a built-in, privileged type, not an instance of the general `enum` mechanism (see `docs/grammar.md`'s "Pattern Matching" section). |
 | `E-ENUM-EMPTY` | error | `enum Name { }` — an enum with zero variants. |
 | `E-ENUM-VARIANT-DUPLICATE` | error | The same variant name appears twice in one `enum`'s body. |
 | `E-ENUM-CONSTRUCT-UNKNOWN-ENUM` | error | `EnumName::Variant(...)` where `EnumName` isn't a declared `enum`. |
 | `E-ENUM-CONSTRUCT-UNKNOWN-VARIANT` | error | `EnumName` is declared, but has no variant named `Variant`. |
-| `E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH` | error | The payload doesn't match the variant's own declaration — a payload given to a unit variant, no payload given to a payload-carrying variant, or a payload whose inferred type doesn't match the variant's declared payload type, a closure given to a variant that carries something else included. |
+| `E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH` | error | The payload doesn't match the variant's own declaration — a payload given to a unit variant, no payload given to a payload-carrying variant, or a payload whose inferred type doesn't match the variant's declared payload type, a closure given to a variant that carries something else included. A warning if the payload is a name nothing declares, or has no value: NucleScript 1.0 then made nothing of the constructor, and dropped what it was bound to, without a word. |
 
 **Fix:** rename the duplicate enum/variant, use a different name than `Result`, declare at least one variant, or match the constructor's payload (present/absent, and its type) to the variant's own declaration.
 
@@ -63,7 +64,7 @@ Codes are grouped by which declaration/operation they check, matching
 |------|-------|---------|
 | `E-BINDING-DUPLICATE` | error | Two bindings (or a binding and a pool) share the same name. A `let` in a function can take the name of one at top level, which it hides there. |
 | `E-SYNTHESIS-UNCONFIRMED` | error | The binding's expression has a `Synthesis`/`Sequencing`/`Destructive` effect (directly, in an argument or any other part of it, or transitively through a function call) but an operation it comes from lacks its confirmation. The message names each: `confirm physical_key` for a `delete`, `confirm hardware` for a `synthesise` or a `sequence`. |
-| `E-BINDING-TYPE-MISMATCH` | error | A binding's annotation does not match the expression's value type. Pool bindings also validate state/error budget; `let x: T = <fallible>?` uses this code when the unwrapped type does not match `T`. So does a `Fn(...)` annotation on an expression that gives no closure, such as a pool. |
+| `E-BINDING-TYPE-MISMATCH` | error, or warning | A binding's annotation does not match the expression's value type. Pool bindings also validate state/error budget; `let x: T = <fallible>?` uses this code when the unwrapped type does not match `T`. So does a `Fn(...)` annotation on an expression that gives no closure, such as a pool. A warning where NucleScript 1.0 dropped the binding without a word: another name for a declared pool of another profile, and `retrieve` bound to anything but `Void`. |
 | `E-BINDING-ERROR-RATE-MISMATCH` | error, or warning | The binding's annotated error-rate percentage differs from the inferred rate by more than 0.01 percentage points. A warning if NucleScript 1.0 accepted it, which took the rate of a call's result from the function's type, and one that is not there for 0%. |
 | `E-ARG-RATE-MISMATCH` | warning | A pool passed to a function or closure has more errors than the parameter's type says (`Pool<Illumina, 0.35%>` given one at 5%). An `if` on that parameter was decided for the better pool. |
 | `E-RETURN-RATE-MISMATCH` | warning | A function or closure gives back a pool with more errors than its return type says. For a function, calls go by what the body gives back. |
@@ -82,7 +83,7 @@ Codes are grouped by which declaration/operation they check, matching
 | `E-FUNCTION-UNDECLARED` | error | A function call references a name with no matching `fn` declaration, or a typo'd built-in (`consensus_vote`/`protect` — see [`docs/stdlib.md`](stdlib.md)). Includes a "did you mean X?" suggestion against declared function names. Also reported for a call to a function declared inside another function, a closure, or an `if` or a loop at top level, which does not exist when the program runs. |
 | `E-FUNCTION-ARITY` | error | A function call passes the wrong number of arguments. |
 | `E-ARG-TYPE-INVALID` | error | An argument bound to a `Pool<...>`-typed parameter doesn't infer to a pool type at all. |
-| `E-ARG-TYPE-MISMATCH` | error | An argument's inferred type doesn't match the parameter's declared type, including pool-state mismatches and a closure passed to a `Void` parameter. A `Void` parameter takes any other value, but everything in the argument is checked. |
+| `E-ARG-TYPE-MISMATCH` | error, or warning | An argument's inferred type doesn't match the parameter's declared type, including pool-state mismatches and a closure passed to a `Void` parameter. A `Void` parameter takes any other value, with a warning that it is lost, and everything in the argument is checked. |
 | `E-VARIABLE-UNDECLARED` | error | A bare variable reference doesn't resolve to any binding, pool, strand, or sequence in scope. Includes a "did you mean X?" suggestion. |
 
 **Fix:** declare the missing function/variable, match the call's argument count/types to the declaration, or fix the typo the suggestion points at.
