@@ -88,6 +88,11 @@ protect data for guarantee
 | **Parameter `guarantee`** | The `Recovery` guarantee to protect it under |
 | **Result** | `DnaFile` -- the protected file value is preserved so it can be bound and passed directly to `store` |
 
+`protect` gives back its argument. The guarantee documents intent: neither the
+checker nor a run compares it with the redundancy the file is stored with. To
+have a file's survival checked, use `retain` on the store, and to plan parity
+for a channel, use `nucle parity`.
+
 Marks a value as protected under a named recovery guarantee, most useful
 inside a reusable function that takes the guarantee as a parameter rather
 than hardcoding it:

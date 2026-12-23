@@ -65,14 +65,14 @@ ECC Success:         true
 Positions w/ errors: 0 of 4
 ```
 
-The `pool` declaration is chemistry-checked at compile time (GC balance,
-homopolymer limits) before a single strand is generated. The probabilistic
-`Pool<Illumina, 0.35%>` type tracks the sequencer's real error rate through
-`consensus_vote` — the type system, not a comment, is the proof that noise
-was accounted for. And `verify roundtrip` isn't cosmetic: `nucle run` reads
-the original file back out through the full encode → protect → store →
-decode path and byte-compares it, so `✓ verify roundtrip: recovered exactly`
-above is a real assertion that passed, not a printed string. Try it yourself:
+The `Pool<Illumina, 0.35%>` type carries the sequencer's error rate, and
+`consensus_vote` gives back a pool with a lower one, so the checker can
+compare the two before anything runs. DNA written in a program (`strand` and
+`seq` literals) is screened for GC balance and homopolymers at compile time.
+`redundancy: 4x` asks for four Reed–Solomon parity strands per stripe of up to
+256 strands, not for four copies. `verify roundtrip` reads the file back
+through the full encode → protect → store → decode path and compares every
+byte. Try it yourself:
 
 ```bash
 nucle run docs/examples/hero.nsl

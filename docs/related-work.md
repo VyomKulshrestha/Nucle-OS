@@ -100,17 +100,17 @@ As far as this survey found, the following are not in the work above:
     can do.
   - Effect ceilings on function types are checked against every kind of
     effect a closure may have.
-- **Redundancy and recovery checked against the chosen hardware before
-  writing.**
-  - An unreachable recovery target on Nanopore at low coverage is
-    reported.
-  - So is too little redundancy for data tagged critical.
+- **Redundancy and recovery compared with the chosen hardware.**
+  - `check` warns about a recovery target above 99.5% on Nanopore at 1x
+    coverage. It does not compare other targets with the hardware.
+  - It warns about too little redundancy for data tagged critical.
   - A `retain: 10000y` requirement is checked against published decay
-    kinetics for the pool's storage medium.
+    kinetics for the pool's storage medium when the file is stored, from
+    the strands it became.
 - **One program from file to order sheet and back from real reads.**
   - Storage operations run against the simulator.
-  - `nucle hardware order` turns a program's stores into an oligo-pool
-    order for Twist or IDT.
+  - `nucle hardware order` turns a program's top-level stores into an
+    oligo-pool order for Twist or IDT.
   - `decode reads` scores real sequencing reads from inside a program.
 
 ## Where it falls short
