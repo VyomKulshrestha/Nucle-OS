@@ -25,8 +25,10 @@ when `U` is empty and `R` is within it. These are the rules of
 
 The run of a statement is a list of events: each operation's effect, whether
 its confirmation was written, and the ceilings of the closure calls in
-progress. Three theorems, for a statement the rules accept in a program
-whose functions they accept:
+progress. `Eval` is a run that ended. `Run` is a run so far: it may have
+ended, or be cut at any point, so it also covers a program that never
+ends. Three theorems, for any `Run` of a statement the rules accept in a
+program whose functions they accept:
 
 * `program_effects_sound`: every event's effect is in `R`;
 * `program_ceilings_sound`: every event is allowed by every ceiling in force;
@@ -347,6 +349,298 @@ inductive Eval (P : Program) : Env → List Ceiling → Stmt → List Event → 
   | matchElse {ρ cs y tag z s₁ s₂ v tag' pv t b} : lookup ρ y = some v →
       v.tagOf = some (tag', pv) → tag' ≠ tag →
       Eval P ((y, v) :: ρ) cs s₂ t b → Eval P ρ cs (.matchTag y tag z s₁ s₂) t b
+
+/-! ## A run so far
+
+`Eval` holds only of a run that ended. A function that deletes a file and
+calls itself never ends, so nothing said about its `Eval`s says anything
+about what it deleted. `Run` has the same rules and one more: a run may be
+cut before any statement it comes to. -/
+
+/-- How a run stands: it ended, at a `?` or not as in `Eval`, or it was cut
+with more to do. -/
+inductive Status where
+  | ended (b : Bool)
+  | cut
+  deriving DecidableEq, Repr
+
+/-- How a call stands, given how the body it runs does: a body that ended
+at a `?` still returns to the caller. -/
+def Status.ofCall : Status → Status
+  | .ended _ => .ended false
+  | .cut => .cut
+
+/-- `Run P ρ cs s n t st`: in environment `ρ`, under the ceilings `cs` of the
+closure calls in progress, `s` can begin `n` statements, itself and those it
+runs, performing the events `t`, and then stand as `st` says. The count is
+what gives "still running" a meaning: a statement that can neither end nor
+go on has no `Run` past the point where it fails. -/
+inductive Run (P : Program) : Env → List Ceiling → Stmt → Nat → List Event → Status → Prop
+  | cut {ρ cs s} : Run P ρ cs s 0 [] .cut
+  | opEffect {ρ cs o e} : o.effect = some e →
+      Run P ρ cs (.op o) 1 [⟨e, o.confirmed, cs⟩] (.ended false)
+  | opPure {ρ cs o} : o.effect = none → Run P ρ cs (.op o) 1 [] (.ended false)
+  | stop {ρ cs} : Run P ρ cs .stop 1 [] (.ended true)
+  | seq {ρ cs s₁ s₂ n₁ n₂ t₁ t₂ st} : Run P ρ cs s₁ n₁ t₁ (.ended false) → Run P ρ cs s₂ n₂ t₂ st →
+      Run P ρ cs (.seq s₁ s₂) (n₁ + n₂ + 1) (t₁ ++ t₂) st
+  /-- The first statement stopped at a `?`, or the run was cut inside it. -/
+  | seqStop {ρ cs s₁ s₂ n t st} : Run P ρ cs s₁ n t st → st ≠ .ended false →
+      Run P ρ cs (.seq s₁ s₂) (n + 1) t st
+  | choiceLeft {ρ cs s₁ s₂ n t st} : Run P ρ cs s₁ n t st → Run P ρ cs (.choice s₁ s₂) (n + 1) t st
+  | choiceRight {ρ cs s₁ s₂ n t st} : Run P ρ cs s₂ n t st → Run P ρ cs (.choice s₁ s₂) (n + 1) t st
+  | letClosure {ρ cs x k ps body rest n t st} :
+      Run P ((x, .closure ps body ρ k.toList) :: ρ) cs rest n t st →
+      Run P ρ cs (.letClosure x k ps body rest) (n + 1) t st
+  | letAlias {ρ cs x y rest v n t st} : lookup ρ y = some v →
+      Run P ((x, v) :: ρ) cs rest n t st → Run P ρ cs (.letAlias x y rest) (n + 1) t st
+  | letOpaque {ρ cs x k ps body rest n t st} :
+      Run P ((x, .closure ps body ρ k.toList) :: ρ) cs rest n t st →
+      Run P ρ cs (.letOpaque x k ps body rest) (n + 1) t st
+  | callClosure {ρ cs x args pks ps body ρ' ks ρa n t st} :
+      lookup ρ x = some (.closure ps body ρ' ks) → ps.map Prod.snd = pks →
+      ArgsConform ρ (List.replicate args.length (.fn [])) args →
+      BindArgs ρ ps args ρa → Run P (ρa ++ ρ') (ks ++ cs) body n t st →
+      Run P ρ cs (.callClosure x args pks) (n + 1) t st.ofCall
+  | callFun {ρ cs f args inst d ρf n t st} : P f = some d →
+      ArgsConform ρ (wantOf d.params d.ptypes) args → BindArgs ρ d.params args ρf →
+      Run P ρf cs d.body n t st → Run P ρ cs (.callFun f args inst) (n + 1) t st.ofCall
+  | loopDone {ρ cs body} : Run P ρ cs (.loop body) 1 [] (.ended false)
+  | loopStep {ρ cs body n₁ n₂ t₁ t₂ st} : Run P ρ cs body n₁ t₁ (.ended false) →
+      Run P ρ cs (.loop body) n₂ t₂ st → Run P ρ cs (.loop body) (n₁ + n₂ + 1) (t₁ ++ t₂) st
+  | loopStop {ρ cs body n t st} : Run P ρ cs body n t st → st ≠ .ended false →
+      Run P ρ cs (.loop body) (n + 1) t st
+  | letVal {ρ cs x ex rest v n t st} : EvalV ex v → Run P ((x, v) :: ρ) cs rest n t st →
+      Run P ρ cs (.letVal x ex rest) (n + 1) t st
+  | tryOk {ρ cs x ty y rest v n t st} : lookup ρ y = some (.ok v) → Conforms ty v →
+      Run P ((x, v) :: ρ) cs rest n t st → Run P ρ cs (.tryOk x ty y rest) (n + 1) t st
+  | tryErr {ρ cs x ty y rest v} : lookup ρ y = some (.err v) →
+      Run P ρ cs (.tryOk x ty y rest) 1 [] (.ended true)
+  | matchThen {ρ cs y tag z s₁ s₂ v pv n t st} : lookup ρ y = some v → v.tagOf = some (tag, pv) →
+      Run P ((z, pv) :: ρ) cs s₁ n t st → Run P ρ cs (.matchTag y tag z s₁ s₂) (n + 1) t st
+  | matchElse {ρ cs y tag z s₁ s₂ v tag' pv n t st} : lookup ρ y = some v →
+      v.tagOf = some (tag', pv) → tag' ≠ tag →
+      Run P ((y, v) :: ρ) cs s₂ n t st → Run P ρ cs (.matchTag y tag z s₁ s₂) (n + 1) t st
+
+/-- Every run that ended is a `Run`, so whatever holds of each `Run` holds
+of each `Eval`. -/
+theorem Eval.run {P ρ cs s t b} (h : Eval P ρ cs s t b) : ∃ n, Run P ρ cs s n t (.ended b) := by
+  induction h with
+  | opEffect he => exact ⟨_, .opEffect he⟩
+  | opPure he => exact ⟨_, .opPure he⟩
+  | stop => exact ⟨_, .stop⟩
+  | seq _ _ ih₁ ih₂ =>
+    obtain ⟨_, h₁⟩ := ih₁
+    obtain ⟨_, h₂⟩ := ih₂
+    exact ⟨_, .seq h₁ h₂⟩
+  | seqStop _ ih =>
+    obtain ⟨_, h⟩ := ih
+    exact ⟨_, .seqStop h (by decide)⟩
+  | choiceLeft _ ih =>
+    obtain ⟨_, h⟩ := ih
+    exact ⟨_, .choiceLeft h⟩
+  | choiceRight _ ih =>
+    obtain ⟨_, h⟩ := ih
+    exact ⟨_, .choiceRight h⟩
+  | letClosure _ ih =>
+    obtain ⟨_, h⟩ := ih
+    exact ⟨_, .letClosure h⟩
+  | letAlias hl _ ih =>
+    obtain ⟨_, h⟩ := ih
+    exact ⟨_, .letAlias hl h⟩
+  | letOpaque _ ih =>
+    obtain ⟨_, h⟩ := ih
+    exact ⟨_, .letOpaque h⟩
+  | callClosure hl hpks hconf hbind _ ih =>
+    obtain ⟨_, h⟩ := ih
+    exact ⟨_, .callClosure hl hpks hconf hbind h⟩
+  | callFun hf hconf hbind _ ih =>
+    obtain ⟨_, h⟩ := ih
+    exact ⟨_, .callFun hf hconf hbind h⟩
+  | loopDone => exact ⟨_, .loopDone⟩
+  | loopStep _ _ ih₁ ih₂ =>
+    obtain ⟨_, h₁⟩ := ih₁
+    obtain ⟨_, h₂⟩ := ih₂
+    exact ⟨_, .loopStep h₁ h₂⟩
+  | loopStop _ ih =>
+    obtain ⟨_, h⟩ := ih
+    exact ⟨_, .loopStop h (by decide)⟩
+  | letVal hv _ ih =>
+    obtain ⟨_, h⟩ := ih
+    exact ⟨_, .letVal hv h⟩
+  | tryOk hl hc _ ih =>
+    obtain ⟨_, h⟩ := ih
+    exact ⟨_, .tryOk hl hc h⟩
+  | tryErr hl => exact ⟨_, .tryErr hl⟩
+  | matchThen hl ht _ ih =>
+    obtain ⟨_, h⟩ := ih
+    exact ⟨_, .matchThen hl ht h⟩
+  | matchElse hl ht hne _ ih =>
+    obtain ⟨_, h⟩ := ih
+    exact ⟨_, .matchElse hl ht hne h⟩
+
+theorem Run.eval_of {P ρ cs s n t st} (h : Run P ρ cs s n t st) :
+    ∀ b, st = .ended b → Eval P ρ cs s t b := by
+  induction h with
+  | cut => intro b hb; cases hb
+  | opEffect he => intro b hb; cases hb; exact .opEffect he
+  | opPure he => intro b hb; cases hb; exact .opPure he
+  | stop => intro b hb; cases hb; exact .stop
+  | seq _ _ ih₁ ih₂ => intro b hb; exact .seq (ih₁ false rfl) (ih₂ b hb)
+  | seqStop _ hne ih =>
+    intro b hb
+    cases b with
+    | false => exact absurd hb hne
+    | true => exact .seqStop (ih true hb)
+  | choiceLeft _ ih => intro b hb; exact .choiceLeft (ih b hb)
+  | choiceRight _ ih => intro b hb; exact .choiceRight (ih b hb)
+  | letClosure _ ih => intro b hb; exact .letClosure (ih b hb)
+  | letAlias hl _ ih => intro b hb; exact .letAlias hl (ih b hb)
+  | letOpaque _ ih => intro b hb; exact .letOpaque (ih b hb)
+  | @callClosure _ _ _ _ _ _ _ _ _ _ _ _ st hl hpks hconf hbind _ ih =>
+    intro b hb
+    cases st with
+    | cut => cases hb
+    | ended b' => cases hb; exact .callClosure hl hpks hconf hbind (ih b' rfl)
+  | @callFun _ _ _ _ _ _ _ _ _ st hf hconf hbind _ ih =>
+    intro b hb
+    cases st with
+    | cut => cases hb
+    | ended b' => cases hb; exact .callFun hf hconf hbind (ih b' rfl)
+  | loopDone => intro b hb; cases hb; exact .loopDone
+  | loopStep _ _ ih₁ ih₂ => intro b hb; exact .loopStep (ih₁ false rfl) (ih₂ b hb)
+  | loopStop _ hne ih =>
+    intro b hb
+    cases b with
+    | false => exact absurd hb hne
+    | true => exact .loopStop (ih true hb)
+  | letVal hv _ ih => intro b hb; exact .letVal hv (ih b hb)
+  | tryOk hl hc _ ih => intro b hb; exact .tryOk hl hc (ih b hb)
+  | tryErr hl => intro b hb; cases hb; exact .tryErr hl
+  | matchThen hl ht _ ih => intro b hb; exact .matchThen hl ht (ih b hb)
+  | matchElse hl ht hne _ ih => intro b hb; exact .matchElse hl ht hne (ih b hb)
+
+/-- `Eval` is exactly a `Run` that ended: `Run` adds the cut runs and
+nothing else. -/
+theorem eval_iff_run {P ρ cs s t b} : Eval P ρ cs s t b ↔ ∃ n, Run P ρ cs s n t (.ended b) :=
+  ⟨Eval.run, fun ⟨_, h⟩ => h.eval_of b rfl⟩
+
+/-- A run may be cut anywhere: whatever events it has performed, every
+prefix of them is what a run of the same statement performed, in no more
+statements. -/
+theorem Run.of_prefix {P ρ cs s n t st} (h : Run P ρ cs s n t st) :
+    ∀ {t₁ t₂}, t = t₁ ++ t₂ → ∃ m st', m ≤ n ∧ Run P ρ cs s m t₁ st' := by
+  have one : ∀ {ρ cs s n ev st}, Run P ρ cs s n [ev] st → ∀ {t₁ t₂}, [ev] = t₁ ++ t₂ →
+      ∃ m st', m ≤ n ∧ Run P ρ cs s m t₁ st' := by
+    intro ρ cs s n ev st h t₁ t₂ ht
+    cases t₁ with
+    | nil => exact ⟨0, _, Nat.zero_le _, .cut⟩
+    | cons e t₁ =>
+      cases t₁ with
+      | nil =>
+        cases ht
+        exact ⟨n, _, Nat.le_refl _, h⟩
+      | cons _ _ => cases ht
+  have none : ∀ {ρ cs s n t₁ t₂}, ([] : List Event) = t₁ ++ t₂ →
+      ∃ m st', m ≤ n ∧ Run P ρ cs s m t₁ st' := by
+    intro ρ cs s n t₁ t₂ ht
+    cases t₁ with
+    | nil => exact ⟨0, _, Nat.zero_le _, .cut⟩
+    | cons _ _ => cases ht
+  -- Two statements in a row: the prefix ends inside the first, or takes all
+  -- of it and a prefix of the second.
+  have two : ∀ {ρ cs s₁ s₂ s n₁ n₂ ta tb},
+      (∀ {t₁ t₂}, ta = t₁ ++ t₂ → ∃ m st', m ≤ n₁ ∧ Run P ρ cs s₁ m t₁ st') →
+      (∀ {t₁ t₂}, tb = t₁ ++ t₂ → ∃ m st', m ≤ n₂ ∧ Run P ρ cs s₂ m t₁ st') →
+      Run P ρ cs s₁ n₁ ta (.ended false) →
+      (∀ {m₁ m₂ u₁ u₂ st}, Run P ρ cs s₁ m₁ u₁ (.ended false) → Run P ρ cs s₂ m₂ u₂ st →
+        Run P ρ cs s (m₁ + m₂ + 1) (u₁ ++ u₂) st) →
+      (∀ {m u st}, Run P ρ cs s₁ m u st → st ≠ .ended false → Run P ρ cs s (m + 1) u st) →
+      ∀ {t₁ t₂}, ta ++ tb = t₁ ++ t₂ → ∃ m st', m ≤ n₁ + n₂ + 1 ∧ Run P ρ cs s m t₁ st' := by
+    intro ρ cs s₁ s₂ s n₁ n₂ ta tb ih₁ ih₂ h₁ hseq hstop t₁ t₂ ht
+    rcases List.append_eq_append_iff.mp ht with ⟨u, hu, hu'⟩ | ⟨u, hu, _⟩
+    · obtain ⟨m, st', hm, hr⟩ := ih₂ hu'
+      subst hu
+      exact ⟨_, _, by omega, hseq h₁ hr⟩
+    · obtain ⟨m, st', hm, hr⟩ := ih₁ hu
+      by_cases hst : st' = .ended false
+      · subst hst
+        have := hseq hr .cut
+        rw [List.append_nil] at this
+        exact ⟨_, _, by omega, this⟩
+      · exact ⟨_, _, by omega, hstop hr hst⟩
+  induction h with
+  | cut => exact none
+  | opEffect he => exact one (.opEffect he)
+  | opPure _ => exact none
+  | stop => exact none
+  | seq h₁ _ ih₁ ih₂ => exact two ih₁ ih₂ h₁ .seq .seqStop
+  | @seqStop _ _ _ s₂ _ _ _ _ _ ih =>
+    intro t₁ t₂ ht
+    obtain ⟨m, st', hm, hr⟩ := ih ht
+    by_cases hst : st' = .ended false
+    · subst hst
+      -- The first statement could end here; the run is cut before the
+      -- second.
+      have := Run.seq (s₂ := s₂) hr .cut
+      rw [List.append_nil] at this
+      exact ⟨_, _, Nat.succ_le_succ hm, this⟩
+    · exact ⟨_, _, Nat.succ_le_succ hm, .seqStop hr hst⟩
+  | choiceLeft _ ih =>
+    intro t₁ t₂ ht
+    obtain ⟨m, st', hm, hr⟩ := ih ht
+    exact ⟨_, _, Nat.succ_le_succ hm, .choiceLeft hr⟩
+  | choiceRight _ ih =>
+    intro t₁ t₂ ht
+    obtain ⟨m, st', hm, hr⟩ := ih ht
+    exact ⟨_, _, Nat.succ_le_succ hm, .choiceRight hr⟩
+  | letClosure _ ih =>
+    intro t₁ t₂ ht
+    obtain ⟨m, st', hm, hr⟩ := ih ht
+    exact ⟨_, _, Nat.succ_le_succ hm, .letClosure hr⟩
+  | letAlias hl _ ih =>
+    intro t₁ t₂ ht
+    obtain ⟨m, st', hm, hr⟩ := ih ht
+    exact ⟨_, _, Nat.succ_le_succ hm, .letAlias hl hr⟩
+  | letOpaque _ ih =>
+    intro t₁ t₂ ht
+    obtain ⟨m, st', hm, hr⟩ := ih ht
+    exact ⟨_, _, Nat.succ_le_succ hm, .letOpaque hr⟩
+  | callClosure hl hpks hconf hbind _ ih =>
+    intro t₁ t₂ ht
+    obtain ⟨m, st', hm, hr⟩ := ih ht
+    exact ⟨_, _, Nat.succ_le_succ hm, .callClosure hl hpks hconf hbind hr⟩
+  | callFun hf hconf hbind _ ih =>
+    intro t₁ t₂ ht
+    obtain ⟨m, st', hm, hr⟩ := ih ht
+    exact ⟨_, _, Nat.succ_le_succ hm, .callFun hf hconf hbind hr⟩
+  | loopDone => exact none
+  | loopStep h₁ _ ih₁ ih₂ => exact two ih₁ ih₂ h₁ .loopStep .loopStop
+  | loopStop _ _ ih =>
+    intro t₁ t₂ ht
+    obtain ⟨m, st', hm, hr⟩ := ih ht
+    by_cases hst : st' = .ended false
+    · subst hst
+      have := Run.loopStep hr .cut
+      rw [List.append_nil] at this
+      exact ⟨_, _, Nat.succ_le_succ hm, this⟩
+    · exact ⟨_, _, Nat.succ_le_succ hm, .loopStop hr hst⟩
+  | letVal hv _ ih =>
+    intro t₁ t₂ ht
+    obtain ⟨m, st', hm, hr⟩ := ih ht
+    exact ⟨_, _, Nat.succ_le_succ hm, .letVal hv hr⟩
+  | tryOk hl hc _ ih =>
+    intro t₁ t₂ ht
+    obtain ⟨m, st', hm, hr⟩ := ih ht
+    exact ⟨_, _, Nat.succ_le_succ hm, .tryOk hl hc hr⟩
+  | tryErr _ => exact none
+  | matchThen hl htag _ ih =>
+    intro t₁ t₂ ht
+    obtain ⟨m, st', hm, hr⟩ := ih ht
+    exact ⟨_, _, Nat.succ_le_succ hm, .matchThen hl htag hr⟩
+  | matchElse hl htag hne _ ih =>
+    intro t₁ t₂ ht
+    obtain ⟨m, st', hm, hr⟩ := ih ht
+    exact ⟨_, _, Nat.succ_le_succ hm, .matchElse hl htag hne hr⟩
 
 /-! ## The rules -/
 
@@ -1037,20 +1331,24 @@ theorem EnvOk.fparam {P Φ ρ σ''} : ∀ {ps as ρf}, BindArgs ρ ps as ρf →
 
 /-! ## Soundness -/
 
-/-- Every event a statement performs is within its rules' effects (with the
-parameters' closures bounded by `σ`) and allowed by every ceiling in force
-that the statement itself did not inherit. -/
-theorem eval_sound {P Φ} (hP : ProgramOk P Φ) :
-    ∀ {ρ cs s t b}, Eval P ρ cs s t b →
+/-- Every event a statement has performed, whether or not its run ended, is
+within its rules' effects (with the parameters' closures bounded by `σ`) and
+allowed by every ceiling in force that the statement itself did not
+inherit. -/
+theorem run_sound {P Φ} (hP : ProgramOk P Φ) :
+    ∀ {ρ cs s n t st}, Run P ρ cs s n t st →
     ∀ {Γ R U σ}, Typed P Φ Γ s R U → EnvOk P Φ [] Γ ρ σ →
     ∀ ev, ev ∈ t →
       (Effs.union R (bigU σ U)) ev.effect ∧ (∀ c, c ∈ ev.ceilings → c ∈ cs ∨ c.allows ev.effect) := by
-  intro ρ cs s t b h
+  intro ρ cs s n t st h
   induction h with
+  | cut =>
+    intro _ _ _ _ _ _ ev hev
+    cases hev
   | stop =>
     intro _ _ _ _ _ _ ev hev
     cases hev
-  | seqStop _ ih =>
+  | seqStop _ _ ih =>
     intro Γ R U σ ht henv ev hev
     cases ht with
     | seq h₁ _ =>
@@ -1068,7 +1366,7 @@ theorem eval_sound {P Φ} (hP : ProgramOk P Φ) :
     · cases ht with
       | loop hb => exact ih₁ hb henv ev hev
     · exact ih₂ ht henv ev hev
-  | loopStop _ ih =>
+  | loopStop _ _ ih =>
     intro Γ R U σ ht henv ev hev
     cases ht with
     | loop hb => exact ih hb henv ev hev
@@ -1114,7 +1412,7 @@ theorem eval_sound {P Φ} (hP : ProgramOk P Φ) :
       rcases he with hR | hU
       · exact Or.inl (Or.inr hR)
       · exact Or.inr (bigU_append_right σ _ _ _ hU)
-  | @letClosure ρ cs x k ps body rest t b _ ih =>
+  | @letClosure ρ cs x k ps body rest n t st _ ih =>
     intro Γ R U σ ht henv ev hev
     cases ht with
     | letClosure hb hfit hr =>
@@ -1131,7 +1429,7 @@ theorem eval_sound {P Φ} (hP : ProgramOk P Φ) :
       rw [hlb] at hb'
       cases hb'
       exact ih hr (EnvOk.cons hv (henv.mono_seen (by simp))) ev hev
-  | @letOpaque ρ cs x k ps body rest t b _ ih =>
+  | @letOpaque ρ cs x k ps body rest n t st _ ih =>
     intro Γ R U σ ht henv ev hev
     cases ht with
     | letOpaque hb hfit hr =>
@@ -1159,7 +1457,7 @@ theorem eval_sound {P Φ} (hP : ProgramOk P Φ) :
       · intro c hc
         obtain ⟨hU, hR⟩ := hfit c (mem_toList hc)
         exact ⟨fun q hq => (by rw [hU] at hq; cases hq), fits_sem hU hR⟩
-  | @callClosure ρ cs x args pks ps body ρ' ks ρa t b hl hpks _ hbind _ ih =>
+  | @callClosure ρ cs x args pks ps body ρ' ks ρa n t st hl hpks _ hbind _ ih =>
     intro Γ R U σ ht henv ev hev
     cases ht with
     | @callClosure _ _ _ _ bx Ra Ua hlb hargs =>
@@ -1229,7 +1527,7 @@ theorem eval_sound {P Φ} (hP : ProgramOk P Φ) :
                 exact Or.inr ⟨q, hq, hqe⟩
             · exact Or.inl hcs
           · exact Or.inr hall
-  | @callFun ρ cs f args inst d ρf t b hf hconf hbind _ ih =>
+  | @callFun ρ cs f args inst d ρf n t st hf hconf hbind _ ih =>
     intro Γ R U σ ht henv ev hev
     cases ht with
     | @callFun _ _ _ _ _ Ra _ hf' hargs =>
@@ -1246,11 +1544,11 @@ theorem eval_sound {P Φ} (hP : ProgramOk P Φ) :
       · rcases bigU_const _ Ub _ hU with hR' | hU'
         · exact Or.inl (Or.inr hR')
         · exact Or.inr hU'
-  | @letVal ρ cs x ex rest v t b hv _ ih =>
+  | @letVal ρ cs x ex rest v n t st hv _ ih =>
     intro Γ R U σ ht henv ev hev
     cases ht with
     | letVal hr => exact ih hr (EnvOk.cons (evalV_ok hv) (henv.mono_seen (by simp))) ev hev
-  | @tryOk ρ cs x ty y rest v t b hl _ _ ih =>
+  | @tryOk ρ cs x ty y rest v n t st hl _ _ ih =>
     intro Γ R U σ ht henv ev hev
     cases ht with
     | tryOk _ hr =>
@@ -1262,7 +1560,7 @@ theorem eval_sound {P Φ} (hP : ProgramOk P Φ) :
   | tryErr _ =>
     intro _ _ _ _ _ _ ev hev
     cases hev
-  | @matchThen ρ cs y tag z s₁ s₂ v pv t b hl htag _ ih =>
+  | @matchThen ρ cs y tag z s₁ s₂ v pv n t st hl htag _ ih =>
     intro Γ R U σ ht henv ev hev
     cases ht with
     | matchTag _ h₁ _ =>
@@ -1272,7 +1570,7 @@ theorem eval_sound {P Φ} (hP : ProgramOk P Φ) :
       rcases he with hR | hU
       · exact Or.inl (Or.inl hR)
       · exact Or.inr (bigU_append_left σ _ _ _ hU)
-  | @matchElse ρ cs y tag z s₁ s₂ v tag' pv t b hl _ _ _ ih =>
+  | @matchElse ρ cs y tag z s₁ s₂ v tag' pv n t st hl _ _ _ ih =>
     intro Γ R U σ ht henv ev hev
     cases ht with
     | matchTag hlb _ h₂ =>
@@ -1285,26 +1583,29 @@ theorem eval_sound {P Φ} (hP : ProgramOk P Φ) :
       · exact Or.inl (Or.inr hR)
       · exact Or.inr (bigU_append_right σ _ _ _ hU)
 
-/-! ## For a whole program -/
+/-! ## For a whole program
 
-/-- A whole program, a statement run from nothing under no ceilings,
-performs only effects its rules report. -/
-theorem program_effects_sound {P Φ s t b R U} (hP : ProgramOk P Φ)
-    (h : Eval P [] [] s t b) (ht : Typed P Φ [] s R U) :
+The theorems hold of a program's `Run`s, ended or cut, and so of its `Eval`s
+(`Eval.run`). -/
+
+/-- A whole program, a statement run from nothing under no ceilings, has at
+any point performed only effects its rules report. -/
+theorem program_effects_sound {P Φ s n t st R U} (hP : ProgramOk P Φ)
+    (h : Run P [] [] s n t st) (ht : Typed P Φ [] s R U) :
     ∀ ev, ev ∈ t → R ev.effect := by
   intro ev hev
-  rcases (eval_sound hP h ht (EnvOk.nil (σ := fun _ => Effs.none)) ev hev).1 with hR | hU
+  rcases (run_sound hP h ht (EnvOk.nil (σ := fun _ => Effs.none)) ev hev).1 with hR | hU
   · exact hR
   · obtain ⟨_, _, hn⟩ := hU
     exact False.elim hn
 
-/-- Every operation a whole program performs is allowed by every ceiling of
-the closure calls it runs inside. -/
-theorem program_ceilings_sound {P Φ s t b R U} (hP : ProgramOk P Φ)
-    (h : Eval P [] [] s t b) (ht : Typed P Φ [] s R U) :
+/-- Every operation a whole program has performed at any point is allowed by
+every ceiling of the closure calls it ran inside. -/
+theorem program_ceilings_sound {P Φ s n t st R U} (hP : ProgramOk P Φ)
+    (h : Run P [] [] s n t st) (ht : Typed P Φ [] s R U) :
     ∀ ev, ev ∈ t → ∀ c, c ∈ ev.ceilings → c.allows ev.effect := by
   intro ev hev c hc
-  rcases (eval_sound hP h ht (EnvOk.nil (σ := fun _ => Effs.none)) ev hev).2 c hc with hnil | hall
+  rcases (run_sound hP h ht (EnvOk.nil (σ := fun _ => Effs.none)) ev hev).2 c hc with hnil | hall
   · cases hnil
   · exact hall
 
@@ -1422,13 +1723,14 @@ theorem bindArgs_confirmed {ρ} (h : EnvConfirmed ρ) :
 
 def ProgramConfirmed (P : Program) : Prop := ∀ f d, P f = some d → Confirmed d.body
 
-theorem eval_confirmed {P} (hP : ProgramConfirmed P) :
-    ∀ {ρ cs s t b}, Eval P ρ cs s t b → Confirmed s → EnvConfirmed ρ →
+theorem run_confirmed {P} (hP : ProgramConfirmed P) :
+    ∀ {ρ cs s n t st}, Run P ρ cs s n t st → Confirmed s → EnvConfirmed ρ →
     ∀ ev, ev ∈ t → ev.confirmed = true := by
-  intro ρ cs s t b h
+  intro ρ cs s n t st h
   induction h with
+  | cut => intro _ _ ev hev; cases hev
   | stop => intro _ _ ev hev; cases hev
-  | seqStop _ ih =>
+  | seqStop _ _ ih =>
     intro hc henv ev hev
     cases hc with
     | seq h₁ _ => exact ih h₁ henv ev hev
@@ -1439,7 +1741,7 @@ theorem eval_confirmed {P} (hP : ProgramConfirmed P) :
     · cases hc with
       | loop hb => exact ih₁ hb henv ev hev
     · exact ih₂ hc henv ev hev
-  | loopStop _ ih =>
+  | loopStop _ _ ih =>
     intro hc henv ev hev
     cases hc with
     | loop hb => exact ih hb henv ev hev
@@ -1484,7 +1786,7 @@ theorem eval_confirmed {P} (hP : ProgramConfirmed P) :
     have hv := henv.find hl
     cases hv with
     | closure hb he => exact ih hb (EnvConfirmed.append he (bindArgs_confirmed henv hbind)) ev hev
-  | @callFun ρ cs f args inst d ρf t b hf _ hbind _ ih =>
+  | @callFun ρ cs f args inst d ρf n t st hf _ hbind _ ih =>
     intro _ henv ev hev
     exact ih (hP f d hf) (bindArgs_confirmed henv hbind) ev hev
   | letVal hv _ ih =>
@@ -1509,10 +1811,10 @@ theorem eval_confirmed {P} (hP : ProgramConfirmed P) :
     | matchTag _ h₂ => exact ih h₂ (EnvConfirmed.cons (henv.find hl) henv) ev hev
 
 /-- A whole program whose operations and function bodies all carry their
-confirmations performs only confirmed operations. -/
-theorem program_confirmed {P s t b} (hP : ProgramConfirmed P) (h : Eval P [] [] s t b)
+confirmations has at any point performed only confirmed operations. -/
+theorem program_confirmed {P s n t st} (hP : ProgramConfirmed P) (h : Run P [] [] s n t st)
     (hc : Confirmed s) : ∀ ev, ev ∈ t → ev.confirmed = true :=
-  eval_confirmed hP h hc EnvConfirmed.nil
+  run_confirmed hP h hc EnvConfirmed.nil
 
 /-! ## Value shapes
 

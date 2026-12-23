@@ -9,7 +9,9 @@ it, or `none` when the rules reject it. `check_sound` proves that whatever
 it returns is a derivation of `Typed`, so its verdicts carry the theorems
 proved there: `accept_effects_sound`, `accept_ceilings_sound` and
 `accept_confirmed` restate them for a program `check`, `programOkB` and
-`confirmedB` accept.
+`confirmedB` accept, whether or not its run ends. They ask for the list of
+the program's functions to be complete (`hcover`); `programOf_covers` shows
+that the program `nsl-check` builds from a list of functions has no others.
 
 The differential test in `nucle_lang/tests/lean_differential.rs` runs this
 checker (through `Main.lean`) on generated programs and compares its
@@ -626,23 +628,33 @@ theorem programConfirmedB_sound {P : Program} {fs : List Name}
   simp only [hd] at hf
   exact confirmedB_sound hf
 
-/-! ## What an accepted program keeps -/
+/-- The program with the functions in `fs`. -/
+def programOf (fs : List (Name × FunDecl)) : Program := lookup fs
 
-theorem accept_effects_sound {P : Program} {Φ : Name → BEffs} {fs : List Name} {s R U t b}
+/-- It has no function that is not in the list. -/
+theorem programOf_covers {fs : List (Name × FunDecl)} :
+    ∀ f d, programOf fs f = some d → f ∈ fs.map Prod.fst :=
+  fun _ _ h => lookup_mem_keys h
+
+/-! ## What an accepted program keeps
+
+These hold of every `Run`, cut or ended; `Eval.run` makes each `Eval` one. -/
+
+theorem accept_effects_sound {P : Program} {Φ : Name → BEffs} {fs : List Name} {s R U n t st}
     (hcover : ∀ f d, P f = some d → f ∈ fs) (hok : programOkB P Φ fs = true)
-    (hc : check P Φ [] s = some (R, U)) (h : Eval P [] [] s t b) :
+    (hc : check P Φ [] s = some (R, U)) (h : Run P [] [] s n t st) :
     ∀ ev, ev ∈ t → R.toEffs ev.effect :=
   program_effects_sound (programOkB_sound hcover hok) h (check_sound (Γ := []) hc)
 
-theorem accept_ceilings_sound {P : Program} {Φ : Name → BEffs} {fs : List Name} {s R U t b}
+theorem accept_ceilings_sound {P : Program} {Φ : Name → BEffs} {fs : List Name} {s R U n t st}
     (hcover : ∀ f d, P f = some d → f ∈ fs) (hok : programOkB P Φ fs = true)
-    (hc : check P Φ [] s = some (R, U)) (h : Eval P [] [] s t b) :
+    (hc : check P Φ [] s = some (R, U)) (h : Run P [] [] s n t st) :
     ∀ ev, ev ∈ t → ∀ c, c ∈ ev.ceilings → c.allows ev.effect :=
   program_ceilings_sound (programOkB_sound hcover hok) h (check_sound (Γ := []) hc)
 
-theorem accept_confirmed {P : Program} {fs : List Name} {s t b}
+theorem accept_confirmed {P : Program} {fs : List Name} {s n t st}
     (hcover : ∀ f d, P f = some d → f ∈ fs) (hok : programConfirmedB P fs = true)
-    (hc : confirmedB s = true) (h : Eval P [] [] s t b) :
+    (hc : confirmedB s = true) (h : Run P [] [] s n t st) :
     ∀ ev, ev ∈ t → ev.confirmed = true :=
   program_confirmed (programConfirmedB_sound hcover hok) h (confirmedB_sound hc)
 
@@ -879,5 +891,78 @@ that changes anything adds at least one of three flags to one function, so
 it was reached is not assumed, since `programOkB` checks the result. -/
 def signature (P : Program) (fs : List Name) : Name → BEffs :=
   (List.range (3 * fs.length + 1)).foldl (fun Φ _ => sigStep P Φ) (fun _ => BEffs.none)
+
+/-! ## A program that never ends
+
+`fn wipe() { delete ... confirm physical_key; wipe() }`, called once. No
+`Eval` of it exists, so theorems about `Eval` hold of it whatever it does;
+its `Run`s delete as often as you like, and the theorems hold of those. -/
+
+def endlessFns : List (Name × FunDecl) :=
+  [("wipe", { params := [], body := .seq (.op (.delete true)) (.callFun "wipe" [] []) })]
+
+def endless : Program := programOf endlessFns
+
+def endlessMain : Stmt := .callFun "wipe" [] []
+
+/-- The checker accepts it, and reports that it deletes and does nothing
+else. -/
+theorem endless_accepted :
+    programOkB endless (signature endless ["wipe"]) ["wipe"] = true ∧
+    programConfirmedB endless ["wipe"] = true ∧ confirmedB endlessMain = true ∧
+    programShapedB endless (fun _ => none) ["wipe"] = true ∧
+    shapedB endless (fun _ => none) [] endlessMain = true ∧
+    check endless (signature endless ["wipe"]) [] endlessMain = some (⟨false, false, true⟩, []) := by
+  decide
+
+theorem endless_never_ends {ρ cs t b} : ¬ Eval endless ρ cs endlessMain t b := by
+  have never : ∀ {ρ cs s t b}, Eval endless ρ cs s t b →
+      s = endlessMain ∨ s = .seq (.op (.delete true)) endlessMain → False := by
+    intro ρ cs s t b h
+    induction h with
+    | seq _ _ _ ih₂ =>
+      intro hs
+      rcases hs with hs | hs
+      · cases hs
+      · cases hs; exact ih₂ (Or.inl rfl)
+    | seqStop h _ =>
+      intro hs
+      rcases hs with hs | hs
+      · cases hs
+      · cases hs; cases h
+    | callFun hf _ _ _ ih =>
+      intro hs
+      rcases hs with hs | hs
+      · cases hs; cases hf; exact ih (Or.inr rfl)
+      · cases hs
+    | _ => intro hs; rcases hs with hs | hs <;> cases hs
+  exact fun h => never h (Or.inl rfl)
+
+/-- For every `n` it has a run that has deleted `n` times and goes on. Each
+delete carried its confirmation and has an effect the checker reported, by
+the theorems above. -/
+theorem endless_deletes (n : Nat) :
+    ∃ t, Run endless [] [] endlessMain (3 * n) t .cut ∧ t.length = n ∧
+      ∀ ev, ev ∈ t → ev.effect = .destructive ∧ ev.confirmed = true ∧
+        (⟨false, false, true⟩ : BEffs).toEffs ev.effect := by
+  have run : ∀ n, ∃ t, Run endless [] [] endlessMain (3 * n) t .cut ∧ t.length = n ∧
+      ∀ ev, ev ∈ t → ev.effect = .destructive := by
+    intro n
+    induction n with
+    | zero => exact ⟨[], .cut, rfl, fun _ h => by cases h⟩
+    | succ n ih =>
+      obtain ⟨t, hr, hlen, heff⟩ := ih
+      have hbody := Run.seq (Run.opEffect (P := endless) (ρ := []) (cs := []) (o := .delete true) rfl) hr
+      have hcall := Run.callFun (P := endless) (ρ := []) (f := "wipe") (args := []) (inst := []) rfl .nil .nil hbody
+      rw [show 1 + 3 * n + 1 + 1 = 3 * (n + 1) by omega] at hcall
+      refine ⟨_, hcall, congrArg (· + 1) hlen, fun ev hev => ?_⟩
+      rcases List.mem_cons.mp hev with rfl | hev
+      · rfl
+      · exact heff ev hev
+  obtain ⟨hok, hconf, hmain, _, _, hcheck⟩ := endless_accepted
+  obtain ⟨t, hr, hlen, heff⟩ := run n
+  exact ⟨t, hr, hlen, fun ev hev => ⟨heff ev hev,
+    accept_confirmed programOf_covers hconf hmain hr ev hev,
+    accept_effects_sound programOf_covers hok hcheck hr ev hev⟩⟩
 
 end NucleScript

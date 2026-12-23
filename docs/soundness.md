@@ -267,10 +267,27 @@ that a program they accept keeps all four promises there. The core has:
 
 Running a statement gives the list of operations it performed, each with
 its effect, whether it carried its confirmation, and the ceilings of the
-closure calls in progress: what the monitor's trace records. The rules give
-each statement two things: R, the effects it may have itself, and U, the
-parameters without a ceiling whose closures it may call. R is what `nucle
-explain` reports. A call adds the effects of the closures it passes for U,
+closure calls in progress: what the monitor's trace records.
+
+A run need not end. A function `wipe` that deletes a file and then calls
+itself goes on until something outside the program stops it, so it has no
+finished run to say anything about. The core therefore has two relations.
+`Eval` is a run that ended. `Run` follows the same rules and may also be cut
+before any statement it comes to, inside a call, a loop, a `match` arm or
+the statements after a `?`, and it counts the statements begun.
+`eval_iff_run` proves that the `Run`s that ended are exactly the `Eval`s,
+and `Run.of_prefix` that a run can be cut after any of the operations it
+performed. The theorems for the first three promises are about `Run`, so
+they hold of what a program has done at any point, whether it goes on to
+end, fail or run for ever. `wipe` itself is worked through at the end of
+`proofs/Checker.lean`: the checker accepts it and reports that it deletes
+(`endless_accepted`), it has no `Eval` (`endless_never_ends`), and for every
+n it has a `Run` that has deleted n times, each delete confirmed and within
+the reported effect (`endless_deletes`).
+
+The rules give each statement two things: R, the effects it may have
+itself, and U, the parameters without a ceiling whose closures it may call.
+R is what `nucle explain` reports. A call adds the effects of the closures it passes for U,
 and a closure fits a ceiling only when its U is empty and its R is allowed,
 the rule the parameter defect above broke. A closure's own parameters are
 in its U when it calls them, so one that calls its arguments fits no
@@ -295,9 +312,9 @@ its body's R fits in; the least fixed point the checker computes is one.
 
 | Theorem | Promise |
 |---|---|
-| `program_confirmed` | 1: every operation that ran carried its confirmation |
-| `program_effects_sound` | 2: every operation's effect is in R |
-| `program_ceilings_sound` | 3: every operation is allowed by the ceiling of each closure call it ran inside |
+| `program_confirmed` | 1: every operation a run has performed so far carried its confirmation |
+| `program_effects_sound` | 2: the effect of every operation a run has performed so far is in R |
+| `program_ceilings_sound` | 3: every operation a run has performed so far is allowed by the ceiling of each closure call it ran inside |
 | `program_shapes_sound` | 4: no run reaches a call it cannot make, a value that breaks its declared type, or a `?` or `match` that meets a value it cannot take |
 
 A value's shape is its type: for a closure, the ceilings of the closures
@@ -330,9 +347,9 @@ function's parameters hold and, when it is called, what it is passed, and
 calls none of its arguments if its binding says so (`ValOk` and `EnvOk`).
 And every name holds a value of its type, with each type parameter
 standing for the profile the call gave it (`Has` and `EnvShaped`).
-Lean checks the file in a few seconds, the theorems rest on Lean's
-standard axioms `propext` and `Quot.sound` (function extensionality), and
-CI rebuilds the proof and fails if any step rests on `sorry`.
+Lean checks the files in under a minute, and the theorems rest on Lean's
+standard axioms `propext` and `Quot.sound` (function extensionality). CI
+rebuilds the proofs and fails if any step rests on `sorry`.
 [proofs/README.md](../proofs/README.md) says how to check it.
 
 ### Checking the Rust checker against the rules
@@ -341,8 +358,13 @@ The Lean rules were written by hand from the Rust code, so the two could
 part without anyone noticing. `proofs/Checker.lean` makes the rules
 something Lean can run: `check` computes a statement's R and U, or rejects
 it, and `check_sound` proves that its answer is a derivation of the rules,
-so the three theorems hold for every program it accepts
-(`accept_effects_sound`, `accept_ceilings_sound`, `accept_confirmed`).
+so the theorems hold for every program it accepts
+(`accept_effects_sound`, `accept_ceilings_sound`, `accept_confirmed`, and
+for shapes `accept_shapes_sound`). Each of these asks
+for the list of functions that was checked to be complete, since a function
+missing from it would go unchecked. `nsl-check` makes its program out of the
+list it read, and `programOf_covers` proves that such a program has no
+other functions.
 `nsl-check`, built from `proofs/Main.lean`, runs it on programs written one
 per line.
 
@@ -451,3 +473,14 @@ that use them, found three more:
 - **The VFS only.** Hardware submission (`nucle hardware export`) has its
   own confirmation gates, tested separately; see
   [hardware-providers.md](hardware-providers.md).
+- **Closures passed to a closure take no closures themselves.** In the core
+  a closure's own parameters are all `Fn() -> Void`, with or without a
+  ceiling. A named function may take a closure that takes closures; a
+  closure may not, and `nsl-check` rejects a program that passes it one.
+- **The proof says what a program has done at any point, and nothing about
+  whether it ends.** A `Run` is cut between statements, never inside an
+  operation, so a delete interrupted halfway is outside it. The core also
+  has no limit on call depth. The implementation fails a call made 64 calls
+  deep, and a function returning a `Result` can go on from that error;
+  what a program does after it rests on the monitor, whose generator writes
+  functions that recurse that far.

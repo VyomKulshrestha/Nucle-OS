@@ -208,7 +208,7 @@ def worst (R : BEffs) : String :=
   if R.des then "Destructive" else if R.syn then "Synthesis" else if R.seq then "Sequencing" else "Pure"
 
 def verdict (es : List (Name × List (Name × Name))) (fs : List (Name × FunDecl)) (s : Stmt) : String :=
-  let P : Program := fun f => (fs.find? (·.1 == f)).map (·.2)
+  let P := programOf fs
   let En := enumsOf es
   let names := fs.map (·.1)
   let Φ := signature P names

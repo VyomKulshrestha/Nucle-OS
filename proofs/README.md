@@ -13,13 +13,24 @@ the core holds and what it leaves out.
 | `program_ceilings_sound` | no operation runs inside a closure call whose ceiling it exceeds |
 | `program_shapes_sound` | a shaped program never reaches a call it cannot make, a value that breaks its declared type, or a `?` or `match` that meets a value it cannot take |
 
+The first three are about `Run`, a run so far: ended, or cut at any point.
+They hold of a program that never ends. `Eval` is a run that ended, and
+`eval_iff_run` proves the `Eval`s are exactly the `Run`s that ended, so the
+theorems hold of each `Eval` too.
+
 `Checker.lean` turns the rules into a checker Lean can run. `check`
 computes a statement's effects, or rejects it, and `check_sound` proves its
 answer is a derivation of the rules, so `accept_effects_sound`,
 `accept_ceilings_sound` and `accept_confirmed` hold for every program it
 accepts; `shapedB` does the same for shapes (`accept_shapes_sound`).
-`nsl-check` accepts a program only if it is also shaped. `Main.lean` builds it into `nsl-check`, which reads programs one
-per line and prints `accept <effect>` or `reject` for each.
+These theorems need the list of functions that was
+checked to be complete; `programOf_covers` proves it is for a program built
+from a list, as `nsl-check` builds its own. The file ends with a program
+that deletes for ever: the checker accepts it, it has no `Eval`, and it has
+a `Run` with n deletes for every n (`endless_deletes`). `Main.lean` builds
+the checker into `nsl-check`, which reads programs one per line and prints
+`accept <effect>` or `reject` for each. It accepts a program only if it is
+also shaped.
 
 `nucle_lang/tests/lean_differential.rs` generates programs in the core,
 writes each as NucleScript and for `nsl-check`, and fails if the Rust
@@ -38,7 +49,7 @@ NSL_LEAN_CHECKER=proofs/.lake/build/bin/nsl-check cargo test -p nucle_lang --tes
 
 `lake build` fetches the toolchain named in `lean-toolchain` (Lean 4.35.0)
 and needs no other package. `Axioms.lean` prints the axioms each theorem
-rests on: `propext`, and `Quot.sound` (through function extensionality)
-for all but `program_confirmed`. CI fails if `sorryAx` ever appears.
+rests on: `propext`, and for most of them `Quot.sound` (through function
+extensionality). CI fails if `sorryAx` ever appears.
 `NSL_DIFFERENTIAL_PROGRAMS` sets how many programs the comparison runs
 (1,000 by default).
