@@ -1236,7 +1236,7 @@ decoding — so `dna_write` records which stored strands are coverage copies of
 the same logical strand (via `PoolEntry::source_index`), and `dna_read` groups
 them and runs `nucle_ecc::consensus::build_consensus` per group before RS
 decode. Consensus corrects substitution/indel noise across copies;
-Berlekamp-Welch then corrects residual same-length wrong-but-present strands
+Reed-Solomon then corrects residual same-length wrong-but-present strands
 and reconstructs known missing strands within the bound
 `2*errors + erasures <= parity_count`. Actual consensus still requires
 sequencing coverage (`coverage_depth > 1` in `SimulationConfig`) — a single
@@ -1267,6 +1267,32 @@ O(N^2) per symbol rather than one O(N^3) solve per guess: 10 of 10 at all
 three parities, and reads 6 to 70 times faster. A unit test puts two wrong
 strands at the very end of the codeword at parities 4 to 64, with and
 without erasures; the old decoder failed 7 of those 9 cases.
+
+That decoder interpolated the whole stripe at every byte position, damaged
+or not, and the encoder redid a Lagrange interpolation for every parity
+byte, all with bitwise field multiplication. Both now work on whole strands
+with logarithm tables. The weight of data strand `i` in a parity strand
+depends only on the number of data strands, so the encoder works the
+weights out once per stripe and each parity strand is a weighted sum of the
+data strands. The decoder starts with the syndromes, sums over the strands
+that arrived that are zero wherever they agree; an undamaged stripe is done
+then, and a missing strand is another weighted sum. Only a byte position
+with a nonzero syndrome is corrected, with the Berlekamp-Massey algorithm
+and Forney's formula. Up to half the parity the correction is unique, so
+the answers are Gao's: the parity bytes are the same for all 32,640
+combinations of stripe size and parity, and 6,000 randomly damaged stripes
+decode, or fail, alike. `nucle_ecc/tests/reed_solomon_reference.rs` keeps
+the earlier code to compare with. Processing a file at 16 parity strands
+per stripe, before and after (one core, release build, no noise):
+
+| File | Codec | Write | Clean read |
+|---:|---|---:|---:|
+| 100 KB | ternary | 77.8 s, 0.10 s | 3.7 s, 0.14 s |
+| 100 KB | Yin-Yang | 51.7 s, 0.01 s | 2.4 s, 0.02 s |
+| 1 MB | ternary | 768 s, 1.1 s | 42 s, 1.4 s |
+| 1 MB | Yin-Yang | 495 s, 0.09 s | 21.8 s, 0.19 s |
+| 950 KB | HEDGES (inner code on 4 threads) | 442 s, 2.6 s | 28.6 s, 4.8 s |
+
 
 **Parity strands were four times the data strands' length.** Each symbol
 was one base, but a parity symbol is any of 256 values and takes 4 bases to
