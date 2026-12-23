@@ -156,6 +156,8 @@ fn a_file_no_reads_can_rebuild_is_named() {
     let out = nucle().args(["hardware", "order", "p.nsl", "--vendor", "twist", "--out", "order.fasta"]).current_dir(&dir).output().unwrap();
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(text(&out.stderr).contains("cannot rebuild y/a.txt") && !text(&out.stderr).contains("h/b.txt"), "{}", text(&out.stderr));
+    // The file fits in one strand, whose Yin-Yang parity is copies of it.
+    assert!(text(&out.stderr).contains("y_a.txt_p1, y_a.txt_p2, y_a.txt_p3 have the same sequence"), "{}", text(&out.stderr));
 }
 
 /// An IDT sheet is a table, and says what it holds like any other.

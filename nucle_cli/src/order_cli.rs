@@ -5,14 +5,14 @@
 
 use crate::tube::{Tube, PAIRS_KNOWN};
 use nucle_codec::base::DnaStrand;
-use nucle_hardware::order_sheet::{check, melting_celsius, oligo_name, render, Flanks, Oligo, OrderCheck, Vendor, PRIMER_3P_SCREEN};
+use nucle_hardware::order_sheet::{check, melting_celsius, oligo_name, render, Difficult, Flanks, Oligo, OrderCheck, Vendor, PRIMER_3P_SCREEN};
 use nucle_index::primer::PrimerPair;
 use nucle_lang::{Declaration, Effect, Operation};
 use nucle_vfs::catalog::Catalog;
 use nucle_vfs::file::DnaFile;
 use nucle_vfs::restore::restore_from_reads;
 use nucle_vfs::syscall::{CodecKind, NucleOS};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 pub struct OrderArgs {
@@ -22,6 +22,7 @@ pub struct OrderArgs {
     pub flank: Option<String>,
     pub in_tube: Vec<String>,
     pub first_primer: Option<usize>,
+    pub allow_difficult: bool,
 }
 
 pub fn cmd_order(args: OrderArgs, passphrase: Option<&str>, json: bool) {
@@ -63,7 +64,13 @@ fn order(args: &OrderArgs, passphrase: Option<&str>) -> Result<Order, String> {
     let Stored { files, mut notes } = files_left_stored(&args.source)?;
     let first = first_primer(args.first_primer, files.len(), &tube, &mut notes)?;
 
-    let Sheet { mut oligos, strands, files: ordered } = strands_of(&files, first, &tube)?;
+    // The header can be written in several ways; one the vendor can make.
+    let fine = |strand: &DnaStrand| {
+        let oligo = Oligo { name: String::new(), sequence: strand.to_string() };
+        let made = flanks.as_ref().map_or(oligo.sequence.clone(), |f| f.wrap(&oligo).sequence);
+        vendor.difficulties(&made).is_empty()
+    };
+    let Sheet { mut oligos, strands, files: ordered } = strands_of(&files, first, &tube, &fine)?;
     notes.extend(stray_primer_sites(&ordered, &oligos, &strands, &tube));
     notes.extend(not_rebuilt(&ordered, &strands, &tube)?);
     if let Some(flanks) = &flanks {
@@ -81,10 +88,53 @@ fn order(args: &OrderArgs, passphrase: Option<&str>) -> Result<Order, String> {
     if !report.problems.is_empty() {
         return Err(format!("{} would not take this order; no sheet written:\n  {}", vendor.name(), report.problems.join("\n  ")));
     }
+    if !report.difficult.is_empty() {
+        if !args.allow_difficult {
+            return Err(format!(
+                "{} of {} oligos are past {}'s limits; no sheet written:\n{}\nA pool with `codec: Hedges` keeps every strand within them, whatever the file holds. To order these all the same, pass --allow-difficult.",
+                report.difficult.len(),
+                report.oligos,
+                vendor.name(),
+                listed(&report.difficult)
+            ));
+        }
+        notes.push(format!("{} of {} oligos are past {}'s limits and are named {OVER_LIMITS} on the sheet:\n{}", report.difficult.len(), report.oligos, vendor.name(), listed(&report.difficult)));
+        let over: HashSet<&str> = report.difficult.iter().map(|d| d.oligo.as_str()).collect();
+        for oligo in oligos.iter_mut().filter(|o| over.contains(o.name.as_str())) {
+            oligo.name.push_str(OVER_LIMITS);
+        }
+    }
+    if !report.copies.is_empty() {
+        notes.push(format!(
+            "{} have the same sequence as an oligo before them, as the parity of a file that fits in one strand does (hedges numbers its strands); a vendor may make them as one, and then nothing makes up for losing it",
+            report.copies.join(", ")
+        ));
+    }
+    if report.beyond_practice > 0 {
+        notes.push(format!(
+            "{} of {} oligos have 5 or more of one base in a row or a GC content outside 40-60%, which published DNA-storage pools avoided; expect fewer reads of them",
+            report.beyond_practice, report.oligos
+        ));
+    }
     if let Err(e) = nucle_durable::write_atomic(args.out.as_ref(), render(format, &oligos).as_ref()) {
         return Err(format!("Error writing '{}': {e}", args.out));
     }
     Ok(Order { vendor, flanks, files: ordered, notes, report })
+}
+
+/// Ends the name of an oligo ordered past its vendor's limits, so the sheet
+/// itself records that someone chose to.
+const OVER_LIMITS: &str = "_over-limits";
+
+/// Difficult oligos listed one by one in a message; the rest are counted.
+const MOST_LISTED: usize = 50;
+
+fn listed(difficult: &[Difficult]) -> String {
+    let mut lines: Vec<String> = difficult.iter().take(MOST_LISTED).map(|d| format!("  {}: {}", d.oligo, d.reasons.join("; "))).collect();
+    if difficult.len() > MOST_LISTED {
+        lines.push(format!("  and {} more", difficult.len() - MOST_LISTED));
+    }
+    lines.join("\n")
 }
 
 fn same_file(a: &str, b: &str) -> bool {
@@ -141,11 +191,15 @@ impl Order {
                         "forward": f.primers.forward.to_string(),
                         "reverse": f.primers.reverse.to_string(),
                     })).collect::<Vec<_>>(),
+                    "over_limits": report.difficult.iter().map(|d| serde_json::json!({ "oligo": format!("{}{OVER_LIMITS}", d.oligo), "reasons": d.reasons })).collect::<Vec<_>>(),
+                    "copies": report.copies,
+                    "beyond_storage_practice": report.beyond_practice,
                     "notes": notes,
                     "oligos": report.oligos,
                     "shortest": report.shortest,
                     "longest": report.longest,
                     "idt_scales": report.idt_scales,
+                    "length_tier": vendor.length_tier(report.longest),
                     "flanks": flanks.as_ref().map(|f| serde_json::json!({
                         "forward": f.forward,
                         "reverse": f.reverse,
@@ -168,6 +222,9 @@ impl Order {
                 melting_celsius(&f.forward),
                 melting_celsius(&f.reverse)
             );
+        }
+        if let Some((shortest, longest)) = vendor.length_tier(report.longest) {
+            println!("Twist prices the pool by its longest oligo, in the {shortest}-{longest} nt tier.");
         }
         if *vendor == Vendor::Idt {
             println!("IDT oPools scales that take a pool this size: {}.", report.idt_scales.join(", "));
@@ -289,7 +346,10 @@ struct Sheet {
 /// with their primers. The files go into a pool of their own, from primer
 /// pair number `first` on, so the sheet uses one pair per file however many
 /// the program used up on others.
-fn strands_of(files: &[StoredFile], first: usize, tube: &Tube) -> Result<Sheet, String> {
+///
+/// `fine` says whether the vendor can make a strand, once it is on the
+/// sheet.
+fn strands_of(files: &[StoredFile], first: usize, tube: &Tube, fine: &dyn Fn(&DnaStrand) -> bool) -> Result<Sheet, String> {
     let mut os = NucleOS::new(first + files.len());
     os.skip_primers(first);
     for file in files {
@@ -298,18 +358,19 @@ fn strands_of(files: &[StoredFile], first: usize, tube: &Tube) -> Result<Sheet, 
         }
         os.dna_write_with_codec(&file.name, &file.bytes, file.parity, file.codec)?;
     }
-    let header = header_strands(&os, tube)?;
+    let header = header_strands(&os, tube, fine)?;
     let mut sheet = Sheet {
         oligos: header.iter().enumerate().map(|(i, s)| Oligo { name: format!("header_{i}"), sequence: s.to_string() }).collect(),
         strands: header.into_iter().map(|s| (None, s)).collect(),
         files: Vec::new(),
     };
-    for (file, pair) in files.iter().zip(first..) {
+    let labels = labels(files);
+    for ((file, label), pair) in files.iter().zip(labels).zip(first..) {
         let lost = || format!("'{}' did not reach the sheet", file.name);
         let stored = os.catalog.get_by_name(&file.name).ok_or_else(lost)?;
         for entry in os.pool.get_file_strands(&stored.file_id) {
             let kind = if entry.is_parity { "p" } else { "d" };
-            sheet.oligos.push(Oligo { name: format!("{}_{kind}{}", oligo_name(&file.name), entry.strand_index), sequence: entry.strand.to_string() });
+            sheet.oligos.push(Oligo { name: format!("{label}_{kind}{}", entry.strand_index), sequence: entry.strand.to_string() });
             sheet.strands.push((Some(pair), entry.strand.clone()));
         }
         sheet.files.push(OrderedFile { name: file.name.clone(), bytes: file.bytes.len(), pair, primers: os.primers.get(&stored.primer_id).ok_or_else(lost)?.clone() });
@@ -318,6 +379,23 @@ fn strands_of(files: &[StoredFile], first: usize, tube: &Tube) -> Result<Sheet, 
         Some(clash) => Err(clash),
         None => Ok(sheet),
     }
+}
+
+/// What each file's oligos are named after: its own name in the characters
+/// vendors take. Names that come out the same (`a b.txt` and `a_b.txt`),
+/// whatever their case, are numbered in the order of the files.
+fn labels(files: &[StoredFile]) -> Vec<String> {
+    let plain: Vec<String> = files.iter().map(|file| oligo_name(&file.name)).collect();
+    let mut seen: HashSet<String> = HashSet::new();
+    let same = |a: &str| plain.iter().filter(|b| b.eq_ignore_ascii_case(a)).count() > 1;
+    plain
+        .iter()
+        .map(|name| {
+            let numbered = (1..).map(|n| format!("{name}_{n}"));
+            let mut candidates = (!same(name)).then(|| name.clone()).into_iter().chain(numbered);
+            candidates.find(|label| seen.insert(label.to_ascii_lowercase())).unwrap_or_default()
+        })
+        .collect()
 }
 
 /// Two files under one primer pair: no PCR could fetch the one without the
@@ -379,18 +457,35 @@ fn not_rebuilt(files: &[OrderedFile], strands: &[(Option<usize>, DnaStrand)], tu
         .collect())
 }
 
+/// Empty strands a header may be written with to get one that suits.
+const SPARE_HEADER_STRANDS: usize = 8;
+
 /// The archive header for `os`, with a number of strands no header in the
-/// tube has, since that is what tells headers apart in a mixture.
-fn header_strands(os: &NucleOS, tube: &Tube) -> Result<Vec<DnaStrand>, String> {
+/// tube has, since that is what tells headers apart in a mixture. The number
+/// is in every strand and changes all bases after it, so when one of them
+/// comes out hard to make, the next number is tried.
+fn header_strands(os: &NucleOS, tube: &Tube, fine: &dyn Fn(&DnaStrand) -> bool) -> Result<Vec<DnaStrand>, String> {
     let header = os.archive_header();
     let needed = header.to_strands().map_err(|e| e.to_string())?.len() - 1;
-    let free = (needed..).find(|&n| !tube.has_header_of(n)).unwrap_or(needed);
-    header.to_strands_of(free).map_err(|e| e.to_string())
+    let mut first = None;
+    for size in (needed..).filter(|&n| !tube.has_header_of(n)).take(1 + SPARE_HEADER_STRANDS) {
+        let strands = match header.to_strands_of(size) {
+            Ok(strands) => strands,
+            Err(_) if first.is_some() => break,
+            Err(e) => return Err(e.to_string()),
+        };
+        if strands.iter().all(fine) {
+            return Ok(strands);
+        }
+        first.get_or_insert(strands);
+    }
+    first.ok_or_else(|| "the archive header has no free size left in this tube".to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nucle_codec::bootstrap::ArchiveHeader;
 
     fn file(name: &str, pair: usize) -> OrderedFile {
         let primers = NucleOS::new(4).primers.primers[pair].clone();
@@ -402,6 +497,23 @@ mod tests {
         assert_eq!(share_primers(&[file("hot/a.txt", 0), file("cold/a.txt", 1)]), None);
         let clash = share_primers(&[file("hot/a.txt", 2), file("hot/b.txt", 1), file("cold/a.txt", 2)]).unwrap();
         assert!(clash.contains("hot/a.txt and cold/a.txt") && clash.contains("P0002"), "{clash}");
+    }
+
+    /// The header is written in the first size that suits the vendor and no
+    /// other header in the tube has.
+    #[test]
+    fn a_header_strand_that_is_hard_to_make_is_written_otherwise() {
+        let mut os = NucleOS::new(4);
+        os.dna_write_with_codec("cold/a.txt", b"hello", 2, CodecKind::Hedges).unwrap();
+        let plain = os.archive_header().to_strands().unwrap();
+        let any = |_: &DnaStrand| true;
+        assert_eq!(header_strands(&os, &Tube::default(), &any).unwrap(), plain);
+        let other = |strand: &DnaStrand| !plain.contains(strand);
+        let written = header_strands(&os, &Tube::default(), &other).unwrap();
+        assert!(written.iter().all(other));
+        assert_eq!(ArchiveHeader::from_strands(&written).unwrap(), os.archive_header());
+        // One the vendor can make in no size is left for the check to name.
+        assert_eq!(header_strands(&os, &Tube::default(), &|_: &DnaStrand| false).unwrap(), plain);
     }
 
     /// A payload that holds the end of another file's primer, on either

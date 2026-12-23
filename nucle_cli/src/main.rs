@@ -649,6 +649,11 @@ enum HardwareSubcommand {
         /// no sheet or pool directory can name
         #[arg(long, value_name = "NUMBER")]
         first_primer: Option<usize>,
+        /// Write the sheet although some oligos are past what the vendor
+        /// says it can make well (GC content, runs of one base, hairpins).
+        /// Those oligos are named `..._over-limits` on the sheet
+        #[arg(long)]
+        allow_difficult: bool,
     },
     /// Poll vendor jobs previously submitted by `hardware export`.
     Status {
@@ -2767,8 +2772,8 @@ fn indexed_output_path(base: &str, index: usize) -> String {
 fn cmd_hardware(subcommand: HardwareSubcommand, pool_dir: &std::path::Path, passphrase: Option<&str>, json: bool) {
     match subcommand {
         HardwareSubcommand::Capabilities { provider } => cmd_hardware_capabilities(provider.as_deref(), json),
-        HardwareSubcommand::Order { source, vendor, out, flank, in_tube, first_primer } => {
-            order_cli::cmd_order(order_cli::OrderArgs { source, vendor, out, flank, in_tube, first_primer }, passphrase, json)
+        HardwareSubcommand::Order { source, vendor, out, flank, in_tube, first_primer, allow_difficult } => {
+            order_cli::cmd_order(order_cli::OrderArgs { source, vendor, out, flank, in_tube, first_primer, allow_difficult }, passphrase, json)
         }
         HardwareSubcommand::Export {
             source,

@@ -9,8 +9,11 @@
 //! or .fasta file with one oligo per line, 20-350 nt). IDT does not publish
 //! its template's column names, so its sheet is a two-column CSV to paste
 //! into the template its page provides.
+//!
+//! What a sequence may look like is in [`Vendor::chemistry`], with the page
+//! each number is from.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// One oligo to synthesize.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +36,10 @@ pub enum SheetFormat {
     /// A `Name,Sequence` header and one oligo per row.
     Csv,
 }
+
+/// Twist's length tiers for oligo pools, shortest and longest oligo: its FAQ
+/// says a pool is priced by the number of oligos and by these.
+pub const TWIST_LENGTH_TIERS: [(usize, usize); 5] = [(20, 120), (121, 150), (151, 200), (201, 250), (251, 300)];
 
 /// IDT oPools scales: amount per oligo, and the fewest and most oligos a
 /// pool at that scale may hold.
@@ -62,6 +69,15 @@ impl Vendor {
         }
     }
 
+    /// The length tier a pool is priced in by its longest oligo, where the
+    /// vendor publishes one.
+    pub fn length_tier(self, longest: usize) -> Option<(usize, usize)> {
+        match self {
+            Vendor::Twist => TWIST_LENGTH_TIERS.into_iter().find(|&(shortest, most)| (shortest..=most).contains(&longest)),
+            Vendor::Idt => None,
+        }
+    }
+
     /// The sheet format for an output path, by its extension, or why this
     /// vendor cannot take it.
     pub fn format_for(self, path: &str) -> Result<SheetFormat, String> {
@@ -75,6 +91,97 @@ impl Vendor {
     }
 }
 
+/// The sequences a vendor says it has trouble with: it may take the order,
+/// but such an oligo comes back rare, wrong or not at all.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Chemistry {
+    /// Least and most GC of a whole oligo, in percent.
+    pub gc_percent: (f64, f64),
+    /// Most times A or T may stand in a row.
+    pub at_run: usize,
+    /// Most times G or C may stand in a row.
+    pub gc_run: usize,
+    /// Fewest bases that must not occur again as their own reverse
+    /// complement, where the oligo would fold back and pair with itself.
+    pub hairpin_arm: usize,
+}
+
+impl Vendor {
+    /// The limits the vendor publishes, as read on 24 December 2026. Neither
+    /// gives a full set for its oligo pools, so each number missing there is
+    /// the one the vendor gives for its nearest product.
+    ///
+    /// Twist: 35-65% GC is what its Oligo Pools Amplification Protocol
+    /// (DOC-4060) recommends "to avoid bad uniformity and high dropout". No
+    /// run of 14 or more is from the design guidelines for genes (its FAQ,
+    /// and technical note DOC-001081), as is no repeat of 20 bases or more.
+    ///
+    /// IDT: G/C runs of 6 or more are "difficult to manufacture" by the
+    /// warning its oligo order page gives for G; that limit for C too, 10
+    /// for A and T, and 25-75% GC are from its FAQ on gBlocks, the fragments
+    /// it assembles from oligos.
+    ///
+    /// Both name hairpins as a problem and give no number. The arm of 20 is
+    /// Twist's limit for a repeat, applied to an inverted one.
+    pub fn chemistry(self) -> Chemistry {
+        match self {
+            Vendor::Twist => Chemistry { gc_percent: (35.0, 65.0), at_run: 13, gc_run: 13, hairpin_arm: 20 },
+            Vendor::Idt => Chemistry { gc_percent: (25.0, 75.0), at_run: 9, gc_run: 5, hairpin_arm: 20 },
+        }
+    }
+
+    /// Each limit of [`Self::chemistry`] that `sequence` is past.
+    pub fn difficulties(self, sequence: &str) -> Vec<String> {
+        let limits = self.chemistry();
+        let mut found = Vec::new();
+        let gc = gc_fraction(sequence) * 100.0;
+        let (least, most) = limits.gc_percent;
+        if gc < least || gc > most {
+            found.push(format!("{gc:.0}% GC, outside {least:.0}-{most:.0}%"));
+        }
+        for (bases, limit) in [("AT", limits.at_run), ("GC", limits.gc_run)] {
+            let longest = runs(sequence).filter(|(base, _)| bases.contains(*base)).max_by_key(|(_, length)| *length);
+            if let Some((base, length)) = longest.filter(|(_, length)| *length > limit) {
+                found.push(format!("{length} {base} in a row, more than {limit}"));
+            }
+        }
+        if let Some((a, b)) = hairpin(sequence, limits.hairpin_arm) {
+            found.push(format!("pairs with itself: the {} bases at {a} and at {b}", limits.hairpin_arm));
+        }
+        found
+    }
+}
+
+/// Whether an oligo is past what published DNA-storage pools were held to:
+/// at most 4 of one base in a row and 40-60% GC in the Yin-Yang codec's
+/// (Ping et al. 2022, made by Twist), and tighter still in DNA Fountain's
+/// (Erlich and Zielinski 2017). No vendor refuses such an oligo; it costs
+/// reads.
+fn beyond_storage_practice(sequence: &str) -> bool {
+    longest_run(sequence) > 4 || !(0.4..=0.6).contains(&gc_fraction(sequence))
+}
+
+/// Fewest bases between the arms of a hairpin: DNA cannot turn in fewer.
+const HAIRPIN_LOOP: usize = 3;
+
+/// Where a stretch of `arm` bases and, far enough after it to fold back,
+/// its reverse complement are, if `sequence` has both.
+fn hairpin(sequence: &str, arm: usize) -> Option<(usize, usize)> {
+    let stretches = || (0..(sequence.len() + 1).saturating_sub(arm)).filter_map(|at| Some((at, sequence.get(at..at + arm)?)));
+    let last_at: HashMap<&str, usize> = stretches().map(|(at, stretch)| (stretch, at)).collect();
+    stretches().find_map(|(at, stretch)| {
+        let back = *last_at.get(reverse_complement(stretch).as_str())?;
+        (back >= at + arm + HAIRPIN_LOOP).then_some((at, back))
+    })
+}
+
+/// An oligo past a limit of its vendor's chemistry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Difficult {
+    pub oligo: String,
+    pub reasons: Vec<String>,
+}
+
 /// What a vendor would make of a set of oligos.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OrderCheck {
@@ -85,11 +192,19 @@ pub struct OrderCheck {
     pub idt_scales: Vec<&'static str>,
     /// Everything the vendor would refuse. Empty when the order is fine.
     pub problems: Vec<String>,
+    /// Oligos with the sequence of one before them. In a pool they are one
+    /// oligo in a larger amount.
+    pub copies: Vec<String>,
+    /// The oligos past a limit of [`Vendor::chemistry`].
+    pub difficult: Vec<Difficult>,
+    /// Oligos within the vendor's limits or not that have a run of 5 or a GC
+    /// content outside 40-60%, which published storage pools avoided.
+    pub beyond_practice: usize,
 }
 
 /// Checks `oligos` against `vendor`'s limits: oligo lengths, plain
-/// A/C/G/T sequences, unique names, and for IDT a pool size some scale
-/// accepts.
+/// A/C/G/T sequences, unique names, for IDT a pool size some scale
+/// accepts, and the chemistry of each sequence.
 pub fn check(vendor: Vendor, oligos: &[Oligo]) -> OrderCheck {
     let (min, max) = vendor.length_range();
     let mut problems = Vec::new();
@@ -97,6 +212,7 @@ pub fn check(vendor: Vendor, oligos: &[Oligo]) -> OrderCheck {
         problems.push("the program stores nothing to synthesize".to_string());
     }
     let mut names = HashSet::new();
+    let (mut sequences, mut copies) = (HashSet::new(), Vec::new());
     for oligo in oligos {
         let len = oligo.sequence.len();
         if len < min || len > max {
@@ -107,6 +223,13 @@ pub fn check(vendor: Vendor, oligos: &[Oligo]) -> OrderCheck {
         }
         if oligo.name.is_empty() || !names.insert(oligo.name.as_str()) {
             problems.push(format!("oligo name '{}' is empty or used twice", oligo.name));
+        }
+        // Opened as a table, such a cell is run.
+        if let Some(sign) = oligo.name.chars().next().filter(|c| "=+-@\t\r".contains(*c)) {
+            problems.push(format!("oligo name '{}' starts with '{sign}', which a spreadsheet takes for a formula", oligo.name));
+        }
+        if !sequences.insert(oligo.sequence.as_str()) {
+            copies.push(oligo.name.clone());
         }
     }
     let idt_scales: Vec<&'static str> = match vendor {
@@ -122,6 +245,13 @@ pub fn check(vendor: Vendor, oligos: &[Oligo]) -> OrderCheck {
         longest: oligos.iter().map(|o| o.sequence.len()).max().unwrap_or(0),
         idt_scales,
         problems,
+        copies,
+        difficult: oligos
+            .iter()
+            .map(|o| Difficult { oligo: o.name.clone(), reasons: vendor.difficulties(&o.sequence) })
+            .filter(|d| !d.reasons.is_empty())
+            .collect(),
+        beyond_practice: oligos.iter().filter(|o| beyond_storage_practice(&o.sequence)).count(),
     }
 }
 
@@ -186,7 +316,6 @@ impl Flanks {
     /// `oligos` with both primer sites added, and every payload where a
     /// primer's last [`PRIMER_3P_SCREEN`] bases also occur on either strand.
     pub fn apply(&self, oligos: &[Oligo]) -> (Vec<Oligo>, Vec<String>) {
-        let tail = reverse_complement(&self.reverse);
         let mut problems = Vec::new();
         for (role, primer) in [("forward", &self.forward), ("reverse", &self.reverse)] {
             let end = &primer[primer.len().saturating_sub(PRIMER_3P_SCREEN)..];
@@ -197,11 +326,12 @@ impl Flanks {
                 }
             }
         }
-        let flanked = oligos
-            .iter()
-            .map(|o| Oligo { name: o.name.clone(), sequence: format!("{}{}{}", self.forward, o.sequence, tail) })
-            .collect();
-        (flanked, problems)
+        (oligos.iter().map(|oligo| self.wrap(oligo)).collect(), problems)
+    }
+
+    /// `oligo` with both primer sites added.
+    pub fn wrap(&self, oligo: &Oligo) -> Oligo {
+        Oligo { name: oligo.name.clone(), sequence: format!("{}{}{}", self.forward, oligo.sequence, reverse_complement(&self.reverse)) }
     }
 
     /// `sequence` without the primer sites, when it starts with the
@@ -238,14 +368,13 @@ fn gc_fraction(sequence: &str) -> f64 {
     sequence.chars().filter(|c| matches!(c, 'G' | 'C')).count() as f64 / sequence.len() as f64
 }
 
+/// Each run of one base, with its length.
+fn runs(sequence: &str) -> impl Iterator<Item = (char, usize)> + '_ {
+    sequence.as_bytes().chunk_by(|a, b| a == b).map(|run| (char::from(run[0]), run.len()))
+}
+
 fn longest_run(sequence: &str) -> usize {
-    let bytes = sequence.as_bytes();
-    let (mut best, mut run) = (0, 0);
-    for (i, b) in bytes.iter().enumerate() {
-        run = if i > 0 && bytes[i - 1] == *b { run + 1 } else { 1 };
-        best = best.max(run);
-    }
-    best
+    runs(sequence).map(|(_, length)| length).max().unwrap_or(0)
 }
 
 /// Melting temperature by the basic formula for primers over 13 nt,
@@ -264,11 +393,12 @@ pub fn render(format: SheetFormat, oligos: &[Oligo]) -> String {
 }
 
 /// `text` reduced to the characters vendors accept in an oligo name
-/// (letters, digits, `_`, `-` and `.`), every other run becoming `_`.
+/// (letters, digits, `_`, `-` and `.`), every other run becoming `_`, as
+/// does a sign at the start that a spreadsheet would take for a formula.
 pub fn oligo_name(text: &str) -> String {
     let mut name = String::new();
     for c in text.chars() {
-        if c.is_ascii_alphanumeric() || matches!(c, '-' | '.') {
+        if c.is_ascii_alphanumeric() || c == '.' || (c == '-' && !matches!(name.as_str(), "" | "_")) {
             name.push(c);
         } else if !name.ends_with('_') {
             name.push('_');
@@ -287,7 +417,7 @@ mod tests {
 
     #[test]
     fn idt_scales_follow_pool_size() {
-        let pool = |n: usize| (0..n).map(|i| oligo(&format!("o{i}"), 120)).collect::<Vec<_>>();
+        let pool = |n: usize| (0..n).map(|i| Oligo { name: format!("o{i}"), sequence: easy(i, 120) }).collect::<Vec<_>>();
         assert_eq!(check(Vendor::Idt, &pool(5)).idt_scales, vec!["50 pmol"]);
         assert_eq!(check(Vendor::Idt, &pool(200)).idt_scales, vec!["50 pmol", "10 pmol", "1 pmol"]);
         assert_eq!(check(Vendor::Idt, &pool(1_000)).idt_scales, vec!["10 pmol", "1 pmol"]);
@@ -306,6 +436,66 @@ mod tests {
         assert!(idt.problems.iter().any(|p| p.contains("'short' is empty or used twice")));
         // Twist makes 30 nt oligos.
         assert!(!check(Vendor::Twist, &order).problems.iter().any(|p| p.starts_with("short is 30 nt")));
+    }
+
+    /// `len` bases with no run, no hairpin and 50% GC, a little different
+    /// for each `seed`.
+    fn easy(seed: usize, len: usize) -> String {
+        let mut state = seed as u32 + 1;
+        let mut previous = 'x';
+        (0..len)
+            .map(|i| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let pair = if i % 2 == 0 { ['A', 'T'] } else { ['C', 'G'] };
+                previous = if pair[(state >> 24) as usize % 2] == previous { pair[0] } else { pair[(state >> 24) as usize % 2] };
+                previous
+            })
+            .collect()
+    }
+
+    /// The published limits, each just met and just passed.
+    #[test]
+    fn chemistry_limits_are_the_published_ones() {
+        let why = |vendor: Vendor, sequence: String| vendor.difficulties(&sequence).join("; ");
+        for vendor in [Vendor::Twist, Vendor::Idt] {
+            assert_eq!(why(vendor, easy(1, 200)), "");
+        }
+        // Twist: 35-65% GC, and no base more than 13 times in a row.
+        let gc = |at: usize| format!("{}{}", "ATAAT".repeat(at / 5), easy(2, 200 - at));
+        assert_eq!(why(Vendor::Twist, gc(60)), "");
+        assert!(why(Vendor::Twist, gc(65)).contains("34% GC"), "{}", why(Vendor::Twist, gc(65)));
+        assert_eq!(why(Vendor::Idt, gc(65)), "");
+        assert!(why(Vendor::Idt, gc(105)).contains("24% GC"), "{}", why(Vendor::Idt, gc(105)));
+        let run = |base: &str, n: usize| format!("{}{}{}", easy(3, 90), base.repeat(n), &easy(4, 91)[1..]);
+        let runs = [(Vendor::Twist, "A", 13), (Vendor::Twist, "G", 13), (Vendor::Idt, "T", 9), (Vendor::Idt, "C", 5)];
+        for (vendor, base, most) in runs {
+            // The bases either side may add to the run.
+            let allowed = (1..=most).rev().find(|&n| longest_run(&run(base, n)) == most).unwrap();
+            assert_eq!(why(vendor, run(base, allowed)), "", "{vendor:?} {base}");
+            assert!(why(vendor, run(base, allowed + 1)).contains(&format!("{} {base} in a row", most + 1)), "{vendor:?} {base}");
+        }
+        // Both: no arm of 20 bases that pairs with another.
+        let hairpin = |arm: usize| {
+            let start = easy(5, 80);
+            // The base the arm would go on with is met by its own like.
+            format!("{start}{}{}{}", easy(6, 39), &start[30 + arm..31 + arm], reverse_complement(&start[30..30 + arm]))
+        };
+        for vendor in [Vendor::Twist, Vendor::Idt] {
+            assert_eq!(why(vendor, hairpin(19)), "");
+            assert!(why(vendor, hairpin(20)).contains("pairs with itself"));
+            // A stretch that is its own reverse complement folds into arms
+            // half as long.
+            assert_eq!(why(vendor, format!("{}{}{}", easy(8, 90), "AT".repeat(11), easy(9, 90))), "");
+        }
+    }
+
+    #[test]
+    fn difficult_oligos_are_reported_apart_from_what_the_vendor_cannot_take() {
+        let order = [Oligo { name: "fine".into(), sequence: easy(7, 120) }, Oligo { name: "low".into(), sequence: "ATAAT".repeat(24) }];
+        let report = check(Vendor::Twist, &order);
+        assert!(report.problems.is_empty(), "{:?}", report.problems);
+        assert_eq!(report.difficult.iter().map(|d| d.oligo.as_str()).collect::<Vec<_>>(), ["low"]);
+        assert_eq!(report.beyond_practice, 1);
     }
 
     #[test]
@@ -359,6 +549,29 @@ mod tests {
         let (_, problems) = flanks.apply(&[inside, other_strand]);
         assert!(problems.iter().any(|p| p.starts_with("x_d0 contains the forward primer's last 12 bases")), "{problems:?}");
         assert!(problems.iter().any(|p| p.starts_with("x_d1 contains the reverse primer's last 12 bases")), "{problems:?}");
+    }
+
+    #[test]
+    fn a_sequence_ordered_twice_is_named() {
+        let order = [("a_d0", easy(1, 100)), ("a_d1", easy(2, 100)), ("a_p2", easy(1, 100))].map(|(name, sequence)| Oligo { name: name.into(), sequence });
+        assert_eq!(check(Vendor::Twist, &order).copies, ["a_p2"]);
+    }
+
+    /// A spreadsheet runs a cell that starts with one of these.
+    #[test]
+    fn no_name_starts_like_a_formula() {
+        for text in ["=SUM(A1)", "+1", "-1+2", "@x", "\tx", "--y"] {
+            assert!(oligo_name(text).starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'), "{}", oligo_name(text));
+        }
+        assert!(check(Vendor::Twist, &[Oligo { name: "-1+2".into(), sequence: easy(1, 100) }]).problems[0].contains("starts with '-'"));
+    }
+
+    #[test]
+    fn twist_prices_a_pool_by_its_longest_oligo() {
+        assert_eq!(Vendor::Twist.length_tier(120), Some((20, 120)));
+        assert_eq!(Vendor::Twist.length_tier(202), Some((201, 250)));
+        assert_eq!(Vendor::Twist.length_tier(320), None, "its FAQ gives no tier past 300");
+        assert_eq!(Vendor::Idt.length_tier(202), None);
     }
 
     #[test]

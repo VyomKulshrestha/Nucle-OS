@@ -109,6 +109,61 @@ written if the vendor would refuse it:
 | Twist | `.fasta` or `.csv` (`Name,Sequence`) | 20-350 nt | not checked |
 | IDT oPools | `.csv` (`Name,Sequence`), pasted into the Excel template IDT's page provides | 40-350 nt | 2-384 oligos at 50 pmol, 10-2,000 at 10 pmol, 100-20,000 at 1 pmol |
 
+Each oligo is also checked as it will be made, primers and flanks included,
+against the sequences the vendor says it has trouble with. Past one of
+these limits an oligo comes back rare, wrong or not at all:
+
+| Limit | Twist | IDT |
+|---|---|---|
+| GC content | 35-65% | 25-75% |
+| A or T in a row | at most 13 | at most 9 |
+| G or C in a row | at most 13 | at most 5 |
+| Folds back on itself over | 20 bases or more | 20 bases or more |
+
+Neither vendor publishes a full set for oligo pools, so the numbers have
+three kinds of source, read on 24 December 2026:
+
+- **For pools:** Twist's 35-65% GC, from its
+  [Oligo Pools Amplification Protocol](https://www.twistbioscience.com/content/dam/DOC_4060_Twist_Oligo_Pools_Amplification_Protocol_REV1_singles.pdf)
+  ("to avoid bad uniformity and high dropout").
+- **For single oligos:** IDT's warning that 6 or more G in a row are
+  difficult to manufacture, from its
+  [article on G runs](https://www.idtdna.com/pages/education/decoded/article/modification-highlight-super-g-(8-aza-7-deazaguanosine)).
+- **For genes and gene fragments, as the nearest there is:** Twist's
+  [design guidelines](https://www.twistbioscience.com/faq/gene-synthesis/are-there-any-sequence-limitationsdesign-guidelines-genes-which-i-should-follow)
+  (no run of 14 or more, no repeat of 20 bases or more) and IDT's
+  [gBlocks FAQ](https://www.idtdna.com/pages/support/faqs/what-types-of-sequence-motifs-should-be-avoided-when-ordering-gblocks-gene-fragments-)
+  (25-75% GC, runs below 10 A or T and 6 G or C). Both vendors name
+  hairpins as a problem without a number; the limit here is Twist's repeat
+  of 20 applied to a stretch and its reverse complement.
+
+A sheet with an oligo past a limit is not written, and the command lists the
+oligos and why. `--allow-difficult` writes it all the same, with
+`_over-limits` at the end of each such oligo's name, so the sheet records
+the choice. The command also counts the oligos with 5 or more of one base in
+a row or a GC content outside 40-60%: the Yin-Yang codec's authors kept
+their Twist pools within that ([Ping et al. 2022](https://doi.org/10.1038/s43588-022-00231-2)). No vendor refuses those.
+
+What the codecs write, over files of 20,000 bytes with 16 parity strands
+per stripe, primers included (share of oligos past Twist's limits, past
+IDT's, and outside the authors' practice above; random is five files, one
+for Fountain):
+
+| Codec | Strands | Random | English text | CSV | All zeros |
+|---|---|---|---|---|---|
+| ternary | data | 0, 0, 0% | 0, 0, 0% | 0, 0, 0% | 0, 0, 0% |
+| ternary | parity | 0, 6.9, 39% | 0, 6.3, 52% | 0, 3.1, 28% | 0, 1.6, 48% |
+| yin-yang | data | 0, 5.3, 36% | 0.4, 0.4, 7% | 0, 0, 3% | 100, 100, 100% |
+| yin-yang | parity | 0, 4.2, 37% | 0, 4.2, 33% | 0, 8.3, 42% | 100, 100, 90% |
+| fountain | data | 0, 0, 0% | 0, 0, 0% | 0, 0, 0% | 0, 0, 0% |
+| fountain | parity | 0, 0.8, 27% | 0.8, 6.3, 27% | 0, 3.1, 29% | 0, 3.1, 26% |
+| hedges | both | 0, 0, 0% | 0, 0, 0% | 0, 0, 0% | 0, 0, 0% |
+
+HEDGES numbers and encodes its parity strands like its data; the other
+codecs write parity bytes straight to bases, and Yin-Yang writes the data's
+own patterns too. Order a pool with `codec: Hedges` unless there is a reason
+not to: it is also the one `nucle restore` rebuilds from reads.
+
 `--flank FORWARD,REVERSE` adds one primer pair to every oligo, header
 strands included: the forward primer in front, the reverse primer's
 reverse complement behind. The whole pool then amplifies, and takes
@@ -149,8 +204,14 @@ new or old, that hold the last 12 bases of a new file's primer outside its
 own site, and files `nucle restore` could not rebuild from reads of the
 mixture, which it tries before writing the sheet.
 
-Every sequence must be plain A/C/G/T and every name unique. For IDT the
-command lists the scales that take a pool of that size. The IDT figures are
+Every sequence must be plain A/C/G/T and every name unique. Names keep
+letters, digits, `_`, `-` and `.`; file names that come out the same are
+numbered, and none starts with a character a spreadsheet takes for a
+formula. A sequence that is on the sheet twice is named: the parity of a
+file that fits in one strand is copies of it, except with HEDGES, and a
+vendor may make them as one. For IDT the command lists the scales that take
+a pool of that size, and for Twist the length tier its FAQ prices the pool
+in (201-250 nt for the 202 nt strands of the ternary codec). The IDT figures are
 from its oPools entry page, and still matched it on 8 November 2026. The
 page takes Excel files only (`.xlsx`, `.xls`) and, without an IDT account,
 shows neither a template nor its column names, hence the CSV to paste. The Twist

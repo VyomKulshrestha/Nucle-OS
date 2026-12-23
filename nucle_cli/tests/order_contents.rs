@@ -144,3 +144,30 @@ fn one_program_gives_one_sheet() {
     let first = sheets.next().unwrap();
     assert!(sheets.all(|sheet| sheet == first), "three runs of one program gave different sheets");
 }
+
+/// Vendors take plain characters in an oligo's name, so different file names
+/// can come out the same. They are kept apart, and nothing in a table can be
+/// read as a formula.
+#[test]
+fn files_with_awkward_names_can_be_ordered_together() {
+    let dir = scratch("names");
+    let files = ["a b.txt", "a_b.txt", "données.csv", "=1+2.csv", "+x.csv", "@y.csv", "-z.csv"];
+    let program: String = files.iter().map(|f| format!("store \"{f}\" into cold\n")).collect();
+    let out = order(&dir, &files, &program, "order.csv");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let mut expected: Vec<String> = files.iter().map(|f| format!("cold/{f}")).collect();
+    let mut listed = listed(&dir.join("order.csv"));
+    expected.sort();
+    listed.sort();
+    assert_eq!(listed, expected);
+
+    let sheet = std::fs::read_to_string(dir.join("order.csv")).unwrap();
+    let mut names = std::collections::HashSet::new();
+    for line in sheet.lines().skip(1) {
+        let (name, sequence) = line.split_once(',').unwrap();
+        assert!(names.insert(name), "{name} is there twice");
+        assert!(name.starts_with(|c: char| c.is_ascii_alphanumeric()), "{name}");
+        assert!(name.chars().all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c)), "{name}");
+        assert!(sequence.chars().all(|c| "ACGT".contains(c)));
+    }
+}
