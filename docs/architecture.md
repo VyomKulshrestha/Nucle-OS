@@ -1344,6 +1344,19 @@ only at the symbols they spoil, while an erasure costs it at every symbol.
 The parity planner still charges a wrong strand at every symbol, so for
 the consensus codecs it asks for more parity than this decoder needs.
 
+### How far a failed read goes
+
+When a decoded file does not match its hash, `retry_decode_within` marks one
+more strand as lost and decodes again, for every strand and as many rounds as
+the parity has room for. Each retry decodes the whole file. For 1 KB of
+ternary at 16 parity strands that is 1,416 retries in under a second; for
+100 KB, 136,584 of 11 ms each, which is 25 minutes, and for 1 MB two days. So
+the search ends at `RETRY_WORK`, counted in symbols added to syndromes plus
+what decoding and hashing the file takes, and not in time, so that what can be
+read does not depend on the machine. The 1 KB file keeps every retry and the
+100 KB file gets some 3,600. However large a file is, it gets `MIN_RETRIES`,
+the 8 least certain strands. The error says how many were made of how many.
+
 ### Parity planning
 
 A fixed parity count either spends DNA a clean channel does not need or loses

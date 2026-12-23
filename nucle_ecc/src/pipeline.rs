@@ -365,12 +365,73 @@ fn rs_decode_slots(data: &[Option<&DnaStrand>], parity: &[Option<&DnaStrand>], l
 ///
 /// `is_valid` sees, and the result has, one slot per data strand; one that
 /// is `None` was not read and could not be restored.
+///
+/// Gives up at [`RETRY_WORK`]; [`retry_decode_within`] sets the limit and
+/// says how far the search got.
 pub fn consensus_then_rs_decode_with_retry<'a>(
     data_groups: &[Vec<DnaStrand>],
     parity_groups: &[Vec<DnaStrand>],
     layout: impl Into<StrandLayout<'a>>,
-    mut is_valid: impl FnMut(&[Option<DnaStrand>]) -> bool,
+    is_valid: impl FnMut(&[Option<DnaStrand>]) -> bool,
 ) -> Vec<Option<DnaStrand>> {
+    retry_decode_within(data_groups, parity_groups, layout, RetryLimit { work: RETRY_WORK, per_check: 0 }, is_valid).strands
+}
+
+/// The work a failed read may spend on retries: about a minute on one core
+/// of a desktop PC. A 1 KB file at 16 parity strands gets every retry there
+/// is, 1,416 of them, in under a second; a 100 KB one, where a retry decodes
+/// 8,500 strands and there are 136,584 to make, gets some 3,600.
+pub const RETRY_WORK: u64 = 60_000_000_000;
+
+/// Retries made however large the file is, if there are as many.
+pub const MIN_RETRIES: usize = 8;
+
+/// How long [`retry_decode_within`] goes on. Work is counted, not timed, so
+/// a file that can be read on one machine can be read on every machine. The
+/// unit is one symbol of one strand added to one syndrome, which takes about
+/// a nanosecond.
+#[derive(Debug, Clone, Copy)]
+pub struct RetryLimit {
+    pub work: u64,
+    /// What one call of `is_valid` costs, in the same unit.
+    pub per_check: u64,
+}
+
+/// What [`retry_decode_within`] came to.
+#[derive(Debug, Clone)]
+pub struct Retried {
+    /// The strands that validated, or the ones decoded without a retry.
+    pub strands: Vec<Option<DnaStrand>>,
+    pub valid: bool,
+    /// Retries made, each with other strands marked as lost.
+    pub tried: usize,
+    /// Retries there were to make.
+    pub possible: usize,
+}
+
+impl std::fmt::Display for Retried {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (self.possible, self.tried) {
+            (0, _) => write!(f, "there is no parity left to retry with"),
+            (possible, tried) if tried == possible => {
+                write!(f, "it was decoded {possible} more times with other strands taken as lost, which is every retry there is")
+            }
+            (possible, tried) => write!(
+                f,
+                "it was decoded {tried} more times with other strands taken as lost, of {possible} possible retries, which is as far as the limit on work goes"
+            ),
+        }
+    }
+}
+
+/// [`consensus_then_rs_decode_with_retry`] up to `limit`.
+pub fn retry_decode_within<'a>(
+    data_groups: &[Vec<DnaStrand>],
+    parity_groups: &[Vec<DnaStrand>],
+    layout: impl Into<StrandLayout<'a>>,
+    limit: RetryLimit,
+    mut is_valid: impl FnMut(&[Option<DnaStrand>]) -> bool,
+) -> Retried {
     let layout = layout.into();
     // Consensus voting (POA, multi-round polishing, fold-order ensemble)
     // is expensive and, crucially, doesn't depend on which erasure
@@ -388,7 +449,7 @@ pub fn consensus_then_rs_decode_with_retry<'a>(
 
     let baseline = decode_without(&HashSet::new(), &HashSet::new());
     if is_valid(&baseline) {
-        return baseline;
+        return Retried { strands: baseline, valid: true, tried: 0, possible: 0 };
     }
 
     let already_missing = raw_data.iter().filter(|r| r.is_none()).count()
@@ -418,14 +479,24 @@ pub fn consensus_then_rs_decode_with_retry<'a>(
     // current erasure set and keep whichever first validates -- this
     // still finds the answer if the actually-wrong strand is anywhere in
     // the candidate list, not just at the front of it, at the cost of
-    // O(budget * candidates) attempts instead of O(budget) -- bounded and
-    // small in practice (candidates is one entry per strand).
+    // O(budget * candidates) attempts instead of O(budget). Each of them
+    // decodes the whole file, so for a large file that is hours, and `limit`
+    // ends it.
     let mut remaining: Vec<Kind> = candidates.into_iter().map(|(k, _)| k).collect();
     let mut erase_data = HashSet::new();
     let mut erase_parity = HashSet::new();
 
-    for _ in 0..erasure_budget.min(remaining.len()) {
+    let rounds = erasure_budget.min(remaining.len());
+    let possible = (0..rounds).map(|round| remaining.len() - round).sum();
+    let per_retry = decode_work(&raw_data, &raw_parity, layout).saturating_add(limit.per_check).max(1);
+    let affordable = usize::try_from(limit.work / per_retry).unwrap_or(usize::MAX).max(MIN_RETRIES);
+    let mut tried = 0;
+    for _ in 0..rounds {
         for kind in &remaining {
+            if tried == affordable {
+                return Retried { strands: baseline, valid: false, tried, possible };
+            }
+            tried += 1;
             let (mut trial_data, mut trial_parity) = (erase_data.clone(), erase_parity.clone());
             match *kind {
                 Kind::Data(i) => { trial_data.insert(i); }
@@ -433,7 +504,7 @@ pub fn consensus_then_rs_decode_with_retry<'a>(
             }
             let attempt = decode_without(&trial_data, &trial_parity);
             if is_valid(&attempt) {
-                return attempt;
+                return Retried { strands: attempt, valid: true, tried, possible };
             }
         }
 
@@ -448,7 +519,16 @@ pub fn consensus_then_rs_decode_with_retry<'a>(
         }
     }
 
-    baseline
+    Retried { strands: baseline, valid: false, tried, possible }
+}
+
+/// The work of decoding these strands once, in [`RetryLimit`]'s unit: each
+/// is added to every syndrome of its stripe, and packing it into symbols and
+/// back costs about as much as eight more.
+fn decode_work(data: &[Option<ConsensusResult>], parity: &[Option<ConsensusResult>], layout: StrandLayout) -> u64 {
+    let strands = data.iter().chain(parity).flatten().count();
+    let symbols = data.iter().flatten().map(|r| r.sequence.len()).max().unwrap_or(0).div_ceil(layout.rs_config.bases_per_symbol.max(1));
+    (strands * symbols * (layout.rs_config.parity_count + 8)) as u64
 }
 
 /// Statistics from running the repair pipeline.
@@ -603,6 +683,54 @@ impl RepairPipeline {
 mod tests {
     use super::*;
     use nucle_codec::stable_rng::StableRng;
+
+    /// `count` strands of 40 bases, one read of each.
+    fn strands(count: usize) -> Vec<Vec<DnaStrand>> {
+        let bases = [Nucleotide::A, Nucleotide::C, Nucleotide::G, Nucleotide::T];
+        (0..count).map(|i| vec![DnaStrand::new((0..40).map(|j| bases[(i * 7 + j * j + i * j) % 4]).collect())]).collect()
+    }
+
+    /// Every retry decodes the whole file, and there are parity times
+    /// strands of them: for a 100 KB file that went on for hours.
+    #[test]
+    fn retries_stop_at_the_limit_and_say_so() {
+        let config = RsConfig::new(4).with_bases_per_symbol(4);
+        let (data, parity) = (strands(30), strands(4));
+        let mut checks = 0;
+        let mut run = |work: u64| {
+            checks = 0;
+            let retried = retry_decode_within(&data, &parity, config, RetryLimit { work, per_check: 0 }, |_| {
+                checks += 1;
+                false
+            });
+            (retried, checks)
+        };
+        // 34 strands of 10 symbols, added up 4 + 8 times: 4,080 a retry.
+        let (all, checks) = run(u64::MAX);
+        assert_eq!((all.tried, all.possible, all.valid, checks), (130, 34 + 33 + 32 + 31, false, 131));
+        assert!(all.to_string().contains("every retry"), "{all}");
+        let (some, checks) = run(4_080 * 17 + 100);
+        assert_eq!((some.tried, some.possible, checks), (17, 130, 18));
+        assert!(some.to_string().contains("decoded 17 more times") && some.to_string().contains("of 130 possible"), "{some}");
+        assert_eq!(some.strands, all.strands);
+        // The check is work too.
+        let costly = retry_decode_within(&data, &parity, config, RetryLimit { work: 10_000_000, per_check: 500_000 }, |_| false);
+        assert_eq!(costly.tried, 19);
+        let none = retry_decode_within(&data, &[], RsConfig::new(0), RetryLimit { work: u64::MAX, per_check: 0 }, |_| false);
+        assert_eq!((none.tried, none.possible), (0, 0));
+    }
+
+    /// A file so large that one retry is past the limit still gets some.
+    #[test]
+    fn every_file_gets_a_few_retries() {
+        let config = RsConfig::new(4).with_bases_per_symbol(4);
+        let limit = RetryLimit { work: 0, per_check: 1 };
+        let retried = retry_decode_within(&strands(30), &strands(4), config, limit, |_| false);
+        assert_eq!((retried.tried, retried.possible), (MIN_RETRIES, 130));
+        // Fewer where there are fewer to make.
+        let retried = retry_decode_within(&strands(3), &strands(1), RsConfig::new(1), limit, |_| false);
+        assert_eq!((retried.tried, retried.possible), (4, 4));
+    }
 
     #[test]
     fn test_error_distribution_detects_mismatch() {

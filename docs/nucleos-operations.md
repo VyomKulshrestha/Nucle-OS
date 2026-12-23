@@ -32,6 +32,10 @@ they are, on a terminal as text, and a file that is not text is an error there
 that points to `--output`. The recovery manifest goes to standard error.
 `--json` gives the content as text or hex, or with `--output` the path.
 
+A read that fails its hash is decoded again with other strands taken as lost,
+up to a limit on the work, about a minute on one core. The error says how many
+of the possible retries were made.
+
 Supported storage codecs are `ternary` (alias
 `ternary-rotating-cipher`, the default), `fountain` (canonical persisted name
 `dna-fountain`), and `yin-yang` (alias `yinyang`). The selected codec is
