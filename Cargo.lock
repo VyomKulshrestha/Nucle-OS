@@ -1297,10 +1297,14 @@ dependencies = [
  "nucle_synth",
  "nucle_vfs",
  "rand",
+ "rcgen",
  "serde",
  "serde_json",
  "sha2",
  "tiny_http",
+ "tokio",
+ "tonic",
+ "tonic-prost",
 ]
 
 [[package]]

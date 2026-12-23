@@ -215,4 +215,8 @@ fn exporting_an_encrypted_pool_says_the_strands_are_plain() {
     nucle(&["--pool-key", "open sesame", "encrypt-pool"]);
     let said = nucle(&["--pool-key", "open sesame", "bootstrap", "export", "open.fasta"]);
     assert!(said.contains("encrypted") && said.contains("open.fasta"), "{said}");
+    let read = |name: &str| std::fs::read_to_string(pool_dir.join(name)).unwrap();
+    assert_eq!(read("open.fasta"), read("plain.fasta"));
+    let locked = Command::new(nucle_cli_bin()).args(["--pool-dir", "pool", "bootstrap", "export", "locked.fasta"]).current_dir(&pool_dir).output().unwrap();
+    assert!(!locked.status.success() && !pool_dir.join("locked.fasta").exists());
 }

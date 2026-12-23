@@ -29,3 +29,10 @@ serde = { workspace = true }
 rand = { workspace = true }
 sha2 = { workspace = true }
 tiny_http.workspace = true
+
+[dev-dependencies]
+# For the stand-in for MinKNOW in nucle_hardware/tests/support.
+rcgen = "0.13"
+tokio = { workspace = true }
+tonic = { workspace = true }
+tonic-prost = { workspace = true }

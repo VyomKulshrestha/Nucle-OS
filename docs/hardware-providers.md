@@ -131,7 +131,7 @@ tests use loopback HTTP stand-ins, and those that name a vendor's host send
 what would leave to a proxy on loopback that passes nothing on. Nanopore uses
 a generated test certificate and a loopback TLS gRPC MinKNOW stand-in to
 exercise discovery, submission, resume, and status polling without an
-instrument; CLI tests separately verify credential/config refusal.
+instrument, from the adapter and from the CLI.
 
 ## Order sheets
 

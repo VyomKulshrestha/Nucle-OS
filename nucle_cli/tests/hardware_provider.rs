@@ -9,6 +9,9 @@ static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 const PURE_PROGRAM: &str = "../docs/examples/probabilistic_recovery.nsl";
 const EFFECTFUL_PROGRAM: &str = "../docs/examples/effect_confirmations.nsl";
 
+#[path = "../../nucle_hardware/tests/support/minknow.rs"]
+mod minknow;
+
 fn nucle_cli_bin() -> &'static str {
     env!("CARGO_BIN_EXE_nucle-cli")
 }
@@ -416,7 +419,10 @@ fn idt_export_and_status_resume_against_a_loopback_server() {
 
 #[test]
 fn illumina_export_and_status_resume_against_a_loopback_server() {
-    let base_url = spawn_json_server(2, |url, _| {
+    let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = bodies.clone();
+    let base_url = spawn_json_server(2, move |url, body| {
+        seen.lock().unwrap().push((url.to_string(), body.to_string()));
         if url.contains("launch") {
             r#"{"Id":"session-789"}"#.to_string()
         } else {
@@ -453,6 +459,10 @@ fn illumina_export_and_status_resume_against_a_loopback_server() {
         String::from_utf8_lossy(&status.stderr)
     );
     assert!(String::from_utf8_lossy(&status.stdout).contains(r#""status": "Running""#));
+    let sent = bodies.lock().unwrap();
+    assert_eq!(sent[0].0, "/applications/app-1/launch");
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&sent[0].1).unwrap(), serde_json::json!({ "inputs": [{ "name": "reads" }] }));
+    assert_eq!(sent[1].0, "/appsessions/session-789");
 }
 
 #[test]
@@ -494,6 +504,59 @@ fn nanopore_missing_credential_fails_closed_before_connecting() {
         "credential validation must finish before job-file creation"
     );
     assert!(String::from_utf8_lossy(&output.stderr).contains("is not set"));
+}
+
+#[test]
+fn nanopore_export_and_status_resume_against_a_loopback_minknow() {
+    use minknow::{Answers, MinKnow};
+    let dir = scratch_dir("nanopore_run");
+    let source = write_sequencing_program(&dir, "Nanopore");
+    let (config, job) = (dir.join("config.json"), dir.join("job.jsonl"));
+    let credentials = [("TEST_NANOPORE_TOKEN", "dummy-token")];
+    let configure = |minknow: &MinKnow| {
+        std::fs::write(dir.join("ca.pem"), &minknow.certificate).unwrap();
+        std::fs::write(
+            &config,
+            serde_json::json!({
+                "provider": "nanopore",
+                "host": "127.0.0.1",
+                "manager_port": minknow.manager_port,
+                "ca_certificate_path": "ca.pem",
+                "protocol_identifier": "sequencing/mock",
+                "auth": { "type": "developer-api-token", "token_env": "TEST_NANOPORE_TOKEN" }
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+
+    // MinKNOW that names no run has not said that there is one.
+    let mute = MinKnow::start(Answers { run_id: "", ..Default::default() });
+    configure(&mute);
+    let failed = run_export(&source, "nanopore", &config, &job, &credentials, true);
+    let why = String::from_utf8_lossy(&failed.stderr).into_owned();
+    assert!(!failed.status.success() && why.contains("may be running"), "{why}");
+    assert!(!job.exists() && mute.started.lock().unwrap().len() == 1);
+
+    let minknow = MinKnow::start(Answers::default());
+    configure(&minknow);
+    let submitted = run_export(&source, "nanopore", &config, &job, &credentials, true);
+    assert!(submitted.status.success(), "{}", String::from_utf8_lossy(&submitted.stderr));
+    let started = minknow.started.lock().unwrap().clone();
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0].identifier, "sequencing/mock");
+    assert_eq!(started[0].user_info.as_ref().unwrap().sample_id.as_deref(), Some("reads"));
+    let record = std::fs::read_to_string(&job).unwrap();
+    assert!(record.contains("run-123") && !record.contains("dummy-token"), "{record}");
+
+    // As this release wrote it, and as one before version 2 of the file did.
+    for record in [record.clone(), record.replacen(r#""version":2"#, r#""version":1"#, 1)] {
+        std::fs::write(&job, record).unwrap();
+        let status = run_status(&config, &job, &credentials);
+        assert!(status.status.success(), "{}", String::from_utf8_lossy(&status.stderr));
+        assert!(String::from_utf8_lossy(&status.stdout).contains(r#""status": "Complete""#));
+    }
+    assert_eq!(*minknow.polled.lock().unwrap(), ["run-123", "run-123"]);
 }
 
 /// Orders that would make nothing, or not what the program stores, stop

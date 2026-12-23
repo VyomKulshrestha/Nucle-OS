@@ -98,6 +98,17 @@ fn a_pool_directory_can_be_what_the_tube_holds() {
     assert!(nucle().args(["--pool-dir", "stock", "delete", "old2.txt", "--confirm"]).current_dir(&dir).output().unwrap().status.success());
     let v = json(&order(&dir, &["run1.csv"], "order.fasta", &["--in-tube", "stock"]));
     assert_eq!(v["primers"][0]["pair"], "P0002");
+
+    // Encryption is of the directory. The same tube gets the same sheet, and
+    // without the passphrase none.
+    assert!(nucle().args(["--pool-dir", "stock", "--pool-key", "open sesame", "encrypt-pool"]).current_dir(&dir).output().unwrap().status.success());
+    for wrong in [&[][..], &["--pool-key", "open sesam"]] {
+        let refused = order(&dir, &["run1.csv"], "locked.fasta", &[&["--in-tube", "stock"], wrong].concat());
+        assert!(!refused.status.success() && text(&refused.stderr).contains("stock"), "{}", text(&refused.stderr));
+        assert!(!dir.join("locked.fasta").exists());
+    }
+    json(&order(&dir, &["run1.csv"], "opened.fasta", &["--in-tube", "stock", "--pool-key", "open sesame"]));
+    assert_eq!(read(dir.join("opened.fasta")), read(dir.join("order.fasta")));
 }
 
 #[test]
