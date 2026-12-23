@@ -60,11 +60,9 @@ jobs:
       - name: Check the Lean proofs
         working-directory: proofs
         run: lake build --wfail
-      - name: Compare the axioms each theorem rests on with the expected list
+      - name: Refuse new axioms and unproved steps
         working-directory: proofs
-        run: |
-          lake env lean Axioms.lean > axioms.txt || { cat axioms.txt; exit 1; }
-          diff -u axioms.expected axioms.txt
+        run: lake env lean Axioms.lean | diff -u axioms.expected -
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.96.1

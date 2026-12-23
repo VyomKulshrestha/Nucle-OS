@@ -49,17 +49,22 @@ To check the proofs and run the comparison, with
 
 ```bash
 cd proofs
-lake build
-lake env lean Axioms.lean | diff axioms.expected -
+lake build --wfail
+lake env lean Axioms.lean | diff -u axioms.expected -
 cd ..
 NSL_LEAN_CHECKER=proofs/.lake/build/bin/nsl-check cargo test -p nucle_lang --test lean_differential -- --nocapture
 ```
 
 `lake build` fetches the toolchain named in `lean-toolchain` (Lean 4.35.0)
-and needs no other package. `Axioms.lean` prints the axioms each theorem
-rests on: `propext`, and for most of them `Quot.sound` (through function
-extensionality). `axioms.expected` holds that output, and CI fails if the
-two differ, as they would if a step rested on `sorry` or on a new axiom, or
-if a theorem were dropped from the list.
+and needs no other package; `--wfail` makes a warning, such as the one for
+`sorry`, an error. `Axioms.lean` prints the axioms each main theorem rests
+on: `propext`, and for most of them `Quot.sound` (through function
+extensionality). It then checks every declaration in this folder, and
+reports any that is an axiom, whether or not a theorem uses it, any that
+rests on an axiom other than those two (apart from the `partial` parsing
+functions in `Main.lean`, which no theorem can use), and any file it does
+not import.
+`axioms.expected` holds the output, and CI, which runs these same commands,
+fails if the two differ.
 `NSL_DIFFERENTIAL_PROGRAMS` sets how many programs the comparison runs
 (1,000 by default).

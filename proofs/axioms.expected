@@ -20,3 +20,4 @@
 'NucleScript.endless_accepted' depends on axioms: [propext]
 'NucleScript.endless_never_ends' depends on axioms: [propext]
 'NucleScript.endless_deletes' depends on axioms: [propext, Quot.sound]
+checked every declaration in [NucleScriptCore, Interpreter, Checker, Main]
