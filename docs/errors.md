@@ -78,7 +78,7 @@ Codes are grouped by which declaration/operation they check, matching
 | `E-FUNCTION-UNDECLARED` | error | A function call references a name with no matching `fn` declaration, or a typo'd built-in (`consensus_vote`/`protect` — see [`docs/stdlib.md`](stdlib.md)). Includes a "did you mean X?" suggestion against declared function names. Also reported for a call to a function declared inside another function or a closure, which does not exist when the program runs. |
 | `E-FUNCTION-ARITY` | error | A function call passes the wrong number of arguments. |
 | `E-ARG-TYPE-INVALID` | error | An argument bound to a `Pool<...>`-typed parameter doesn't infer to a pool type at all. |
-| `E-ARG-TYPE-MISMATCH` | error | An argument's inferred type doesn't match the parameter's declared type, including pool-state mismatches and a closure passed to a `Void` parameter. |
+| `E-ARG-TYPE-MISMATCH` | error | An argument's inferred type doesn't match the parameter's declared type, including pool-state mismatches and a closure passed to a `Void` parameter. A `Void` parameter takes any other value, but everything in the argument is checked. |
 | `E-VARIABLE-UNDECLARED` | error | A bare variable reference doesn't resolve to any binding, pool, strand, or sequence in scope. Includes a "did you mean X?" suggestion. |
 
 **Fix:** declare the missing function/variable, match the call's argument count/types to the declaration, or fix the typo the suggestion points at.

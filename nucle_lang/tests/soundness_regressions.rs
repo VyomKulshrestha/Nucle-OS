@@ -660,6 +660,25 @@ fn a_result_written_out_at_the_top_level_is_made() {
     );
 }
 
+/// What a `Void` parameter is passed runs before the call like any other
+/// argument. A closure in a call in there was never looked at, so its delete
+/// needed no confirmation, and its `if`s were never resolved.
+#[test]
+fn everything_in_an_argument_for_a_void_parameter_is_checked() {
+    let nested = |body: &str| format!("{POOL}{WIPE}let t: Void = note(note(apply(fn() -> Void {{\n    {body}\n}})))\n");
+    let codes = diagnostic_codes(&nested("delete \"a.txt\" from archive"));
+    assert_eq!(count(&codes, "E-DELETE-UNCONFIRMED"), 1, "{codes:?}");
+    assert_eq!(count(&codes, "E-SYNTHESIS-UNCONFIRMED"), 1, "{codes:?}");
+    let codes = diagnostic_codes(&nested("delete \"a.txt\" from nowhere confirm physical_key"));
+    assert_eq!(count(&codes, "E-DELETE-POOL-UNDECLARED"), 1, "{codes:?}");
+    let inner = "if 1 < 2 {\n        let u: Void = wipe()\n    }";
+    keeps_its_word("an if in there", &format!("let t: Void = note(note(apply(fn() -> Void {{\n    {inner}\n}})))\n"), "t", Effect::Destructive, 1);
+    // A call in there that passes a pool where a closure goes would run the
+    // function of the parameter's name.
+    let codes = diagnostic_codes(&format!("{POOL}{WIPE}let t: Void = note(run(archive))\n"));
+    assert!(codes.contains(&"E-ARG-TYPE-MISMATCH".to_string()), "{codes:?}");
+}
+
 /// A `let` in the body of a loop over a pool's files ends with the pass, and
 /// what the name meant outside comes back. The checker forgot it instead.
 #[test]

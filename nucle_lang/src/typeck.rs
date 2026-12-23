@@ -2183,7 +2183,7 @@ impl TypeChecker {
                 TypeExpr::Fn(expected_params, expected_return, expected_effect) => {
                     self.check_fn_typed_arg(expected_params, expected_return, *expected_effect, arg, name, span);
                 }
-                TypeExpr::Void => self.refuse_closure(arg, name, span),
+                TypeExpr::Void => self.check_void_argument(arg, name, span),
                 _ => self.check_value_argument(expected, arg, name, span),
             }
         }
@@ -2225,7 +2225,28 @@ impl TypeChecker {
     /// declared parameter type. String literals are contextually valid
     /// `File` arguments as well as `Str`; every other shape is exact.
     fn check_value_argument(&mut self, expected: &TypeExpr, arg: &Expr, param_name: &str, span: Span) {
-        let actual = match arg {
+        let actual = self.argument_type(arg, span);
+        // A `Recovery` guarantee is supplied as a recovered pool: the
+        // `Pool<Recovered>` bindings packages export as recovery profiles.
+        let compatible = actual.as_ref().is_some_and(|actual| {
+            actual == expected
+                || (matches!(expected, TypeExpr::File) && matches!(actual, TypeExpr::Str))
+                || (matches!(expected, TypeExpr::Recovery)
+                    && matches!(actual, TypeExpr::Pool(p) if p.state == PoolState::Recovered))
+        });
+        if !compatible {
+            let actual = actual.as_ref().map(crate::docgen::render_type)
+                .unwrap_or_else(|| "an unsupported value".to_string());
+            self.report.error(span, "E-ARG-TYPE-MISMATCH", format!(
+                "argument for parameter '{}' expects {}, but got {}",
+                param_name, crate::docgen::render_type(expected), actual
+            ));
+        }
+    }
+
+    /// The type of an argument, checking everything in it on the way.
+    fn argument_type(&mut self, arg: &Expr, span: Span) -> Option<TypeExpr> {
+        match arg {
             Expr::StringLiteral(_) => Some(TypeExpr::Str),
             Expr::Variable(name) => self.bindings.get(name).map(|binding| binding.annotation.clone())
                 .or_else(|| self.result_bindings.get(name).map(|(ok, err)| TypeExpr::Result(Box::new(ok.clone()), Box::new(err.clone()))))
@@ -2261,32 +2282,19 @@ impl TypeChecker {
             Expr::Ok(_) | Expr::Err(_) => self.infer_result_expr(arg, span)
                 .map(|(ok, err)| TypeExpr::Result(Box::new(ok), Box::new(err))),
             _ => None,
-        };
-        // A `Recovery` guarantee is supplied as a recovered pool: the
-        // `Pool<Recovered>` bindings packages export as recovery profiles.
-        let compatible = actual.as_ref().is_some_and(|actual| {
-            actual == expected
-                || (matches!(expected, TypeExpr::File) && matches!(actual, TypeExpr::Str))
-                || (matches!(expected, TypeExpr::Recovery)
-                    && matches!(actual, TypeExpr::Pool(p) if p.state == PoolState::Recovered))
-        });
-        if !compatible {
-            let actual = actual.as_ref().map(crate::docgen::render_type)
-                .unwrap_or_else(|| "an unsupported value".to_string());
-            self.report.error(span, "E-ARG-TYPE-MISMATCH", format!(
-                "argument for parameter '{}' expects {}, but got {}",
-                param_name, crate::docgen::render_type(expected), actual
-            ));
         }
     }
 
-    /// Checks an argument for a `Void` parameter. What it takes is not held
-    /// to a type (the built-ins declare their loosely typed parameters
-    /// `Void`), but it cannot be a closure: nothing would check a literal's
-    /// body, and a call in the callee to a function with the parameter's
-    /// name would run the closure instead.
-    fn refuse_closure(&mut self, arg: &Expr, param_name: &str, span: Span) {
-        if self.effects.closure(arg, &self.scope).is_some() {
+    /// Checks an argument for a `Void` parameter. What such a parameter
+    /// takes is not held to a type (the built-ins declare their loosely
+    /// typed parameters `Void`), but the argument runs like any other, so
+    /// everything in it is checked: a call's own arguments, and the bodies
+    /// of the closures among them. And it cannot be a closure itself, since
+    /// a call in the callee to a function with the parameter's name would
+    /// run it instead.
+    fn check_void_argument(&mut self, arg: &Expr, param_name: &str, span: Span) {
+        let ty = self.argument_type(arg, span);
+        if matches!(arg, Expr::Closure { .. }) || matches!(ty, Some(TypeExpr::Fn(..))) {
             self.report.error(span, "E-ARG-TYPE-MISMATCH", format!("argument for parameter '{}' expects Void, but got a closure", param_name));
         }
     }
@@ -2524,7 +2532,7 @@ impl TypeChecker {
                     } else if param.ty != TypeExpr::Void {
                         self.check_value_argument(&param.ty, arg, &param.name, span);
                     } else {
-                        self.refuse_closure(arg, &param.name, span);
+                        self.check_void_argument(arg, &param.name, span);
                     }
                 }
 
