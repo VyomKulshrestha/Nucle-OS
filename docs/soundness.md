@@ -367,7 +367,9 @@ And every name holds a value of its type, with each type parameter
 standing for the profile the call gave it (`Has` and `EnvShaped`).
 Lean checks the files in under a minute, and the theorems rest on Lean's
 standard axioms `propext` and `Quot.sound` (function extensionality). CI
-rebuilds the proofs and fails if any step rests on `sorry`.
+rebuilds the proofs and compares the axioms each theorem rests on with the
+list in `proofs/axioms.expected`, so a step left unproved with `sorry`, an
+axiom added or a theorem dropped from the list fails the build.
 [proofs/README.md](../proofs/README.md) says how to check it.
 
 ### Checking the Rust checker against the rules

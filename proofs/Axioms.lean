@@ -1,7 +1,10 @@
 import Checker
 
-/-! Lists the axioms each theorem rests on. CI fails if `sorryAx` appears,
-which would mean a step was left unproved. -/
+/-! Lists the axioms each theorem rests on. CI compares the output with
+`axioms.expected`, so a step left unproved (`sorryAx`), a new axiom or a
+theorem dropped from this list fails the build. After adding a theorem,
+write the file again with `lake env lean Axioms.lean > axioms.expected` and
+read what changed. -/
 
 #print axioms NucleScript.eval_iff_run
 #print axioms NucleScript.Run.of_prefix

@@ -50,7 +50,7 @@ To check the proofs and run the comparison, with
 ```bash
 cd proofs
 lake build
-lake env lean Axioms.lean
+lake env lean Axioms.lean | diff axioms.expected -
 cd ..
 NSL_LEAN_CHECKER=proofs/.lake/build/bin/nsl-check cargo test -p nucle_lang --test lean_differential -- --nocapture
 ```
@@ -58,6 +58,8 @@ NSL_LEAN_CHECKER=proofs/.lake/build/bin/nsl-check cargo test -p nucle_lang --tes
 `lake build` fetches the toolchain named in `lean-toolchain` (Lean 4.35.0)
 and needs no other package. `Axioms.lean` prints the axioms each theorem
 rests on: `propext`, and for most of them `Quot.sound` (through function
-extensionality). CI fails if `sorryAx` ever appears.
+extensionality). `axioms.expected` holds that output, and CI fails if the
+two differ, as they would if a step rested on `sorry` or on a new axiom, or
+if a theorem were dropped from the list.
 `NSL_DIFFERENTIAL_PROGRAMS` sets how many programs the comparison runs
 (1,000 by default).
