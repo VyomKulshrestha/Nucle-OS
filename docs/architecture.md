@@ -316,9 +316,11 @@ span. That is checking per instantiation, not code generation per
 instantiation: nothing is emitted, and the interpreter still sees one
 function. A call whose substitution is still abstract (from inside
 another generic body) is skipped, since that body's own instantiation
-reaches it with concrete profiles; `TypeChecker::instantiating` names
-the instances in progress so a recursive generic function stops after
-one. Both function and closure bodies go through the same parameter
+reaches it with concrete profiles. The generic calls a body makes with a
+call's profiles wait in a queue (`check_instances`), and each instance is
+checked once for the call that leads to it, so a recursive generic
+function stops after one and a chain of them costs one check per
+function, not one per path through it. Both function and closure bodies go through the same parameter
 binding (`bind_param`) and starting scopes (`function_body_checker`,
 `closure_body_checker`) as their ordinary checks. See the "Generics"
 section of [docs/grammar.md](grammar.md) for the full semantics.

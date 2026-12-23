@@ -6,7 +6,8 @@ use crate::package::{package_exists, resolve_import};
 use crate::probabilistic::{consensus_error_rate_percent, profile_error_rate_percent, ProbPoolType};
 use nucle_codec::base::DnaStrand;
 use nucle_codec::constraints::{ConstraintConfig, ConstraintValidator};
-use std::collections::{HashMap, HashSet};
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::rc::Rc;
 
@@ -109,7 +110,7 @@ pub fn check_program_with_symbols(program: &Program) -> (TypeReport, SymbolTable
     let _ = checker.check(program);
     let symbols = SymbolTable {
         pools: checker.pools,
-        functions: checker.functions,
+        functions: Rc::unwrap_or_clone(checker.functions),
         strands: checker.strands,
         sequences: checker.sequences,
         bindings: checker.bindings,
@@ -138,7 +139,8 @@ struct TypeChecker {
     bindings: HashMap<String, LetDecl>,
     strands: HashMap<String, Span>,
     sequences: HashMap<String, Span>,
-    functions: HashMap<String, FunctionDecl>,
+    /// Shared by the checker of every body, which only read it.
+    functions: Rc<HashMap<String, FunctionDecl>>,
     /// True while the program-level pass is checking bodies after first
     /// collecting every top-level function signature. A `test` block's
     /// functions are still registered as its fresh body checker meets them.
@@ -162,11 +164,11 @@ struct TypeChecker {
     /// resolved through that outer scope's own call-site unification,
     /// not this one.
     closures: HashMap<String, (Vec<String>, Vec<TypeExpr>, TypeExpr)>,
-    /// The bodies of the closure literals `let`-bound in scope, so a call
-    /// to a generic one can check its body again with the call's profiles
-    /// (`check_instantiation`). What a closure does when called is in
-    /// `scope`, not here.
-    closure_decls: HashMap<String, FunctionDecl>,
+    /// The bodies of the closure literals `let`-bound in scope, each with a
+    /// number of its own, so a call to a generic one can check its body
+    /// again with the call's profiles (`check_instantiation`). What a
+    /// closure does when called is in `scope`, not here.
+    closure_decls: HashMap<String, (u64, FunctionDecl)>,
     /// What each function of the program does when called.
     effects: Rc<ProgramEffects>,
     /// What each name in scope does when called: closures, `Fn` parameters,
@@ -200,10 +202,9 @@ struct TypeChecker {
     /// `self.bindings`) purely so `infer_scrutinee_kind` has one map to
     /// check regardless of which kind of binding it is.
     enum_bindings: HashMap<String, String>,
-    /// The generic instantiations (`archive<P = Nanopore>`) whose bodies
-    /// are being checked, so a generic function that calls itself is not
-    /// instantiated forever; see `check_instantiation`.
-    instantiating: HashSet<String>,
+    /// Which instances of generic bodies are covered already; see
+    /// `check_instantiation`.
+    instances: Instances,
     /// The profiles a generic body is being checked with, while
     /// `check_instantiation` checks it concretely: a `let` annotation
     /// naming a type parameter means that profile there.
@@ -241,10 +242,80 @@ struct HiddenName {
     result: Option<(TypeExpr, TypeExpr)>,
     enum_name: Option<String>,
     closure: Option<(Vec<String>, Vec<TypeExpr>, TypeExpr)>,
-    closure_decl: Option<FunctionDecl>,
+    closure_decl: Option<(u64, FunctionDecl)>,
     strand: Option<Span>,
     sequence: Option<Span>,
     does: Option<Rc<Bound>>,
+}
+
+/// What a check inside a generic body does with the generic calls it meets;
+/// see `TypeChecker::check_instantiation`.
+#[derive(Default, Clone)]
+struct Instances {
+    /// While a generic body is checked as declared: the calls in it that
+    /// already have concrete profiles. They are noted here and not looked
+    /// into, since whatever they raise was reported where the body is
+    /// declared.
+    noting: Option<Rc<RefCell<HashSet<String>>>>,
+    /// While a body is checked with a call's profiles: the calls noted when
+    /// it was checked as declared,
+    as_declared: Rc<HashSet<String>>,
+    /// and where the other generic calls in it wait to be checked after it.
+    waiting: Option<Rc<RefCell<VecDeque<Instance>>>>,
+    /// How many branches that their `if` does not take this check is inside.
+    untaken: usize,
+}
+
+/// One generic body to check with the profiles a call gives it
+/// (`archive<P = Nanopore>`).
+struct Instance {
+    /// Tells the instance from every other, those of other functions and
+    /// closures of the same name included.
+    key: String,
+    callee: FunctionDecl,
+    substitution: HashMap<String, PoolState>,
+    /// A checker holding the scope the body starts from.
+    scope: TypeChecker,
+    /// How a diagnostic in the body reaches the call at the root, from the
+    /// body outwards.
+    path: Vec<Step>,
+}
+
+/// One step of a diagnostic on its way out of a generic body.
+#[derive(Clone)]
+enum Step {
+    /// Out of the body of `instance`, to the call at `call`.
+    Call { instance: String, call: Span },
+    /// Out of a branch its `if` does not take.
+    Untaken,
+}
+
+/// An error in the branch an `if` does not take, as the warning it is
+/// reported as. `None` for a warning, and for a failed `assert`: an
+/// assertion inside a branch only claims something about the case where that
+/// branch runs.
+fn in_untaken_branch(diagnostic: Diagnostic) -> Option<Diagnostic> {
+    if diagnostic.level != DiagnosticLevel::Error || diagnostic.code == "E-ASSERTION-FAILED" {
+        return None;
+    }
+    Some(Diagnostic {
+        level: DiagnosticLevel::Warning,
+        code: "E-IF-UNTAKEN-BRANCH".to_string(),
+        message: format!(
+            "in the branch this `if` does not take: {} ({}); it is skipped now, and will be an error in NucleScript 2.0",
+            diagnostic.message, diagnostic.code
+        ),
+        span: diagnostic.span,
+    })
+}
+
+thread_local! {
+    static NEXT_CLOSURE: Cell<u64> = const { Cell::new(0) };
+}
+
+/// A number no other closure literal the checker has met on this thread has.
+fn next_closure_number() -> u64 {
+    NEXT_CLOSURE.with(|n| n.replace(n.get() + 1))
 }
 
 /// What `TypeChecker::infer_scrutinee_kind` resolves a `match`'s
@@ -292,7 +363,7 @@ impl TypeChecker {
                     "function '{}' is declared more than once", function.name
                 ));
             } else {
-                self.functions.insert(function.name.clone(), function.clone());
+                Rc::make_mut(&mut self.functions).insert(function.name.clone(), function.clone());
             }
         }
     }
@@ -451,26 +522,17 @@ impl TypeChecker {
 
     /// Checks the branch an `if` does not take, on a copy of this checker,
     /// and reports each of its errors as an `E-IF-UNTAKEN-BRANCH` warning.
-    /// A failed `assert` is left out: an assertion inside a branch only
-    /// claims something about the case where that branch runs.
     fn check_untaken_branch(&mut self, branch: &[Declaration]) {
         if branch.is_empty() {
             return;
         }
         let mut shadow = self.clone();
         shadow.report = TypeReport::default();
+        shadow.instances.untaken += 1;
         for decl in branch {
             shadow.check_declaration_single(decl);
         }
-        for diagnostic in shadow.report.diagnostics {
-            if diagnostic.level != DiagnosticLevel::Error || diagnostic.code == "E-ASSERTION-FAILED" {
-                continue;
-            }
-            self.report.warning(diagnostic.span, "E-IF-UNTAKEN-BRANCH", format!(
-                "in the branch this `if` does not take: {} ({}); it is skipped now, and will be an error in NucleScript 2.0",
-                diagnostic.message, diagnostic.code
-            ));
-        }
+        self.report.diagnostics.extend(shadow.report.diagnostics.into_iter().filter_map(in_untaken_branch));
     }
 
     /// Unrolls the loop by substituting `binding` with each item's literal
@@ -964,7 +1026,7 @@ impl TypeChecker {
             // never leaks into whatever's checked next.
             let pre_registered = if let TypeExpr::Fn(param_types, ret, _) = &binding.annotation {
                 self.closures.insert(binding.name.clone(), (type_params.clone(), param_types.clone(), (**ret).clone()));
-                self.closure_decls.insert(binding.name.clone(), FunctionDecl {
+                self.closure_decls.insert(binding.name.clone(), (next_closure_number(), FunctionDecl {
                     name: binding.name.clone(),
                     type_params: type_params.clone(),
                     params: params.clone(),
@@ -972,7 +1034,7 @@ impl TypeChecker {
                     body: body.clone(),
                     span: *span,
                     doc: None,
-                });
+                }));
                 true
             } else {
                 false
@@ -1910,8 +1972,8 @@ impl TypeChecker {
             }
         }
         if !type_params.is_empty() {
-            if let Some(closure) = self.closure_decls.get(name).cloned() {
-                self.check_instantiation(Self::closure_body_checker, name, &closure.params, &closure.return_type, &closure.body, &substitution, span);
+            if let Some((number, closure)) = self.closure_decls.get(name).cloned() {
+                self.check_instantiation(Self::closure_body_checker, &format!("closure {number}"), &closure, &substitution, span);
             }
         }
         Some(substitute_pool_state(return_type, &substitution))
@@ -2271,7 +2333,7 @@ impl TypeChecker {
                     }
                 }
                 if !func.type_params.is_empty() {
-                    self.check_instantiation(Self::function_body_checker, name, &func.params, &func.return_type, &func.body, &substitution, span);
+                    self.check_instantiation(Self::function_body_checker, "function", &func, &substitution, span);
                 }
 
                 let return_type = substitute_pool_state(&func.return_type, &substitution);
@@ -2482,7 +2544,7 @@ impl TypeChecker {
             enums: self.enums.clone(),
             enum_bindings: self.enum_bindings.clone(),
             effects: self.effects.clone(),
-            instantiating: self.instantiating.clone(),
+            instances: self.instances.clone(),
             in_callable: true,
             ..Default::default()
         }
@@ -2507,7 +2569,7 @@ impl TypeChecker {
             scope: self.scope.clone(),
             enums: self.enums.clone(),
             enum_bindings: self.enum_bindings.clone(),
-            instantiating: self.instantiating.clone(),
+            instances: self.instances.clone(),
             type_substitution: self.type_substitution.clone(),
             nested_functions: self.nested_functions.clone(),
             in_callable: true,
@@ -2517,21 +2579,24 @@ impl TypeChecker {
 
     /// Reports the diagnostics a generic body raises only once its type
     /// parameters are concrete, such as a Nanopore-only warning that
-    /// cannot fire against an abstract `P`. Checks `body` twice from the
+    /// cannot fire against an abstract `P`. Checks the body twice from the
     /// same starting scope (`make_checker`), once as declared and once
     /// with `substitution` applied to its parameters, and reports at the
     /// call's `span` each diagnostic that only the concrete check raised.
     /// Does nothing while a type parameter is still abstract (a call from
     /// inside another generic body): that body's own instantiations reach
     /// this one with concrete profiles.
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// The generic calls the body makes with its profiles are instances to
+    /// check in turn. Each one reached from a call in the program is checked
+    /// once for it, however many paths of calls lead there, and complained
+    /// about by the first path that does. `declared` tells apart functions
+    /// and closures that share a name.
     fn check_instantiation(
         &mut self,
         make_checker: fn(&TypeChecker) -> TypeChecker,
-        name: &str,
-        params: &[FnParam],
-        return_type: &TypeExpr,
-        body: &[Declaration],
+        declared: &str,
+        callee: &FunctionDecl,
         substitution: &HashMap<String, PoolState>,
         span: Span,
     ) {
@@ -2540,36 +2605,83 @@ impl TypeChecker {
         }
         let mut bound: Vec<String> = substitution.iter().map(|(t, state)| format!("{} = {}", t, state)).collect();
         bound.sort();
-        let instance = format!("{}<{}>", name, bound.join(", "));
-        if self.instantiating.contains(&instance) {
+        let instance = format!("{}<{}>", callee.name, bound.join(", "));
+        let key = format!("{declared} {}:{} {instance}", callee.span.line, callee.span.column);
+        // By position, so that a closure bound in the body is the same one
+        // when the body is checked again.
+        let call = format!("{}:{} {instance} at {}:{}", callee.span.line, callee.span.column, span.line, span.column);
+        if let Some(noting) = &self.instances.noting {
+            noting.borrow_mut().insert(call);
             return;
         }
-        let check = |this: &TypeChecker, params: &[FnParam], types: &HashMap<String, PoolState>| -> Vec<Diagnostic> {
-            let mut checker = make_checker(this);
-            checker.instantiating.insert(instance.clone());
-            checker.type_substitution = types.clone();
-            if let TypeExpr::Result(ok, err) = return_type {
-                checker.enclosing_result_return = Some(((**ok).clone(), (**err).clone()));
-            }
-            for param in params {
-                checker.bind_param(param, span);
-            }
-            for decl in body {
-                checker.check_declaration_single(decl);
-            }
-            checker.report.diagnostics
-        };
-        let generic = check(self, params, &HashMap::new());
-        let concrete_params: Vec<FnParam> = params.iter().map(|p| FnParam { name: p.name.clone(), ty: substitute_pool_state(&p.ty, substitution) }).collect();
-        for diagnostic in check(self, &concrete_params, substitution) {
-            if generic.iter().any(|g| g.code == diagnostic.code && g.span == diagnostic.span) {
+        if self.instances.as_declared.contains(&call) {
+            return;
+        }
+        let mut path = vec![Step::Call { instance, call: span }];
+        let mut found = Instance { key, callee: callee.clone(), substitution: substitution.clone(), scope: make_checker(self), path: Vec::new() };
+        if let Some(waiting) = &self.instances.waiting {
+            path.extend((0..self.instances.untaken).map(|_| Step::Untaken));
+            found.path = path;
+            waiting.borrow_mut().push_back(found);
+            return;
+        }
+        found.path = path;
+        self.check_instances(found);
+    }
+
+    /// Checks `root` and every instance its body leads to, one after another.
+    fn check_instances(&mut self, root: Instance) {
+        // An error met inside a branch not taken is a warning, so an
+        // instance first met there is checked again when code that runs
+        // reaches it.
+        let mut checked: HashMap<String, usize> = HashMap::new();
+        let waiting = Rc::new(RefCell::new(VecDeque::from([root])));
+        loop {
+            let Some(Instance { key, callee, substitution, scope, path }) = waiting.borrow_mut().pop_front() else { return };
+            let untaken = path.iter().filter(|step| matches!(step, Step::Untaken)).count();
+            // Inside a branch not taken, a branch not taken reports nothing.
+            if untaken > 1 || checked.get(&key).is_some_and(|&before| before <= untaken) {
                 continue;
             }
-            self.report.diagnostics.push(Diagnostic {
-                message: format!("in {}, line {}: {}", instance, diagnostic.span.line, diagnostic.message),
-                span,
-                ..diagnostic
-            });
+            checked.insert(key, untaken);
+
+            let check = |params: &[FnParam], types: &HashMap<String, PoolState>, instances: Instances| -> Vec<Diagnostic> {
+                let mut checker = scope.clone();
+                checker.instances = instances;
+                checker.type_substitution = types.clone();
+                if let TypeExpr::Result(ok, err) = &callee.return_type {
+                    checker.enclosing_result_return = Some(((**ok).clone(), (**err).clone()));
+                }
+                for param in params {
+                    checker.bind_param(param, callee.span);
+                }
+                for decl in &callee.body {
+                    checker.check_declaration_single(decl);
+                }
+                checker.report.diagnostics
+            };
+            let noted = Rc::new(RefCell::new(HashSet::new()));
+            let generic = check(&callee.params, &HashMap::new(), Instances { noting: Some(noted.clone()), ..Default::default() });
+            let concrete_params: Vec<FnParam> = callee.params.iter().map(|p| FnParam { name: p.name.clone(), ty: substitute_pool_state(&p.ty, &substitution) }).collect();
+            let found_before = waiting.borrow().len();
+            let instances = Instances { as_declared: Rc::new(noted.take()), waiting: Some(waiting.clone()), ..Default::default() };
+            for diagnostic in check(&concrete_params, &substitution, instances) {
+                if generic.iter().any(|g| g.code == diagnostic.code && g.span == diagnostic.span) {
+                    continue;
+                }
+                let arrived = path.iter().try_fold(diagnostic, |diagnostic, step| match step {
+                    Step::Call { instance, call } => Some(Diagnostic {
+                        message: format!("in {}, line {}: {}", instance, diagnostic.span.line, diagnostic.message),
+                        span: *call,
+                        ..diagnostic
+                    }),
+                    Step::Untaken => in_untaken_branch(diagnostic),
+                });
+                self.report.diagnostics.extend(arrived);
+            }
+            for inner in waiting.borrow_mut().iter_mut().skip(found_before) {
+                inner.path.extend(path.iter().cloned());
+            }
         }
     }
 
@@ -2596,7 +2708,7 @@ impl TypeChecker {
                 ));
                 self.nested_functions.insert(func.name.clone());
             } else {
-                self.functions.insert(func.name.clone(), func.clone());
+                Rc::make_mut(&mut self.functions).insert(func.name.clone(), func.clone());
                 self.effects = Rc::new(self.effects.with_functions(&self.functions));
             }
         }

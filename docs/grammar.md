@@ -732,7 +732,9 @@ and `recover_from(noisy_nanopore)` above both type-check as
   nests: `in archive_twice<Q = Nanopore>, line 7: in archive<P =
   Nanopore>, line 4: ...`), a generic closure is instantiated when its
   enclosing generic function is, and a recursive generic function is
-  instantiated once per profile. A call from inside another generic
+  instantiated once per profile. A call checks each instance it leads to
+  once, so a complaint about one that several paths of calls reach is made
+  for the first of them. A call from inside another generic
   body, where the argument's profile is still abstract, is checked when
   that body is instantiated.
 
