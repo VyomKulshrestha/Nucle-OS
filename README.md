@@ -1047,7 +1047,11 @@ language that includes loops over a pool's files, early returns through
 pools passed to functions generic over their profile, and `Result` and
 enum values taken apart by `?` and `match`: a program in it whose values
 have the types it declares never reaches a call it cannot make, or a `?`
-or `match` that meets a value it cannot take. Writing those rules found that a closure handed to a
+or `match` that meets a value it cannot take. The proof covers runs that
+never end: at any point, every operation performed so far was confirmed,
+reported and within its ceilings. An interpreter written in Lean shows
+that the list of ways a run of the core can fail is complete. Writing the
+rules found that a closure handed to a
 parameter was dropped from the effect report, so a delete passed that way
 was called Pure and ran under `confirm hardware`. A checker Lean can run,
 proved to follow the rules, is compared with the Rust checker on generated
@@ -1463,9 +1467,11 @@ nucle agent "pool status"
 | `nucle_demo_core` | 8 | Interactive benchmark/pipeline demo engine: end-to-end recovery estimation, unknown-codec/oversized-input rejection, the pipeline visualizer recovering its default message through Illumina and Nanopore noise with 10 reads per strand (and replaying the same run for the same message), and the shelf-life calculator (published half-life, monotone recovery curve, temperature ordering, input validation and defaults) |
 | **Total** | **1,002 discovered tests (1,001 runnable, 1 ignored; includes 3 doctests)** | **All 1,001 runnable tests passed with `cargo test --workspace --no-fail-fast` on 26 November 2026.** |
 
-CI also checks the Lean proof in `proofs/`: three theorems about the effect
-rules, one about the shapes of values, and a checker proved to follow
-them, with no step left unproved,
+CI also checks the Lean proofs in `proofs/`: the effect theorems for a run
+cut at any point, the value-shape theorem, an interpreter proved to miss
+no way the core can fail, and a checker proved to follow the rules. It
+fails on any step left unproved and on any axiom beyond Lean's own
+`propext` and `Quot.sound`,
 and runs `nucle_lang/tests/lean_differential.rs` against that checker:
 1,000 generated programs on which the Rust and Lean checkers must agree
 (see [docs/soundness.md](docs/soundness.md#the-machine-checked-core)).
