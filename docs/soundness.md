@@ -203,6 +203,10 @@ reported effect, and no fault was recorded. It runs two sets of programs:
     closures, and closures written in a call that is itself an argument;
   - closures returned from closures, whose name may be that of a function
     returning something else;
+  - loops over lists inside one another, up to three deep, whose variables
+    are called what the items of the loops around them are, with a call to
+    one of them at the bottom in a closure that may be under a ceiling. One
+    program in five holds nothing else, so that nothing else gets it refused;
   - `test` blocks that call things, run the way `nucle test` runs them, with
     the same names bound again further down;
   - names used again: a closure bound by `let`, a parameter, a pattern or
@@ -213,13 +217,13 @@ reported effect, and no fault was recorded. It runs two sets of programs:
   closure in twenty is given a ceiling its body does not fit, so the
   checker's rejections are exercised too. Some functions take a closure
   without a ceiling and pass it on to one that has a ceiling, by name or
-  inside a closure of their own. Of the 300, 167 were accepted; they ran
-  2,063 stores and 320 deletes.
+  inside a closure of their own. Of the 300, 150 were accepted; they ran
+  1,579 stores and 209 deletes.
 
 A longer run of 5,000 programs (`NSL_SOUNDNESS_PROGRAMS=5000`) on 23
-December 2026 accepted 2,882, ran 36,279 stores and 4,956 deletes, and broke
-no promise. The reports are also close to exact: of the 35,467 top-level
-declarations that ran an operation, 285 were reported with a worse effect
+December 2026 accepted 2,489, ran 26,362 stores and 3,544 deletes, and broke
+no promise. The reports are also close to exact: of the 25,671 top-level
+declarations that ran an operation, 239 were reported with a worse effect
 than they performed. The rules allow that: a closure the analysis cannot
 trace may do anything, every arm counts whether it runs or not, and a run
 that stops early never reaches its later operations.
@@ -379,20 +383,36 @@ found these:
   over a pool's files made the checker forget what the name stood for
   outside, and a call through the variable of a loop over closures went to
   the function of its name.
+- **One loop's variable took another loop's item.** Once a call through a
+  loop's variable ran the item, `for g in [del] { for del in [nop] { ... } }`
+  let a delete past a ceiling. A closure in there that called `g()` was held
+  to `confirm hardware` while its body still said `g`, in a scope where the
+  item's name was the inner loop's variable, so the call passed for one to
+  `nop`. The run called `del`. Now effects and ceilings are worked out last,
+  on the program that runs, and a copy of a loop's body never uses an item's
+  name that anything in the body takes. A generic function's body had a
+  milder case: checked again for a call's profiles, it read the caller's
+  names for its own, which could add or lose a warning.
 
-`nucle_lang/tests/name_rules.rs` goes through all of it: 24 ways to bind a
+A ceiling also used to be passed over in silence if the checker could not
+resolve the closure under it. No program was found to get there. What the
+checker cannot resolve is refused now.
+
+`nucle_lang/tests/name_rules.rs` goes through all of it: 31 ways to bind a
 name or fail to, and three more at top level, in 14 places (a function, a
 closure, one passed inside another argument, either branch of an `if`, both
 kinds of loop, a `test` block and so on), used before the binding, in it and
 after it, with the function, a closure outside or the binding itself the one
-that deletes. Of its 21,024 programs 10,025 are accepted, and every delete
-that runs in one of them was reported. With the walk fixed and nothing else,
-1,506 did not do what was reported.
+that deletes. Of its 28,080 programs 15,139 are accepted, and every delete
+that runs in one of them was reported.
 
-The generators write such programs too now. Run on that same code, the
-monitor found 74 of 1,000 that broke a promise, 39 of them by running
-something `nucle explain` did not report and 9 by running it past a ceiling,
-and 751 of 20,000 came out differently against the Lean rules.
+The generators write such programs too now. With the walk fixed and nothing
+else of the above, 1,506 of the 21,024 programs `name_rules.rs` then had did
+not do what was reported. The monitor found 74 of 1,000 that broke a promise,
+39 of them by running something `nucle explain` did not report and 9 by
+running it past a ceiling, and 751 of 20,000 came out differently against the
+Lean rules. With all of it fixed but the last, and loops nested in the
+programs, the counts were 78 of 28,080, 22 of 1,000 and 30 of 20,000.
 
 Each is pinned in `soundness_regressions.rs` too, and those tests also
 fail on the code before the fixes.
@@ -594,10 +614,12 @@ included, and names that are bound in them and used after them. `nsl-check`
 gets the branch that is taken, or one copy of the body for each item. A
 function declared in one is an operation in a body, where the Rust checker
 counts what it would do, and nothing at top level, where it is gone from the
-program that runs. One shape is left out: a closure written in an arm of a
-`match` that matches on the same value again. The core remembers in an arm
-which variants the arms before it took and refuses to name one, where the
-language starts the inner `match` afresh.
+program that runs. Loops over closures are nested up to three deep, with
+variables called what the items of the loops around them are and a call to
+one of them at the bottom, under a ceiling. One shape is left out: a closure
+written in an arm of a `match` that matches on the same value again. The core
+remembers in an arm which variants the arms before it took and refuses to
+name one, where the language starts the inner `match` afresh.
 
 Names are used again wherever the language lets them be: for a closure
 bound by `let`, a closure's or a function's parameter, a pattern and a
@@ -610,18 +632,18 @@ binding that was meant. It also gives it the program with the names as
 written, and there the Lean rules may be the stricter, never the more
 lenient.
 
-A run of 100,000 on 23 December 2026 found no disagreement. Of its first
-20,000 programs 12,430 were accepted; 13,360 reuse a name, 8,655 write an
-operation in place and 16,102 have an `if` or a loop over a list. The Lean
-rules are stricter than the Rust checker in two cases, which the test counts.
-Both checkers are sound there, and the Rust one is the more exact:
+A run of 100,000 on 23 December 2026 found no disagreement. It accepted
+49,587; 79,648 of the programs reuse a name, 44,563 write an operation in
+place and 86,574 have an `if` or a loop over a list. The Lean rules are
+stricter than the Rust checker in two cases, which the test counts. Both
+checkers are sound there, and the Rust one is the more exact:
 
 - With the names as written, a closure that runs an outer parameter whose
-  name an inner parameter hides counts as doing anything (above): 13 of the
-  20,000.
+  name an inner parameter hides counts as doing anything (above): 45 of the
+  100,000.
 - A plain value taken out by `?` or a pattern counts as a closure no one has
   seen, even when it is passed to a parameter whose type is a `Str` or a
-  `DnaFile`: 4 of the 70 programs that pass such a value on.
+  `DnaFile`: 9 of the 221 programs that pass such a value on.
 
 Against the Rust checker as it was at v0.1.85, before the first two closure
 fixes above, the generator as it was then gave 3 disagreements in 20,000,

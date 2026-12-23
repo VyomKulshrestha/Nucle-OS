@@ -471,13 +471,80 @@ impl Gen {
         })
     }
 
+    /// Loops over lists inside one another, two or three deep, each variable
+    /// often called what an item of a loop around it is. An item means what
+    /// it means where its list is, however many scopes it is read from: at
+    /// the bottom here, in a closure that may be under a ceiling.
+    fn nested_loops(&mut self, indent: &str) -> String {
+        let (gone, idle) = (self.name("gone"), self.name("idle"));
+        let mut out = format!(
+            "{indent}let {gone}: Fn() -> Void = fn() -> Void {{\n{indent}    delete \"f0.txt\" from p0 confirm physical_key\n{indent}}}\n{indent}let {idle}: Fn() -> Void = fn() -> Void {{ }}\n"
+        );
+        let mut closures = vec![gone.clone(), idle.clone()];
+        let mut items: Vec<String> = Vec::new();
+        let (mut deeper, mut ends) = (indent.to_string(), Vec::new());
+        if self.chance(0.3) {
+            let (c, v) = (self.name("runs"), self.name("done"));
+            out.push_str(&format!("{deeper}let {c}: Fn() -> Void = fn() -> Void {{\n"));
+            ends.push(format!("{deeper}}}\n{deeper}let {v}: Void = {c}()\n"));
+            deeper.push_str("    ");
+        }
+        for _ in 0..2 + self.rng.gen_range(0..2) {
+            let (mut item, mut each) = (self.pick(&closures.clone()).to_string(), self.name("each"));
+            if !items.is_empty() && self.chance(0.4) {
+                // The variable takes the name of an item a loop around this
+                // one goes over, and stands for the other closure.
+                each = self.pick(&items.clone()).to_string();
+                item = if each == gone { idle.clone() } else { gone.clone() };
+            } else if self.chance(0.4) {
+                each = self.pick(&closures.clone()).to_string();
+            } else if self.chance(0.1) {
+                each = "wipe".to_string();
+            }
+            items.push(item.clone());
+            out.push_str(&format!("{deeper}for {each} in [{item}] {{\n"));
+            ends.push(format!("{deeper}}}\n"));
+            deeper.push_str("    ");
+            closures.push(each);
+            match self.rng.gen_range(0..8) {
+                0 => {
+                    out.push_str(&format!("{deeper}if 2 > 1 {{\n"));
+                    ends.push(format!("{deeper}}}\n"));
+                    deeper.push_str("    ");
+                }
+                1 => {
+                    let (c, v, k) = (self.name("hides"), self.name("done"), self.pick(&closures.clone()).to_string());
+                    let passed = self.pick(&closures.clone()).to_string();
+                    out.push_str(&format!("{deeper}let {c}: Fn(Fn() -> Void) -> Void = fn({k}: Fn() -> Void) -> Void {{\n"));
+                    ends.push(format!("{deeper}}}\n{deeper}let {v}: Void = {c}({passed})\n"));
+                    deeper.push_str("    ");
+                }
+                _ => {}
+            }
+        }
+        // Often the outermost variable, whose item most loops come between.
+        let step = if self.chance(0.5) { closures[2].clone() } else { self.pick(&closures.clone()).to_string() };
+        let (v, w) = (self.name("done"), self.name("inner"));
+        let literal = format!("fn() -> Void {{\n{deeper}    let {w}: Void = {step}()\n{deeper}}}");
+        let held: Vec<String> = self.hofs.iter().filter(|(_, k)| matches!(k, Ceiling::Hardware)).map(|(hof, _)| hof.clone()).collect();
+        match if held.is_empty() || self.chance(0.3) { self.some_hof() } else { Some(self.pick(&held).to_string()) } {
+            Some(hof) => out.push_str(&format!("{deeper}let {v}: Void = {hof}({literal})\n")),
+            None => {
+                let (c, ceiling) = (self.name("last"), if self.chance(0.5) { Ceiling::Hardware } else { Ceiling::None }.suffix());
+                out.push_str(&format!("{deeper}let {c}: Fn() -> Void{ceiling} = {literal}\n{deeper}let {v}: Void = {c}()\n"));
+            }
+        }
+        out.extend(ends.into_iter().rev());
+        out
+    }
+
     /// One statement in a function body (`in_result_fn` allows `?`) or at
     /// top level; `result_vars` are `Result<DnaFile, Str>` bindings in
     /// scope.
     fn statement(&mut self, indent: &str, in_result_fn: bool, result_vars: &mut Vec<String>) -> String {
         loop {
             let (file, pool) = (self.file(), self.pool());
-            match self.rng.gen_range(0..34) {
+            match self.rng.gen_range(0..36) {
                 0 | 1 => return format!("{indent}store {file} into {pool}\n"),
                 2 => return format!("{indent}simulate store {file} into {pool}\n"),
                 3 | 4 => {
@@ -650,6 +717,7 @@ impl Gen {
                     };
                     return format!("{indent}let {c}: Fn(Fn() -> Void) -> Void = {literal}\n{indent}let {v}: Void = {call}\n");
                 }
+                34 | 35 => return self.nested_loops(indent),
                 33 => {
                     if let Some(statement) = self.hides_a_delete(indent) {
                         return statement;
@@ -821,6 +889,29 @@ impl Gen {
         }
     }
 
+    /// A program of a few nested loops and nothing else, where nothing else
+    /// can get it refused or stop its run: at the top level, in a function
+    /// or in a `test`.
+    fn loops_program(&mut self) -> String {
+        let mut out = String::from(
+            "pool p0: DnaPool { codec: Ternary, redundancy: 2x, profile: Illumina }\nstore \"f0.txt\" into p0\n\
+             fn wipe() returns Void {\n    delete \"f0.txt\" from p0 confirm physical_key\n}\n\
+             fn held(action: Fn() -> Void confirm hardware) returns Void {\n    let done: Void = action()\n}\n\
+             fn free(action: Fn() -> Void) returns Void {\n    let done: Void = action()\n}\n",
+        );
+        self.hofs = vec![("held".to_string(), Ceiling::Hardware), ("free".to_string(), Ceiling::None)];
+        for _ in 0..1 + self.rng.gen_range(0..2) {
+            let name = self.name("work");
+            let v = self.name("done");
+            match self.rng.gen_range(0..3) {
+                0 => out.push_str(&self.nested_loops("")),
+                1 => out.push_str(&format!("fn {name}() returns Void {{\n{}}}\nlet {v}: Void = {name}()\n", self.nested_loops("    "))),
+                _ => out.push_str(&format!("test \"{name}\" {{\n{}}}\n", self.nested_loops("    "))),
+            }
+        }
+        out
+    }
+
     fn program(&mut self) -> String {
         let mut out = String::from(
             "import { archive_with_guarantee, medical_archive, illumina_recovery } from \"nuclescript/presets\"\n\
@@ -926,7 +1017,7 @@ fn generated_programs_keep_their_promises() {
     let (mut accepted, mut deletes, mut stores, mut over, mut ran) = (0, 0, 0, 0, 0);
     let mut violations = Vec::new();
     for seed in 0..programs {
-        let source = Gen::new(seed).program();
+        let source = if seed % 5 == 4 { Gen::new(seed).loops_program() } else { Gen::new(seed).program() };
         let Some(outcome) = run_monitored(&source, &dir, &spare) else { continue };
         accepted += 1;
         deletes += outcome.trace.effects.iter().filter(|e| e.effect == Effect::Destructive).count();

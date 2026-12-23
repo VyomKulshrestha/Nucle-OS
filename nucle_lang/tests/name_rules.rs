@@ -37,7 +37,7 @@ store \"a.txt\" into archive
 /// A binding of `step`. `NEW` is a closure literal; `USE` is a call through
 /// `step` where the binding holds, for the forms with a scope of their own.
 /// What follows the text in the program is the place after the binding.
-const BINDINGS: [(&str, &str); 24] = [
+const BINDINGS: [(&str, &str); 31] = [
     ("nothing", ""),
     ("a let", "let step: Fn() -> Void = NEW"),
     ("a let that calls itself", "let step: Fn() -> Void = fn() -> Void {\n    if 1 > 2 {\n        let again: Void = step()\n    }\n    let inner: Void = apply(NEW)\n}"),
@@ -58,6 +58,13 @@ const BINDINGS: [(&str, &str); 24] = [
     ("a loop over quoted names", "for step in [\"a.txt\", \"b.txt\"] {\n    let out: Void = USE\n}"),
     ("a loop over closures", "let made: Fn() -> Void = NEW\nfor step in [made] {\n    let out: Void = USE\n}"),
     ("a loop whose item a parameter hides", "let made: Fn() -> Void = NEW\nfor step in [made] {\n    let run: Fn(Str) -> Void = fn(made: Str) -> Void {\n        let out: Void = USE\n    }\n    let ran: Void = run(\"x\")\n}"),
+    ("a loop whose item another loop hides", "let made: Fn() -> Void = NEW\nlet idle: Fn() -> Void = fn() -> Void { }\nfor step in [made] {\n    for made in [idle] {\n        let out: Void = USE\n    }\n}"),
+    ("a loop whose item hides another's", "let made: Fn() -> Void = NEW\nlet idle: Fn() -> Void = fn() -> Void { }\nfor each in [idle] {\n    for step in [made] {\n        for made in [each] {\n            let out: Void = USE\n        }\n    }\n}"),
+    ("a loop over another's variable, hidden twice", "let made: Fn() -> Void = NEW\nlet idle: Fn() -> Void = fn() -> Void { }\nfor each in [made] {\n    for step in [each] {\n        if 1 < 2 {\n            for each in [idle] {\n                for made in [each] {\n                    let out: Void = USE\n                }\n            }\n        }\n    }\n}"),
+    ("a loop whose item a loop over files hides", "let made: Fn() -> Void = NEW\nfor step in [made] {\n    for made in files of archive {\n        let out: Void = USE\n    }\n}"),
+    ("a loop whose item a loop over quoted names hides", "let made: Fn() -> Void = NEW\nfor step in [made] {\n    for made in [\"a.txt\"] {\n        let out: Void = USE\n    }\n}"),
+    ("a loop whose item a pattern hides", "let made: Fn() -> Void = NEW\nlet task: Task = Task::Run(fn() -> Void { })\nfor step in [made] {\n    let out: Void = match task {\n        Run(made) => USE,\n        Say(why) => quiet(),\n        Idle => quiet(),\n    }\n}"),
+    ("a loop whose item hides the name again", "let idle: Fn() -> Void = fn() -> Void { }\nlet made: Fn() -> Void = NEW\nfor made in [idle] {\n    for step in [made] {\n        for made in [step] {\n            let out: Void = USE\n        }\n    }\n}"),
     ("a let in a loop over files", "for file in files of archive {\n    let step: Fn() -> Void = NEW\n    let out: Void = USE\n}"),
     ("a let in a loop over a list", "for file in [\"a.txt\", \"b.txt\"] {\n    let step: Fn() -> Void = NEW\n    let out: Void = USE\n}"),
     ("a let in the branch an if takes", "if 1 < 2 {\n    let step: Fn() -> Void = NEW\n    let out: Void = USE\n}"),

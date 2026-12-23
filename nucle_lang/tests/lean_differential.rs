@@ -532,20 +532,11 @@ impl Gen {
 
     /// Whether a loop can go round `body` twice: what the first copy binds
     /// is still bound in the second, which matters if it takes a name
-    /// something else has, and is refused if it is in a block of its own.
+    /// something else has.
     fn repeats(body: &St) -> bool {
-        fn has_blocks(st: &St) -> bool {
-            match st {
-                St::In(..) | St::LetIn(..) | St::ForEach(..) => true,
-                St::Seq(a, b) => has_blocks(a) || has_blocks(b),
-                St::Closure(_, _, _, _, rest) | St::Alias(_, _, _, _, rest) | St::Opaque(_, _, _, _, rest, _) | St::Carry(_, _, _, rest) => has_blocks(rest),
-                St::Let(_, _, rest) | St::Try(_, _, _, rest) | St::CallFn(_, _, _, Some((_, rest))) => has_blocks(rest),
-                _ => false,
-            }
-        }
         let mut bound = Vec::new();
         leaves_bound(body, &mut bound);
-        !has_blocks(body) && bound.iter().all(|(x, _, _)| x.written == x.unique)
+        bound.iter().all(|(x, _, _)| x.written == x.unique)
     }
 
     /// One name from `scope` of each type in `types`, to pass to a call, or
@@ -708,6 +699,63 @@ impl Gen {
         (z, Arm::Helper(self.closed(1)))
     }
 
+    /// Two closures, and loops over them inside one another, two or three
+    /// deep.
+    fn nested_loops(&mut self, scope: &Scope) -> St {
+        self.in_block = true;
+        let mut inner = scope.clone();
+        let mut bound = Vec::new();
+        for _ in 0..2 {
+            let x = self.let_name("c", &inner);
+            inner.push((x.clone(), Ty::Fn(Vec::new()), Ceil::None));
+            bound.push((x, self.op()));
+        }
+        let levels = self.rng.gen_range(2..4);
+        let loops = self.loops(&inner, levels);
+        bound.into_iter().rev().fold(loops, |rest, (x, op)| St::Closure(x, Ceil::None, vec![], Box::new(St::Op(op)), Box::new(rest)))
+    }
+
+    /// `levels` loops, each variable often called what an item of a loop
+    /// around it is, and at the bottom a call to one of the closures in
+    /// scope, inside another that has a ceiling or is passed to a function.
+    fn loops(&mut self, scope: &Scope, levels: usize) -> St {
+        let closures: Scope = visible(scope).into_iter().filter(|(_, t, _)| *t == Ty::Fn(Vec::new())).collect();
+        if levels == 0 {
+            let call = Box::new(St::Call(self.pick(&closures).0, vec![], vec![]));
+            let takes_one = |f: &Function| !f.returns_result && matches!(&f.params[..], [(_, _, Ty::Fn(cs))] if cs.is_empty());
+            let takers: Vec<usize> = self.callable_functions(scope).into_iter().filter(|&i| takes_one(&self.functions[i])).collect();
+            if !takers.is_empty() && self.chance(0.7) {
+                let f = self.pick(&takers);
+                return St::CallFn(self.functions[f].name.clone(), vec![Src::Closure(call)], Vec::new(), None);
+            }
+            let (c, ceiling) = (self.fresh("c", &[]), self.ceiling());
+            return St::Closure(c.clone(), ceiling, vec![], call, Box::new(St::Call(c, vec![], vec![])));
+        }
+        let (item, ty, ceiling) = self.pick(&closures);
+        let mut names: Vec<String> = closures.iter().map(|(x, _, _)| x.written.clone()).collect();
+        names.extend(self.functions.iter().map(|f| f.name.clone()));
+        let hides = |gen: &mut Self, prefix: &str| {
+            let unique = gen.name(prefix);
+            Name { written: if gen.chance(0.7) { gen.pick(&names) } else { unique.clone() }, unique }
+        };
+        let each = hides(self, "each");
+        let mut inner = scope.clone();
+        inner.push((each.clone(), ty, ceiling));
+        let body = match self.rng.gen_range(0..6) {
+            0 => St::In(self.pick(&[Block::Then, Block::Else]), Box::new(self.loops(&inner, levels - 1)), None),
+            1 => {
+                // Inside a closure, whose parameter hides one of them too.
+                let (c, k) = (self.fresh("c", &[]), hides(self, "k"));
+                let params = vec![(k, Ceil::None)];
+                let body = self.loops(&Self::body_scope(&inner, Some(&c), &params), levels - 1);
+                let passed = self.args(&inner, &[Ty::Fn(Vec::new())]).expect("the variable is one");
+                St::Closure(c.clone(), Ceil::None, params, Box::new(body), Box::new(St::Call(c, passed, vec![Ceil::None])))
+            }
+            _ => self.loops(&inner, levels - 1),
+        };
+        St::ForEach(each, vec![item], Box::new(body))
+    }
+
     /// A statement in a scope holding the names `scope`, each with its
     /// type; `in_result` when a `?` may end the function it is in.
     fn stmt(&mut self, scope: &Scope, depth: u32, in_result: bool) -> St {
@@ -717,7 +765,8 @@ impl Gen {
             inner
         };
         loop {
-            match self.rng.gen_range(0..29) {
+            match self.rng.gen_range(0..31) {
+                29 | 30 if depth > 0 => return self.nested_loops(scope),
                 10 if depth > 0 => {
                     let names = self.any_name(scope);
                     let file = self.fresh("file", &names);
@@ -994,6 +1043,15 @@ impl Gen {
     }
 
     fn program(&mut self) -> St {
+        if self.chance(0.4) {
+            // A function that holds what it is passed to a ceiling, which a
+            // random one rarely does on its own.
+            let q = Name { written: "q0".to_string(), unique: "q0".to_string() };
+            let ceiling = self.pick(&[Ceil::Hardware, Ceil::Synthesis, Ceil::Sequencing, Ceil::Key]);
+            let name = self.name("f");
+            let body = St::Call(q.clone(), vec![], vec![]);
+            self.functions.push(Function { name, params: vec![(q, ceiling, Ty::Fn(Vec::new()))], returns_result: false, body });
+        }
         for _ in 0..self.rng.gen_range(0..4) {
             let name = self.name("f");
             let mut params: Vec<(Name, Ceil, Ty)> = Vec::new();

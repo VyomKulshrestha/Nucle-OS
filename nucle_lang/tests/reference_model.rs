@@ -631,27 +631,22 @@ struct Scope {
     repeats: bool,
     /// One of the program's own statements, or a block of them.
     at_top: bool,
-    /// The body of a loop over a list, and a block nested in one. The
-    /// checker refuses a `Result`, pool or closure bound in the latter,
-    /// since the next pass would bind it again.
-    in_list: bool,
-    nested_in_list: bool,
 }
 
 impl Scope {
     /// The scope of a block inside this one.
     fn block(&self) -> Scope {
-        Scope { in_list: false, nested_in_list: self.nested_in_list || self.in_list, ..self.clone() }
+        self.clone()
     }
 
     /// This scope with the names a block that has run leaves behind.
     fn after(&self, block: Scope) -> Scope {
-        Scope { in_list: self.in_list, nested_in_list: self.nested_in_list, repeats: self.repeats, ..block }
+        Scope { repeats: self.repeats, ..block }
     }
 
     /// The scope of the body of a closure that `own` names, if anything.
     fn closure(&self, own: Option<&str>) -> Scope {
-        let mut inner = Scope { in_result: false, repeats: false, at_top: false, in_list: false, nested_in_list: false, ..self.clone() };
+        let mut inner = Scope { in_result: false, repeats: false, at_top: false, ..self.clone() };
         if let Some(own) = own {
             inner.take(own);
             inner.uncalled.push(own.to_string());
@@ -783,7 +778,7 @@ impl Gen {
     }
 
     fn how(&mut self, scope: &Scope) -> As {
-        if scope.nested_in_list || self.chance(0.4) {
+        if self.chance(0.4) {
             As::Statement
         } else if scope.in_result && self.chance(0.6) {
             As::Try(if self.chance(0.5) { self.stored_var(scope) } else { self.name("saved") })
@@ -880,9 +875,59 @@ impl Gen {
         scope.lets.push(name.to_string());
     }
 
+    /// Loops over lists inside one another, each variable often called what
+    /// an item of a loop around it is, and at the bottom a closure that uses
+    /// them. An item means what it means where its list is.
+    fn nested_loops(&mut self, scope: &mut Scope, levels: usize) -> Stmt {
+        if levels == 0 {
+            let mut inner = scope.closure(None);
+            let body = (0..2).map(|_| self.statement(&mut inner, 3)).collect();
+            return Stmt::CallNoted(self.name("done"), body);
+        }
+        let ready: Vec<String> = scope.closures.iter().filter(|(_, p)| p.is_empty()).map(|(n, _)| n.clone()).collect();
+        let mut inner = Scope { lets: Vec::new(), ..scope.block() };
+        let fresh = self.chance(0.3);
+        match self.rng.gen_range(0..3) {
+            0 if !ready.is_empty() => {
+                let item = self.pick(&ready);
+                let var = if fresh { self.name("each") } else { self.pick(&ready) };
+                inner.take(&var);
+                inner.closures.push((var.clone(), Vec::new()));
+                let body = vec![self.nested_loops(&mut inner, levels - 1)];
+                *scope = scope.after_list(&var, inner);
+                Stmt::ForClosures { var, items: vec![item], body }
+            }
+            1 => {
+                let item = self.pool(scope);
+                let var = if fresh { self.name("each") } else { self.pool(scope) };
+                inner.take(&var);
+                inner.pools.push(var.clone());
+                let body = vec![self.nested_loops(&mut inner, levels - 1)];
+                *scope = scope.after_list(&var, inner);
+                Stmt::ForPools { var, pools: vec![item], body }
+            }
+            _ => {
+                let item = self.file_value(scope);
+                let var = match &item {
+                    FileRef::Name(name) if !fresh => name.clone(),
+                    _ => self.file_var(),
+                };
+                inner.take(&var);
+                inner.files.push(var.clone());
+                let body = vec![self.nested_loops(&mut inner, levels - 1)];
+                *scope = scope.after_list(&var, inner);
+                Stmt::ForFilesNamed { var, items: vec![item], body }
+            }
+        }
+    }
+
     fn statement(&mut self, scope: &mut Scope, depth: usize) -> Stmt {
         loop {
-            match self.rng.gen_range(0..36) {
+            match self.rng.gen_range(0..38) {
+                35..=37 if depth < 2 => {
+                    let levels = 2 + self.rng.gen_range(0..2);
+                    return self.nested_loops(scope, levels);
+                }
                 0..=6 => {
                     let how = self.how(scope);
                     let stmt = Stmt::Store {
@@ -913,7 +958,7 @@ impl Gen {
                     Self::bind_file(scope, &name);
                     return Stmt::LetFile(name, value);
                 }
-                15 | 16 if !scope.nested_in_list && depth < 3 => {
+                15 | 16 if depth < 3 => {
                     let params = self.params(scope);
                     let name = self.closure_name("step", scope);
                     let mut inner = scope.closure(Some(&name));
@@ -934,7 +979,7 @@ impl Gen {
                 }
                 19 | 20 if depth < 3 => {
                     let count = 1 + self.rng.gen_range(0..3);
-                    let mut inner = Scope { lets: Vec::new(), in_list: true, ..scope.block() };
+                    let mut inner = Scope { lets: Vec::new(), ..scope.block() };
                     inner.repeats |= count > 1;
                     if self.chance(0.6) {
                         let var = self.pick(&FILE_VARS).to_string();
@@ -963,7 +1008,7 @@ impl Gen {
                 26 | 27 if depth < 3 => {
                     return Stmt::CallNoted(self.name("done"), self.block(&mut scope.closure(None), depth + 1));
                 }
-                28 | 29 if !scope.nested_in_list && depth < 3 => {
+                28 | 29 if depth < 3 => {
                     let maker = self.closure_name("maker", scope);
                     let mut around = scope.closure(Some(&maker));
                     let body = self.block(&mut around, depth + 1);
@@ -981,7 +1026,7 @@ impl Gen {
                     }
                     let var = self.hiding(&["each"], scope);
                     let items: Vec<String> = (0..1 + self.rng.gen_range(0..2)).map(|_| self.pick(&ready)).collect();
-                    let mut inner = Scope { lets: Vec::new(), in_list: true, ..scope.block() };
+                    let mut inner = Scope { lets: Vec::new(), ..scope.block() };
                     inner.repeats |= items.len() > 1;
                     inner.take(&var);
                     inner.closures.push((var.clone(), Vec::new()));
@@ -1021,9 +1066,6 @@ impl Gen {
                 22 | 23 if !self.functions.is_empty() => {
                     let f = self.pick(&self.functions.clone());
                     if scope.holds_closure(&f.name) {
-                        continue;
-                    }
-                    if scope.nested_in_list && matches!(f.returns, Ret::Pool | Ret::Result) {
                         continue;
                     }
                     let args = self.args(&f.params, scope, depth);
