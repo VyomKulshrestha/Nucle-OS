@@ -1952,16 +1952,16 @@ count toward the price. On this repository's `LICENSE` with the defaults:
 ```
 $ nucle cost LICENSE
 DNA storage cost for 'LICENSE'
-  encoding:     1073 bytes, ternary-rotating-cipher (44 data + 2 parity strands, 10264 nt)
-  density:      0.836 payload bits per synthesized nucleotide
-  write:        $1.54  ($1434.86/MB at $0.00015/nt)
-  read:         $0.0010  ($0.9566/MB at 10x coverage, $10/Gbase)
-  mass:         5.624e-17 g at 10 copies per strand (1.908e19 bytes per gram)
+  encoding:     1073 bytes, ternary-rotating-cipher (44 data + 2 parity strands, 9296 nt)
+  density:      0.923 payload bits per synthesized nucleotide
+  write:        $1.39  ($1299.53/MB at $0.00015/nt)
+  read:         $0.0009  ($0.8664/MB at 10x coverage, $10/Gbase)
+  mass:         5.094e-17 g at 10 copies per strand (2.106e19 bytes per gram)
 ```
 
 The codec changes the bill as much as the price does. The same file costs
-$1.06 with `-c yin-yang` (1.21 bits/nt) and $2.21 with `-c fountain`
-(0.58 bits/nt, 102 droplets for 1 KB).
+$0.93 with `-c yin-yang` (1.39 bits/nt) and $2.14 with `-c fountain`
+(0.60 bits/nt, 103 droplets for 1 KB).
 
 Published prices disagree by more than an order of magnitude (the US GAO put
 DNA storage at about $3,500 per MB in 2022; a 2026 Blocks & Files analysis
