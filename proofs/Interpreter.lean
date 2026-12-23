@@ -10,14 +10,17 @@ environment: it ended, it is stuck, or it ran out of fuel and was still
 running. `interp_means` proves each answer right: ended is an `Eval`, stuck
 is a `Stuck`, and still running is a `Run` that has begun as many statements
 as there was fuel. A failure missing from the list would leave the
-interpreter with a statement it could not answer for, and no proof.
+interpreter with a statement it could not answer for, and no proof. That is
+completeness for the core's own rules: an operation there always goes
+through, and its failure is only a value bound later.
 
 A run may take either side of a branch, go round a loop again or leave it,
 and find that a store or delete worked or failed. The interpreter reads
-these choices from a list. `interp_ended_iff`, `interp_running_iff` and
-`interp_stuck_iff` show that the choices reach every `Eval`, every cut `Run`
-and every `Stuck`, so what holds of the interpreter for any choices and any
-fuel holds of every run.
+these choices from a list. `interp_more_fuel` shows that a list of choices
+is one run, which more fuel carries further. `interp_ended_iff`,
+`interp_running_iff` and `interp_stuck_iff` show that the choices reach
+every `Eval`, every cut `Run` and every `Stuck`, so what holds of the
+interpreter for any choices and any fuel holds of every run.
 -/
 
 namespace NucleScript
@@ -468,6 +471,153 @@ theorem interp_means (P : Program) : ∀ n ch ρ cs s,
         · rename_i hne
           exact (ihn _ _ cs s₂).step (.matchElse hl ht hne) (.matchElse hl ht hne)
   | noMatch y => rw [interp]; exact .here .noMatch
+
+/-! ## The same choices make the same run
+
+`interp_means` finds a `Run` for each answer, but on its own would allow a
+different one for each amount of fuel. With the choices fixed, more fuel
+only carries the same run further. -/
+
+/-- The events performed, whatever the answer. -/
+def Outcome.events : Outcome → List Event
+  | .ended t _ _ _ => t
+  | .stuck t => t
+  | .running t => t
+
+/-- `r'` is what `k` more units of fuel make of `r`: a run that ended or got
+stuck gives the same answer, with the extra fuel left over, and one still
+running has performed the same events and perhaps more. -/
+def Outcome.Extends (k : Nat) (r' : Outcome) : Outcome → Prop
+  | .ended t b left ch => r' = .ended t b (left + k) ch
+  | .stuck t => r' = .stuck t
+  | .running t => ∃ t', r'.events = t ++ t'
+
+theorem Outcome.events_after (t : List Event) (r : Outcome) : (r.after t).events = t ++ r.events := by
+  cases r <;> rfl
+
+theorem Outcome.events_ofCall (r : Outcome) : r.ofCall.events = r.events := by
+  cases r <;> rfl
+
+theorem Outcome.events_andThen (r : Outcome) (next : Nat → List Bool → Outcome) :
+    ∃ t, (r.andThen next).events = r.events ++ t := by
+  cases r with
+  | ended t b left ch =>
+    cases b with
+    | true => exact ⟨[], (List.append_nil _).symm⟩
+    | false => exact ⟨_, events_after _ _⟩
+  | stuck t => exact ⟨[], (List.append_nil _).symm⟩
+  | running t => exact ⟨[], (List.append_nil _).symm⟩
+
+theorem Outcome.Extends.after {k r r'} (h : Outcome.Extends k r' r) (t : List Event) :
+    Outcome.Extends k (r'.after t) (r.after t) := by
+  cases r with
+  | ended t₁ b left ch => cases h; rfl
+  | stuck t₁ => cases h; rfl
+  | running t₁ =>
+    obtain ⟨t', h⟩ := h
+    exact ⟨t', by rw [events_after, h, List.append_assoc]⟩
+
+theorem Outcome.Extends.ofCall {k r r'} (h : Outcome.Extends k r' r) :
+    Outcome.Extends k r'.ofCall r.ofCall := by
+  cases r with
+  | ended t₁ b left ch => cases h; rfl
+  | stuck t₁ => cases h; rfl
+  | running t₁ =>
+    obtain ⟨t', h⟩ := h
+    exact ⟨t', by rw [events_ofCall, h]⟩
+
+theorem Outcome.Extends.andThen {k r r' next next'} (h : Outcome.Extends k r' r)
+    (hnext : ∀ left ch, Outcome.Extends k (next' (left + k) ch) (next left ch)) :
+    Outcome.Extends k (r'.andThen next') (r.andThen next) := by
+  cases r with
+  | ended t b left ch =>
+    cases h
+    cases b with
+    | true => rfl
+    | false => exact (hnext left ch).after t
+  | stuck t => cases h; rfl
+  | running t =>
+    obtain ⟨t', h⟩ := h
+    obtain ⟨u, hu⟩ := events_andThen r' next'
+    exact ⟨t' ++ u, by rw [hu, h, List.append_assoc]⟩
+
+/-- Given the same statement and the same choices, more fuel carries the
+same run further: what it had performed stays performed, and once it has
+ended or got stuck the answer does not change. So each list of choices is
+one run, and the fuel is how far along it the interpreter goes. -/
+theorem interp_more_fuel (P : Program) : ∀ n k ch ρ cs s,
+    Outcome.Extends k (interp P (n + k) ch ρ cs s) (interp P n ch ρ cs s) := by
+  intro n
+  induction n using Nat.strongRecOn with
+  | _ n ih =>
+  intro k ch ρ cs s
+  cases n with
+  | zero => rw [interp.eq_def P 0]; exact ⟨_, rfl⟩
+  | succ n =>
+  have ihn := fun ch ρ cs s => ih n (Nat.lt_succ_self n) k ch ρ cs s
+  have ihl : ∀ left ch ρ cs s, Outcome.Extends k (interp P (min (left + k) (n + k)) ch ρ cs s)
+      (interp P (min left n) ch ρ cs s) := by
+    intro left ch ρ cs s
+    rw [show min (left + k) (n + k) = min left n + k by omega]
+    exact ih _ (Nat.lt_succ_of_le (Nat.min_le_right _ _)) k ch ρ cs s
+  rw [show n + 1 + k = n + k + 1 by omega]
+  have same : ∀ t b ch, Outcome.Extends k (.ended t b (n + k) ch) (.ended t b n ch) :=
+    fun _ _ _ => rfl
+  have fail : ∀ t, Outcome.Extends k (.stuck t) (.stuck t) := fun _ => rfl
+  cases s with
+  | op o => rw [interp, interp]; split <;> exact same _ _ _
+  | stop => rw [interp, interp]; exact same _ _ _
+  | seq s₁ s₂ => rw [interp, interp]; exact (ihn _ _ _ _).andThen fun left ch => ihl left ch _ _ _
+  | choice s₁ s₂ => rw [interp, interp]; split <;> exact ihn _ _ _ _
+  | loop body =>
+    rw [interp, interp]
+    split
+    · exact (ihn _ _ _ _).andThen fun left ch => ihl left ch _ _ _
+    · exact same _ _ _
+  | letClosure x c ps body rest => rw [interp, interp]; exact ihn _ _ _ _
+  | letOpaque x c ps body rest => rw [interp, interp]; exact ihn _ _ _ _
+  | letAlias x y rest =>
+    rw [interp, interp]
+    split
+    · exact ihn _ _ _ _
+    · exact fail _
+  | callClosure x args pks =>
+    rw [interp, interp]
+    split
+    · split
+      · split
+        · split
+          · exact (ihn _ _ _ _).ofCall
+          · exact fail _
+        · exact fail _
+      · exact fail _
+    · exact fail _
+  | callFun f args inst =>
+    rw [interp, interp]
+    split
+    · split
+      · split
+        · exact (ihn _ _ _ _).ofCall
+        · exact fail _
+      · exact fail _
+    · exact fail _
+  | letVal x ex rest => rw [interp, interp]; exact ihn _ _ _ _
+  | tryOk x ty y rest =>
+    rw [interp, interp]
+    split
+    · split
+      · exact ihn _ _ _ _
+      · exact fail _
+    · exact same _ _ _
+    · exact fail _
+  | matchTag y tag z s₁ s₂ =>
+    rw [interp, interp]
+    split
+    · split
+      · split <;> exact ihn _ _ _ _
+      · exact fail _
+    · exact fail _
+  | noMatch y => rw [interp, interp]; exact fail _
 
 /-! ## Every run is reached -/
 

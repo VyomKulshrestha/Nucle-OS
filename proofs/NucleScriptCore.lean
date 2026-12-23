@@ -37,7 +37,7 @@ program whose functions they accept:
 A fourth, `program_shapes_sound`, says a shaped program never reaches a
 call it cannot make, a value that breaks its declared type, or a `?` or
 `match` meeting a value it cannot take. `Interpreter.lean` shows that this
-list of failures is complete.
+list of failures is complete for the core's rules.
 -/
 
 namespace NucleScript
@@ -525,8 +525,8 @@ nothing else. -/
 theorem eval_iff_run {P ρ cs s t b} : Eval P ρ cs s t b ↔ ∃ n, Run P ρ cs s n t (.ended b) :=
   ⟨Eval.run, fun ⟨_, h⟩ => h.eval_of b rfl⟩
 
-/-- A run may be cut anywhere: whatever events it has performed, every
-prefix of them is what a run of the same statement performed, in no more
+/-- Whatever events a run has performed, each prefix of them is what some run
+of the same statement performed, ended or cut, beginning no more
 statements. -/
 theorem Run.of_prefix {P ρ cs s n t st} (h : Run P ρ cs s n t st) :
     ∀ {t₁ t₂}, t = t₁ ++ t₂ → ∃ m st', m ≤ n ∧ Run P ρ cs s m t₁ st' := by
@@ -1962,8 +1962,10 @@ the call says; arguments that do not conform to their parameters' types;
 an unknown function; a value that does not conform to the type declared
 for it; a `?` on something other than a `Result`; a `match` on something
 other than an enum or a `Result`, or one no arm of which matches.
-`Interpreter.lean` proves that nothing is missing here (`interp_means`) and
-that each of these can happen (`interp_stuck_iff`). -/
+`Interpreter.lean` proves that nothing the core's rules allow is missing here
+(`interp_means`) and that each of these can happen (`interp_stuck_iff`). An
+operation cannot fail in the core: it records its effect, if it has one, and
+its failure is only the `Err` a later `letVal` binds. -/
 inductive Stuck (P : Program) : Env → Stmt → Prop
   | callUnbound {ρ x args pks} : lookup ρ x = none → Stuck P ρ (.callClosure x args pks)
   | callNotClosure {ρ x args pks v} : lookup ρ x = some v →

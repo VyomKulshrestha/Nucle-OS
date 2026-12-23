@@ -22,7 +22,9 @@ theorems hold of each `Eval` too.
 `Interpreter.lean` runs a statement on a given amount of fuel, with the
 choices a run may make read from a list, and answers ended, stuck or still
 running. `interp_means` proves every answer right, so `Stuck`, the list of
-ways to fail that `program_shapes_sound` is about, misses none.
+ways to fail that `program_shapes_sound` is about, misses none that the
+core's rules allow. `interp_more_fuel` proves that more fuel on the same
+choices carries the same run further, so a list of choices is one run.
 `interp_ended_iff`, `interp_running_iff` and `interp_stuck_iff` prove that
 some choices reach every run.
 

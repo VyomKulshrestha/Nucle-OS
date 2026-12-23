@@ -275,11 +275,13 @@ finished run to say anything about. The core therefore has two relations.
 `Eval` is a run that ended. `Run` follows the same rules and may also be cut
 before any statement it comes to, inside a call, a loop, a `match` arm or
 the statements after a `?`, and it counts the statements begun.
-`eval_iff_run` proves that the `Run`s that ended are exactly the `Eval`s,
-and `Run.of_prefix` that a run can be cut after any of the operations it
-performed. The theorems for the first three promises are about `Run`, so
-they hold of what a program has done at any point, whether it goes on to
-end, fail or run for ever. `wipe` itself is worked through at the end of
+`eval_iff_run` proves that the `Run`s that ended are exactly the `Eval`s.
+`Run.of_prefix` proves that each prefix of the operations a `Run` has
+performed is what some `Run` of the same statement performed, beginning no
+more statements; it does not say whether that one ended or was cut. The
+theorems for the first three promises are about `Run`, so they hold of what
+a program has done at any point, whether it goes on to end, fail or run for
+ever. `wipe` itself is worked through at the end of
 `proofs/Checker.lean`: the checker accepts it and reports that it deletes
 (`endless_accepted`), it has no `Eval` (`endless_never_ends`), and for every
 n it has a `Run` that has deleted n times, each delete confirmed and within
@@ -317,6 +319,7 @@ its body's R fits in; the least fixed point the checker computes is one.
 | `program_ceilings_sound` | 3: every operation a run has performed so far is allowed by the ceiling of each closure call it ran inside |
 | `program_shapes_sound` | 4: no run reaches a call it cannot make, a value that breaks its declared type, or a `?` or `match` that meets a value it cannot take |
 | `program_progress` | 4: whatever choices a run makes, after any number of statements it has ended or is still running |
+| `interp_means`, `interp_more_fuel`, `interp_stuck_iff` | behind 4: the ways a run can fail are all listed |
 
 A value's shape is its type: for a closure, the ceilings of the closures
 it takes; for a pool, its profile; for a `Result` or an enum value, the
@@ -338,20 +341,32 @@ carries the profiles the checker inferred.
 
 `program_shapes_sound` says a run reaches none of the failures on a list,
 `Stuck`, and a list can miss one. `proofs/Interpreter.lean` proves that this
-one does not. Its `interp` runs a statement on a given amount of fuel, one
-unit for each statement it begins, and reads from a list the choices a run
-may make: which side of a branch it takes, whether a loop goes round again,
-whether a store or delete works. Whatever the statement, it has to answer:
-the run ended, it is stuck, or it was still running when the fuel ran out.
+one misses none that the core's own rules allow. Its `interp` runs a
+statement on a given amount of fuel, one unit for each statement it begins,
+and reads from a list the choices a run may make: which side of a branch it
+takes, whether a loop goes round again, whether a store or delete works.
+Whatever the statement, it has to answer: the run ended, it is stuck, or it
+was still running when the fuel ran out.
 `interp_means` proves the answers right. A run that ended is an `Eval`, one
 that is stuck is a `Stuck`, and one still running has begun exactly as many
 statements as it had fuel, so a statement that can do nothing cannot pass
 for one that is taking its time; in each case the operations performed so
-far are a `Run`'s. The converse holds as well: some choices reach every
-`Eval`, every cut `Run` and every `Stuck` (`interp_ended_iff`,
-`interp_running_iff`, `interp_stuck_iff`), so `interp` leaves no run out. For
-a shaped program that gives `program_progress`: for any fuel and any
-choices it ends or is still running.
+far are a `Run`'s. `interp_more_fuel` proves that, with the choices fixed,
+more fuel carries the same run further: what it had performed stays
+performed, and once it has ended or got stuck the answer does not change.
+So each list of choices is one run, and fuel is how far along it `interp`
+goes. The converse holds as well: some choices reach every `Eval`, every cut
+`Run` and every `Stuck` (`interp_ended_iff`, `interp_running_iff`,
+`interp_stuck_iff`), so `interp` leaves no run out. For a shaped program
+that gives `program_progress`: for any fuel and any choices it ends or is
+still running.
+
+Complete here means measured against the core's own rules. There an
+operation always goes through, and one with an effect always records it;
+that a store or delete failed is only the `Err` a later `let` binds, for `?`
+or `match` to take apart. A failure the core has no rule for, such as a disk
+error partway through a store or a call refused for being 64 deep, is not on
+the list.
 
 The effect rules see a function's parameter whose type is not a closure's
 as doing nothing. That is sound because a run checks what each call

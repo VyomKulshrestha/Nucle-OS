@@ -44,6 +44,7 @@ elab "#check_every_declaration" : command => do
 #print axioms NucleScript.program_confirmed
 #print axioms NucleScript.program_shapes_sound
 #print axioms NucleScript.interp_means
+#print axioms NucleScript.interp_more_fuel
 #print axioms NucleScript.interp_ended_iff
 #print axioms NucleScript.interp_running_iff
 #print axioms NucleScript.interp_stuck_iff
