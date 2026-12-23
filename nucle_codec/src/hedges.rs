@@ -478,6 +478,10 @@ impl DnaCodec for HedgesCodec {
         out.truncate(strands.original_size);
         Ok(out)
     }
+
+    fn strand_length(&self, _data_len: usize, _number: usize) -> Option<usize> {
+        Some(self.strand_len())
+    }
 }
 
 fn bytes_to_bits(bytes: &[u8]) -> Vec<u8> {

@@ -28,7 +28,9 @@ use nucle_codec::yinyang::{YinYangCodec, YinYangConfig};
 use nucle_ecc::reed_solomon::{ReedSolomon, RsConfig, MAX_PARITY};
 use nucle_ecc::consensus::build_consensus_with_length;
 use nucle_ecc::parallel::parallel_map;
-use nucle_ecc::pipeline::{compute_error_distribution, consensus_then_rs_decode_with_retry, pack_bases, vote_groups, RecoveryManifest};
+use nucle_ecc::pipeline::{
+    compute_error_distribution, consensus_then_rs_decode_with_retry, pack_bases, vote_groups_of_lengths, RecoveryManifest, StrandLayout,
+};
 use nucle_index::primer::{PrimerLibrary, PrimerPair};
 use nucle_index::crispr_sim::{CrisprSimulator, CrisprConfig};
 use nucle_index::search::{SearchEngine, FileMeta, SearchResult};
@@ -831,6 +833,7 @@ impl NucleOS {
                 // read path's per-strand step, each strand checked against
                 // what was written.
                 let expected_rows = (codec_kind == CodecKind::Hedges).then(|| hedges_rows(data, strands.len()));
+                let lengths: Vec<usize> = strands.iter().map(DnaStrand::len).collect();
                 let (mut attempts, mut undecoded, mut wrong) = (0, 0, 0);
                 for run in 0..PLAN_DECODE_SAMPLES.div_ceil(strands.len()) {
                     let mut config = self.noise_config.clone();
@@ -847,7 +850,7 @@ impl NucleOS {
                             let slices: Vec<&[DnaStrand]> = groups.iter().map(Vec::as_slice).collect();
                             hedges_decode_rows(&slices).into_iter().zip(rows).map(|(got, want)| got.map(|g| g == *want)).collect()
                         }
-                        None => vote_groups(&groups).into_iter().zip(strands).map(|(got, want)| got.map(|c| c.sequence == *want)).collect(),
+                        None => vote_groups_of_lengths(&groups, &lengths).into_iter().zip(strands).map(|(got, want)| got.map(|c| c.sequence == *want)).collect(),
                     };
                     for (group, right) in groups.iter().zip(right) {
                         if group.is_empty() {
@@ -1424,11 +1427,12 @@ impl NucleOS {
             .as_ref()
             .and_then(|manifest| manifest.fountain_config.clone());
         let codec = codec_kind.to_boxed_with_fountain_config(fountain_config);
-        let is_valid = |strands: &[DnaStrand]| -> bool {
+        let is_valid = |strands: &[Option<DnaStrand>]| -> bool {
+            let strands: Vec<DnaStrand> = strands.iter().flatten().cloned().collect();
             if strands.is_empty() {
                 return false;
             }
-            let collection = StrandCollection::from_strands(strands.to_vec(), dna_file.size);
+            let collection = StrandCollection::from_strands(strands, dna_file.size);
             let Ok(decoded) = codec.decode(&collection) else { return false };
             let mut hasher = Sha256::new();
             hasher.update(&decoded);
@@ -1436,26 +1440,30 @@ impl NucleOS {
         };
 
         let consensus_method = if codec_kind == CodecKind::Hedges { "hedges-per-read-vote" } else { "majority-vote" };
-        let decoded_strands: Vec<DnaStrand> = if codec_kind == CodecKind::Hedges {
-            hedges_rebuild_data_strands(&dense_data_groups, &dense_parity_groups, dna_file.rs_parity_per_stripe)
-        } else if dna_file.parity_strand_count > 0 {
-            consensus_then_rs_decode_with_retry(
-                &dense_data_groups,
-                &dense_parity_groups,
-                RsConfig::new(dna_file.rs_parity_per_stripe).with_bases_per_symbol(dna_file.rs_bases_per_symbol),
-                is_valid,
-            )
+        // One slot per data strand, empty where nothing could be restored.
+        let decoded_slots: Vec<Option<DnaStrand>> = if codec_kind == CodecKind::Hedges {
+            hedges_rebuild_data_strands(&dense_data_groups, &dense_parity_groups, dna_file.rs_parity_per_stripe).into_iter().map(Some).collect()
         } else {
-            consensus_then_rs_decode_with_retry(&dense_data_groups, &[], RsConfig::new(0), is_valid)
+            let rs_config = match dna_file.parity_strand_count {
+                0 => RsConfig::new(0),
+                _ => RsConfig::new(dna_file.rs_parity_per_stripe).with_bases_per_symbol(dna_file.rs_bases_per_symbol),
+            };
+            // The codec and the file's size say how long each strand is,
+            // which strands that were lost cannot.
+            let lengths: Option<Vec<usize>> = (0..dna_file.data_strand_count).map(|i| codec.strand_length(dna_file.size, i)).collect();
+            let layout = StrandLayout { rs_config, data_lengths: lengths.as_deref() };
+            consensus_then_rs_decode_with_retry(&dense_data_groups, &dense_parity_groups, layout, is_valid)
         };
-
-        if decoded_strands.is_empty() {
-            return Err("no data strands after ECC decode".into());
-        }
 
         // Real per-position signal: where correction actually changed bases,
         // derived from the strands themselves rather than a profile estimate.
-        let observed_error_distribution = compute_error_distribution(&pre_correction_strands, &decoded_strands);
+        let corrected: Vec<DnaStrand> = decoded_slots.iter().map(|s| s.clone().unwrap_or_else(|| DnaStrand::new(Vec::new()))).collect();
+        let observed_error_distribution = compute_error_distribution(&pre_correction_strands, &corrected);
+
+        let decoded_strands: Vec<DnaStrand> = decoded_slots.into_iter().flatten().collect();
+        if decoded_strands.is_empty() {
+            return Err("no data strands after ECC decode".into());
+        }
 
         let recovered_strands_count = decoded_strands.len();
         let collection = StrandCollection::from_strands(decoded_strands, dna_file.size);

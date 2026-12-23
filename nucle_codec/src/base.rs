@@ -509,6 +509,13 @@ pub trait DnaCodec {
 
     /// Decode a collection of DNA strands back to raw bytes.
     fn decode(&self, strands: &StrandCollection) -> Result<Vec<u8>, DnaError>;
+
+    /// The length of strand `number` (from 0) of a file of `data_len` bytes,
+    /// for a codec whose layout fixes it. Error correction needs it to
+    /// restore a strand no read of which arrived.
+    fn strand_length(&self, _data_len: usize, _number: usize) -> Option<usize> {
+        None
+    }
 }
 
 // ---------------------------------------------------------------------------

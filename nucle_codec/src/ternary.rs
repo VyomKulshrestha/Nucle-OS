@@ -531,6 +531,11 @@ impl DnaCodec for TernaryCodec {
         }
         Ok(bytes.split_off(4))
     }
+
+    /// Every strand is full: the last is padded.
+    fn strand_length(&self, _data_len: usize, _number: usize) -> Option<usize> {
+        Some(STRAND_INDEX_TRITS + self.config.strand_length)
+    }
 }
 
 // ---------------------------------------------------------------------------

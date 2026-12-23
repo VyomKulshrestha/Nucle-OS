@@ -1294,6 +1294,19 @@ per stripe, before and after (one core, release build, no noise):
 | 1 MB | Yin-Yang | 495 s, 0.09 s | 21.8 s, 0.19 s |
 | 950 KB | HEDGES (inner code on 4 threads) | 442 s, 2.6 s | 28.6 s, 4.8 s |
 
+**Parity could not restore a file that lost every full-length strand.** A
+restored strand comes out in whole symbols of 4 bases and has to be cut to
+the length it was written with. That was taken from the data strands that
+arrived. A ternary strand is 162 bases, 40.5 symbols, and a Yin-Yang file
+ends in a strand of any length, so a file of one to three strands that lost
+its long ones came back two bases too long, or cut to the last strand's
+length, and did not decode. Removing every set of strands that the parity
+covers from every file of 1 to 100 bytes at parity 1 and 2, and a few at
+parity 4, 198 of 2,541 ternary reads and 314 of 1,994 Yin-Yang reads
+failed. The length was known all along: the codec and the file's size fix
+it. `DnaCodec::strand_length` gives it, `dna_read` passes it along
+(`pipeline::StrandLayout`), and all of those reads succeed
+(`nucle_vfs/tests/lost_strands.rs`).
 
 **Parity strands were four times the data strands' length.** Each symbol
 was one base, but a parity symbol is any of 256 values and takes 4 bases to
@@ -1527,12 +1540,22 @@ read length, so polishing added about 13% to consensus time on that run. Results
 
 Without the length, polishing still lowers per-base error but recovers fewer
 strands exactly, because a minimal-total-edit string can still be the wrong
-length. The decode pipeline does not need to be told the length:
-`nucle_ecc::pipeline::vote_groups` takes the length shared by a clear majority of
-a file's voted strands (every codec pads to one `strand_length`) and polishes
-only the groups that disagree. With no clear majority it changes nothing.
-`consensus_then_rs_decode`, its retry variant and `RepairPipeline::run_consensus`
-all go through it, so `dna_read` and the block devices inherit the fix.
+length. `dna_read`, the parity planner, the block devices and the demo know
+the length of every strand from the codec and the file's size, and
+`nucle_ecc::pipeline::vote_groups_of_lengths` polishes the groups whose vote
+disagrees with it.
+
+`vote_groups` is for callers that do not know. It takes the length shared by
+a clear majority of a file's voted strands and polishes only the groups that
+disagree; with no clear majority it changes nothing. The read path used to
+rely on that guess, and Yin-Yang does not pad its last strand: it was
+stretched toward the length of the others, 48 bases to 72 in one file. With
+no parity none of 20 Yin-Yang files of 1,000 bytes came back from 10
+Illumina reads per strand, though the vote had every strand right, and with
+parity one parity strand was spent repairing it. All 20 come back now. A
+last group that votes shorter is left alone even without the lengths, since
+its reads cannot settle whether the strand is short or they are.
+
 
 All of the above uses the dataset's cluster labels. A real sequencing run has
 none: reads arrive shuffled, with nothing saying which strand each came from.

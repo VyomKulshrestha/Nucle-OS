@@ -408,6 +408,12 @@ impl DnaCodec for YinYangCodec {
         }
         Ok(Self::decode_bits(&all_nucs, VIRTUAL_BASE)?.split_off(4))
     }
+
+    /// Every strand is full but the last, which carries what is left.
+    fn strand_length(&self, data_len: usize, number: usize) -> Option<usize> {
+        let left = (4 * (4 + data_len)).checked_sub(number * self.payload_bases())?;
+        Some(INDEX_BASES + left.min(self.payload_bases())).filter(|_| left > 0)
+    }
 }
 
 /// Undoes the wrap of 16-bit strand numbers in a file of more than

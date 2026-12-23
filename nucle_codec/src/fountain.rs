@@ -890,6 +890,11 @@ impl DnaCodec for FountainCodec {
             "fountain decoder failed: could not reconstruct data with any segment count".into(),
         ))
     }
+
+    /// Every droplet is an 8-byte seed and one segment, 4 bases to a byte.
+    fn strand_length(&self, _data_len: usize, _number: usize) -> Option<usize> {
+        Some(4 * (8 + self.config.segment_size))
+    }
 }
 
 // ---------------------------------------------------------------------------

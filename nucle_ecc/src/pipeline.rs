@@ -11,6 +11,7 @@
 
 use crate::reed_solomon::{ReedSolomon, RsConfig, RsError};
 use crate::consensus::{self, ConsensusResult};
+use crate::parallel::parallel_map;
 use nucle_codec::base::{DnaStrand, Nucleotide};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -84,6 +85,45 @@ pub fn compute_error_distribution(before: &[DnaStrand], after: &[DnaStrand]) -> 
         .collect()
 }
 
+/// How a file's strands were laid out, as far as its reader knows: the
+/// Reed-Solomon configuration, and the length of each data strand, which
+/// the codec and the file's size usually give
+/// (`nucle_codec::base::DnaCodec::strand_length`).
+///
+/// Without the lengths they are guessed from the strands that arrived, and
+/// that guess has limits: when every full-length strand of a file is lost,
+/// nothing shows how long they were. A plain [`RsConfig`] converts into a
+/// layout without them.
+#[derive(Debug, Clone, Copy)]
+pub struct StrandLayout<'a> {
+    pub rs_config: RsConfig,
+    pub data_lengths: Option<&'a [usize]>,
+}
+
+impl From<RsConfig> for StrandLayout<'_> {
+    fn from(rs_config: RsConfig) -> Self {
+        Self { rs_config, data_lengths: None }
+    }
+}
+
+impl<'a> StrandLayout<'a> {
+    pub fn new(rs_config: RsConfig, data_lengths: &'a [usize]) -> Self {
+        Self { rs_config, data_lengths: Some(data_lengths) }
+    }
+
+    /// Symbols in each row of every stripe: as many as its longest data
+    /// strand packs into. The last stripe's rows can be shorter.
+    fn stripe_symbols(&self) -> Option<Vec<usize>> {
+        let longest = |stripe: &[usize]| stripe.iter().max().map_or(0, |len| len.div_ceil(self.rs_config.bases_per_symbol.max(1)));
+        Some(self.data_lengths?.chunks(ReedSolomon::new(self.rs_config).data_per_stripe()).map(longest).collect())
+    }
+
+    /// The length of every parity strand, at 4 bases to a symbol.
+    fn parity_lengths(&self) -> Option<Vec<usize>> {
+        Some(self.stripe_symbols()?.into_iter().flat_map(|symbols| std::iter::repeat_n(4 * symbols, self.rs_config.parity_count)).collect())
+    }
+}
+
 /// Consensus-vote each group of coverage-copy reads, then Reed-Solomon
 /// decode the consensus results.
 ///
@@ -102,12 +142,26 @@ pub fn compute_error_distribution(before: &[DnaStrand], after: &[DnaStrand]) -> 
 /// Used by both `nucle_vfs::syscall::dna_read` and the playground's
 /// interactive benchmark, so there's one implementation of "how redundancy
 /// actually helps under noise," not two that can drift apart.
-pub fn consensus_then_rs_decode(
+pub fn consensus_then_rs_decode<'a>(
     data_groups: &[Vec<DnaStrand>],
     parity_groups: &[Vec<DnaStrand>],
-    rs_config: RsConfig,
+    layout: impl Into<StrandLayout<'a>>,
 ) -> Vec<DnaStrand> {
-    rs_decode_voted(&vote_groups(data_groups), &vote_groups(parity_groups), rs_config)
+    let layout = layout.into();
+    let (data, parity) = vote_file(data_groups, parity_groups, layout);
+    rs_decode_voted(&data, &parity, layout)
+}
+
+/// Both halves of a file voted, to the lengths its layout gives.
+fn vote_file(
+    data_groups: &[Vec<DnaStrand>],
+    parity_groups: &[Vec<DnaStrand>],
+    layout: StrandLayout,
+) -> (Vec<Option<ConsensusResult>>, Vec<Option<ConsensusResult>>) {
+    match (layout.data_lengths, layout.parity_lengths()) {
+        (Some(data), Some(parity)) => (vote_groups_of_lengths(data_groups, data), vote_groups_of_lengths(parity_groups, &parity)),
+        _ => (vote_groups(data_groups), vote_groups(parity_groups)),
+    }
 }
 
 /// A strand's bases as Reed-Solomon symbols, `per_symbol` bases (1 to 4)
@@ -133,39 +187,76 @@ pub fn unpack_bases(bytes: &[u8], per_symbol: usize, len: usize) -> Vec<Nucleoti
 /// The Reed-Solomon half of [`consensus_then_rs_decode`], for callers that
 /// already ran [`vote_groups`] and want to look at the votes too (a group
 /// with no vote is an erasure).
-pub fn rs_decode_voted(
+pub fn rs_decode_voted<'a>(
     voted_data: &[Option<ConsensusResult>],
     voted_parity: &[Option<ConsensusResult>],
-    rs_config: RsConfig,
+    layout: impl Into<StrandLayout<'a>>,
 ) -> Vec<DnaStrand> {
-    let sequences = |voted: &[Option<ConsensusResult>]| -> Vec<Option<DnaStrand>> {
-        voted.iter().map(|r| r.as_ref().map(|r| r.sequence.clone())).collect()
-    };
-    rs_decode_from_sequences(&sequences(voted_data), &sequences(voted_parity), rs_config, &HashSet::new(), &HashSet::new())
+    rs_decode_slots(&sequences(voted_data), &sequences(voted_parity), layout.into()).into_iter().flatten().collect()
+}
+
+fn sequences(voted: &[Option<ConsensusResult>]) -> Vec<Option<&DnaStrand>> {
+    voted.iter().map(|r| r.as_ref().map(|r| &r.sequence)).collect()
 }
 
 /// Consensus-vote every group, then length-polish the groups whose vote
 /// came out a different length from the rest.
 ///
-/// Every codec here pads its strands to one fixed `strand_length`, so when
-/// a clear majority of a file's consensus strands share one length, that
-/// length is what the codec wrote, and a group that voted to anything else
-/// almost certainly carries a homopolymer-length or end-junk error shared
-/// by most of its reads. Those groups go through
-/// [`consensus::build_consensus_with_length`]. With no clear majority
-/// (strands that legitimately differ in length, or too few groups to
-/// tell), nothing is changed.
+/// This is for strands whose lengths are not known; with them,
+/// [`vote_groups_of_lengths`] does better. Most codecs here pad every
+/// strand to one length, so when a clear majority of a file's consensus
+/// strands share one length, that length is what the codec wrote, and a
+/// group that voted to anything else almost certainly carries a
+/// homopolymer-length or end-junk error shared by most of its reads. Those
+/// groups go through [`consensus::build_consensus_with_length`]. With no
+/// clear majority (strands that legitimately differ in length, or too few
+/// groups to tell), nothing is changed.
+///
+/// The Yin-Yang codec does not pad: its last strand is as long as what is
+/// left of the file. So a last group that votes shorter stays as it voted.
+/// Reads alone cannot settle it: a strand two bases short of the others
+/// looks much like one most of its reads skipped two bases of.
 pub fn vote_groups(groups: &[Vec<DnaStrand>]) -> Vec<Option<ConsensusResult>> {
-    let mut voted: Vec<Option<ConsensusResult>> = groups.iter().map(|g| consensus::build_consensus(g)).collect();
+    let mut voted = for_each_group(groups, |_, reads| consensus::build_consensus(reads));
     let Some(target) = modal_length(&voted) else {
         return voted;
     };
-    for (slot, group) in voted.iter_mut().zip(groups) {
-        if slot.as_ref().is_some_and(|r| r.sequence.len() != target) {
-            *slot = consensus::build_consensus_with_length(group, target);
-        }
+    let off: Vec<usize> = (0..groups.len())
+        .filter(|&i| {
+            let len = voted[i].as_ref().map_or(target, |r| r.sequence.len());
+            len > target || (len < target && i + 1 < groups.len())
+        })
+        .collect();
+    let fitted = parallel_map(&off, |&i| Some(consensus::fit_to_length(voted[i].clone()?, &groups[i], target)));
+    for (i, result) in off.into_iter().zip(fitted) {
+        voted[i] = result;
     }
     voted
+}
+
+/// Consensus-vote every group, then length-polish the groups whose vote is
+/// not as long as `lengths` says their strand was written.
+pub fn vote_groups_of_lengths(groups: &[Vec<DnaStrand>], lengths: &[usize]) -> Vec<Option<ConsensusResult>> {
+    for_each_group(groups, |i, reads| {
+        let voted = consensus::build_consensus(reads)?;
+        Some(match lengths.get(i) {
+            Some(&len) if voted.sequence.len() != len => consensus::fit_to_length(voted, reads, len),
+            _ => voted,
+        })
+    })
+}
+
+/// `vote` of every group, on several threads if there is anything to vote
+/// on: a clean pool has one read of each strand.
+fn for_each_group(
+    groups: &[Vec<DnaStrand>],
+    vote: impl Fn(usize, &[DnaStrand]) -> Option<ConsensusResult> + Sync,
+) -> Vec<Option<ConsensusResult>> {
+    if groups.iter().all(|g| g.len() < 2) {
+        return groups.iter().enumerate().map(|(i, g)| vote(i, g)).collect();
+    }
+    let numbered: Vec<(usize, &Vec<DnaStrand>)> = groups.iter().enumerate().collect();
+    parallel_map(&numbered, |&(i, g)| vote(i, g))
 }
 
 /// The length shared by more than half of the voted strands, if any (and
@@ -175,75 +266,82 @@ fn modal_length(voted: &[Option<ConsensusResult>]) -> Option<usize> {
     if lens.len() < 3 {
         return None;
     }
-    let mut counts = std::collections::HashMap::new();
-    for &l in &lens {
-        *counts.entry(l).or_insert(0usize) += 1;
+    commonest(lens.iter().copied()).filter(|&(_, n)| n * 2 > lens.len()).map(|(l, _)| l)
+}
+
+/// The value that comes up most, the largest of equals, and how often.
+fn commonest(values: impl Iterator<Item = usize>) -> Option<(usize, usize)> {
+    let mut counts = std::collections::BTreeMap::new();
+    for v in values {
+        *counts.entry(v).or_insert(0usize) += 1;
     }
-    counts.into_iter().find(|&(_, n)| n * 2 > lens.len()).map(|(l, _)| l)
+    counts.into_iter().max_by_key(|&(_, n)| n)
 }
 
 /// Core RS step shared by `consensus_then_rs_decode` and
 /// `consensus_then_rs_decode_with_retry`: given *already-voted* consensus
 /// sequences (one slot per logical strand -- `None` for a strand with no
-/// surviving reads), optionally force additional slots to `None` as if
-/// they were erasures too, then run Reed-Solomon.
+/// surviving reads, or one a retry treats as such), run Reed-Solomon.
+///
+/// The result has the data's slots. If the damage is past what the parity
+/// can correct, or there is no parity, they come back as they are.
 ///
 /// Split out from consensus voting specifically so the retry loop can
 /// try many different forced-erasure combinations without re-running POA
 /// consensus (expensive: multi-round polishing, fold-order ensemble) on
 /// every single trial -- consensus only needs to happen once, since it
 /// doesn't depend on which erasures the retry loop is currently trying.
-fn rs_decode_from_sequences(
-    consensus_data: &[Option<DnaStrand>],
-    consensus_parity: &[Option<DnaStrand>],
-    rs_config: RsConfig,
-    force_erase_data: &HashSet<usize>,
-    force_erase_parity: &HashSet<usize>,
-) -> Vec<DnaStrand> {
-    let data: Vec<Option<&DnaStrand>> = consensus_data.iter().enumerate()
-        .map(|(i, opt)| if force_erase_data.contains(&i) { None } else { opt.as_ref() })
-        .collect();
-    // Keep one slot per configured parity strand (not a dense list of
-    // whichever ones happened to survive consensus) -- a missing slot
-    // must stay at its true codeword position `k + j`, or RS evaluates
-    // every later parity strand at the wrong point and corrupts the
-    // whole stripe regardless of how many strands are actually wrong.
-    let parity: Vec<Option<&DnaStrand>> = consensus_parity.iter().enumerate()
-        .map(|(i, opt)| if force_erase_parity.contains(&i) { None } else { opt.as_ref() })
-        .collect();
-
+fn rs_decode_slots(data: &[Option<&DnaStrand>], parity: &[Option<&DnaStrand>], layout: StrandLayout) -> Vec<Option<DnaStrand>> {
+    let as_they_are = || data.iter().map(|s| s.cloned()).collect();
     if parity.iter().all(Option::is_none) {
-        return data.into_iter().flatten().cloned().collect();
+        return as_they_are();
     }
 
-    let rs = ReedSolomon::new(rs_config);
-    let per_symbol = rs_config.bases_per_symbol;
-    let received: Vec<Option<Vec<u8>>> = data.iter()
-        .map(|opt| opt.map(|s| pack_bases(s.bases(), per_symbol)))
-        .collect();
-    // Parity strands pack 4 bases per byte (see `DnaStrand::from_packed_bytes`
-    // at encode time) since parity symbols span the full 0-255 range, unlike
-    // data strand bases which are always a single to_bits() value.
-    let parity_bytes: Vec<Option<Vec<u8>>> = parity.iter()
-        .map(|opt| opt.map(|s| s.unpack_bytes()))
-        .collect();
+    let rs = ReedSolomon::new(layout.rs_config);
+    let per_symbol = layout.rs_config.bases_per_symbol.max(1);
+    let per_stripe = rs.data_per_stripe();
+    let mut data_rows: Vec<Option<Vec<u8>>> = data.iter().map(|s| s.map(|s| pack_bases(s.bases(), per_symbol))).collect();
+    // One slot per configured parity strand (not a dense list of whichever
+    // ones happened to survive consensus) -- a missing slot must stay at
+    // its true codeword position `k + j`, or RS evaluates every later
+    // parity strand at the wrong point and corrupts the whole stripe
+    // regardless of how many strands are actually wrong. Parity strands
+    // pack 4 bases per byte (see `DnaStrand::from_packed_bytes` at encode
+    // time) since parity symbols span the full 0-255 range.
+    let mut parity_rows: Vec<Option<Vec<u8>>> = parity.iter().map(|s| s.map(DnaStrand::unpack_bytes)).collect();
 
-    // Packed symbols round each strand up to whole symbols; recovered
-    // strands are cut back to the length most surviving data strands
-    // share, which is the length the codec wrote.
-    let len = if per_symbol > 1 {
-        let mut counts: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
-        for s in data.iter().flatten() {
-            *counts.entry(s.len()).or_default() += 1;
+    // Every row of a stripe has the length of its longest data strand. A
+    // strand that voted longer has symbols the parity says nothing about,
+    // and one that voted shorter ends in symbols that are wrong.
+    let known = layout.stripe_symbols();
+    let mut parity_stripes = parity_rows.chunks_mut(layout.rs_config.parity_count.max(1));
+    let mut symbols = Vec::new();
+    for (stripe, rows) in data_rows.chunks_mut(per_stripe).enumerate() {
+        let parity = parity_stripes.next().unwrap_or(&mut []);
+        let arrived = rows.iter().chain(&*parity).flatten().map(Vec::len);
+        let len = known.as_ref().and_then(|k| k.get(stripe).copied()).or_else(|| Some(commonest(arrived)?.0)).unwrap_or(0);
+        for row in rows.iter_mut().chain(parity).flatten() {
+            row.resize(len, 0);
         }
-        counts.into_iter().max_by_key(|&(len, count)| (count, len)).map_or(usize::MAX, |(len, _)| len)
-    } else {
-        usize::MAX
-    };
-    match rs.decode_block(&received, &parity_bytes) {
-        Ok(recovered_bytes) => recovered_bytes.iter().map(|bytes| DnaStrand::new(unpack_bases(bytes, per_symbol, len))).collect(),
-        Err(_) => data.into_iter().flatten().cloned().collect(),
+        symbols.push(len);
     }
+
+    let Ok(recovered) = rs.decode_block(&data_rows, &parity_rows) else {
+        return as_they_are();
+    };
+    // Packing rounds a strand up to whole symbols. Where its length is not
+    // known, it is taken to be that of most strands with as many symbols.
+    let full = |i: usize, len: usize| len.div_ceil(per_symbol) == symbols[i / per_stripe];
+    let usual = commonest(data.iter().enumerate().filter_map(|(i, s)| Some(s.as_ref()?.len()).filter(|&len| full(i, len))));
+    let usual = usual.map_or(usize::MAX, |(len, _)| len);
+    recovered
+        .iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let len = layout.data_lengths.and_then(|l| l.get(i).copied()).unwrap_or(usual);
+            Some(DnaStrand::new(unpack_bases(row, per_symbol, len)))
+        })
+        .collect()
 }
 
 /// Like `consensus_then_rs_decode`, but when the straightforward result
@@ -264,31 +362,38 @@ fn rs_decode_from_sequences(
 /// against ground truth after each retry can discriminate where an
 /// internal confidence signal alone can't, because it's not guessing --
 /// it's verifying.
-pub fn consensus_then_rs_decode_with_retry(
+///
+/// `is_valid` sees, and the result has, one slot per data strand; one that
+/// is `None` was not read and could not be restored.
+pub fn consensus_then_rs_decode_with_retry<'a>(
     data_groups: &[Vec<DnaStrand>],
     parity_groups: &[Vec<DnaStrand>],
-    rs_config: RsConfig,
-    mut is_valid: impl FnMut(&[DnaStrand]) -> bool,
-) -> Vec<DnaStrand> {
+    layout: impl Into<StrandLayout<'a>>,
+    mut is_valid: impl FnMut(&[Option<DnaStrand>]) -> bool,
+) -> Vec<Option<DnaStrand>> {
+    let layout = layout.into();
     // Consensus voting (POA, multi-round polishing, fold-order ensemble)
     // is expensive and, crucially, doesn't depend on which erasure
     // combination the search below is currently trying -- compute it
     // exactly once and reuse the same sequences for the baseline and
     // every retry trial, instead of re-running consensus from scratch on
     // every attempt.
-    let raw_data: Vec<Option<ConsensusResult>> = vote_groups(data_groups);
-    let raw_parity: Vec<Option<ConsensusResult>> = vote_groups(parity_groups);
-    let consensus_data: Vec<Option<DnaStrand>> = raw_data.iter().map(|r| r.as_ref().map(|res| res.sequence.clone())).collect();
-    let consensus_parity: Vec<Option<DnaStrand>> = raw_parity.iter().map(|r| r.as_ref().map(|res| res.sequence.clone())).collect();
+    let (raw_data, raw_parity) = vote_file(data_groups, parity_groups, layout);
+    let decode_without = |erased_data: &HashSet<usize>, erased_parity: &HashSet<usize>| {
+        let (mut data, mut parity) = (sequences(&raw_data), sequences(&raw_parity));
+        erased_data.iter().for_each(|&i| data[i] = None);
+        erased_parity.iter().for_each(|&i| parity[i] = None);
+        rs_decode_slots(&data, &parity, layout)
+    };
 
-    let baseline = rs_decode_from_sequences(&consensus_data, &consensus_parity, rs_config, &HashSet::new(), &HashSet::new());
+    let baseline = decode_without(&HashSet::new(), &HashSet::new());
     if is_valid(&baseline) {
         return baseline;
     }
 
     let already_missing = raw_data.iter().filter(|r| r.is_none()).count()
         + raw_parity.iter().filter(|r| r.is_none()).count();
-    let erasure_budget = rs_config.parity_count.saturating_sub(already_missing);
+    let erasure_budget = layout.rs_config.parity_count.saturating_sub(already_missing);
 
     enum Kind { Data(usize), Parity(usize) }
     let mut candidates: Vec<(Kind, f64)> = Vec::new();
@@ -320,21 +425,16 @@ pub fn consensus_then_rs_decode_with_retry(
     let mut erase_parity = HashSet::new();
 
     for _ in 0..erasure_budget.min(remaining.len()) {
-        let mut best: Option<(usize, Vec<DnaStrand>)> = None;
-        for (pos, kind) in remaining.iter().enumerate() {
+        for kind in &remaining {
             let (mut trial_data, mut trial_parity) = (erase_data.clone(), erase_parity.clone());
             match *kind {
                 Kind::Data(i) => { trial_data.insert(i); }
                 Kind::Parity(i) => { trial_parity.insert(i); }
             }
-            let attempt = rs_decode_from_sequences(&consensus_data, &consensus_parity, rs_config, &trial_data, &trial_parity);
+            let attempt = decode_without(&trial_data, &trial_parity);
             if is_valid(&attempt) {
-                best = Some((pos, attempt));
-                break;
+                return attempt;
             }
-        }
-        if let Some((_, attempt)) = best {
-            return attempt;
         }
 
         // No single addition validated on its own this round -- lock in
@@ -405,38 +505,30 @@ impl RepairPipeline {
         &self,
         read_groups: &[Vec<DnaStrand>],
     ) -> (Vec<DnaStrand>, Vec<ConsensusResult>, PipelineStats) {
-        let mut consensus_strands = Vec::new();
-        let mut consensus_results = Vec::new();
-        let mut total_confidence = 0.0;
-        let mut total_low_conf = 0;
+        let (voted, stats) = self.vote(read_groups);
+        let results: Vec<ConsensusResult> = voted.into_iter().flatten().collect();
+        (results.iter().map(|r| r.sequence.clone()).collect(), results, stats)
+    }
 
-        for result in vote_groups(read_groups).into_iter().flatten() {
-            let low = consensus::low_confidence_positions(
-                &result,
-                self.config.consensus_threshold,
-            );
-            total_low_conf += low.len();
-            total_confidence += result.avg_confidence;
-            consensus_strands.push(result.sequence.clone());
-            consensus_results.push(result);
-        }
-
-        let avg_conf = if consensus_results.is_empty() {
-            0.0
-        } else {
-            total_confidence / consensus_results.len() as f64
-        };
-
+    /// [`Self::run_consensus`] with the groups' slots kept, `None` for one
+    /// with no reads.
+    fn vote(&self, read_groups: &[Vec<DnaStrand>]) -> (Vec<Option<ConsensusResult>>, PipelineStats) {
+        let voted = vote_groups(read_groups);
+        let count = voted.iter().flatten().count();
+        let confidence: f64 = voted.iter().flatten().map(|r| r.avg_confidence).sum();
         let stats = PipelineStats {
             input_count: read_groups.len(),
-            post_consensus_count: consensus_strands.len(),
-            avg_confidence: avg_conf,
+            post_consensus_count: count,
+            avg_confidence: if count == 0 { 0.0 } else { confidence / count as f64 },
             rs_recovered_count: 0,
-            low_confidence_positions: total_low_conf,
-            success: !consensus_strands.is_empty(),
+            low_confidence_positions: voted
+                .iter()
+                .flatten()
+                .map(|r| consensus::low_confidence_positions(r, self.config.consensus_threshold).len())
+                .sum(),
+            success: count > 0,
         };
-
-        (consensus_strands, consensus_results, stats)
+        (voted, stats)
     }
 
     /// Run Reed-Solomon recovery on strand data.
@@ -469,52 +561,37 @@ impl RepairPipeline {
         read_groups: &[Vec<DnaStrand>],
         parity_data: Option<&[Vec<u8>]>,
     ) -> (Vec<DnaStrand>, PipelineStats) {
-        // Stage 1: Consensus
-        let (consensus_strands, _results, mut stats) = if self.config.enable_consensus {
-            self.run_consensus(read_groups)
+        // Stage 1: Consensus. A group with no reads keeps its slot: it is an
+        // erasure, and the strands after it do not move up.
+        let (strands, mut stats): (Vec<Option<DnaStrand>>, _) = if self.config.enable_consensus {
+            let (voted, stats) = self.vote(read_groups);
+            (voted.into_iter().map(|r| r.map(|r| r.sequence)).collect(), stats)
         } else {
             // No consensus — take first read from each group
-            let strands: Vec<DnaStrand> = read_groups.iter()
-                .filter_map(|g| g.first().cloned())
-                .collect();
+            let strands: Vec<Option<DnaStrand>> = read_groups.iter().map(|g| g.first().cloned()).collect();
+            let count = strands.iter().flatten().count();
             let stats = PipelineStats {
                 input_count: read_groups.len(),
-                post_consensus_count: strands.len(),
+                post_consensus_count: count,
                 avg_confidence: 1.0,
                 rs_recovered_count: 0,
                 low_confidence_positions: 0,
-                success: !strands.is_empty(),
+                success: count > 0,
             };
-            (strands, Vec::new(), stats)
+            (strands, stats)
         };
 
         // Stage 2: RS recovery (if enabled and parity available)
-        if self.config.enable_reed_solomon {
-            if let Some(parity) = parity_data {
-                // Convert consensus strands to byte vectors
-                let strand_bytes: Vec<Option<Vec<u8>>> = consensus_strands.iter()
-                    .map(|s| {
-                        Some(s.bases().iter().map(|n| n.to_bits()).collect::<Vec<u8>>())
-                    })
-                    .collect();
-
-                if let Ok((recovered, count)) = self.run_rs_recovery(&strand_bytes, parity) {
-                    stats.rs_recovered_count = count;
-                    // Convert back to DnaStrands
-                    let recovered_strands: Vec<DnaStrand> = recovered.iter()
-                        .map(|bytes| {
-                            let bases: Vec<_> = bytes.iter()
-                                .filter_map(|&b| nucle_codec::base::Nucleotide::from_bits(b).ok())
-                                .collect();
-                            DnaStrand::new(bases)
-                        })
-                        .collect();
-                    return (recovered_strands, stats);
-                }
-            }
-        }
-
-        (consensus_strands, stats)
+        let Some(parity) = parity_data.filter(|_| self.config.enable_reed_solomon) else {
+            return (strands.into_iter().flatten().collect(), stats);
+        };
+        let parity: Vec<DnaStrand> = parity.iter().map(|p| DnaStrand::from_packed_bytes(p)).collect();
+        let slots: Vec<Option<&DnaStrand>> = strands.iter().map(Option::as_ref).collect();
+        let parity_slots: Vec<Option<&DnaStrand>> = parity.iter().map(Some).collect();
+        let recovered: Vec<DnaStrand> =
+            rs_decode_slots(&slots, &parity_slots, self.config.rs_config.into()).into_iter().flatten().collect();
+        stats.rs_recovered_count = recovered.len() - stats.post_consensus_count;
+        (recovered, stats)
     }
 }
 
@@ -525,6 +602,7 @@ impl RepairPipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nucle_codec::stable_rng::StableRng;
 
     #[test]
     fn test_error_distribution_detects_mismatch() {
@@ -626,6 +704,122 @@ mod tests {
         assert_eq!(recovered[1], vec![4, 5, 6]); // Recovered!
     }
 
+    fn as_refs(strands: &[Option<DnaStrand>]) -> Vec<Option<&DnaStrand>> {
+        strands.iter().map(Option::as_ref).collect()
+    }
+
+    fn as_slots(strands: &[DnaStrand]) -> Vec<Option<DnaStrand>> {
+        strands.iter().cloned().map(Some).collect()
+    }
+
+    fn random_strand(rng: &mut StableRng, len: usize) -> DnaStrand {
+        DnaStrand::new((0..len).map(|_| Nucleotide::ALL[rng.gen_range(0..4)]).collect())
+    }
+
+    fn parity_of(strands: &[DnaStrand], config: RsConfig) -> Vec<DnaStrand> {
+        let rows: Vec<Vec<u8>> = strands.iter().map(|s| pack_bases(s.bases(), config.bases_per_symbol)).collect();
+        ReedSolomon::new(config).encode_block(&rows).unwrap().iter().map(|p| DnaStrand::from_packed_bytes(p)).collect()
+    }
+
+    /// Two strands of 150 bases and a last one of 10, as the Yin-Yang codec
+    /// writes them. 150 bases round up to 152 in symbols of four, so with
+    /// both long strands gone nothing that arrived says 150.
+    #[test]
+    fn known_lengths_restore_strands_no_survivor_is_as_long_as() {
+        let mut rng = StableRng::seed_from_u64(4);
+        let lengths = [150, 150, 10];
+        let strands: Vec<DnaStrand> = lengths.iter().map(|&len| random_strand(&mut rng, len)).collect();
+        let config = RsConfig::new(2).with_bases_per_symbol(4);
+        let parity = as_slots(&parity_of(&strands, config));
+        for lost in [vec![], vec![0], vec![2], vec![0, 1], vec![1, 2]] {
+            let mut data = as_slots(&strands);
+            lost.iter().for_each(|&i| data[i] = None);
+            let layout = StrandLayout::new(config, &lengths);
+            assert_eq!(rs_decode_slots(&as_refs(&data), &as_refs(&parity), layout), as_slots(&strands), "without {lost:?}");
+        }
+    }
+
+    /// 509 strands at parity 2 are two stripes of 254 and one of a single
+    /// short strand, whose parity strands are as short. Six parity strands
+    /// of which four are long have a clear common length, and the two short
+    /// ones used to be stretched to it, along with the strand they protect.
+    #[test]
+    fn a_last_stripe_of_one_short_strand_keeps_its_length() {
+        let mut rng = StableRng::seed_from_u64(5);
+        let mut lengths = vec![30; 508];
+        lengths.push(10);
+        let strands: Vec<DnaStrand> = lengths.iter().map(|&len| random_strand(&mut rng, len)).collect();
+        let config = RsConfig::new(2).with_bases_per_symbol(4);
+        let parity = parity_of(&strands, config);
+        assert_eq!(parity.iter().map(DnaStrand::len).collect::<Vec<_>>(), [32, 32, 32, 32, 12, 12]);
+        let layout = StrandLayout::new(config, &lengths);
+        assert_eq!(layout.parity_lengths().unwrap(), [32, 32, 32, 32, 12, 12]);
+
+        // Three reads of each strand, one of them with its last base gone.
+        let reads = |s: &DnaStrand| vec![s.clone(), s.clone(), s.slice(0, s.len() - 1)];
+        let mut data_groups: Vec<Vec<DnaStrand>> = strands.iter().map(reads).collect();
+        let parity_groups: Vec<Vec<DnaStrand>> = parity.iter().map(reads).collect();
+        for lost in [None, Some(508), Some(3)] {
+            if let Some(i) = lost {
+                data_groups[i].clear();
+            }
+            assert_eq!(consensus_then_rs_decode(&data_groups, &parity_groups, layout), strands, "without {lost:?}");
+        }
+    }
+
+    /// One strand whose vote is a base too long used to add a symbol to
+    /// every strand of its stripe.
+    #[test]
+    fn one_strand_too_long_does_not_lengthen_the_others() {
+        let mut rng = StableRng::seed_from_u64(6);
+        let strands: Vec<DnaStrand> = (0..5).map(|_| random_strand(&mut rng, 12)).collect();
+        for config in [RsConfig::new(4), RsConfig::new(4).with_bases_per_symbol(4)] {
+            let parity = as_slots(&parity_of(&strands, config));
+            let mut data = as_slots(&strands);
+            let longer: Vec<Nucleotide> = strands[2].bases().iter().copied().chain([Nucleotide::T]).collect();
+            data[2] = Some(DnaStrand::new(longer));
+            assert_eq!(rs_decode_slots(&as_refs(&data), &as_refs(&parity), config.into()), as_slots(&strands));
+        }
+    }
+
+    /// Without the lengths, a last strand shorter than the rest stays as it
+    /// voted; it used to be stretched to their length. Any other group is
+    /// still taken for a wrong vote.
+    #[test]
+    fn a_short_last_group_is_not_stretched() {
+        let mut rng = StableRng::seed_from_u64(7);
+        let long: Vec<DnaStrand> = (0..4).map(|_| random_strand(&mut rng, 60)).collect();
+        for short_len in [10, 40, 58] {
+            let last = random_strand(&mut rng, short_len);
+            let mut groups: Vec<Vec<DnaStrand>> = long.iter().map(|s| vec![s.clone(); 5]).collect();
+            groups.push(vec![last.clone(); 5]);
+            let lengths = [60, 60, 60, 60, short_len];
+            for voted in [vote_groups(&groups), vote_groups_of_lengths(&groups, &lengths)] {
+                assert_eq!(voted[4].as_ref().unwrap().sequence, last, "{short_len} bases");
+            }
+            groups.swap(1, 4);
+            let voted = vote_groups(&groups);
+            assert!(voted[1].as_ref().unwrap().sequence.len() > short_len);
+        }
+    }
+
+    /// A group no read arrived for is an erasure at its own place. It used
+    /// to be dropped, which moved every later strand and all the parity.
+    #[test]
+    fn the_full_pipeline_restores_a_strand_no_read_arrived_for() {
+        let strands: Vec<DnaStrand> = ["ATCG", "GCTA", "TTAC", "CGGA"].iter().map(|s| DnaStrand::from_str(s).unwrap()).collect();
+        let rows: Vec<Vec<u8>> = strands.iter().map(|s| pack_bases(s.bases(), 1)).collect();
+        let parity = ReedSolomon::new(RsConfig::new(2)).encode_block(&rows).unwrap();
+        let mut groups: Vec<Vec<DnaStrand>> = strands.iter().map(|s| vec![s.clone(); 3]).collect();
+        groups[1].clear();
+        for enable_consensus in [true, false] {
+            let config = PipelineConfig { enable_consensus, rs_config: RsConfig::new(2), ..PipelineConfig::default() };
+            let (recovered, stats) = RepairPipeline::new(config).run_full(&groups, Some(&parity));
+            assert_eq!(recovered, strands, "consensus: {enable_consensus}");
+            assert_eq!(stats.rs_recovered_count, 1);
+        }
+    }
+
     #[test]
     fn packed_symbols_make_parity_strands_the_data_strands_length() {
         let strands: Vec<DnaStrand> = ["ACGTACGTTGCA", "TTGCAACGTGCA", "GGATCCATGCAT", "CATGGATCCAGT"]
@@ -646,8 +840,7 @@ mod tests {
         data[3] = Some(DnaStrand::from_str("CATGGATCCAGA").unwrap());
         let parity: Vec<Option<DnaStrand>> = parity.into_iter().map(Some).collect();
         let config = RsConfig::new(4).with_bases_per_symbol(4);
-        let recovered = rs_decode_from_sequences(&data, &parity, config, &HashSet::new(), &HashSet::new());
-        assert_eq!(recovered, strands);
+        assert_eq!(rs_decode_slots(&as_refs(&data), &as_refs(&parity), config.into()), as_slots(&strands));
     }
 
     #[test]

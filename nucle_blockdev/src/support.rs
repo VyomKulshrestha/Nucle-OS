@@ -21,7 +21,7 @@
 
 use nucle_codec::base::{DnaCodec, DnaStrand, StrandCollection};
 use nucle_codec::ternary::TernaryCodec;
-use nucle_ecc::pipeline::consensus_then_rs_decode;
+use nucle_ecc::pipeline::{consensus_then_rs_decode, StrandLayout};
 use nucle_ecc::reed_solomon::{ReedSolomon, RsConfig};
 use nucle_synth::noise::{NoiseEngine, SimulationConfig};
 use nucle_synth::profiles::HardwareProfile;
@@ -135,7 +135,10 @@ pub fn decode(
     original_size: usize,
     parity_count: usize,
 ) -> Result<Vec<u8>, String> {
-    let recovered_strands = consensus_then_rs_decode(data_groups, parity_groups, RsConfig::new(parity_count));
+    let codec = TernaryCodec::default_codec();
+    let lengths: Vec<usize> = (0..data_groups.len()).filter_map(|i| codec.strand_length(original_size, i)).collect();
+    let layout = StrandLayout::new(RsConfig::new(parity_count), &lengths);
+    let recovered_strands = consensus_then_rs_decode(data_groups, parity_groups, layout);
     let collection = StrandCollection::from_strands(recovered_strands, original_size);
-    TernaryCodec::default_codec().decode(&collection).map_err(|e| format!("codec decode failed: {e}"))
+    codec.decode(&collection).map_err(|e| format!("codec decode failed: {e}"))
 }

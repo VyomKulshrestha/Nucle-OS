@@ -12,7 +12,7 @@ use nucle_codec::benchmark::benchmark_codec;
 use nucle_codec::fountain::{FountainCodec, FountainConfig};
 use nucle_codec::ternary::{TernaryCodec, TernaryConfig};
 use nucle_codec::yinyang::{YinYangCodec, YinYangConfig};
-use nucle_ecc::pipeline::{consensus_then_rs_decode, rs_decode_voted, vote_groups};
+use nucle_ecc::pipeline::{consensus_then_rs_decode, rs_decode_voted, vote_groups_of_lengths, StrandLayout};
 use nucle_ecc::reed_solomon::{ReedSolomon, RsConfig};
 use nucle_synth::noise::{NoiseEngine, SimulationConfig, SimulationResult};
 use nucle_synth::profiles::HardwareProfile;
@@ -152,6 +152,9 @@ pub fn estimate_recovery_probability(
         Vec::new()
     };
 
+    // The reader knows the codec and the file's size, so how long each
+    // strand is.
+    let lengths: Vec<usize> = encoded.strands.iter().map(DnaStrand::len).collect();
     let data_collection = StrandCollection::from_strands(encoded.strands.clone(), data.len());
     let parity_collection = StrandCollection::from_strands(parity_strands.clone(), 0);
 
@@ -164,9 +167,9 @@ pub fn estimate_recovery_probability(
         let recovered_strands = if redundancy > 0 {
             let parity_sim = NoiseEngine::new(config).simulate(&parity_collection);
             let parity_groups = grouped_reads(&parity_sim, RECOVERY_COVERAGE_DEPTH, parity_strands.len());
-            consensus_then_rs_decode(&data_groups, &parity_groups, RsConfig::new(redundancy))
+            consensus_then_rs_decode(&data_groups, &parity_groups, StrandLayout::new(RsConfig::new(redundancy), &lengths))
         } else {
-            consensus_then_rs_decode(&data_groups, &[], RsConfig::new(0))
+            consensus_then_rs_decode(&data_groups, &[], StrandLayout::new(RsConfig::new(0), &lengths))
         };
 
         let collection = StrandCollection::from_strands(recovered_strands, data.len());
@@ -329,8 +332,10 @@ pub fn run_pipeline_demo(req: PipelineRequest) -> Result<PipelineResponse, Strin
     let config = SimulationConfig::realistic(profile, coverage, pipeline_seed(data, req.redundancy));
     let sim_result = NoiseEngine::new(config).simulate(&combined);
     let groups = grouped_reads(&sim_result, coverage, all_strands.len());
-    let voted_data = vote_groups(&groups[..data_strand_count]);
-    let voted_parity = vote_groups(&groups[data_strand_count..]);
+    let lengths: Vec<usize> = all_strands.iter().map(DnaStrand::len).collect();
+    let (data_lengths, parity_lengths) = lengths.split_at(data_strand_count);
+    let voted_data = vote_groups_of_lengths(&groups[..data_strand_count], data_lengths);
+    let voted_parity = vote_groups_of_lengths(&groups[data_strand_count..], parity_lengths);
     let exact: Vec<bool> = voted_data
         .iter()
         .chain(&voted_parity)
@@ -365,7 +370,7 @@ pub fn run_pipeline_demo(req: PipelineRequest) -> Result<PipelineResponse, Strin
         })
         .collect();
 
-    let recovered = rs_decode_voted(&voted_data, &voted_parity, RsConfig::new(req.redundancy));
+    let recovered = rs_decode_voted(&voted_data, &voted_parity, StrandLayout::new(RsConfig::new(req.redundancy), data_lengths));
     let recovery = attempt_final_decode(&codec, &StrandCollection::from_strands(recovered, data.len()));
 
     Ok(PipelineResponse {

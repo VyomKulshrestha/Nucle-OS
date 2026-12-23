@@ -834,10 +834,14 @@ pub fn build_consensus_batch(read_groups: &[Vec<DnaStrand>]) -> Vec<Option<Conse
 /// reads whose base agrees at each polished position under a global
 /// alignment, so it stays aligned with the returned sequence.
 pub fn build_consensus_with_length(reads: &[DnaStrand], expected_len: usize) -> Option<ConsensusResult> {
-    let voted = build_consensus(reads)?;
+    Some(fit_to_length(build_consensus(reads)?, reads, expected_len))
+}
+
+/// `voted`, the consensus of `reads`, polished to `expected_len` bases.
+pub(crate) fn fit_to_length(voted: ConsensusResult, reads: &[DnaStrand], expected_len: usize) -> ConsensusResult {
     let sequence = crate::polish::polish(&voted.sequence, reads, Some(expected_len));
     if sequence == voted.sequence {
-        return Some(voted);
+        return voted;
     }
     let confidence = crate::polish::column_agreement(&sequence, reads);
     let avg_confidence = if confidence.is_empty() {
@@ -845,7 +849,7 @@ pub fn build_consensus_with_length(reads: &[DnaStrand], expected_len: usize) -> 
     } else {
         confidence.iter().sum::<f64>() / confidence.len() as f64
     };
-    Some(ConsensusResult { sequence, coverage: voted.coverage, confidence, avg_confidence })
+    ConsensusResult { sequence, coverage: voted.coverage, confidence, avg_confidence }
 }
 
 /// Determine if more coverage is needed based on confidence threshold.
