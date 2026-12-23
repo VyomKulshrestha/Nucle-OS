@@ -122,7 +122,8 @@ error that gives the size found.
 ## Version lifecycle
 
 Writing an existing name creates a new immutable content version. Each version
-has its own content-addressed archive ID, primer, strands, codec, parity, and
+has its own archive ID (unique in its pool, also for two versions with the same
+content), primer, strands, codec, parity, and
 recovery manifest.
 
 ```bash

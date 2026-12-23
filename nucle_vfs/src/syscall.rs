@@ -1131,7 +1131,10 @@ impl NucleOS {
             .as_secs();
 
         // ── Generate file ID (archive ID)
-        // Hash of filename + content_hash + codec + profile + created_at
+        // Hash of filename + content_hash + codec + profile + created_at +
+        // primer pair. The time is in seconds, so two versions with one
+        // content could share the rest; a pool gives each write a primer
+        // pair of its own and never gives it again.
         let mut id_hasher = Sha256::new();
         id_hasher.update(filename.as_bytes());
         id_hasher.update(&content_hash);
@@ -1143,6 +1146,7 @@ impl NucleOS {
         };
         id_hasher.update(profile_str.as_bytes());
         id_hasher.update(created_at.to_be_bytes());
+        id_hasher.update(primer_pair.id.as_bytes());
         let id_hash = id_hasher.finalize();
         let file_id = format!("archive-{}", &id_hash.iter().map(|b| format!("{:02x}", b)).collect::<String>()[..16]);
 
