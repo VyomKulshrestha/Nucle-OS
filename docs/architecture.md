@@ -117,7 +117,9 @@ body per item (`TypeChecker::check_for`). The loop variable becomes the item
 in each declaration as it is checked, and not in the whole body beforehand,
 because only then is it known which names something in between has taken. If
 something in the body takes the item's own name, the item is bound to a
-second one before the loop. The
+second one before the loop (`names::second_name`, which has a character in it
+that no identifier has), and the copies say that one. Plans, hardware
+requests and messages show the first. The
 result is a plain, control-flow-free `Program` — `middle` never sees an
 `if`/`for` node at all. See
 [docs/grammar.md](grammar.md#control-flow-if--for) for the full semantics
@@ -208,10 +210,18 @@ function. The interpreter, the effect walk and `operands::check` each keep
 something else behind a name (a value, a type and what a call does, a pool),
 and pass it to the same functions.
 
-An `if` or a loop inside a function is resolved before the function's effects
-are worked out: `check_and_desugar` looks at the program once to resolve
-them, and then checks it with what the resolved bodies do. `nucle explain`
-goes by the program as written.
+Checking has two parts. `TypeChecker` works out types and resolves every `if`
+and loop over a list on the way, in each closure's body too
+(`check_closures`, the one place that looks into them). `effects::check` then
+walks the result for confirmations and ceilings. It runs on the program the
+interpreter gets, except that the branch an `if` does not take is still in it
+(`typeck::untaken_branch`), to be complained about and then dropped. `nucle
+explain` uses the same walk on the program as written.
+
+`names::Names` is a search tree whose copies share everything with the
+original, because a scope is copied for every closure, arm and branch. A
+closure 200 deep in others is checked in a few milliseconds, and the time
+grows with the number of closures; it used to grow with its cube.
 
 Types do not say everything a `store` needs to know about its two names, so
 `operands::check` walks the desugared program after type checking with the
@@ -465,7 +475,7 @@ registers a parameter, so the existing `pool_bindings`/`result_bindings`
 convention had no equivalent for an enum-typed parameter until a new
 `enum_bindings: HashMap<String, String>` field was added, populated in
 `check_let`'s new `Expr::EnumConstruct` branch and both param-seeding
-loops (`check_function`/`check_closure_expr`). (2) Scalar values are now
+loops (`check_function`/`check_closure_body`). (2) Scalar values are now
 inferred uniformly across `Ok`, `Err`, enum payloads, and match arms:
 string literals, bound `Str` values, and validated scalar-returning calls
 all compose without special-case syntax, and codegen evaluates computed
@@ -651,9 +661,8 @@ parameter, never passed as an explicit call argument at all) was never
 covered, which would have made the ceiling untrustworthy for that case.
 The fix, adopted in the final design: run the *same* effect computation
 uniformly everywhere a concrete closure is bound into an annotated slot
-(`typeck::TypeChecker::check_fn_effect_compatibility`, called from both
-`check_fn_typed_arg` and `check_let`'s existing closure-registration
-flow), always using what the *current* scope says its names do --
+(`effects::Walk::fits`, for a `let`, an argument and an enum's payload),
+always using what the *current* scope says its names do --
 this naturally resolves the capture case for free (the enclosing
 function's own annotated parameters are already in scope when the inner
 closure's effect gets computed) and the *forwarding* case too (an
@@ -666,7 +675,7 @@ what its ceiling allows and an unannotated one to a number of its own, and
 `Callable` keeps, beside a closure's effects, the numbers of the
 unannotated parameters it may call. A call to a closure leaves out the ones
 that are its own, since each call fills those, and
-`check_fn_effect_compatibility` asks for `Callable::under_ceiling`, where
+`effects::check` asks for `Callable::under_ceiling`, where
 calling any of them counts as every effect.
 
 **Deliberately not attempted**: distinguishing `Synthesis` from

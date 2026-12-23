@@ -48,6 +48,21 @@ The rules may go by a binding only if a run is certain to make it and what
 it holds is certain to be a closure. Otherwise the call could reach the
 function of that name, whatever the binding's type promises. So:
 
+- The rules are applied to the program that runs. Before anything runs, an
+  `if` is down to the branch it takes and a loop over a list is a copy of its
+  body for each item. `effects::check` walks that program, once it is there
+  in full, with the names in it that the interpreter will look up. (`nucle
+  explain` walks the program as it is written, by the same rules.)
+- An item of a list means what it means where the list is, however deep in
+  the loop's body it is used. A copy of the body says the item's name, so if
+  anything in the body takes that name, a `let`, a parameter, a pattern or
+  another loop's variable, the item gets a second name first, one no program
+  can write. A generic body checked for a call's profiles keeps the names of
+  the place it is written in, and not those of the call.
+- What the walk does not know does not pass. A closure on its way into a slot
+  with a ceiling has to be one the walk can name the effects of, and the
+  ceilings inside its type have to be the ones the slot's type has;
+  otherwise the program is refused.
 - What a scope starts with, what a pattern or a pass of a loop adds to it,
   and what a call through a name reaches are written once, in
   `nucle_lang/src/names.rs`. The interpreter, the effect walk and
@@ -56,9 +71,9 @@ function of that name, whatever the binding's type promises. So:
 - An annotation does not make a value a closure. The walk goes by the
   expression, and where that gives none a `let` typed `Fn(...)` is an
   error.
-- A `let` in one branch of an `if` may not have been made. Where the walk
-  cannot see which branch runs, a call through the name may reach the
-  closure or the function, and has the effects of both.
+- A `let` in one branch of an `if` may not have been made. In the program as
+  written, where the walk cannot see which branch runs, a call through the
+  name may reach the closure or the function, and has the effects of both.
 
 | Form | Effects |
 |---|---|
@@ -75,7 +90,7 @@ function of that name, whatever the binding's type promises. So:
 | `g()`, `g` a closure the analysis cannot trace: returned by a function, taken out of an enum, or bound to either through an unannotated `Fn` type | every effect |
 | `?`, `Ok`, `Err`, enum constructors, `!`, binary operators | the effects of their operands |
 | `match` | the union over the scrutinee and every arm, taken or not |
-| `if` | the union over both branches, taken or not, in `nucle explain`; the branch that is taken where a function or a closure is checked for confirmations and ceilings, since the other is not in the program that runs |
+| `if` | the union over both branches, taken or not, in `nucle explain`; the branch that is taken in the check, since the other is not in the program that runs |
 | `for f in files of p` | the effects of its body |
 | `for x in [a, b]` | the union over a copy of the body for each item, where `x` stands for the item |
 | a block `d₁ ... dₙ` | the union of E(dᵢ), where `let x = fn ...` in dᵢ puts `x` in Γ for dᵢ₊₁ ... dₙ, `let x = y` puts `x` in Γ as whatever `y` is, and `let x: Fn(...) -> T confirm k = e` puts `x` in Γ with ceiling `k`, where `e` gives a closure whose type names it |
@@ -105,8 +120,9 @@ every closure that can reach it was checked where it was bound.
 
 The rules live in `nucle_lang/src/effects.rs` (`Walk`, which matches every
 form of expression and declaration with no catch-all arm, `Scope` and
-`EffectSet`), in `nucle_lang/src/names.rs` and in `typeck::check_fn_effect_compatibility`. An operation
-inside an expression is checked as its statement form is, for its pool, its
+`EffectSet`) and in `nucle_lang/src/names.rs`. Each body is walked once, where
+it is written, and a closure held to a ceiling inside its own body waits
+until the walk is through it. An operation inside an expression is checked as its statement form is, for its pool, its
 confirmation and its options, by `typeck::check_operations`, which has no
 catch-all arm either.
 

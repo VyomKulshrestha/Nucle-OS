@@ -2,6 +2,7 @@
 
 use crate::ast::*;
 use crate::effects::{operation_effect, ProgramEffects, Scope};
+use crate::names::first_name;
 use crate::probabilistic::{consensus_error_rate_percent, profile_error_rate_percent};
 use std::collections::HashMap;
 
@@ -98,6 +99,10 @@ pub fn lower_program(program: &Program) -> MirProgram {
                     continue;
                 };
                 bindings.insert(binding.name.clone(), (state.clone(), error_rate_percent));
+                // A second name for a pool is no pool of its own.
+                if first_name(&binding.name) != binding.name {
+                    continue;
+                }
                 ops.push(MirOp::ProbabilisticBind {
                     name: binding.name.clone(),
                     state,
@@ -106,11 +111,11 @@ pub fn lower_program(program: &Program) -> MirProgram {
                 });
             }
             Declaration::Operation(Operation::Store(store)) => {
-                if let Some(pool) = pools.get(&store.pool) {
+                if let Some(pool) = pools.get(first_name(&store.pool)) {
                     let redundancy = store.options.redundancy.unwrap_or(pool.redundancy);
                     ops.push(MirOp::Store {
                         file: named_file(&store.file, &files),
-                        pool: store.pool.clone(),
+                        pool: pool.name.clone(),
                         codec: pool.codec,
                         redundancy,
                         coverage: store.options.coverage.unwrap_or(redundancy),
@@ -124,7 +129,7 @@ pub fn lower_program(program: &Program) -> MirProgram {
             }
             Declaration::Operation(Operation::Retrieve(retrieve)) => {
                 ops.push(MirOp::Retrieve {
-                    pool: retrieve.pool.clone(),
+                    pool: first_name(&retrieve.pool).to_string(),
                     query: query_to_mir_search(&retrieve.query),
                     effect: operation_effect(&Operation::Retrieve(retrieve.clone())),
                 });
@@ -132,7 +137,7 @@ pub fn lower_program(program: &Program) -> MirProgram {
             Declaration::Operation(Operation::Delete(delete)) => {
                 ops.push(MirOp::Delete {
                     file: named_file(&delete.file, &files),
-                    pool: delete.pool.clone(),
+                    pool: first_name(&delete.pool).to_string(),
                     effect: operation_effect(&Operation::Delete(delete.clone())),
                 });
             }
@@ -143,7 +148,7 @@ pub fn lower_program(program: &Program) -> MirProgram {
             // Runs at `nucle run` (`codegen::exec_decode_reads`) and asks
             // nothing of the VFS.
             Declaration::Operation(Operation::Decode(_)) => {}
-            Declaration::Pipeline(pipeline) => ops.extend(lower_pipeline(pipeline, |name| pools.get(name).cloned())),
+            Declaration::Pipeline(pipeline) => ops.extend(lower_pipeline(pipeline, |name| pools.get(first_name(name)).cloned())),
             // `if`/`for` never reach here in the real `compile`/`compile_for_simulation`
             // pipeline -- `typeck::check_and_desugar` resolves them into their taken
             // branch/unrolled body first. This arm only matters for callers (tests,

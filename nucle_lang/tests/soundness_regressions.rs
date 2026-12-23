@@ -226,6 +226,7 @@ fn run(src: &str) -> RunTrace {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("a.txt"), "x").unwrap();
     std::fs::write(dir.join("b.txt"), "y").unwrap();
+    std::fs::write(dir.join("c.txt"), "z").unwrap();
     let mut plan = compile(src).unwrap_or_else(|e| panic!("{e}\n{src}"));
     let _ = execute_program(&mut NucleOS::new(10), &mut plan, &dir);
     let _ = std::fs::remove_dir_all(&dir);
@@ -341,8 +342,9 @@ fn a_closure_out_of_place_is_refused() {
         assert_eq!(count(&diagnostic_codes(&src), "E-ARG-TYPE-MISMATCH"), 1, "{:?}\n{src}", diagnostic_codes(&src));
         assert_eq!(effect_of(&src, "x"), Effect::Destructive, "{src}");
     }
+    // What is in it is looked at as well.
     let src = format!("{POOL}enum Job {{\n    Wipe(Str),\n}}\nlet j: Job = Job::Wipe({closure})\n");
-    assert_eq!(diagnostic_codes(&src), ["E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH"]);
+    assert_eq!(diagnostic_codes(&src), ["E-DELETE-UNCONFIRMED", "E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH"]);
 }
 
 const DELETES: &str = "fn() -> Void {\n    delete \"a.txt\" from archive confirm physical_key\n}";
@@ -834,5 +836,147 @@ fn a_closure_hides_an_imported_function_of_its_name() {
         assert!(errors.is_empty(), "{errors:?}\n{src}");
         assert_eq!(effect_of(&src, "t"), effect, "{src}");
         assert_eq!(run(&src).effects.iter().filter(|seen| seen.effect == Effect::Destructive).count(), deletes, "{src}");
+    }
+}
+
+/// Two closures for loops to go over: one that deletes and one that does
+/// nothing.
+const DEL_AND_NOP: &str = "let del: Fn() -> Void = fn() -> Void {\n    delete \"a.txt\" from archive confirm physical_key\n}\nlet nop: Fn() -> Void = fn() -> Void { }\n";
+
+/// An item of a list means what it means where the list is written. The
+/// checker wrote its name into the body, where another loop's variable of
+/// that name stood for something else: `g()` in the first program was taken
+/// for a call to `nop` and ran `del`, under a ceiling that allows no delete.
+#[test]
+fn an_item_keeps_its_meaning_under_another_loops_variable() {
+    let call = "let t: Void = run(fn() -> Void {\n    let u: Void = VAR()\n})\n";
+    let nestings = [
+        ("two deep", "for g in [ONE] {\n    for ONE in [OTHER] {\nCALL    }\n}\n", "g"),
+        ("three deep", "for g in [ONE] {\n    for h in [g] {\n        for ONE in [OTHER] {\nCALL        }\n    }\n}\n", "h"),
+        ("in an if", "for g in [ONE] {\n    if 1 < 2 {\n        for ONE in [OTHER] {\nCALL        }\n    }\n}\n", "g"),
+        ("in a closure", "let c: Fn() -> Void = fn() -> Void {\n    for g in [ONE] {\n        for ONE in [OTHER] {\nCALL        }\n    }\n}\nlet v: Void = c()\n", "g"),
+        ("under a parameter", "for g in [ONE] {\n    let c: Fn(Fn() -> Void) -> Void = fn(ONE: Fn() -> Void) -> Void {\nCALL    }\n    let v: Void = c(OTHER)\n}\n", "g"),
+        ("under both", "for g in [ONE] {\n    for ONE in [OTHER] {\n        for OTHER in [ONE] {\nCALL        }\n    }\n}\n", "g"),
+    ];
+    for (what, nesting, var) in nestings {
+        for (one, other, fits) in [("del", "nop", false), ("nop", "del", true)] {
+            let body = nesting.replace("CALL", &call.replace("VAR", var)).replace("ONE", one).replace("OTHER", other);
+            let program = format!("{DEL_AND_NOP}{body}");
+            for (place, src) in [
+                ("at the top level", format!("{POOL}{WIPE}{program}")),
+                ("in a function", format!("{POOL}{WIPE}fn work() returns Void {{\n{program}}}\nlet done: Void = work()\n")),
+                ("in a test", format!("{POOL}{WIPE}test \"t\" {{\n{program}}}\n")),
+            ] {
+                let errors: Vec<_> = check_source(&src).diagnostics.into_iter().filter(|d| d.level == DiagnosticLevel::Error).map(|d| d.code).collect();
+                let expected: &[&str] = if fits { &[] } else { &["E-FN-EFFECT-ARG-MISMATCH"] };
+                assert_eq!(errors, expected, "{what} {place}\n{src}");
+            }
+        }
+    }
+    // Parameters of a function, which say what they hold by their type.
+    for (one, other, fits) in [("del", "nop", false), ("nop", "del", true)] {
+        let src = format!(
+            "{POOL}{WIPE}{DEL_AND_NOP}fn go(del: Fn() -> Void confirm physical_key, nop: Fn() -> Void confirm hardware) returns Void {{\n    for g in [{one}] {{\n        for {one} in [{other}] {{\n            let t: Void = run(fn() -> Void {{\n                let u: Void = g()\n            }})\n        }}\n    }}\n}}\nlet t: Void = go(del, nop)\n"
+        );
+        assert_eq!(diagnostic_codes(&src).contains(&"E-FN-EFFECT-ARG-MISMATCH".to_string()), !fits, "{:?}\n{src}", diagnostic_codes(&src));
+    }
+}
+
+/// The same for items that are pools and files.
+#[test]
+fn a_pool_or_file_item_keeps_its_meaning_under_another_loops_variable() {
+    let stored = |body: &str| {
+        let src = format!(
+            "{POOL}pool cold: DnaPool {{ codec: Ternary, redundancy: 3x, profile: Illumina, storage: encapsulated at 4C }}\nenum Say {{\n    It(Str),\n    Nothing,\n}}\n\
+             fn put(f: File, into: Pool<Illumina>) returns Void {{\n    store f into into\n}}\nfn work(note: File) returns Void {{\n{body}}}\nlet t: Void = work(\"a.txt\")\n"
+        );
+        let errors: Vec<_> = check_source(&src).diagnostics.into_iter().filter(|d| d.level == DiagnosticLevel::Error).collect();
+        assert!(errors.is_empty(), "{errors:?}\n{src}");
+        let trace = run(&src);
+        assert_eq!(trace.faults, Vec::<String>::new(), "{src}");
+        trace.effects.into_iter().map(|seen| seen.target).collect::<Vec<_>>()
+    };
+    let pools = "for p in [archive] {\n    for archive in [cold] {\n        store \"b.txt\" into p\n        store \"b.txt\" into archive\n        let d: Void = put(\"c.txt\", p)\n    }\n}\n";
+    assert_eq!(stored(pools), ["archive/b.txt", "cold/b.txt", "archive/c.txt"]);
+    // A second name for a pool is still that pool, storage and all.
+    let kept = "for p in [cold] {\n    for cold in [archive] {\n        store \"b.txt\" into p { retain: 1y }\n        pipeline keep { encode \"c.txt\" using Ternary, protect with redundancy 3x, store into p }\n    }\n}\n";
+    assert_eq!(stored(kept), ["cold/b.txt", "cold/c.txt"]);
+    let files = "for f in [note] {\n    for g in [f] {\n        for note in [\"b.txt\"] {\n            store g into archive\n            store note into archive\n            let d: Void = put(f, cold)\n        }\n    }\n}\n";
+    assert_eq!(stored(files), ["archive/a.txt", "archive/b.txt", "cold/a.txt"]);
+    let over_files = "store \"c.txt\" into cold\nfor f in [note] {\n    for note in files of cold {\n        store f into archive\n        store note into archive\n    }\n}\n";
+    assert_eq!(stored(over_files), ["cold/c.txt", "archive/a.txt", "archive/c.txt"]);
+    let pattern = "let said: Say = Say::It(\"b.txt\")\nlet hushed: Say = Say::Nothing\nfor f in [note] {\n    let d: Void = match said {\n        It(note) => put(f, cold),\n        Nothing => put(\"c.txt\", cold),\n    }\n    let e: Void = match hushed {\n        It(note) => put(\"c.txt\", archive),\n        Nothing(f) => put(f, archive),\n    }\n}\n";
+    assert_eq!(stored(pattern), ["cold/a.txt", "archive/a.txt"]);
+}
+
+/// A generic function's body is checked again for the profiles a call gives
+/// it, in the scope of the call: here a caller's own `level` answered for the
+/// program's, and the branch that warns about Nanopore was taken.
+#[test]
+fn a_generic_body_means_what_it_means_where_it_is_written() {
+    let program = |level: &str, given: &str| {
+        format!(
+            "{POOL}pool long: DnaPool {{ codec: Ternary, redundancy: 3x, profile: Nanopore }}\nlet level: Pool<Illumina, {level}> = simulate archive under Illumina\n\
+             fn keep<P>(into: Pool<P>) returns Void {{\n    if level > 1 {{\n        store \"a.txt\" into into {{ coverage: 1x, expect recovery > 99.9% }}\n    }}\n}}\n\
+             fn go(level: Pool<Nanopore, {given}>, real: Pool<Nanopore>) returns Void {{\n    let d: Void = keep(real)\n}}\nlet noisy: Pool<Nanopore, 5.0%> = simulate long under Nanopore\nlet t: Void = go(noisy, long)\n"
+        )
+    };
+    let src = program("0.35%", "5.0%");
+    assert!(diagnostic_codes(&src).is_empty(), "{:?}", check_source(&src).diagnostics);
+    // A generic closure's names are those of the place it is written in too.
+    let closure = |called: &str| {
+        format!(
+            "{POOL}pool long: DnaPool {{ codec: Ternary, redundancy: 3x, profile: Nanopore }}\nlet quiet: Pool<Illumina, 0.35%> = simulate archive under Illumina\nlet loud: Pool<Nanopore, 5.0%> = simulate long under Nanopore\n\
+             fn work<P>(level: Pool<Illumina, 0.35%>, real: Pool<P>, loud: Pool<Nanopore, 5.0%>) returns Void {{\n\
+             \x20   let keep: Fn(Pool<P>) -> Void = fn<P>(into: Pool<P>) -> Void {{\n        if level > 1 {{\n            store \"a.txt\" into into {{ coverage: 1x, expect recovery > 99.9% }}\n        }}\n    }}\n{called}}}\n\
+             let t: Void = work(quiet, long, loud)\n"
+        )
+    };
+    let src = closure("    let run: Fn(Pool<Nanopore, 5.0%>) -> Void = fn(level: Pool<Nanopore, 5.0%>) -> Void {\n        let d: Void = keep(real)\n    }\n    let e: Void = run(loud)\n");
+    assert!(diagnostic_codes(&src).is_empty(), "{:?}", check_source(&src).diagnostics);
+}
+
+/// Each closure's body is looked at once, however deep it is nested. It was
+/// copied, and walked for its effects, once for every closure around it.
+#[test]
+fn nested_closures_are_checked_in_a_step_each() {
+    let nested = |depth: usize| {
+        let mut body = "retrieve from archive\n".to_string();
+        for i in 0..depth {
+            body = format!("if 1 < 2 {{\nlet c{i}: Fn() -> Void = fn() -> Void {{\n{body}}}\nlet r{i}: Void = c{i}()\n}}\n");
+        }
+        let program = parse(&format!("{POOL}{body}"));
+        let start = std::time::Instant::now();
+        assert!(nucle_lang::typeck::check_program(&program).diagnostics.is_empty());
+        assert!(effect_summary(&program).declarations.iter().all(|d| d.effect == Effect::Pure));
+        start.elapsed()
+    };
+    std::thread::Builder::new()
+        .stack_size(512 << 20)
+        .spawn(move || {
+            nested(10);
+            // Four times the depth took sixty times as long. The best of
+            // three, since the machine may be busy.
+            let best = |depth: usize| (0..3).map(|_| nested(depth)).min().unwrap();
+            let (one, four) = (best(150), best(600));
+            assert!(four < one * 11, "{one:?} for 150 closures and {four:?} for 600");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// A closure bound by `let` can be held to a ceiling inside its own body,
+/// before what it does is all known.
+#[test]
+fn a_closure_is_held_to_a_ceiling_in_its_own_body() {
+    let program = |op: &str, held: &str| {
+        format!("{POOL}{WIPE}let step: Fn() -> Void = fn() -> Void {{\n    if 1 > 2 {{\n        retrieve from archive\n    }}\n    let a: Void = {held}\n    {op}\n}}\n")
+    };
+    for held in ["run(step)", "run(fn() -> Void {\n        let b: Void = step()\n    })", "run(fn() -> Void {\n        let again: Fn() -> Void = step\n        let b: Void = again()\n    })"] {
+        let codes = diagnostic_codes(&program("delete \"a.txt\" from archive confirm physical_key", held));
+        assert_eq!(count(&codes, "E-FN-EFFECT-ARG-MISMATCH"), 1, "{held}: {codes:?}");
+        let codes = diagnostic_codes(&program("let s: Pool<Twist> = synthesise archive via Twist confirm hardware", held));
+        assert_eq!(count(&codes, "E-FN-EFFECT-ARG-MISMATCH"), 0, "{held}: {codes:?}");
     }
 }

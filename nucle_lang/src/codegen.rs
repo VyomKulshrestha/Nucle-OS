@@ -18,7 +18,7 @@
 use crate::ast::*;
 use crate::effects::{effect_satisfies_annotation, function_table, FunctionTable};
 use crate::middle::{lower_pipeline, redundancy_written, MirOp};
-use crate::names::{self, Callee, Held};
+use crate::names::{self, Callee, Held, Names};
 use crate::stored_name::{pool_path, stored_name};
 use crate::typeck::TypeReport;
 use crate::value::{Closure, EvalOutcome, Value};
@@ -202,8 +202,8 @@ fn run(os: &mut NucleOS, program: &Program, test: Option<usize>, base_dir: &Path
             _ => None,
         })
         .collect();
-    let mut env: HashMap<String, Value> = HashMap::new();
-    let mut in_test = HashMap::new();
+    let mut env: Names<Value> = Names::new();
+    let mut in_test = Names::new();
     // Top-level `?` is impossible: typeck rejects it outside a
     // `Result`-returning function (`E-TRY-OUTSIDE-RESULT-FN`). A failed
     // statement, here or in a function that does not return a `Result`,
@@ -233,7 +233,7 @@ fn run(os: &mut NucleOS, program: &Program, test: Option<usize>, base_dir: &Path
 #[allow(clippy::too_many_arguments)]
 fn eval_expr(
     expr: &Expr,
-    env: &HashMap<String, Value>,
+    env: &Names<Value>,
     funcs: &FunctionTable,
     pools: &HashMap<String, PoolDecl>,
     os: &mut NucleOS,
@@ -360,7 +360,7 @@ fn eval_expr(
 fn eval_match(
     scrutinee: &Expr,
     arms: &[MatchArm],
-    env: &HashMap<String, Value>,
+    env: &Names<Value>,
     funcs: &FunctionTable,
     pools: &HashMap<String, PoolDecl>,
     os: &mut NucleOS,
@@ -393,7 +393,7 @@ fn eval_match(
 fn eval_call(
     name: &str,
     args: &[Expr],
-    env: &HashMap<String, Value>,
+    env: &Names<Value>,
     funcs: &FunctionTable,
     pools: &HashMap<String, PoolDecl>,
     os: &mut NucleOS,
@@ -451,7 +451,7 @@ fn run_match_arm(
     arms: &[MatchArm],
     variant: &str,
     payload: Option<Value>,
-    env: &HashMap<String, Value>,
+    env: &Names<Value>,
     funcs: &FunctionTable,
     pools: &HashMap<String, PoolDecl>,
     os: &mut NucleOS,
@@ -480,7 +480,7 @@ fn run_match_arm(
 /// itself. `None` for a pool that is simulated, synthesized, sequenced or
 /// recovered: those exist only while checking and hold no files, even when
 /// the name hides a declared pool of the same name.
-fn resolve_pool<'a>(pool: &'a str, env: &'a HashMap<String, Value>) -> Option<&'a str> {
+fn resolve_pool<'a>(pool: &'a str, env: &'a Names<Value>) -> Option<&'a str> {
     match env.get(pool) {
         Some(Value::PoolRef(real)) => Some(real),
         Some(Value::SimulatedPool) => None,
@@ -514,7 +514,7 @@ enum Source {
 impl Source {
     /// Only an unquoted name can be a variable, and only one that holds a
     /// file counts; any other name is the file called that.
-    fn resolve(file: &FileArg, env: &HashMap<String, Value>) -> Source {
+    fn resolve(file: &FileArg, env: &Names<Value>) -> Source {
         if let FileArg::Name(name) = file {
             match env.get(name) {
                 Some(Value::Str(path)) => return Source::Disk(path.clone()),
@@ -619,7 +619,7 @@ fn store_file(source: &Source, pool: &str, settings: &StoreSettings, os: &mut Nu
 }
 
 /// `store <file> into <pool> { ... }`, as a statement or an expression.
-fn exec_store(op: &StoreOp, env: &HashMap<String, Value>, pools: &HashMap<String, PoolDecl>, os: &mut NucleOS, base_dir: &Path, steps: &mut Vec<String>) -> Result<Value, String> {
+fn exec_store(op: &StoreOp, env: &Names<Value>, pools: &HashMap<String, PoolDecl>, os: &mut NucleOS, base_dir: &Path, steps: &mut Vec<String>) -> Result<Value, String> {
     let pool = resolve_pool(&op.pool, env).ok_or_else(|| holds_no_files(&op.pool)).and_then(|name| declared_pool(name, pools));
     let pool = match pool {
         Ok(pool) => pool,
@@ -642,7 +642,7 @@ fn exec_store(op: &StoreOp, env: &HashMap<String, Value>, pools: &HashMap<String
 }
 
 /// `delete <file> from <pool> confirm ...`, as a statement or an expression.
-fn exec_delete(op: &DeleteOp, env: &HashMap<String, Value>, os: &mut NucleOS, steps: &mut Vec<String>) -> Result<Value, String> {
+fn exec_delete(op: &DeleteOp, env: &Names<Value>, os: &mut NucleOS, steps: &mut Vec<String>) -> Result<Value, String> {
     let source = Source::resolve(&op.file, env);
     let pool = resolve_pool(&op.pool, env);
     let deleted = pool.ok_or_else(|| holds_no_files(&op.pool)).and_then(|pool| {
@@ -675,7 +675,7 @@ fn exec_delete(op: &DeleteOp, env: &HashMap<String, Value>, os: &mut NucleOS, st
 /// A `pipeline`, step by step (see `middle::lower_pipeline`): each store,
 /// and each `verify roundtrip` reading back what was stored before it. One
 /// that stores nothing has nothing to verify either.
-fn exec_pipeline(pipeline: &PipelineDecl, env: &HashMap<String, Value>, pools: &HashMap<String, PoolDecl>, os: &mut NucleOS, base_dir: &Path, steps: &mut Vec<String>) -> Result<(), String> {
+fn exec_pipeline(pipeline: &PipelineDecl, env: &Names<Value>, pools: &HashMap<String, PoolDecl>, os: &mut NucleOS, base_dir: &Path, steps: &mut Vec<String>) -> Result<(), String> {
     for step in &pipeline.steps {
         if let PipelineStep::Store { pool } = step {
             declared_pool(resolve_pool(pool, env).ok_or_else(|| holds_no_files(pool))?, pools)?;
@@ -941,7 +941,7 @@ fn call_closure(
 /// `retrieve from <pool> where ...`, as a statement or an expression. Never
 /// fails: finding nothing is logged like any other result (see
 /// `Expr::RetrieveExpr`'s doc comment in ast.rs).
-fn exec_retrieve(op: &RetrieveOp, env: &HashMap<String, Value>, os: &NucleOS, steps: &mut Vec<String>) {
+fn exec_retrieve(op: &RetrieveOp, env: &Names<Value>, os: &NucleOS, steps: &mut Vec<String>) {
     let query = crate::middle::query_to_mir_search(&op.query);
     let pool = resolve_pool(&op.pool, env);
     let results = pool.map_or_else(Vec::new, |pool| search_pool(os, pool, &query, 10));
@@ -968,7 +968,7 @@ fn exec_retrieve(op: &RetrieveOp, env: &HashMap<String, Value>, os: &NucleOS, st
 #[allow(clippy::too_many_arguments)]
 fn exec_declaration(
     decl: &Declaration,
-    env: &mut HashMap<String, Value>,
+    env: &mut Names<Value>,
     funcs: &FunctionTable,
     pools: &HashMap<String, PoolDecl>,
     os: &mut NucleOS,
@@ -1012,7 +1012,7 @@ fn exec_declaration(
 #[allow(clippy::too_many_arguments)]
 fn exec_let(
     binding: &LetDecl,
-    env: &mut HashMap<String, Value>,
+    env: &mut Names<Value>,
     funcs: &FunctionTable,
     pools: &HashMap<String, PoolDecl>,
     os: &mut NucleOS,
@@ -1039,7 +1039,7 @@ fn exec_let(
 #[allow(clippy::too_many_arguments)]
 fn exec_function_body(
     body: &[Declaration],
-    env: &mut HashMap<String, Value>,
+    env: &mut Names<Value>,
     funcs: &FunctionTable,
     pools: &HashMap<String, PoolDecl>,
     os: &mut NucleOS,
@@ -1067,7 +1067,7 @@ fn exec_function_body(
 #[allow(clippy::too_many_arguments)]
 fn run_files_loop(
     for_decl: &ForDecl,
-    env: &HashMap<String, Value>,
+    env: &Names<Value>,
     funcs: &FunctionTable,
     pools: &HashMap<String, PoolDecl>,
     os: &mut NucleOS,

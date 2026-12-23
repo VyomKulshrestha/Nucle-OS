@@ -2,6 +2,7 @@
 
 use crate::ast::*;
 use crate::effects::{function_table, FunctionTable};
+use crate::names::first_name;
 use crate::middle::{lower_program, redundancy_written, MirOp};
 use crate::typeck::TypeReport;
 use std::collections::{HashMap, HashSet};
@@ -186,13 +187,13 @@ fn narrate_result_expr(
         Expr::EnumConstruct { payload: Some(inner), .. } => narrate_result_expr(inner, pools, funcs, closures, steps, calling),
         Expr::EnumConstruct { payload: None, .. } => {}
         Expr::StoreExpr(op) => {
-            if let Some(pool) = pools.get(&op.pool) {
+            if let Some(pool) = pools.get(first_name(&op.pool)) {
                 let asked = op.options.redundancy.unwrap_or(pool.redundancy);
                 let coverage = op.options.coverage.unwrap_or(asked);
                 let redundancy = redundancy_written(pool.profile, coverage, asked);
                 steps.push(SimulationStep::Store {
                     file: op.file.to_string(),
-                    pool: op.pool.clone(),
+                    pool: pool.name.clone(),
                     redundancy,
                     coverage,
                     profile: pool.profile.to_string(),
@@ -201,7 +202,7 @@ fn narrate_result_expr(
             }
         }
         Expr::DeleteExpr(op) => {
-            steps.push(SimulationStep::Delete { file: op.file.to_string(), pool: op.pool.clone(), hardware_free: true });
+            steps.push(SimulationStep::Delete { file: op.file.to_string(), pool: first_name(&op.pool).to_string(), hardware_free: true });
         }
         // The narrator can't know at plan-time which arm would actually
         // run, so -- like effects/confirmation above it -- it narrates

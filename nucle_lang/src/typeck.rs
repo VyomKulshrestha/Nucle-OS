@@ -1,7 +1,8 @@
 //! Semantic analysis and biological constraint checking for NucleScript.
 
 use crate::ast::*;
-use crate::effects::{delete_has_required_confirmation, enums_in, operation_effect, Bound, EffectSet, ProgramEffects, Scope};
+use crate::effects::{closure_type, delete_has_required_confirmation, operation_effect};
+use crate::names::{self, Names};
 use crate::package::{package_exists, resolve_import};
 use crate::probabilistic::{consensus_error_rate_percent, profile_error_rate_percent, ProbPoolType};
 use nucle_codec::base::DnaStrand;
@@ -109,12 +110,12 @@ pub fn check_program_with_symbols(program: &Program) -> (TypeReport, SymbolTable
     let mut checker = TypeChecker::default();
     let _ = checker.check(program);
     let symbols = SymbolTable {
-        pools: checker.pools,
-        functions: Rc::unwrap_or_clone(checker.functions),
-        strands: checker.strands,
-        sequences: checker.sequences,
-        bindings: checker.bindings,
-        enums: checker.enums,
+        pools: checker.pools.written(),
+        functions: checker.functions.iter().map(|(name, func)| (name.clone(), (**func).clone())).collect(),
+        strands: checker.strands.written(),
+        sequences: checker.sequences.written(),
+        bindings: checker.bindings.written(),
+        enums: checker.enums.written(),
     };
     (checker.report, symbols)
 }
@@ -132,15 +133,18 @@ pub struct SymbolTable {
     pub enums: HashMap<String, EnumDecl>,
 }
 
+/// The names are those of the program that runs: where the source has a
+/// loop's variable, an expression has been given the item's name before it
+/// is looked at (see `check_for`).
 #[derive(Default, Clone)]
 struct TypeChecker {
-    pools: HashMap<String, PoolDecl>,
-    pool_bindings: HashMap<String, ProbPoolType>,
-    bindings: HashMap<String, LetDecl>,
-    strands: HashMap<String, Span>,
-    sequences: HashMap<String, Span>,
+    pools: Names<PoolDecl>,
+    pool_bindings: Names<ProbPoolType>,
+    bindings: Names<LetDecl>,
+    strands: Names<Span>,
+    sequences: Names<Span>,
     /// Shared by the checker of every body, which only read it.
-    functions: Rc<HashMap<String, FunctionDecl>>,
+    functions: Rc<HashMap<String, Rc<FunctionDecl>>>,
     /// True while the program-level pass is checking bodies after first
     /// collecting every top-level function signature. A `test` block's
     /// functions are still registered as its fresh body checker meets them.
@@ -149,7 +153,7 @@ struct TypeChecker {
     /// `pool_bindings`, but for the structurally different "this is a
     /// Result, not a pool" shape `infer_expr` has no room for (see
     /// `infer_result_expr`).
-    result_bindings: HashMap<String, (TypeExpr, TypeExpr)>,
+    result_bindings: Names<(TypeExpr, TypeExpr)>,
     /// Bindings whose inferred type is `Fn(params) -> Ok` -- a closure
     /// (from a `let`) or a `Fn(...)`-typed function parameter, parallel
     /// to `result_bindings`/`pool_bindings`. Only the signature is kept
@@ -163,35 +167,27 @@ struct TypeChecker {
     /// refers to the *enclosing* function/closure's own type parameter,
     /// resolved through that outer scope's own call-site unification,
     /// not this one.
-    closures: HashMap<String, (Vec<String>, Vec<TypeExpr>, TypeExpr)>,
-    /// The bodies of the closure literals `let`-bound in scope, each with a
-    /// number of its own, so a call to a generic one can check its body
-    /// again with the call's profiles (`check_instantiation`). What a
-    /// closure does when called is in `scope`, not here.
-    closure_decls: HashMap<String, (u64, FunctionDecl)>,
-    /// What each function of the program does when called.
-    effects: Rc<ProgramEffects>,
-    /// What each name in scope does when called: closures, `Fn` parameters,
-    /// and names that hold something else and so hide a closure. It follows
-    /// the same rule as `closures` (the innermost binding of a name is what
-    /// a call runs), and `effects` reads it.
-    scope: Scope,
+    closures: Names<(Vec<String>, Vec<TypeExpr>, TypeExpr)>,
+    /// The generic closures `let`-bound in scope, so that a call to one can
+    /// check its body again with the call's profiles
+    /// (`check_instantiation`).
+    generic_closures: Names<Rc<GenericClosure>>,
     /// The `(Ok, Err)` pair of the function/closure currently being
     /// type-checked, if it declares a `Result<...>` return type -- `None`
     /// at top level (a `?` outside any function) and for a non-`Result`-
     /// returning function/closure, both of which make `?` invalid. Set
-    /// once in `check_function`/`check_closure_expr` before the body is
+    /// once in `check_function`/`check_closure_body` before the body is
     /// checked, from that function/closure's *own* declared return type
     /// -- a closure's `?` always validates against the closure's own
     /// signature, never an outer function's, even though the closure's
     /// checker otherwise inherits the outer scope's bindings for capture.
     enclosing_result_return: Option<(TypeExpr, TypeExpr)>,
     /// User-declared `enum`s, registered incrementally as
-    /// `check_declaration_single` walks `Declaration::Enum` entries --
+    /// `check_declaration` walks `Declaration::Enum` entries --
     /// same "declare before use" convention `pools`/`functions` already
     /// have. `Result<T, E>` is never an entry here; see `TypeExpr::Enum`'s
     /// own doc comment for why it stays its own privileged type.
-    enums: HashMap<String, EnumDecl>,
+    enums: Names<EnumDecl>,
     /// User-enum-typed `let` bindings AND function/closure *parameters*
     /// -- parallel to `pool_bindings`/`result_bindings`, but
     /// specifically for the case a parameter has no `LetDecl` of its own
@@ -201,7 +197,7 @@ struct TypeChecker {
     /// A `let`-bound enum variable is tracked here too (redundantly with
     /// `self.bindings`) purely so `infer_scrutinee_kind` has one map to
     /// check regardless of which kind of binding it is.
-    enum_bindings: HashMap<String, String>,
+    enum_bindings: Names<String>,
     /// Which instances of generic bodies are covered already; see
     /// `check_instantiation`.
     instances: Instances,
@@ -209,13 +205,11 @@ struct TypeChecker {
     /// `check_instantiation` checks it concretely: a `let` annotation
     /// naming a type parameter means that profile there.
     type_substitution: HashMap<String, PoolState>,
-    /// The body of each closure literal in the `let` being checked, with
-    /// its `if`s and list `for`s resolved, so the program that runs holds
-    /// these and not what the source had. Keyed by the address of the
-    /// literal's own body, which identifies it for as long as the `let` is
-    /// borrowed: its span does not, since every declaration spliced in by
-    /// an `import` has the import's.
-    resolved_closures: HashMap<usize, Vec<Declaration>>,
+    /// In a body or a `test`, what the program had declared when it came to
+    /// it: what the body of a function declared later on can name.
+    constants: Option<Constants>,
+    /// What each function's body can name, for the functions checked so far.
+    declared_with: Names<Constants>,
     /// Checking the body of a function or closure, where a `fn` can be
     /// written but never called.
     in_callable: bool,
@@ -228,7 +222,31 @@ struct TypeChecker {
     /// The variables of the loops over a list whose bodies are being
     /// written out around this point, innermost last.
     loop_vars: Vec<LoopVar>,
+    /// Names that a copy of a loop's body bound before the one being
+    /// checked, and that this one has not bound yet: its `let` replaces the
+    /// earlier copy's.
+    earlier_copy: Names<()>,
     report: TypeReport,
+}
+
+/// The program's compile-time values, which a function's body sees where
+/// the function is declared. It sees nothing of where it is called.
+#[derive(Default, Clone)]
+struct Constants {
+    pools: Names<PoolDecl>,
+    pool_bindings: Names<ProbPoolType>,
+    strands: Names<Span>,
+    sequences: Names<Span>,
+}
+
+/// A generic closure as it was written, and a checker holding the scope it
+/// was written in: its names mean there what they mean here, whatever they
+/// stand for where it is called.
+struct GenericClosure {
+    /// Tells it from others with its name.
+    number: u64,
+    decl: Rc<FunctionDecl>,
+    scope: TypeChecker,
 }
 
 /// One variant's name and (optional) payload type, in declaration order
@@ -240,62 +258,36 @@ struct VariantSignature {
     payload_ty: Option<TypeExpr>,
 }
 
-/// What a name stood for in every table before an inner binding took it:
-/// see `TypeChecker::hide_name`.
-struct HiddenName {
-    binding: Option<LetDecl>,
-    pool: Option<ProbPoolType>,
-    result: Option<(TypeExpr, TypeExpr)>,
-    enum_name: Option<String>,
-    closure: Option<(Vec<String>, Vec<TypeExpr>, TypeExpr)>,
-    closure_decl: Option<(u64, FunctionDecl)>,
-    strand: Option<Span>,
-    sequence: Option<Span>,
-    does: Option<Rc<Bound>>,
+/// What every name stands for at some point; see `TypeChecker::in_scope`.
+struct InScope {
+    pools: Names<PoolDecl>,
+    pool_bindings: Names<ProbPoolType>,
+    bindings: Names<LetDecl>,
+    strands: Names<Span>,
+    sequences: Names<Span>,
+    result_bindings: Names<(TypeExpr, TypeExpr)>,
+    closures: Names<(Vec<String>, Vec<TypeExpr>, TypeExpr)>,
+    generic_closures: Names<Rc<GenericClosure>>,
+    enum_bindings: Names<String>,
     loop_vars: Vec<LoopVar>,
 }
 
 /// The variable of a loop over a list while a copy of the body is checked.
 /// The program that runs has no such variable: wherever the source names
-/// it, the copy names the item (see `TypeChecker::written_out`).
+/// it, the copy names the item (see `TypeChecker::check_for`).
 #[derive(Debug, Clone)]
 struct LoopVar {
     name: String,
     /// What the copy says instead, and whether that is a quoted name.
+    /// Nothing in the body takes a name that is not quoted: it means what it
+    /// means before the loop, however deep in the body it ends up.
     item: String,
     quoted: bool,
     /// The item holds a closure, so a call through the variable is one too.
     /// Otherwise the call means what it means without the loop.
     callable: bool,
-    /// Another name for what the item names, bound before the first copy
-    /// when something in the body takes the item's name. From there on it
-    /// stands in for the item.
-    spare: Option<Rc<Spare>>,
     /// Something in the body has taken the variable's own name.
     hidden: bool,
-}
-
-#[derive(Debug)]
-struct Spare {
-    name: String,
-    used: Cell<bool>,
-}
-
-impl LoopVar {
-    /// Follows a binding of `name`, which hides the variable or its item.
-    fn hide(&mut self, name: &str) {
-        self.hidden |= self.name == name;
-        self.hide_item(name);
-    }
-
-    fn hide_item(&mut self, name: &str) {
-        if !self.quoted && self.item == name {
-            if let Some(spare) = &self.spare {
-                spare.used.set(true);
-                self.item = spare.name.clone();
-            }
-        }
-    }
 }
 
 /// What a check inside a generic body does with the generic calls it meets;
@@ -322,7 +314,7 @@ struct Instance {
     /// Tells the instance from every other, those of other functions and
     /// closures of the same name included.
     key: String,
-    callee: FunctionDecl,
+    callee: Rc<FunctionDecl>,
     substitution: HashMap<String, PoolState>,
     /// A checker holding the scope the body starts from.
     scope: TypeChecker,
@@ -344,7 +336,7 @@ enum Step {
 /// reported as. `None` for a warning, and for a failed `assert`: an
 /// assertion inside a branch only claims something about the case where that
 /// branch runs.
-fn in_untaken_branch(diagnostic: Diagnostic) -> Option<Diagnostic> {
+pub(crate) fn in_untaken_branch(diagnostic: Diagnostic) -> Option<Diagnostic> {
     if diagnostic.level != DiagnosticLevel::Error || diagnostic.code == "E-ASSERTION-FAILED" {
         return None;
     }
@@ -357,6 +349,91 @@ fn in_untaken_branch(diagnostic: Diagnostic) -> Option<Diagnostic> {
         ),
         span: diagnostic.span,
     })
+}
+
+/// The branch an `if` that has been resolved does not take, as it is left
+/// in the checked program until what it does has been looked at. Its
+/// condition is one no source can have.
+pub(crate) fn untaken_branch(if_decl: &IfDecl) -> Option<&[Declaration]> {
+    matches!(if_decl.condition, Expr::Number(n) if n.is_nan()).then_some(&if_decl.then_branch)
+}
+
+fn left_untaken(branch: Vec<Declaration>, span: Span) -> Declaration {
+    Declaration::If(IfDecl { condition: Expr::Number(f64::NAN), then_branch: branch, else_branch: None, span })
+}
+
+fn is_untaken(decl: &Declaration) -> bool {
+    matches!(decl, Declaration::If(if_decl) if untaken_branch(if_decl).is_some())
+}
+
+/// The last declaration of a checked body that runs.
+fn last_that_runs(body: &[Declaration]) -> Option<&Declaration> {
+    body.iter().rev().find(|decl| !is_untaken(decl))
+}
+
+/// Takes the branches that are not taken out of a checked program.
+fn drop_untaken_branches(declarations: &mut Vec<Declaration>) {
+    declarations.retain(|decl| !is_untaken(decl));
+    for decl in declarations {
+        match decl {
+            Declaration::Function(d) => drop_untaken_branches(&mut d.body),
+            Declaration::Test(d) => drop_untaken_branches(&mut d.body),
+            Declaration::For(d) => drop_untaken_branches(&mut d.body),
+            Declaration::Let(d) => each_closure(&mut d.expr, &mut drop_untaken_branches),
+            Declaration::Operation(Operation::Assert(d)) => each_closure(&mut d.condition, &mut drop_untaken_branches),
+            // Only in a function declared twice, which was not checked.
+            Declaration::If(d) => {
+                drop_untaken_branches(&mut d.then_branch);
+                d.else_branch.iter_mut().for_each(drop_untaken_branches);
+            }
+            Declaration::Operation(_)
+            | Declaration::Pipeline(_)
+            | Declaration::Import(_)
+            | Declaration::Pool(_)
+            | Declaration::Strand(_)
+            | Declaration::Sequence(_)
+            | Declaration::Enum(_) => {}
+        }
+    }
+}
+
+/// Hands `f` the body of each closure literal in `expr`, those inside other
+/// closures' bodies aside.
+fn each_closure(expr: &mut Expr, f: &mut dyn FnMut(&mut Vec<Declaration>)) {
+    match expr {
+        Expr::Closure { body, .. } => f(body),
+        Expr::FunctionCall { args, .. } => args.iter_mut().for_each(|arg| each_closure(arg, f)),
+        Expr::BinaryOp { left, right, .. } => {
+            each_closure(left, f);
+            each_closure(right, f);
+        }
+        Expr::Not(inner) | Expr::Try(inner) | Expr::Ok(inner) | Expr::Err(inner) => each_closure(inner, f),
+        Expr::EnumConstruct { payload, .. } => payload.iter_mut().for_each(|inner| each_closure(inner, f)),
+        Expr::Match { scrutinee, arms } => {
+            each_closure(scrutinee, f);
+            arms.iter_mut().for_each(|arm| each_closure(&mut arm.body, f));
+        }
+        Expr::SimulatePool { .. }
+        | Expr::SynthesizePool { .. }
+        | Expr::SequencePool { .. }
+        | Expr::Variable(_)
+        | Expr::StringLiteral(_)
+        | Expr::Number(_)
+        | Expr::StoreExpr(_)
+        | Expr::RetrieveExpr(_)
+        | Expr::DeleteExpr(_) => {}
+    }
+}
+
+/// `found`, with each of `more` put where its place in the source says.
+fn in_source_order(found: Vec<Diagnostic>, more: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    let mut all = found;
+    for diagnostic in more {
+        let place = |d: &Diagnostic| (d.span.line, d.span.column);
+        let at = all.iter().position(|other| place(other) >= place(&diagnostic)).unwrap_or(all.len());
+        all.insert(at, diagnostic);
+    }
+    all
 }
 
 thread_local! {
@@ -382,39 +459,55 @@ enum ScrutineeKind {
     UserEnum { decl: EnumDecl },
 }
 
+impl ScrutineeKind {
+    fn variants(self) -> Vec<VariantSignature> {
+        match self {
+            ScrutineeKind::Result { ok_ty, err_ty } => vec![
+                VariantSignature { name: "Ok".to_string(), payload_ty: Some(ok_ty) },
+                VariantSignature { name: "Err".to_string(), payload_ty: Some(err_ty) },
+            ],
+            ScrutineeKind::UserEnum { decl } => decl.variants.into_iter().map(|v| VariantSignature { name: v.name, payload_ty: v.payload }).collect(),
+        }
+    }
+}
+
 impl TypeChecker {
     /// Type-checks every declaration and returns the desugared program:
     /// each `Declaration::If`/`Declaration::For` is replaced by the
     /// declarations of its resolved branch/unrolled iterations, so the
     /// result never contains either variant.
     fn check(&mut self, program: &Program) -> Program {
-        let expanded = crate::imports::expand_imports(program);
-        let program = &expanded;
+        let program = crate::imports::expand_imports(program);
         NEXT_NUMBER.with(|n| n.set(0));
-        self.predeclare_functions(program);
-        let enums = enums_in(&program.declarations);
-        self.effects = Rc::new(ProgramEffects::new(&self.functions, enums.iter().copied()));
-        // What a function does is what its body does once its blocks are
-        // resolved. Which branch an `if` takes does not depend on effects,
-        // so a first look at the program resolves them, and what it
-        // complains about is left for the second to say.
-        if self.functions.values().any(|func| has_blocks(&func.body)) {
-            let resolved: HashMap<String, FunctionDecl> = self
-                .clone()
-                .check_declarations(program)
-                .into_iter()
-                .filter_map(|decl| if let Declaration::Function(func) = decl { Some((func.name.clone(), func)) } else { None })
-                .collect();
-            self.effects = Rc::new(ProgramEffects::new(&resolved, enums));
-        }
-        let checked = Program { declarations: self.check_declarations(program) };
+        self.predeclare_functions(&program);
+        let mut declarations = self.check_block(program.declarations);
         self.functions_predeclared = false;
+
+        // What the operations and closures of the program do is settled on
+        // what runs, now that every name in it is the one that will be
+        // looked up.
+        let (complaints, undecided) = crate::effects::check(&declarations);
+        self.report.diagnostics = in_source_order(std::mem::take(&mut self.report.diagnostics), complaints);
+        // A failed `assert` is the one error a program runs with, in
+        // `nucle test`.
+        let is_error = |d: &Diagnostic| d.level == DiagnosticLevel::Error && d.code != "E-ASSERTION-FAILED";
+        if !self.report.diagnostics.iter().any(is_error) {
+            self.report.diagnostics.extend(undecided.into_iter().filter(is_error));
+        }
+        drop_untaken_branches(&mut declarations);
+
+        let checked = Program { declarations };
         crate::operands::check(&checked, &mut self.report);
+        for diagnostic in &mut self.report.diagnostics {
+            diagnostic.message = names::with_first_names(&diagnostic.message);
+        }
         checked
     }
 
-    fn check_declarations(&mut self, program: &Program) -> Vec<Declaration> {
-        program.declarations.iter().flat_map(|declaration| self.check_declaration_single(declaration)).collect()
+    /// Checks each declaration in the scope the ones before it leave, and
+    /// returns them resolved.
+    fn check_block(&mut self, block: Vec<Declaration>) -> Vec<Declaration> {
+        block.into_iter().flat_map(|declaration| self.check_declaration(declaration)).collect()
     }
 
     /// Collect top-level signatures before checking any body, making
@@ -429,70 +522,56 @@ impl TypeChecker {
                     "function '{}' is declared more than once", function.name
                 ));
             } else {
-                Rc::make_mut(&mut self.functions).insert(function.name.clone(), function.clone());
+                Rc::make_mut(&mut self.functions).insert(function.name.clone(), Rc::new(function.clone()));
             }
         }
     }
 
     /// Checks one declaration and returns its desugared form: every
-    /// variant except `If`/`For` type-checks itself and passes through
-    /// unchanged (as a one-element `Vec`); `If`/`For` expand into zero or
+    /// variant except `If`/`For` type-checks itself and passes through as
+    /// one element, with the names of loop variables and the bodies of
+    /// closures resolved in it; `If`/`For` expand into zero or
     /// more declarations from their resolved branch/unrolled body. A
     /// nested `Function`'s body is recursively desugared the same way, so
     /// control flow inside a function body is resolved too.
-    fn check_declaration_single(&mut self, declaration: &Declaration) -> Vec<Declaration> {
-        let written_out = self.written_out(declaration);
-        let declaration = written_out.as_ref().unwrap_or(declaration);
-        match declaration {
-            Declaration::Import(import) => {
-                self.check_import(import);
-                vec![declaration.clone()]
-            }
-            Declaration::Pool(pool) => {
-                self.check_pool(pool);
-                vec![declaration.clone()]
-            }
-            Declaration::Strand(strand) => {
-                self.check_strand(strand);
-                vec![declaration.clone()]
-            }
-            Declaration::Sequence(sequence) => {
-                self.check_sequence(sequence);
-                vec![declaration.clone()]
-            }
+    fn check_declaration(&mut self, mut declaration: Declaration) -> Vec<Declaration> {
+        self.write_out_declaration(&mut declaration);
+        match &mut declaration {
+            Declaration::Import(import) => self.check_import(import),
+            Declaration::Pool(pool) => self.check_pool(pool),
+            Declaration::Strand(strand) => self.check_strand(strand),
+            Declaration::Sequence(sequence) => self.check_sequence(sequence),
             Declaration::Let(binding) => {
-                self.resolved_closures.clear();
+                // A closure literal's body can use the name being bound for
+                // the closure itself. The body of any other closure in the
+                // expression sees what the name meant before.
+                let itself = matches!(binding.expr, Expr::Closure { .. });
+                if !itself {
+                    self.check_closures(&mut binding.expr, binding.span);
+                }
                 self.check_let(binding);
-                self.loop_vars.iter_mut().for_each(|var| var.hide(&binding.name));
-                let expr = with_resolved_closures(&binding.expr, &self.resolved_closures);
-                vec![Declaration::Let(LetDecl { expr, ..binding.clone() })]
+                self.loop_vars.iter_mut().for_each(|var| var.hidden |= var.name == binding.name);
+                if itself {
+                    self.check_closures(&mut binding.expr, binding.span);
+                }
             }
-            Declaration::Operation(Operation::Store(store)) => {
-                self.check_store(store);
-                vec![declaration.clone()]
-            }
-            Declaration::Operation(Operation::Retrieve(retrieve)) => {
-                self.check_retrieve(retrieve);
-                vec![declaration.clone()]
-            }
-            Declaration::Operation(Operation::Delete(delete)) => {
-                self.check_delete(delete);
-                vec![declaration.clone()]
-            }
+            Declaration::Operation(Operation::Store(store)) => self.check_store(store),
+            Declaration::Operation(Operation::Retrieve(retrieve)) => self.check_retrieve(retrieve),
+            Declaration::Operation(Operation::Delete(delete)) => self.check_delete(delete),
             Declaration::Operation(Operation::Assert(assert)) => {
+                self.check_closures(&mut assert.condition, assert.span);
                 self.check_assert(assert);
-                vec![declaration.clone()]
             }
             Declaration::Operation(Operation::Decode(decode)) => {
                 if decode.expect_recovery_gt.is_some_and(|p| !(0.0..100.0).contains(&p)) {
                     self.report.error(decode.span, "E-DECODE-EXPECT-INVALID", "decode reads can only expect recovery above a percentage from 0 up to, but not including, 100");
                 }
-                vec![declaration.clone()]
             }
-            Declaration::Pipeline(pipeline) => {
-                self.check_pipeline(pipeline);
-                vec![declaration.clone()]
-            }
+            Declaration::Pipeline(pipeline) => self.check_pipeline(pipeline),
+            Declaration::Enum(enum_decl) => self.check_enum(enum_decl),
+            Declaration::Function(_) | Declaration::If(_) | Declaration::For(_) | Declaration::Test(_) => {}
+        }
+        match declaration {
             // One in an `if` or a loop is not one of the program's functions,
             // and must not become one when the block is written out.
             Declaration::Function(func) if self.functions_predeclared && self.in_block => {
@@ -503,11 +582,217 @@ impl TypeChecker {
             Declaration::If(if_decl) => self.check_if(if_decl),
             Declaration::For(for_decl) => self.check_for(for_decl),
             Declaration::Test(test) => vec![Declaration::Test(self.check_test(test))],
-            Declaration::Enum(enum_decl) => {
-                self.check_enum(enum_decl);
-                vec![declaration.clone()]
-            }
+            declaration => vec![declaration],
         }
+    }
+
+    /// Writes the variables of the loops around `declaration` out as the items
+    /// they stand for in this copy; see `TypeChecker::check_for`. Blocks and
+    /// closures inside it are left as they are: what is in them is written out
+    /// when it is checked, by when it is known which of the variables' names
+    /// something in between has taken.
+    fn write_out_declaration(&mut self, declaration: &mut Declaration) {
+        if self.loop_vars.is_empty() {
+            return;
+        }
+        let vars = &self.loop_vars.clone()[..];
+        match declaration {
+            Declaration::Let(d) => self.write_out(&mut d.expr, vars),
+            Declaration::Operation(op) => match op {
+                Operation::Store(op) => {
+                    write_out_file(&mut op.file, vars);
+                    write_out_name(&mut op.pool, vars);
+                }
+                Operation::Retrieve(op) => write_out_name(&mut op.pool, vars),
+                Operation::Delete(op) => {
+                    write_out_file(&mut op.file, vars);
+                    write_out_name(&mut op.pool, vars);
+                }
+                Operation::Assert(op) => self.write_out(&mut op.condition, vars),
+                // Its two paths are string literals, never a loop variable.
+                Operation::Decode(_) => {}
+            },
+            // Its files are always quoted; its pools are names like any other.
+            Declaration::Pipeline(d) => {
+                for step in &mut d.steps {
+                    if let PipelineStep::Store { pool } = step {
+                        write_out_name(pool, vars);
+                    }
+                }
+            }
+            Declaration::If(d) => self.write_out(&mut d.condition, vars),
+            // An unquoted item naming an outer loop's variable takes on the
+            // outer item, quoted or not; a quoted one is never a variable.
+            Declaration::For(d) => {
+                d.files_of.iter_mut().for_each(|pool| write_out_name(pool, vars));
+                d.literal_items.resize(d.items.len(), false);
+                for (item, quoted) in d.items.iter_mut().zip(&mut d.literal_items) {
+                    if let Some(var) = loop_var(item, vars).filter(|_| !*quoted) {
+                        (*item, *quoted) = (var.item.clone(), var.quoted);
+                    }
+                }
+            }
+            Declaration::Test(_)
+            | Declaration::Import(_)
+            | Declaration::Pool(_)
+            | Declaration::Strand(_)
+            | Declaration::Sequence(_)
+            | Declaration::Function(_)
+            | Declaration::Enum(_) => {}
+        }
+    }
+
+    /// The same for an expression.
+    fn write_out(&mut self, expr: &mut Expr, vars: &[LoopVar]) {
+        match expr {
+            Expr::SimulatePool { pool, .. } => write_out_name(pool, vars),
+            Expr::SynthesizePool { source, .. } | Expr::SequencePool { source, .. } => write_out_name(source, vars),
+            Expr::FunctionCall { name, args, .. } => {
+                // A call through a variable whose item is no closure means what
+                // it means without that loop: another loop's variable, perhaps.
+                let meant = vars.iter().rev().filter(|var| var.name == *name).take_while(|var| !var.hidden).find(|var| var.callable);
+                if let Some(var) = meant {
+                    *name = var.item.clone();
+                }
+                args.iter_mut().for_each(|arg| self.write_out(arg, vars));
+            }
+            // A string-literal item (`for f in ["a.txt"]`) becomes a string
+            // value wherever the loop variable is used as an expression.
+            Expr::Variable(name) => {
+                if let Some(var) = loop_var(name, vars) {
+                    *expr = if var.quoted { Expr::StringLiteral(var.item.clone()) } else { Expr::Variable(var.item.clone()) };
+                }
+            }
+            Expr::BinaryOp { left, right, .. } => {
+                self.write_out(left, vars);
+                self.write_out(right, vars);
+            }
+            Expr::Not(inner) | Expr::Try(inner) | Expr::Ok(inner) | Expr::Err(inner) => self.write_out(inner, vars),
+            Expr::StoreExpr(op) => {
+                write_out_file(&mut op.file, vars);
+                write_out_name(&mut op.pool, vars);
+            }
+            Expr::RetrieveExpr(op) => write_out_name(&mut op.pool, vars),
+            Expr::DeleteExpr(op) => {
+                write_out_file(&mut op.file, vars);
+                write_out_name(&mut op.pool, vars);
+            }
+            // An arm whose pattern takes a variable's name hides it there.
+            Expr::Match { scrutinee, arms } => {
+                self.write_out(scrutinee, vars);
+                // One that carries nothing binds nothing, whatever name its
+                // pattern gives.
+                let hides = arms.iter().any(|arm| arm.binding.as_deref().is_some_and(|name| loop_var(name, vars).is_some()));
+                let variants = if hides { self.variants_of(scrutinee, Span::default()) } else { Vec::new() };
+                for arm in arms {
+                    let around = self.in_scope();
+                    let carried = self.bind_arm(arm, &variants);
+                    let mut inside = vars.to_vec();
+                    if hides && carried {
+                        inside.iter_mut().for_each(|var| var.hidden |= Some(&var.name) == arm.binding.as_ref());
+                    }
+                    self.write_out(&mut arm.body, &inside);
+                    self.back_to(around);
+                }
+            }
+            Expr::EnumConstruct { payload, .. } => payload.iter_mut().for_each(|inner| self.write_out(inner, vars)),
+            // `TypeChecker::check_closures` gets to a closure's body.
+            Expr::Closure { .. } | Expr::StringLiteral(_) | Expr::Number(_) => {}
+        }
+    }
+
+    /// Checks the body of each closure literal in `expr` and leaves it
+    /// resolved in its place. This is the one place a closure's body is
+    /// looked at, and it reaches every literal there is: elsewhere a literal
+    /// is only its type, which it says itself (`closure_type`).
+    fn check_closures(&mut self, expr: &mut Expr, span: Span) {
+        match expr {
+            Expr::Closure { type_params: _, params, return_type, body, span } => {
+                *body = self.check_closure_body(params, return_type, std::mem::take(body), *span);
+            }
+            Expr::FunctionCall { name: _, args, explicit_type_args: _ } => args.iter_mut().for_each(|arg| self.check_closures(arg, span)),
+            Expr::BinaryOp { op: _, left, right } => {
+                self.check_closures(left, span);
+                self.check_closures(right, span);
+            }
+            Expr::Not(inner) | Expr::Try(inner) | Expr::Ok(inner) | Expr::Err(inner) => self.check_closures(inner, span),
+            Expr::EnumConstruct { enum_name: _, variant: _, payload } => {
+                if let Some(inner) = payload {
+                    self.check_closures(inner, span);
+                }
+            }
+            Expr::Match { scrutinee, arms } => {
+                self.check_closures(scrutinee, span);
+                if !arms.iter().any(|arm| has_closure(&arm.body)) {
+                    return;
+                }
+                let variants = self.variants_of(scrutinee, span);
+                for arm in arms {
+                    let around = self.in_scope();
+                    self.bind_arm(arm, &variants);
+                    self.check_closures(&mut arm.body, arm.span);
+                    self.back_to(around);
+                }
+            }
+            Expr::SimulatePool { .. }
+            | Expr::SynthesizePool { .. }
+            | Expr::SequencePool { .. }
+            | Expr::Variable(_)
+            | Expr::StringLiteral(_)
+            | Expr::Number(_)
+            | Expr::StoreExpr(_)
+            | Expr::RetrieveExpr(_)
+            | Expr::DeleteExpr(_) => {}
+        }
+    }
+
+    /// The variants a `match` on `scrutinee` chooses between; none if it is
+    /// nothing to match on, which `check_match` reports.
+    fn variants_of(&mut self, scrutinee: &Expr, span: Span) -> Vec<VariantSignature> {
+        let reported = self.report.diagnostics.len();
+        let kind = self.infer_scrutinee_kind(scrutinee, span);
+        self.report.diagnostics.truncate(reported);
+        kind.map(ScrutineeKind::variants).unwrap_or_default()
+    }
+
+    /// Binds what the pattern of `arm` names, if its variant carries
+    /// something, and says whether it may.
+    fn bind_arm(&mut self, arm: &MatchArm, variants: &[VariantSignature]) -> bool {
+        let Some(variant) = variants.iter().find(|v| Some(&v.name) == arm.variant.as_ref()) else { return true };
+        if let Some((name, ty)) = arm.binding.as_deref().zip(variant.payload_ty.as_ref()) {
+            self.bind_pattern(name, ty, arm.span);
+        }
+        variant.payload_ty.is_some()
+    }
+
+    /// What every name stands for at this point, for `back_to`.
+    fn in_scope(&self) -> InScope {
+        InScope {
+            pools: self.pools.clone(),
+            pool_bindings: self.pool_bindings.clone(),
+            bindings: self.bindings.clone(),
+            strands: self.strands.clone(),
+            sequences: self.sequences.clone(),
+            result_bindings: self.result_bindings.clone(),
+            closures: self.closures.clone(),
+            generic_closures: self.generic_closures.clone(),
+            enum_bindings: self.enum_bindings.clone(),
+            loop_vars: self.loop_vars.clone(),
+        }
+    }
+
+    /// Gives every name the meaning it had at an earlier point.
+    fn back_to(&mut self, earlier: InScope) {
+        self.pools = earlier.pools;
+        self.pool_bindings = earlier.pool_bindings;
+        self.bindings = earlier.bindings;
+        self.strands = earlier.strands;
+        self.sequences = earlier.sequences;
+        self.result_bindings = earlier.result_bindings;
+        self.closures = earlier.closures;
+        self.generic_closures = earlier.generic_closures;
+        self.enum_bindings = earlier.enum_bindings;
+        self.loop_vars = earlier.loop_vars;
     }
 
     /// `assert <condition>` -- evaluated with the exact same
@@ -536,32 +821,17 @@ impl TypeChecker {
     /// simulated. `codegen::execute_test` runs it with the same names. Each
     /// test gets its own copy, so one test's local `let`s are never visible
     /// to another.
-    fn check_test(&mut self, test: &TestDecl) -> TestDecl {
+    fn check_test(&mut self, test: TestDecl) -> TestDecl {
         let mut body_checker = TypeChecker {
-            pools: self.pools.clone(),
-            pool_bindings: self.pool_bindings.clone(),
-            bindings: self.bindings.clone(),
-            strands: self.strands.clone(),
-            sequences: self.sequences.clone(),
-            result_bindings: self.result_bindings.clone(),
-            closures: self.closures.clone(),
-            closure_decls: self.closure_decls.clone(),
-            effects: self.effects.clone(),
-            scope: self.scope.clone(),
-            functions: self.functions.clone(),
-            enums: self.enums.clone(),
-            enum_bindings: self.enum_bindings.clone(),
-            loop_vars: self.loop_vars.clone(),
-            ..Default::default()
+            instances: Instances::default(),
+            type_substitution: HashMap::new(),
+            nested_functions: HashSet::new(),
+            in_callable: false,
+            ..self.closure_body_checker()
         };
-
-        let mut desugared_body = Vec::new();
-        for decl in &test.body {
-            desugared_body.extend(body_checker.check_declaration_single(decl));
-        }
+        let body = body_checker.check_block(test.body);
         self.report.diagnostics.extend(body_checker.report.diagnostics);
-
-        TestDecl { name: test.name.clone(), body: desugared_body, span: test.span }
+        TestDecl { body, ..test }
     }
 
     /// Evaluates `condition` at compile time and keeps only the taken
@@ -574,213 +844,133 @@ impl TypeChecker {
     /// raise is reported as an `E-IF-UNTAKEN-BRANCH` warning. NucleScript
     /// 1.x promises no new errors on programs 1.0 accepted, so a mistake
     /// in a branch that does not run is a warning until 2.0.
-    fn check_if(&mut self, if_decl: &IfDecl) -> Vec<Declaration> {
+    fn check_if(&mut self, if_decl: IfDecl) -> Vec<Declaration> {
         let Some(taken) = self.eval_condition(&if_decl.condition, if_decl.span, "if") else {
             return Vec::new();
         };
-        let else_branch = if_decl.else_branch.as_deref().unwrap_or(&[]);
-        let (branch, untaken): (&[Declaration], &[Declaration]) =
-            if taken { (&if_decl.then_branch, else_branch) } else { (else_branch, &if_decl.then_branch) };
+        let else_branch = if_decl.else_branch.unwrap_or_default();
+        let (branch, untaken) = if taken { (if_decl.then_branch, else_branch) } else { (else_branch, if_decl.then_branch) };
         let around = std::mem::replace(&mut self.in_block, true);
-        self.check_untaken_branch(untaken);
         let mut out = Vec::new();
-        for decl in branch {
-            out.extend(self.check_declaration_single(decl));
+        if !untaken.is_empty() {
+            out.push(left_untaken(self.check_untaken_branch(untaken), if_decl.span));
         }
+        out.extend(self.check_block(branch));
         self.in_block = around;
         out
     }
 
     /// Checks the branch an `if` does not take, on a copy of this checker,
-    /// and reports each of its errors as an `E-IF-UNTAKEN-BRANCH` warning.
-    fn check_untaken_branch(&mut self, branch: &[Declaration]) {
-        if branch.is_empty() {
-            return;
-        }
-        let mut shadow = self.clone();
-        shadow.report = TypeReport::default();
+    /// so what it declares goes no further. Its errors are reported as
+    /// `E-IF-UNTAKEN-BRANCH` warnings: 1.x adds no new errors to programs
+    /// 1.0 accepted, and the branch does not run. What its operations do is
+    /// looked at later, so it stays in the program until then.
+    fn check_untaken_branch(&mut self, branch: Vec<Declaration>) -> Vec<Declaration> {
+        let mut shadow = TypeChecker { report: TypeReport::default(), ..self.clone() };
         shadow.instances.untaken += 1;
-        // A loop item's second name is only bound if what runs needs it.
-        for var in &mut shadow.loop_vars {
-            var.spare = var.spare.take().map(|spare| Rc::new(Spare { name: spare.name.clone(), used: Cell::new(false) }));
-        }
-        for decl in branch {
-            shadow.check_declaration_single(decl);
-        }
+        let branch = shadow.check_block(branch);
         self.report.diagnostics.extend(shadow.report.diagnostics.into_iter().filter_map(in_untaken_branch));
+        branch
     }
 
     /// Writes the loop out: a copy of `body` per item, which names the item
     /// where the body names `binding`, each copy checked by itself -- see
     /// `ForDecl`'s doc comment.
     ///
+    /// An item means what it means before the loop, and a copy may carry its
+    /// name into any number of scopes: closures, arms, other loops. If
+    /// anything in the body takes that name, a `let`, a parameter, a pattern
+    /// or another loop's variable, the item is given a second name before
+    /// the first copy, one that no program can take, and the copies say
+    /// that. So nothing in a copy can come between an item and its meaning,
+    /// and whatever looks the name up later finds what is meant.
+    ///
     /// A loop body can bind a name every time round, the same as writing
     /// the unrolled copies one after another with shadowing: each
     /// iteration's `let` replaces the last one's when it is reached, and
     /// not before, since that is when it does as the copies run. The last
     /// iteration's bindings stay visible after the loop.
-    ///
-    /// The items mean what they mean before the loop. Where a parameter, a
-    /// pattern or a `let` in the body has the name of one, that name means
-    /// something else from there on, in this copy or, for a `let`, the next
-    /// ones too, so the item gets a second name that nothing else has.
-    fn check_for(&mut self, for_decl: &ForDecl) -> Vec<Declaration> {
-        if let Some(pool) = &for_decl.files_of {
-            return self.check_files_loop(for_decl, pool);
+    fn check_for(&mut self, for_decl: ForDecl) -> Vec<Declaration> {
+        if for_decl.files_of.is_some() {
+            return self.check_files_loop(for_decl);
         }
-        let body_lets: Vec<String> = for_decl
-            .body
-            .iter()
-            .filter_map(|d| match d {
-                Declaration::Let(l) => Some(l.name.clone()),
-                _ => None,
-            })
-            .collect();
-        let around = std::mem::replace(&mut self.in_block, true);
-        let without_loop = self.scope.get(&for_decl.binding);
+        let ForDecl { binding, items, literal_items, mut body, span, .. } = for_decl;
+        let mut out = Vec::new();
         let mut copies: Vec<LoopVar> = Vec::new();
-        let mut spares: Vec<(Rc<Spare>, LetDecl)> = Vec::new();
-        for (i, item) in for_decl.items.iter().enumerate() {
-            let quoted = for_decl.literal_items.get(i).copied().unwrap_or(false);
-            let mut copy = LoopVar { name: for_decl.binding.clone(), item: item.clone(), quoted, callable: false, spare: None, hidden: false };
-            if !quoted {
+        for (i, item) in items.iter().enumerate() {
+            let mut copy = LoopVar { name: binding.clone(), item: item.clone(), quoted: literal_items.get(i) == Some(&true), callable: false, hidden: false };
+            if !copy.quoted {
                 copy.callable = self.closures.contains_key(item);
-                if let Some(seen) = copies.iter().find(|seen| !seen.quoted && seen.item == *item) {
-                    copy.spare = seen.spare.clone();
-                } else if takes_name(&for_decl.body, item) {
-                    let bound = self.bind_spare(item, for_decl.span);
-                    copy.spare = bound.as_ref().map(|(spare, _)| spare.clone());
-                    // The name of a file, if of anything: there is no such
-                    // variable for the body's to hide.
-                    copy.quoted = bound.is_none();
-                    spares.extend(bound);
+                if let Some(seen) = (0..i).find(|&seen| items[seen] == *item && literal_items.get(seen) != Some(&true)) {
+                    copy = copies[seen].clone();
+                } else if takes_name(&body, item) {
+                    match self.second_name(item, span) {
+                        Some((name, alias)) => {
+                            copy.item = name;
+                            out.extend(alias.map(Declaration::Let));
+                        }
+                        // It names nothing, so it is the name of a file.
+                        None => copy.quoted = true,
+                    }
                 }
             }
             copies.push(copy);
         }
-        // What each copy's variable stands for, worked out before the first
-        // copy can bind anything.
-        let held: Vec<Option<Rc<Bound>>> =
-            copies.iter().map(|copy| if copy.quoted { Some(Scope::quoted_item()) } else { self.scope.get(&copy.item) }).collect();
 
-        let mut out = Vec::new();
-        let mut taken: HashSet<String> = HashSet::new();
-        let mut without = without_loop;
-        for (i, (mut copy, held)) in copies.into_iter().zip(held).enumerate() {
-            taken.iter().for_each(|name| copy.hide_item(name));
-            let variable = self.scope.bind_item(&for_decl.binding, held, without.as_ref());
+        let around = std::mem::replace(&mut self.in_block, true);
+        let earlier = self.earlier_copy.clone();
+        let lets: Names<()> = body.iter().filter_map(|decl| if let Declaration::Let(binding) = decl { Some((&binding.name, ())) } else { None }).collect();
+        let mut bound: Names<()> = Names::new();
+        let count = copies.len();
+        for (i, copy) in copies.into_iter().enumerate() {
+            self.earlier_copy = earlier.clone();
+            self.earlier_copy.extend(bound.keys().map(|name| (name, ())));
+            let body = if i + 1 == count { std::mem::take(&mut body) } else { body.clone() };
             self.loop_vars.push(copy);
-            for body_decl in &for_decl.body {
-                if let Declaration::Let(binding) = body_decl {
-                    // Any other name can be bound again as it is, and `let
-                    // f: File = f` still needs what it stands for.
-                    if i > 0 && body_lets.contains(&binding.name) && self.is_taken(&binding.name) {
-                        self.forget_binding(&binding.name);
-                    }
-                }
-                let checked = self.check_declaration_single(body_decl);
-                taken.extend(checked.iter().filter_map(|decl| if let Declaration::Let(binding) = decl { Some(binding.name.clone()) } else { None }));
-                out.extend(checked);
-            }
+            let checked = self.check_block(body);
             self.loop_vars.pop();
-            // The variable ends with the copy, unless a `let` in it took
-            // the name.
-            let after = self.scope.get(&for_decl.binding);
-            if !after.as_ref().is_some_and(|after| Rc::ptr_eq(after, &variable)) {
-                without = after;
-            }
-            self.scope.set(&for_decl.binding, without.clone());
+            bound = lets.clone();
+            out.extend(checked);
         }
+        self.earlier_copy = earlier;
+        bound.keys().for_each(|name| {
+            self.earlier_copy.remove(name);
+        });
         self.in_block = around;
-        let spares = spares.into_iter().filter(|(spare, _)| spare.used.get()).map(|(_, binding)| Declaration::Let(binding));
-        spares.chain(out).collect()
+        out
     }
 
-    /// Binds a second name to what `item`, an unquoted item of the loop at
-    /// `span`, names. `None` when it names nothing.
-    fn bind_spare(&mut self, item: &str, span: Span) -> Option<(Rc<Spare>, LetDecl)> {
-        let pool_type = |state: PoolState| TypeExpr::Pool(PoolType { state, error_rate_percent: None });
+    /// Gives what `item`, an unquoted item of the loop at `span`, stands for
+    /// a second name, and returns it with the `let` that binds it, if it is
+    /// something a run knows of. `None` when `item` names nothing.
+    fn second_name(&mut self, item: &str, span: Span) -> Option<(String, Option<LetDecl>)> {
+        fn copy<V: Clone>(table: &mut Names<V>, from: &str, to: &str) {
+            if let Some(entry) = table.get(from).cloned() {
+                table.insert(to, entry);
+            }
+        }
+        let name = names::second_name(item, next_number());
+        let pool = |state: PoolState| TypeExpr::Pool(PoolType { state, error_rate_percent: None });
         let annotation = self
             .bindings
             .get(item)
             .map(|binding| binding.annotation.clone())
-            .or_else(|| self.pool_bindings.get(item).map(|pool| pool_type(pool.state.clone())))
-            .or_else(|| self.pools.get(item).map(|pool| pool_type(PoolState::Profile(pool.profile))))?;
-        // No identifier has a quote in it.
-        let name = format!("{item}'{}", next_number());
-        let binding = LetDecl { name: name.clone(), annotation, expr: Expr::Variable(item.to_string()), span };
-        fn copy<T: Clone>(table: &mut HashMap<String, T>, from: &str, to: &str) {
-            if let Some(entry) = table.get(from).cloned() {
-                table.insert(to.to_string(), entry);
-            }
+            .or_else(|| self.pool_bindings.get(item).map(|p| pool(p.state.clone())))
+            .or_else(|| self.pools.get(item).map(|p| pool(PoolState::Profile(p.profile))));
+        if annotation.is_none() && !self.strands.contains_key(item) && !self.sequences.contains_key(item) {
+            return None;
         }
+        copy(&mut self.bindings, item, &name);
+        copy(&mut self.pools, item, &name);
         copy(&mut self.pool_bindings, item, &name);
         copy(&mut self.result_bindings, item, &name);
         copy(&mut self.enum_bindings, item, &name);
         copy(&mut self.closures, item, &name);
-        copy(&mut self.closure_decls, item, &name);
-        if let Some(pool) = self.pools.get(item).filter(|_| !self.bindings.contains_key(item) && !self.pool_bindings.contains_key(item)) {
-            let as_declared = ProbPoolType::new(PoolState::Profile(pool.profile), profile_error_rate_percent(pool.profile));
-            self.pool_bindings.insert(name.clone(), as_declared);
-        }
-        self.bindings.insert(name.clone(), binding.clone());
-        let bound = self.scope.get(item);
-        self.scope.set(&name, bound);
-        Some((Rc::new(Spare { name, used: Cell::new(false) }), binding))
-    }
-
-    /// `declaration` with the variables of the loops around it written out as
-    /// the items they stand for in this copy. `None` when there are none.
-    /// Blocks and closures inside it are left as they are: what is in them
-    /// is written out when it is checked, by when it is known which of the
-    /// names something in between has taken.
-    fn written_out(&self, declaration: &Declaration) -> Option<Declaration> {
-        let vars = &self.loop_vars[..];
-        if vars.is_empty() {
-            return None;
-        }
-        Some(match declaration {
-            Declaration::Let(d) => Declaration::Let(LetDecl { expr: write_out(&d.expr, vars), ..d.clone() }),
-            Declaration::Operation(op) => Declaration::Operation(match op {
-                Operation::Store(op) => Operation::Store(write_out_store(op, vars)),
-                Operation::Retrieve(op) => Operation::Retrieve(write_out_retrieve(op, vars)),
-                Operation::Delete(op) => Operation::Delete(write_out_delete(op, vars)),
-                Operation::Assert(op) => Operation::Assert(AssertOp { condition: write_out(&op.condition, vars), ..op.clone() }),
-                // Its two paths are string literals, never a loop variable.
-                Operation::Decode(op) => Operation::Decode(op.clone()),
-            }),
-            // Its files are always quoted; its pools are names like any other.
-            Declaration::Pipeline(d) => Declaration::Pipeline(PipelineDecl {
-                steps: d
-                    .steps
-                    .iter()
-                    .map(|step| match step {
-                        PipelineStep::Store { pool } => PipelineStep::Store { pool: write_out_name(pool, vars) },
-                        step => step.clone(),
-                    })
-                    .collect(),
-                ..d.clone()
-            }),
-            Declaration::If(d) => Declaration::If(IfDecl { condition: write_out(&d.condition, vars), ..d.clone() }),
-            // An unquoted item naming an outer loop's variable takes on the
-            // outer item, quoted or not; a quoted one is never a variable.
-            Declaration::For(d) => {
-                let is_quoted = |i: usize| d.literal_items.get(i).copied().unwrap_or(false);
-                let items = d.items.iter().enumerate().map(|(i, item)| match loop_var(item, vars) {
-                    Some(var) if !is_quoted(i) => (var.item.clone(), var.quoted),
-                    _ => (item.clone(), is_quoted(i)),
-                });
-                let (items, literal_items) = items.unzip();
-                Declaration::For(ForDecl { items, literal_items, files_of: d.files_of.as_ref().map(|pool| write_out_name(pool, vars)), ..d.clone() })
-            }
-            Declaration::Test(_)
-            | Declaration::Import(_)
-            | Declaration::Pool(_)
-            | Declaration::Strand(_)
-            | Declaration::Sequence(_)
-            | Declaration::Function(_)
-            | Declaration::Enum(_) => return None,
-        })
+        copy(&mut self.generic_closures, item, &name);
+        copy(&mut self.strands, item, &name);
+        copy(&mut self.sequences, item, &name);
+        let alias = annotation.map(|annotation| LetDecl { name: name.clone(), annotation, expr: Expr::Variable(item.to_string()), span });
+        Some((name, alias))
     }
 
     /// `for f in files of pool { ... }`, which runs once per file the pool
@@ -788,33 +978,23 @@ impl TypeChecker {
     /// `f` a `File`, and the loop is kept for the interpreter. Its effects
     /// are its body's, whether it runs zero times or many. Names the body
     /// binds, and the loop variable, end with the loop.
-    fn check_files_loop(&mut self, for_decl: &ForDecl, pool: &str) -> Vec<Declaration> {
+    fn check_files_loop(&mut self, for_decl: ForDecl) -> Vec<Declaration> {
+        let pool = for_decl.files_of.as_deref().unwrap_or_default();
         if !self.pools.contains_key(pool) && !self.pool_bindings.contains_key(pool) {
             self.report.error(for_decl.span, "E-FOR-POOL-UNDECLARED", format!(
                 "'for {} in files of {}' names a pool that is not declared{}",
                 for_decl.binding, pool, did_you_mean(self.suggest_pool_name(pool))
             ));
         }
-        let outside = self.clone();
-        self.in_block = true;
-        self.hide_name(&for_decl.binding);
-        self.bindings.insert(for_decl.binding.clone(), LetDecl {
-            name: for_decl.binding.clone(),
-            annotation: TypeExpr::File,
-            expr: Expr::Variable(for_decl.binding.clone()),
-            span: for_decl.span,
-        });
-        self.scope.bind_value(&for_decl.binding, &TypeExpr::File);
-        let mut body = Vec::new();
-        for decl in &for_decl.body {
-            body.extend(self.check_declaration_single(decl));
-        }
+        let outside = self.in_scope();
+        let around = std::mem::replace(&mut self.in_block, true);
+        self.bind_param(&FnParam { name: for_decl.binding.clone(), ty: TypeExpr::File }, for_decl.span);
+        let body = self.check_block(for_decl.body);
         // Every name is what it was before the loop, those a `let` in the
         // body took included.
-        let inside = std::mem::replace(self, outside);
-        self.report = inside.report;
-        self.nested_functions = inside.nested_functions;
-        vec![Declaration::For(ForDecl { body, ..for_decl.clone() })]
+        self.back_to(outside);
+        self.in_block = around;
+        vec![Declaration::For(ForDecl { body, ..for_decl })]
     }
 
     /// Whether a `let` cannot take `name`: a pool, a `Result` or a closure
@@ -830,49 +1010,17 @@ impl TypeChecker {
         self.result_bindings.remove(name);
         self.enum_bindings.remove(name);
         self.closures.remove(name);
-        self.closure_decls.remove(name);
+        self.generic_closures.remove(name);
     }
 
     /// Takes `name` out of every table, for an inner binding of it that is
     /// about to go into the table its type belongs to: left in the others,
-    /// the outer binding would still answer for the name there. Returns
-    /// what it stood for, for `restore_name` to put back.
-    fn hide_name(&mut self, name: &str) -> HiddenName {
-        HiddenName {
-            binding: self.bindings.remove(name),
-            pool: self.pool_bindings.remove(name),
-            result: self.result_bindings.remove(name),
-            enum_name: self.enum_bindings.remove(name),
-            closure: self.closures.remove(name),
-            closure_decl: self.closure_decls.remove(name),
-            strand: self.strands.remove(name),
-            sequence: self.sequences.remove(name),
-            does: self.scope.set(name, None),
-            loop_vars: {
-                let before = self.loop_vars.clone();
-                self.loop_vars.iter_mut().for_each(|var| var.hide(name));
-                before
-            },
-        }
-    }
-
-    fn restore_name(&mut self, name: &str, hidden: HiddenName) {
-        fn put<T>(table: &mut HashMap<String, T>, name: &str, previous: Option<T>) {
-            match previous {
-                Some(previous) => table.insert(name.to_string(), previous),
-                None => table.remove(name),
-            };
-        }
-        put(&mut self.bindings, name, hidden.binding);
-        put(&mut self.pool_bindings, name, hidden.pool);
-        put(&mut self.result_bindings, name, hidden.result);
-        put(&mut self.enum_bindings, name, hidden.enum_name);
-        put(&mut self.closures, name, hidden.closure);
-        put(&mut self.closure_decls, name, hidden.closure_decl);
-        put(&mut self.strands, name, hidden.strand);
-        put(&mut self.sequences, name, hidden.sequence);
-        self.scope.set(name, hidden.does);
-        self.loop_vars = hidden.loop_vars;
+    /// the outer binding would still answer for the name there.
+    fn hide_name(&mut self, name: &str) {
+        self.forget_binding(name);
+        self.strands.remove(name);
+        self.sequences.remove(name);
+        self.loop_vars.iter_mut().for_each(|var| var.hidden |= var.name == name);
     }
 
     /// Resolves a numeric operand in an `if`/`assert` condition: either a
@@ -1037,50 +1185,16 @@ impl TypeChecker {
     }
 
     fn check_let_resolved(&mut self, binding: &LetDecl) {
+        if self.is_taken(&binding.name) && self.earlier_copy.remove(&binding.name).is_some() {
+            self.forget_binding(&binding.name);
+        }
         if self.is_taken(&binding.name) {
             self.report.error(binding.span, "E-BINDING-DUPLICATE", format!("binding '{}' is declared more than once", binding.name));
             return;
         }
 
-        // Effect/confirmation checking must run regardless of whether the
-        // expression produces a Pool type: `infer_expr` returns `None` both
-        // for genuine errors (already reported inside it) AND for a
-        // perfectly valid call to a Void/DnaFile-returning function — the
-        // common shape for a side-effecting function. Bailing out on `None`
-        // before this check would silently skip confirmation checking for
-        // exactly that case.
-        let first_complaint = self.report.diagnostics.len();
         self.check_operations(&binding.expr);
-
-        // A closure literal's own body can call it by the name this binds,
-        // so for one the name is bound before the body is checked, as far as
-        // the body says what it does before its blocks are resolved;
-        // anywhere else the expression still sees whatever the name meant
-        // before.
-        let before = self.scope.get(&binding.name);
-        if matches!(binding.expr, Expr::Closure { .. }) {
-            let (_, itself) = self.effects.let_binding(binding, &self.scope);
-            self.scope.set(&binding.name, Some(itself));
-        }
         self.check_binding_type(binding);
-        self.scope.set(&binding.name, before);
-
-        // What it does, and what the name does from here on, by the bodies
-        // that will run.
-        let resolved = LetDecl { expr: with_resolved_closures(&binding.expr, &self.resolved_closures), ..binding.clone() };
-        let (does, bound) = self.effects.let_binding(&resolved, &self.scope);
-        self.scope.set(&binding.name, Some(bound));
-        if !does.confirmed() {
-            self.report.diagnostics.insert(first_complaint, Diagnostic {
-                level: DiagnosticLevel::Error,
-                code: "E-SYNTHESIS-UNCONFIRMED".to_string(),
-                message: format!(
-                    "binding '{}' has {} effect, and {}",
-                    binding.name, does.effects.worst(), missing_confirmations(does.unconfirmed)
-                ),
-                span: binding.span,
-            });
-        }
         // The name may have stood for an enum value before.
         if !matches!(binding.annotation, TypeExpr::Enum(_)) {
             self.enum_bindings.remove(&binding.name);
@@ -1101,13 +1215,11 @@ impl TypeChecker {
             Expr::DeleteExpr(op) => self.check_delete(op),
             Expr::RetrieveExpr(op) => self.check_retrieve(op),
             // `infer_expr` checks the pool each of these reads, and their
-            // confirmations are part of the binding's (`ProgramEffects::expr`).
+            // confirmations are part of the binding's (`effects::check`).
             Expr::SimulatePool { .. } | Expr::SynthesizePool { .. } | Expr::SequencePool { .. } => {}
             Expr::Variable(_) | Expr::StringLiteral(_) | Expr::Number(_) => {}
-            // A closure's body is a block of its own, which
-            // `check_closure_expr` checks declaration by declaration. Every
-            // place a closure literal can be written either does that or
-            // reports the literal as out of place.
+            // A closure's body is a block of its own, which `check_closures`
+            // checks declaration by declaration.
             Expr::Closure { .. } => {}
             Expr::FunctionCall { name: _, args, explicit_type_args: _ } => args.iter().for_each(|arg| self.check_operations(arg)),
             Expr::BinaryOp { op: _, left, right } => {
@@ -1143,7 +1255,7 @@ impl TypeChecker {
                         binding.name, crate::docgen::render_type(&binding.annotation), crate::docgen::render_type(&ok_ty)
                     ));
                 } else {
-                    self.bindings.insert(binding.name.clone(), binding.clone());
+                    self.bindings.insert(&binding.name, self.as_bound(binding));
                     self.bind_closure_value(binding);
                 }
             }
@@ -1172,7 +1284,7 @@ impl TypeChecker {
                     if let TypeExpr::Pool(PoolType { state, error_rate_percent: Some(rate) }) = &matched_ty {
                         self.pool_bindings.insert(binding.name.clone(), ProbPoolType::new(state.clone(), *rate));
                     }
-                    self.bindings.insert(binding.name.clone(), binding.clone());
+                    self.bindings.insert(&binding.name, self.as_bound(binding));
                     self.bind_closure_value(binding);
                 }
             }
@@ -1195,7 +1307,7 @@ impl TypeChecker {
                     ));
                 } else {
                     self.result_bindings.insert(binding.name.clone(), (ok, err));
-                    self.bindings.insert(binding.name.clone(), binding.clone());
+                    self.bindings.insert(&binding.name, self.as_bound(binding));
                 }
             }
             return;
@@ -1211,7 +1323,7 @@ impl TypeChecker {
                     ));
                 } else {
                     self.result_bindings.insert(binding.name.clone(), (ok, err));
-                    self.bindings.insert(binding.name.clone(), binding.clone());
+                    self.bindings.insert(&binding.name, self.as_bound(binding));
                 }
             }
             return;
@@ -1233,7 +1345,7 @@ impl TypeChecker {
                         binding.name, crate::docgen::render_type(&binding.annotation), crate::docgen::render_type(&constructed)
                     ));
                 } else {
-                    self.bindings.insert(binding.name.clone(), binding.clone());
+                    self.bindings.insert(&binding.name, self.as_bound(binding));
                     self.enum_bindings.insert(binding.name.clone(), enum_name.clone());
                 }
             }
@@ -1245,19 +1357,32 @@ impl TypeChecker {
         // the same reason `Match` is: it needs its own dispatch, not
         // either of the other two.
         if let Expr::Closure { type_params, params, return_type, body, span } = &binding.expr {
-            // Self-recursion: pre-register this binding's own name using
-            // the ANNOTATION's declared signature (the body hasn't been
-            // checked yet) so `check_closure_expr`'s internal clone of
-            // `self.closures`/`self.closure_decls` (capture) already
-            // includes this closure's own name pointing at itself --
-            // exactly how a self-recursive named function already works,
-            // just via `let`-binding instead of a top-level declaration.
-            // Rolled back below if the body turns out not to actually
-            // match its own declared type, so a broken self-reference
-            // never leaks into whatever's checked next.
-            let pre_registered = if let TypeExpr::Fn(param_types, ret, _) = &binding.annotation {
-                self.closures.insert(binding.name.clone(), (type_params.clone(), param_types.clone(), (**ret).clone()));
-                self.closure_decls.insert(binding.name.clone(), (next_number(), FunctionDecl {
+            // A closure literal's own type never names an effect ceiling --
+            // only the *slot* it's bound into does. So the ceiling is erased
+            // from the binding's declared type before this structural
+            // comparison; `effects::check` holds the closure to it.
+            let own = closure_type(params, return_type);
+            let annotation_erased = match &binding.annotation {
+                TypeExpr::Fn(p, r, _) => TypeExpr::Fn(p.clone(), r.clone(), None),
+                other => other.clone(),
+            };
+            if own != annotation_erased {
+                self.report.error(binding.span, "E-BINDING-TYPE-MISMATCH", format!(
+                    "binding '{}' is annotated as {} but this closure's own type is {}",
+                    binding.name, crate::docgen::render_type(&binding.annotation), crate::docgen::render_type(&own)
+                ));
+                return;
+            }
+            // Its body, checked after this, can call it by its name, as a
+            // named function's can.
+            let taken = params.iter().map(|p| p.ty.clone()).collect();
+            self.closures.insert(&binding.name, (type_params.clone(), taken, return_type.clone()));
+            self.bindings.insert(&binding.name, self.as_bound(binding));
+            self.generic_closures.remove(&binding.name);
+            if !type_params.is_empty() {
+                let mut scope = self.closure_body_checker();
+                scope.loop_vars.iter_mut().for_each(|var| var.hidden |= var.name == binding.name);
+                let decl = Rc::new(FunctionDecl {
                     name: binding.name.clone(),
                     type_params: type_params.clone(),
                     params: params.clone(),
@@ -1265,61 +1390,8 @@ impl TypeChecker {
                     body: body.clone(),
                     span: *span,
                     doc: None,
-                }));
-                true
-            } else {
-                false
-            };
-            let closure_ty = self.check_closure_expr(type_params, params, return_type, body, *span);
-            // A closure literal's own inferred type never carries an
-            // effect annotation (see `check_closure_expr`'s own
-            // construction site) -- only the *slot* it's bound into
-            // does. So the annotation field is erased from the
-            // BINDING's own declared type before this structural
-            // comparison, and validated separately, right after, via
-            // `check_fn_effect_compatibility` -- comparing them directly
-            // would make any annotated `Fn(...)` binding permanently
-            // unsatisfiable (`Some(...)` can never structurally equal
-            // `None`).
-            let annotation_erased = match &binding.annotation {
-                TypeExpr::Fn(p, r, _) => TypeExpr::Fn(p.clone(), r.clone(), None),
-                other => other.clone(),
-            };
-            let declared_effect = match &binding.annotation {
-                TypeExpr::Fn(_, _, effect) => *effect,
-                _ => None,
-            };
-            match closure_ty {
-                Some(closure_ty) if closure_ty == annotation_erased => {
-                    if let TypeExpr::Fn(param_types, ret, _) = closure_ty {
-                        self.check_fn_effect_compatibility(declared_effect, &binding.expr, binding.span);
-                        // A later check of a generic one's body starts from
-                        // the body that runs: the variables of the loops
-                        // around it mean nothing outside them.
-                        let resolved = self.resolved_closures.get(&(body.as_ptr() as usize));
-                        if let (Some(resolved), Some((_, decl))) = (resolved, self.closure_decls.get_mut(&binding.name)) {
-                            decl.body = resolved.clone();
-                        }
-                        self.closures.insert(binding.name.clone(), (type_params.clone(), param_types, *ret));
-                        self.bindings.insert(binding.name.clone(), binding.clone());
-                    }
-                }
-                Some(closure_ty) => {
-                    self.report.error(binding.span, "E-BINDING-TYPE-MISMATCH", format!(
-                        "binding '{}' is annotated as {} but this closure's own type is {}",
-                        binding.name, crate::docgen::render_type(&binding.annotation), crate::docgen::render_type(&closure_ty)
-                    ));
-                    if pre_registered {
-                        self.closures.remove(&binding.name);
-                        self.closure_decls.remove(&binding.name);
-                    }
-                }
-                None => {
-                    if pre_registered {
-                        self.closures.remove(&binding.name);
-                        self.closure_decls.remove(&binding.name);
-                    }
-                }
+                });
+                self.generic_closures.insert(&binding.name, Rc::new(GenericClosure { number: next_number(), decl, scope }));
             }
             return;
         }
@@ -1342,7 +1414,7 @@ impl TypeChecker {
                         ));
                     } else {
                         self.result_bindings.insert(binding.name.clone(), (ok, err));
-                        self.bindings.insert(binding.name.clone(), binding.clone());
+                        self.bindings.insert(&binding.name, self.as_bound(binding));
                     }
                 }
                 _ => {
@@ -1402,7 +1474,18 @@ impl TypeChecker {
         }
 
         self.pool_bindings.insert(binding.name.clone(), inferred);
-        self.bindings.insert(binding.name.clone(), binding.clone());
+        self.bindings.insert(&binding.name, self.as_bound(binding));
+    }
+
+    /// `binding` as `bindings` keeps it. Its expression is only of interest
+    /// for the program's own, to tools (`SymbolTable`); a body's may hold
+    /// more bodies, which would be copied once for each one around them.
+    fn as_bound(&self, binding: &LetDecl) -> LetDecl {
+        if self.in_callable {
+            LetDecl { name: binding.name.clone(), annotation: binding.annotation.clone(), expr: Expr::Variable(binding.name.clone()), span: binding.span }
+        } else {
+            binding.clone()
+        }
     }
 
     /// Checks a `let` whose RHS is an ordinary value rather than a Pool,
@@ -1474,7 +1557,7 @@ impl TypeChecker {
                 self.enum_bindings.insert(binding.name.clone(), name.clone());
             }
             self.bind_closure_value(binding);
-            self.bindings.insert(binding.name.clone(), binding.clone());
+            self.bindings.insert(&binding.name, self.as_bound(binding));
         }
         true
     }
@@ -1482,7 +1565,7 @@ impl TypeChecker {
     /// A closure value obtained from a call (`let f: Fn() -> T = make_f()`),
     /// `?`, a `match` or another binding is callable through `f()` the same
     /// way an `Fn`-typed parameter is: its signature comes from the type.
-    /// What calling it does is up to `effects::ProgramEffects::bind`.
+    /// What calling it does is up to `effects::check`.
     fn bind_closure_value(&mut self, binding: &LetDecl) {
         if let TypeExpr::Fn(param_types, ret, _) = &binding.annotation {
             self.closures.insert(binding.name.clone(), (Vec::new(), param_types.clone(), (**ret).clone()));
@@ -1509,7 +1592,7 @@ impl TypeChecker {
             // No external context available in this generic path -- see
             // `check_ok_expr`/`check_err_expr`'s own doc comments for
             // where context-aware callers (`check_let`, `check_match`,
-            // `check_function`/`check_closure_expr`'s tail validation)
+            // `check_function`/`check_closure_body`'s tail validation)
             // supply it instead.
             Expr::Ok(inner) => self.check_ok_expr(inner, None, span),
             Expr::Err(inner) => self.check_err_expr(inner, None, span),
@@ -1528,7 +1611,7 @@ impl TypeChecker {
             // Closures resolve first, same priority as `infer_expr`'s own
             // `FunctionCall` arm -- see its comment for why.
             Expr::FunctionCall { name, args, .. } if self.closures.contains_key(name) => {
-                let (type_params, param_types, return_type) = self.closures[name].clone();
+                let (type_params, param_types, return_type) = self.closures.get(name).cloned()?;
                 if !matches!(return_type, TypeExpr::Result(_, _)) {
                     return None;
                 }
@@ -1607,7 +1690,7 @@ impl TypeChecker {
             // `TypeChecker::enum_bindings`'s own doc comment.
             Expr::Variable(name) => self.enum_bindings.get(name).cloned(),
             Expr::FunctionCall { name, args, .. } if self.closures.contains_key(name) => {
-                let (type_params, params, return_type) = self.closures[name].clone();
+                let (type_params, params, return_type) = self.closures.get(name).cloned()?;
                 match self.check_closure_call_args(name, &type_params, &params, &return_type, args, span) {
                     Some(TypeExpr::Enum(n)) => Some(n),
                     _ => None,
@@ -1656,15 +1739,7 @@ impl TypeChecker {
             self.report.error(span, "E-MATCH-UNRECOGNIZED-SCRUTINEE", "'match' can only scrutinize a Result<T, E>-typed expression or a declared enum-typed expression");
             return None;
         };
-        let declared_variants: Vec<VariantSignature> = match &kind {
-            ScrutineeKind::Result { ok_ty, err_ty } => vec![
-                VariantSignature { name: "Ok".to_string(), payload_ty: Some(ok_ty.clone()) },
-                VariantSignature { name: "Err".to_string(), payload_ty: Some(err_ty.clone()) },
-            ],
-            ScrutineeKind::UserEnum { decl } => {
-                decl.variants.iter().map(|v| VariantSignature { name: v.name.clone(), payload_ty: v.payload.clone() }).collect()
-            }
-        };
+        let declared_variants = kind.variants();
 
         // Pass 1: shape-check the arm list itself -- unknown variant
         // names, a wildcard that isn't last, duplicate arms for the same
@@ -1711,11 +1786,10 @@ impl TypeChecker {
         let mut any_failed = false;
         for arm in arms {
             let pattern_ty = arm.variant.as_ref().and_then(|n| declared_variants.iter().find(|v| &v.name == n)).and_then(|v| v.payload_ty.clone());
-            let hidden = arm.binding.as_deref().zip(pattern_ty.as_ref()).map(|(name, ty)| (name, self.bind_pattern(name, ty, arm.span)));
+            let around = self.in_scope();
+            self.bind_arm(arm, &declared_variants);
             let checked = self.check_match_arm_general(&arm.body, arm.binding.as_deref(), pattern_ty.as_ref(), &declared_variants, arm.span);
-            if let Some((name, hidden)) = hidden {
-                self.restore_name(name, hidden);
-            }
+            self.back_to(around);
             match checked {
                 Some(ty) => resolved.push((arm.span, ty)),
                 None => any_failed = true,
@@ -1751,24 +1825,19 @@ impl TypeChecker {
     /// the payload, whatever it stood for outside. A closure payload is
     /// callable and can be passed on like any other closure; its body is
     /// out of sight, so it counts as doing anything unless its type names a
-    /// ceiling, which `check_enum_construct` enforced where the enum value
-    /// was built. A payload with no table of values here (a pool, a strand
+    /// ceiling, which it was held to where the enum value was built. A
+    /// payload with no table of values here (a pool, a strand
     /// or a sequence) only hides what the name stood for as a value, so
     /// that the name of a pool in scope can still be written after `into`.
-    /// Returns what the name stood for, for `restore_name`.
-    fn bind_pattern(&mut self, name: &str, ty: &TypeExpr, span: Span) -> HiddenName {
-        let hidden = self.hide_name(name);
-        match ty {
-            TypeExpr::Pool(_) | TypeExpr::Strand | TypeExpr::Sequence => {
-                self.pool_bindings.extend(hidden.pool.clone().map(|pool| (name.to_string(), pool)));
-                self.strands.extend(hidden.strand.map(|span| (name.to_string(), span)));
-                self.sequences.extend(hidden.sequence.map(|span| (name.to_string(), span)));
-            }
-            _ => self.bind_param(&FnParam { name: name.to_string(), ty: ty.clone() }, span),
+    /// The caller puts back what the name stood for (`back_to`).
+    fn bind_pattern(&mut self, name: &str, ty: &TypeExpr, span: Span) {
+        let around = self.in_scope();
+        self.bind_param(&FnParam { name: name.to_string(), ty: ty.clone() }, span);
+        if matches!(ty, TypeExpr::Pool(_) | TypeExpr::Strand | TypeExpr::Sequence) {
+            self.pool_bindings = around.pool_bindings;
+            self.strands = around.strands;
+            self.sequences = around.sequences;
         }
-        // As a value from out of sight, not as a parameter a caller fills.
-        self.scope.bind_value(name, ty);
-        hidden
     }
 
     /// A match arm's body is one of: the pattern variable itself (the
@@ -1929,12 +1998,12 @@ impl TypeChecker {
                 None
             }
             // A closure payload is checked like a closure argument to a
-            // `Fn` parameter: its signature must match, and a ceiling on
-            // the payload type must cover what the closure does. Whatever
+            // `Fn` parameter: its signature must match (and `effects::check`
+            // holds it to a ceiling on the payload type). Whatever
             // that reports, the value is still of this enum, so a later
             // `match` on it is not reported a second time.
-            (Some(TypeExpr::Fn(params, ret, effect)), Some(payload_expr)) => {
-                self.check_fn_typed_arg(params, ret, *effect, payload_expr, &format!("{enum_name}::{variant}"), span);
+            (Some(TypeExpr::Fn(params, ret, _)), Some(payload_expr)) => {
+                self.check_fn_typed_arg(params, ret, payload_expr, &format!("{enum_name}::{variant}"), span);
                 Some(TypeExpr::Enum(enum_name.to_string()))
             }
             (Some(expected_ty), Some(payload_expr)) => match self.infer_value_type(payload_expr, span) {
@@ -1947,8 +2016,6 @@ impl TypeChecker {
                     None
                 }
                 None => {
-                    // Its body was never looked at, so it cannot pass in
-                    // silence.
                     if matches!(payload_expr, Expr::Closure { .. }) {
                         self.report.error(span, "E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH", format!(
                             "'{}::{}' expects a payload of type {}, got a closure",
@@ -2026,7 +2093,7 @@ impl TypeChecker {
     /// `Ok(<expr>)`'s validity: `<expr>`'s own type becomes the `Ok`
     /// side (via `infer_value_type`); the `Err` side is `expected_err`
     /// if the caller has context (`check_let`'s annotation,
-    /// `check_function`/`check_closure_expr`'s declared return type) or
+    /// `check_function`/`check_closure_body`'s declared return type) or
     /// defaults to `Str` -- the only error type anywhere in the language
     /// -- when it doesn't (`infer_result_expr`'s own generic path).
     fn check_ok_expr(&mut self, inner: &Expr, expected_err: Option<&TypeExpr>, span: Span) -> Option<(TypeExpr, TypeExpr)> {
@@ -2052,22 +2119,21 @@ impl TypeChecker {
         Some((ok_ty, TypeExpr::Str))
     }
 
-    /// `fn(params) -> return_type { body }` in expression position -- see
-    /// `Expr::Closure`'s doc comment in ast.rs for the capture rationale.
-    /// Returns the closure's own `Fn(param_types, return_type)` type on
-    /// success. Deliberately its own small validation block rather than
-    /// sharing `check_function`'s return-type-validation verbatim -- see
+    /// Checks the body of `fn(params) -> return_type { body }` and returns it
+    /// resolved -- see `Expr::Closure`'s doc comment in ast.rs for the
+    /// capture rationale. Deliberately its own small validation block rather
+    /// than sharing `check_function`'s return-type-validation verbatim -- see
     /// this project's stated preference for additive changes over
     /// invasive refactors of already-well-tested code.
-    /// `type_params` (`fn<T, U>(...)`) needs no special handling in this
-    /// function's own body-checking: a `Pool<T>`-typed parameter's
+    /// Type parameters (`fn<T, U>(...)`) need no special handling here: a
+    /// `Pool<T>`-typed parameter's
     /// `PoolState::Var` already flows through `pool_bindings` completely
     /// generically (confirmed for named functions when generics first
-    /// shipped), so the only place `type_params` actually matters is at
+    /// shipped), so the only place they actually matter is at
     /// the *call site* (`check_closure_call_args`), which needs the
     /// declared list to check every one was actually resolved -- the
     /// same reason `FunctionDecl::type_params` exists.
-    fn check_closure_expr(&mut self, _type_params: &[String], params: &[FnParam], return_type: &TypeExpr, body: &[Declaration], span: Span) -> Option<TypeExpr> {
+    fn check_closure_body(&mut self, params: &[FnParam], return_type: &TypeExpr, body: Vec<Declaration>, span: Span) -> Vec<Declaration> {
         let mut param_names = HashSet::new();
         for param in params {
             if !param_names.insert(&param.name) {
@@ -2093,20 +2159,13 @@ impl TypeChecker {
             closure_checker.bind_param(param, span);
         }
 
-        let mut desugared_body = Vec::new();
-        for decl in body {
-            desugared_body.extend(closure_checker.check_declaration_single(decl));
-        }
-        if !body.is_empty() {
-            self.resolved_closures.insert(body.as_ptr() as usize, desugared_body.clone());
-        }
-
+        let desugared_body = closure_checker.check_block(body);
         self.report.diagnostics.extend(closure_checker.report.diagnostics);
 
         // Mirrors `check_function`'s return validation, including the
         // "unwrapped tail auto-wraps at the boundary" rule for Result.
         let ok = match return_type {
-            TypeExpr::Result(expected_ok, expected_err) => match desugared_body.last() {
+            TypeExpr::Result(expected_ok, expected_err) => match last_that_runs(&desugared_body) {
                 Some(Declaration::Let(last_binding))
                     if matches!(last_binding.expr, Expr::Try(_))
                         || (matches!(last_binding.expr, Expr::Match { .. }) && !matches!(last_binding.annotation, TypeExpr::Result(_, _))) =>
@@ -2119,7 +2178,7 @@ impl TypeChecker {
                     .is_some_and(|(ok, err)| ok == expected_ok.as_ref() && err == expected_err.as_ref()),
                 _ => false,
             },
-            TypeExpr::Pool(expected) => match desugared_body.last() {
+            TypeExpr::Pool(expected) => match last_that_runs(&desugared_body) {
                 Some(Declaration::Let(last_binding)) => {
                     closure_checker.pool_bindings.get(&last_binding.name).is_some_and(|actual| actual.state == expected.state)
                 }
@@ -2137,9 +2196,8 @@ impl TypeChecker {
                 "this closure is declared to return {} but its body does not produce that",
                 crate::docgen::render_type(return_type)
             ));
-            return None;
         }
-        Some(TypeExpr::Fn(params.iter().map(|p| p.ty.clone()).collect(), Box::new(return_type.clone()), None))
+        desugared_body
     }
 
     /// Validates a call's arguments against a closure's own `(param_types,
@@ -2205,8 +2263,8 @@ impl TypeChecker {
                         }
                     }
                 }
-                TypeExpr::Fn(expected_params, expected_return, expected_effect) => {
-                    self.check_fn_typed_arg(expected_params, expected_return, *expected_effect, arg, name, span);
+                TypeExpr::Fn(expected_params, expected_return, _) => {
+                    self.check_fn_typed_arg(expected_params, expected_return, arg, name, span);
                 }
                 TypeExpr::Void => self.check_void_argument(arg, name, span),
                 _ => self.check_value_argument(expected, arg, name, span),
@@ -2222,8 +2280,10 @@ impl TypeChecker {
             }
         }
         if !type_params.is_empty() {
-            if let Some((number, closure)) = self.closure_decls.get(name).cloned() {
-                self.check_instantiation(Self::closure_body_checker, &format!("closure {number}"), &closure, &substitution, span);
+            if let Some(closure) = self.generic_closures.get(name).cloned() {
+                let mut scope = closure.scope.clone();
+                scope.generic_closures.insert(name, closure.clone());
+                self.check_instantiation(scope, &format!("closure {}", closure.number), &closure.decl, &substitution, span);
             }
         }
         Some(substitute_pool_state(return_type, &substitution))
@@ -2313,10 +2373,9 @@ impl TypeChecker {
     /// Checks an argument for a `Void` parameter. What such a parameter
     /// takes is not held to a type (the built-ins declare their loosely
     /// typed parameters `Void`), but the argument runs like any other, so
-    /// everything in it is checked: a call's own arguments, and the bodies
-    /// of the closures among them. And it cannot be a closure itself, since
-    /// a call in the callee to a function with the parameter's name would
-    /// run it instead.
+    /// everything in it is checked, a call's own arguments included. And it
+    /// cannot be a closure itself, since a call in the callee to a function
+    /// with the parameter's name would run it instead.
     fn check_void_argument(&mut self, arg: &Expr, param_name: &str, span: Span) {
         let ty = self.argument_type(arg, span);
         if matches!(arg, Expr::Closure { .. }) || matches!(ty, Some(TypeExpr::Fn(..))) {
@@ -2326,12 +2385,13 @@ impl TypeChecker {
 
     /// Validates one `Fn(...)`-typed argument -- either a bare
     /// `Expr::Variable` naming an already-bound closure (looked up in
-    /// `self.closures`) or an inline `Expr::Closure` literal (type-checked
-    /// on the spot via `check_closure_expr`) -- against the parameter's
+    /// `self.closures`) or an inline `Expr::Closure` literal, whose body
+    /// `check_closures` checks -- against the parameter's
     /// declared signature. Reuses `E-ARG-TYPE-MISMATCH` for both "wrong
     /// signature" and "not a closure at all" -- the same code an ordinary
-    /// mismatched argument already reports.
-    fn check_fn_typed_arg(&mut self, expected_params: &[TypeExpr], expected_return: &TypeExpr, expected_effect: Option<FnEffectAnnotation>, arg: &Expr, param_name: &str, span: Span) {
+    /// mismatched argument already reports. A ceiling on the parameter is
+    /// `effects::check`'s to enforce.
+    fn check_fn_typed_arg(&mut self, expected_params: &[TypeExpr], expected_return: &TypeExpr, arg: &Expr, param_name: &str, span: Span) {
         let actual = match arg {
             // Only the signature matters for this structural comparison
             // -- `type_params` is dropped. A generic closure argument's
@@ -2340,12 +2400,7 @@ impl TypeChecker {
             // two identically-named-but-independently-declared type
             // parameters compare equal elsewhere in this file.
             Expr::Variable(name) => self.closures.get(name).cloned().map(|(_, params, ret)| (params, ret)),
-            Expr::Closure { type_params, params, return_type, body, span: closure_span } => {
-                match self.check_closure_expr(type_params, params, return_type, body, *closure_span) {
-                    Some(TypeExpr::Fn(actual_params, actual_return, _)) => Some((actual_params, *actual_return)),
-                    _ => return,
-                }
-            }
+            Expr::Closure { params, return_type, .. } => Some((params.iter().map(|p| p.ty.clone()).collect(), return_type.clone())),
             _ => None,
         };
         match actual {
@@ -2359,63 +2414,11 @@ impl TypeChecker {
                         actual_params.iter().map(crate::docgen::render_type).collect::<Vec<_>>().join(", "),
                         crate::docgen::render_type(&actual_return),
                     ));
-                } else {
-                    self.check_fn_effect_compatibility(expected_effect, arg, span);
                 }
             }
             None => {
                 self.report.error(span, "E-ARG-TYPE-MISMATCH", format!("argument for parameter '{}' must be a closure", param_name));
             }
-        }
-    }
-
-    /// The soundness-critical check that makes an effect-annotated
-    /// `Fn(...)` type actually sound, not just decorative: whenever a
-    /// concrete closure expression is bound into an annotated slot (an
-    /// argument passed to an annotated parameter, a closure literal
-    /// assigned to an annotated `let`, or an enum payload), everything a
-    /// call to it may do must already be confirmed and must fall within the
-    /// declared ceiling. This single check, reused at every
-    /// concrete-binding site, is what lets a call to the *parameter itself*
-    /// be trusted to stay within the ceiling inside `effects.rs` without
-    /// ever needing to see the real body at that inner call site -- by
-    /// induction, every value that could ever reach it was already checked
-    /// here, wherever it was concretely bound.
-    ///
-    /// `expr` is resolved the same way regardless of shape: a literal by
-    /// its body, a name by what it was bound to where it was bound (a
-    /// `let`-bound closure's body, an annotated parameter's own ceiling, or
-    /// nothing at all for a closure from out of sight). Its own parameters
-    /// without a ceiling, and any it captured, count as every effect
-    /// (`Callable::under_ceiling`).
-    fn check_fn_effect_compatibility(&mut self, expected: Option<FnEffectAnnotation>, expr: &Expr, span: Span) {
-        let Some(expected) = expected else { return };
-        let Some(closure) = self.effects.closure(&with_resolved_closures(expr, &self.resolved_closures), &self.scope) else { return };
-        let actual = closure.under_ceiling();
-        match expr {
-            Expr::Variable(name) if !closure.is_traced() => {
-                self.report.error(span, "E-FN-EFFECT-ARG-MISMATCH", format!(
-                    "'{}' holds a closure whose body the checker cannot see (a parameter without a ceiling, a function's return value, an enum payload, or a binding of one of these), so it may do anything; give the `Fn` type it comes through a `confirm {}` ceiling",
-                    name,
-                    expected.keyword(),
-                ));
-            }
-            // Every kind of effect the closure may have must fit, not just
-            // its worst: one that stores and deletes fits neither ceiling.
-            _ if !actual.within(expected) => {
-                self.report.error(span, "E-FN-EFFECT-ARG-MISMATCH", format!(
-                    "this closure's real effect is {}, which doesn't fall within the parameter's declared confirm {}",
-                    actual,
-                    expected.keyword(),
-                ));
-            }
-            _ if !closure.confirmed() => {
-                self.report.error(span, "E-FN-EFFECT-ARG-MISMATCH", format!(
-                    "this closure has {} effect but isn't itself confirmed (missing its own confirm inside its body)",
-                    actual.worst(),
-                ));
-            }
-            _ => {}
         }
     }
 
@@ -2552,8 +2555,8 @@ impl TypeChecker {
                                 }
                             }
                         }
-                    } else if let TypeExpr::Fn(expected_params, expected_return, expected_effect) = &param.ty {
-                        self.check_fn_typed_arg(expected_params, expected_return, *expected_effect, arg, &param.name, span);
+                    } else if let TypeExpr::Fn(expected_params, expected_return, _) = &param.ty {
+                        self.check_fn_typed_arg(expected_params, expected_return, arg, &param.name, span);
                     } else if param.ty != TypeExpr::Void {
                         self.check_value_argument(&param.ty, arg, &param.name, span);
                     } else {
@@ -2591,7 +2594,8 @@ impl TypeChecker {
                     }
                 }
                 if !func.type_params.is_empty() {
-                    self.check_instantiation(Self::function_body_checker, "function", &func, &substitution, span);
+                    let scope = self.function_body_checker(self.declared_with.get(name).cloned().unwrap_or_else(|| self.constants()));
+                    self.check_instantiation(scope, "function", &func, &substitution, span);
                 }
 
                 let return_type = substitute_pool_state(&func.return_type, &substitution);
@@ -2626,7 +2630,7 @@ impl TypeChecker {
             // resolved through `check_match`, never by recursing into
             // this function, so it's `None` here too, same as `Try`.
             // `Closure` is `Fn(...)`-shaped, never `Pool<...>`-shaped --
-            // resolved through `check_closure_expr`/`self.closures`,
+            // resolved through `closure_type`/`self.closures`,
             // never by recursing into this function.
             // `Ok`/`Err` are `Result`-shaped, never `Pool<...>`-shaped --
             // resolved through `infer_result_expr`/`infer_value_type`,
@@ -2648,12 +2652,13 @@ impl TypeChecker {
     /// for `Expr::Variable`/pool-source references, so the suggestion
     /// pool spans all of them, not just one namespace.
     fn suggest_pool_name(&self, target: &str) -> Option<String> {
-        let candidates: Vec<String> = self.pools.keys()
+        let mut candidates: Vec<String> = self.pools.keys()
             .chain(self.pool_bindings.keys())
             .chain(self.strands.keys())
             .chain(self.sequences.keys())
-            .cloned()
+            .map(|name| names::first_name(name).to_string())
             .collect();
+        candidates.sort_unstable();
         suggest_name(target, &candidates)
     }
 
@@ -2661,8 +2666,8 @@ impl TypeChecker {
     /// falls back to the built-ins (`stdlib::builtin_functions`) -- a
     /// program redeclaring a built-in's name shadows it, the same
     /// precedence `effects::function_table` gives it.
-    fn lookup_function(&self, name: &str) -> Option<FunctionDecl> {
-        self.functions.get(name).cloned().or_else(|| crate::stdlib::builtin_functions().get(name).cloned())
+    fn lookup_function(&self, name: &str) -> Option<Rc<FunctionDecl>> {
+        self.functions.get(name).cloned().or_else(|| crate::stdlib::builtin_functions().remove(name).map(Rc::new))
     }
 
     /// Every name `Expr::FunctionCall` could resolve to -- user-declared
@@ -2718,7 +2723,6 @@ impl TypeChecker {
         // Inside the body the name is the parameter, whatever a closure
         // captured, or the program declared, under the same name.
         self.hide_name(&param.name);
-        self.scope.bind_param(&param.name, &param.ty);
         match &param.ty {
             TypeExpr::Pool(pool_type) => {
                 self.pool_bindings.insert(
@@ -2788,19 +2792,31 @@ impl TypeChecker {
         }
     }
 
-    /// The checker a named function's body starts from: the program's
-    /// compile-time constants declared before it (simulated and recovered
-    /// pools, strands, sequences), but no top-level run-time values,
+    /// What the program's functions can name at this point: its
+    /// compile-time constants declared so far (simulated and recovered
+    /// pools, strands, sequences), and not what a body binds by the same
+    /// names.
+    fn constants(&self) -> Constants {
+        self.constants.clone().unwrap_or_else(|| self.constants_here())
+    }
+
+    fn constants_here(&self) -> Constants {
+        Constants { pools: self.pools.clone(), pool_bindings: self.pool_bindings.clone(), strands: self.strands.clone(), sequences: self.sequences.clone() }
+    }
+
+    /// The checker a named function's body starts from: compile-time
+    /// constants, but no top-level run-time values,
     /// because each call starts from an empty run-time environment.
-    fn function_body_checker(&self) -> TypeChecker {
+    fn function_body_checker(&self, constants: Constants) -> TypeChecker {
         TypeChecker {
-            pools: self.pools.clone(),
-            pool_bindings: self.pool_bindings.clone(),
-            strands: self.strands.clone(),
-            sequences: self.sequences.clone(),
+            pools: constants.pools.clone(),
+            pool_bindings: constants.pool_bindings.clone(),
+            strands: constants.strands.clone(),
+            sequences: constants.sequences.clone(),
+            constants: Some(constants),
+            declared_with: self.declared_with.clone(),
             functions: self.functions.clone(),
             enums: self.enums.clone(),
-            effects: self.effects.clone(),
             instances: self.instances.clone(),
             in_callable: true,
             ..Default::default()
@@ -2815,21 +2831,22 @@ impl TypeChecker {
         TypeChecker {
             pools: self.pools.clone(),
             functions: self.functions.clone(),
+            constants: Some(self.constants()),
+            declared_with: self.declared_with.clone(),
             pool_bindings: self.pool_bindings.clone(),
             bindings: self.bindings.clone(),
             result_bindings: self.result_bindings.clone(),
             strands: self.strands.clone(),
             sequences: self.sequences.clone(),
             closures: self.closures.clone(),
-            closure_decls: self.closure_decls.clone(),
-            effects: self.effects.clone(),
-            scope: self.scope.clone(),
+            generic_closures: self.generic_closures.clone(),
             enums: self.enums.clone(),
             enum_bindings: self.enum_bindings.clone(),
             instances: self.instances.clone(),
             type_substitution: self.type_substitution.clone(),
             nested_functions: self.nested_functions.clone(),
             loop_vars: self.loop_vars.clone(),
+            earlier_copy: self.earlier_copy.clone(),
             in_callable: true,
             ..Default::default()
         }
@@ -2838,7 +2855,7 @@ impl TypeChecker {
     /// Reports the diagnostics a generic body raises only once its type
     /// parameters are concrete, such as a Nanopore-only warning that
     /// cannot fire against an abstract `P`. Checks the body twice from the
-    /// same starting scope (`make_checker`), once as declared and once
+    /// scope it is written in (`scope`), once as declared and once
     /// with `substitution` applied to its parameters, and reports at the
     /// call's `span` each diagnostic that only the concrete check raised.
     /// Does nothing while a type parameter is still abstract (a call from
@@ -2852,9 +2869,9 @@ impl TypeChecker {
     /// and closures that share a name.
     fn check_instantiation(
         &mut self,
-        make_checker: fn(&TypeChecker) -> TypeChecker,
+        scope: TypeChecker,
         declared: &str,
-        callee: &FunctionDecl,
+        callee: &Rc<FunctionDecl>,
         substitution: &HashMap<String, PoolState>,
         span: Span,
     ) {
@@ -2876,8 +2893,6 @@ impl TypeChecker {
             return;
         }
         let mut path = vec![Step::Call { instance, call: span }];
-        // The body has any loop variables written out already.
-        let scope = TypeChecker { loop_vars: Vec::new(), ..make_checker(self) };
         let mut found = Instance { key, callee: callee.clone(), substitution: substitution.clone(), scope, path: Vec::new() };
         if let Some(waiting) = &self.instances.waiting {
             path.extend((0..self.instances.untaken).map(|_| Step::Untaken));
@@ -2915,9 +2930,7 @@ impl TypeChecker {
                 for param in params {
                     checker.bind_param(param, callee.span);
                 }
-                for decl in &callee.body {
-                    checker.check_declaration_single(decl);
-                }
+                checker.check_block(callee.body.clone());
                 checker.report.diagnostics
             };
             let noted = Rc::new(RefCell::new(HashSet::new()));
@@ -2945,7 +2958,7 @@ impl TypeChecker {
         }
     }
 
-    fn check_function(&mut self, func: &FunctionDecl) -> FunctionDecl {
+    fn check_function(&mut self, mut func: FunctionDecl) -> FunctionDecl {
         if self.functions_predeclared && self.in_block {
             self.report.warning(func.span, "E-FUNCTION-NESTED", format!(
                 "function '{}' is declared inside an `if` or a loop, where nothing can call it; declare it outside, or bind a closure with `let`",
@@ -2956,12 +2969,12 @@ impl TypeChecker {
             // A different span under this name is the duplicate already
             // diagnosed by `predeclare_functions`.
             if self.functions.get(&func.name).is_some_and(|decl| decl.span != func.span) {
-                return func.clone();
+                return func;
             }
         } else {
             if self.functions.contains_key(&func.name) {
                 self.report.error(func.span, "E-FUNCTION-DUPLICATE", format!("function '{}' is declared more than once", func.name));
-                return func.clone();
+                return func;
             }
             if self.in_callable {
                 // Only the program's own functions exist when it runs. One
@@ -2974,8 +2987,7 @@ impl TypeChecker {
                 ));
                 self.nested_functions.insert(func.name.clone());
             } else {
-                Rc::make_mut(&mut self.functions).insert(func.name.clone(), func.clone());
-                self.effects = Rc::new(self.effects.with_function(func));
+                Rc::make_mut(&mut self.functions).insert(func.name.clone(), Rc::new(func.clone()));
             }
         }
 
@@ -2986,10 +2998,14 @@ impl TypeChecker {
             }
         }
 
-        let mut body_checker = self.function_body_checker();
+        let constants = self.constants_here();
+        if !self.nested_functions.contains(&func.name) {
+            self.declared_with.insert(&func.name, constants.clone());
+        }
+        let mut body_checker = self.function_body_checker(constants);
         // Must be set before the body is checked below (not after): it's
         // what `check_try` (reached through `check_let`, reached through
-        // `check_declaration_single`) reads to validate every `?` inside
+        // `check_declaration`) reads to validate every `?` inside
         // this function's body.
         if let TypeExpr::Result(ok, err) = &func.return_type {
             body_checker.enclosing_result_return = Some(((**ok).clone(), (**err).clone()));
@@ -2998,10 +3014,7 @@ impl TypeChecker {
             body_checker.bind_param(param, func.span);
         }
 
-        let mut desugared_body = Vec::new();
-        for decl in &func.body {
-            desugared_body.extend(body_checker.check_declaration_single(decl));
-        }
+        let desugared_body = body_checker.check_block(std::mem::take(&mut func.body));
 
         // Return-type validation: the language has no explicit `return`
         // expression (a function body is a statement sequence), so the only
@@ -3013,7 +3026,7 @@ impl TypeChecker {
         // there's no reliable inferred value to compare against without
         // inventing semantics the AST doesn't otherwise support.
         if let TypeExpr::Pool(expected) = &func.return_type {
-            match desugared_body.last() {
+            match last_that_runs(&desugared_body) {
                 Some(Declaration::Let(last_binding)) => {
                     match body_checker.pool_bindings.get(&last_binding.name) {
                         Some(actual) => {
@@ -3049,7 +3062,7 @@ impl TypeChecker {
         // function auto-wraps a successful unwrapped tail into `Ok(...)`
         // at the call boundary (see `codegen::call_user_function`).
         if let TypeExpr::Result(expected_ok, expected_err) = &func.return_type {
-            match desugared_body.last() {
+            match last_that_runs(&desugared_body) {
                 Some(Declaration::Let(last_binding))
                     if matches!(last_binding.expr, Expr::Try(_))
                         || (matches!(last_binding.expr, Expr::Match { .. }) && !matches!(last_binding.annotation, TypeExpr::Result(_, _))) =>
@@ -3129,19 +3142,11 @@ impl TypeChecker {
 
         self.report.diagnostics.extend(body_checker.report.diagnostics);
 
-        FunctionDecl {
-            name: func.name.clone(),
-            type_params: func.type_params.clone(),
-            params: func.params.clone(),
-            return_type: func.return_type.clone(),
-            body: desugared_body,
-            span: func.span,
-            doc: func.doc.clone(),
-        }
+        FunctionDecl { body: desugared_body, ..func }
     }
 
     fn check_strand(&mut self, strand: &StrandDecl) {
-        if self.strands.insert(strand.name.clone(), strand.span).is_some() {
+        if self.strands.insert(&strand.name, strand.span).is_some() {
             self.report.error(strand.span, "E-STRAND-DUPLICATE", format!("strand '{}' is declared more than once", strand.name));
         }
         let parsed = match DnaStrand::from_str(&strand.sequence) {
@@ -3342,20 +3347,6 @@ fn edit_distance(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
-/// Which operations `unconfirmed` comes from, and what each has to say.
-fn missing_confirmations(unconfirmed: EffectSet) -> String {
-    let missing: Vec<&str> = unconfirmed
-        .kinds()
-        .map(|effect| match effect {
-            Effect::Destructive => "a `delete` it runs lacks its confirmation, `confirm physical_key`",
-            Effect::Synthesis => "a `synthesise` it runs lacks its confirmation, `confirm hardware`",
-            Effect::Sequencing => "a `sequence` it runs lacks its confirmation, `confirm hardware`",
-            Effect::Pure => unreachable!("Pure is no kind of effect"),
-        })
-        .collect();
-    missing.join(", and ")
-}
-
 /// The closest name to `target` among `candidates` within edit distance 2
 /// (typo-sized) -- `None` if nothing is close enough to be worth
 /// suggesting, so a "did you mean X?" never fires on a wild guess.
@@ -3380,124 +3371,55 @@ fn loop_var<'a>(name: &str, vars: &'a [LoopVar]) -> Option<&'a LoopVar> {
     vars.iter().rev().find(|var| var.name == name).filter(|var| !var.hidden)
 }
 
-fn write_out_name(name: &str, vars: &[LoopVar]) -> String {
-    loop_var(name, vars).map_or(name, |var| &var.item).to_string()
+fn write_out_name(name: &mut String, vars: &[LoopVar]) {
+    if let Some(var) = loop_var(name, vars) {
+        *name = var.item.clone();
+    }
 }
 
 /// A quoted file name is never a loop variable, whatever it says.
-fn write_out_file(file: &FileArg, vars: &[LoopVar]) -> FileArg {
-    match file {
-        FileArg::Name(name) => match loop_var(name, vars) {
-            Some(var) if var.quoted => FileArg::Quoted(var.item.clone()),
-            Some(var) => FileArg::Name(var.item.clone()),
-            None => file.clone(),
-        },
-        FileArg::Quoted(_) => file.clone(),
+fn write_out_file(file: &mut FileArg, vars: &[LoopVar]) {
+    if let FileArg::Name(name) = file {
+        if let Some(var) = loop_var(name, vars) {
+            *file = if var.quoted { FileArg::Quoted(var.item.clone()) } else { FileArg::Name(var.item.clone()) };
+        }
     }
 }
 
-fn write_out_store(op: &StoreOp, vars: &[LoopVar]) -> StoreOp {
-    StoreOp { file: write_out_file(&op.file, vars), pool: write_out_name(&op.pool, vars), ..op.clone() }
-}
-
-fn write_out_delete(op: &DeleteOp, vars: &[LoopVar]) -> DeleteOp {
-    DeleteOp { file: write_out_file(&op.file, vars), pool: write_out_name(&op.pool, vars), ..op.clone() }
-}
-
-fn write_out_retrieve(op: &RetrieveOp, vars: &[LoopVar]) -> RetrieveOp {
-    RetrieveOp { pool: write_out_name(&op.pool, vars), ..op.clone() }
-}
-
-/// `expr` with loop variables written out as the items they stand for; see
-/// `TypeChecker::written_out`.
-fn write_out(expr: &Expr, vars: &[LoopVar]) -> Expr {
-    let within = |inner: &Expr| Box::new(write_out(inner, vars));
+/// Whether a closure literal is written in `expr`.
+fn has_closure(expr: &Expr) -> bool {
     match expr {
-        Expr::SimulatePool { pool, profile } => Expr::SimulatePool { pool: write_out_name(pool, vars), profile: *profile },
-        Expr::SynthesizePool { source, profile, confirmed } => {
-            Expr::SynthesizePool { source: write_out_name(source, vars), profile: *profile, confirmed: *confirmed }
-        }
-        Expr::SequencePool { source, profile, confirmed } => {
-            Expr::SequencePool { source: write_out_name(source, vars), profile: *profile, confirmed: *confirmed }
-        }
-        Expr::FunctionCall { name, args, explicit_type_args } => Expr::FunctionCall {
-            name: loop_var(name, vars).filter(|var| var.callable).map_or(name, |var| &var.item).clone(),
-            args: args.iter().map(|arg| write_out(arg, vars)).collect(),
-            explicit_type_args: explicit_type_args.clone(),
-        },
-        // A string-literal item (`for f in ["a.txt"]`) becomes a string
-        // value wherever the loop variable is used as an expression.
-        Expr::Variable(name) => match loop_var(name, vars) {
-            Some(var) if var.quoted => Expr::StringLiteral(var.item.clone()),
-            Some(var) => Expr::Variable(var.item.clone()),
-            None => expr.clone(),
-        },
-        Expr::BinaryOp { op, left, right } => Expr::BinaryOp { op: *op, left: within(left), right: within(right) },
-        Expr::Not(inner) => Expr::Not(within(inner)),
-        Expr::Try(inner) => Expr::Try(within(inner)),
-        Expr::Ok(inner) => Expr::Ok(within(inner)),
-        Expr::Err(inner) => Expr::Err(within(inner)),
-        Expr::StoreExpr(op) => Expr::StoreExpr(write_out_store(op, vars)),
-        Expr::RetrieveExpr(op) => Expr::RetrieveExpr(write_out_retrieve(op, vars)),
-        Expr::DeleteExpr(op) => Expr::DeleteExpr(write_out_delete(op, vars)),
-        // An arm whose pattern takes a name hides it there.
-        Expr::Match { scrutinee, arms } => Expr::Match {
-            scrutinee: within(scrutinee),
-            arms: arms
-                .iter()
-                .map(|arm| {
-                    let mut inside = vars.to_vec();
-                    if let Some(name) = &arm.binding {
-                        inside.iter_mut().for_each(|var| var.hide(name));
-                    }
-                    MatchArm { body: Box::new(write_out(&arm.body, &inside)), ..arm.clone() }
-                })
-                .collect(),
-        },
-        Expr::EnumConstruct { enum_name, variant, payload } => {
-            Expr::EnumConstruct { enum_name: enum_name.clone(), variant: variant.clone(), payload: payload.as_deref().map(within) }
-        }
-        // `TypeChecker::check_closure_expr` writes out a closure's body.
-        Expr::Closure { .. } | Expr::StringLiteral(_) | Expr::Number(_) => expr.clone(),
+        Expr::Closure { .. } => true,
+        Expr::FunctionCall { args, .. } => args.iter().any(has_closure),
+        Expr::BinaryOp { left, right, .. } => has_closure(left) || has_closure(right),
+        Expr::Not(inner) | Expr::Try(inner) | Expr::Ok(inner) | Expr::Err(inner) => has_closure(inner),
+        Expr::EnumConstruct { payload, .. } => payload.as_deref().is_some_and(has_closure),
+        Expr::Match { scrutinee, arms } => has_closure(scrutinee) || arms.iter().any(|arm| has_closure(&arm.body)),
+        Expr::SimulatePool { .. }
+        | Expr::SynthesizePool { .. }
+        | Expr::SequencePool { .. }
+        | Expr::Variable(_)
+        | Expr::StringLiteral(_)
+        | Expr::Number(_)
+        | Expr::StoreExpr(_)
+        | Expr::RetrieveExpr(_)
+        | Expr::DeleteExpr(_) => false,
     }
 }
 
-/// Whether anything in `body` binds `name`: a `let`, a closure's parameter,
-/// a pattern or a loop.
+/// Whether anything in `body`, closures and blocks included, takes `name`:
+/// a declaration, a closure's parameter, a pattern or a loop.
 fn takes_name(body: &[Declaration], name: &str) -> bool {
-    finds(
-        body,
-        &|decl| match decl {
-            Declaration::Let(binding) => binding.name == name,
-            Declaration::For(d) => d.binding == name,
-            _ => false,
-        },
-        &|expr| match expr {
-            Expr::Closure { params, .. } => params.iter().any(|param| param.name == name),
-            Expr::Match { arms, .. } => arms.iter().any(|arm| arm.binding.as_deref() == Some(name)),
-            _ => false,
-        },
-    )
-}
-
-/// Whether `body` holds an `if` or a loop over a list, which the checker
-/// resolves, in it or in a closure.
-fn has_blocks(body: &[Declaration]) -> bool {
-    finds(body, &|decl| matches!(decl, Declaration::If(_)) || matches!(decl, Declaration::For(d) if d.files_of.is_none()), &|_| false)
-}
-
-/// Whether some declaration or expression in `body` is one `in_decl` or
-/// `in_expr` looks for, closures' bodies included and functions' left out.
-fn finds(body: &[Declaration], in_decl: &dyn Fn(&Declaration) -> bool, in_expr: &dyn Fn(&Expr) -> bool) -> bool {
-    fn within(expr: &Expr, in_decl: &dyn Fn(&Declaration) -> bool, in_expr: &dyn Fn(&Expr) -> bool) -> bool {
-        let inside = |inner: &Expr| within(inner, in_decl, in_expr);
-        in_expr(expr) || match expr {
-            Expr::Closure { body, .. } => finds(body, in_decl, in_expr),
-            Expr::Match { scrutinee, arms } => inside(scrutinee) || arms.iter().any(|arm| inside(&arm.body)),
-            Expr::FunctionCall { args, .. } => args.iter().any(inside),
-            Expr::BinaryOp { left, right, .. } => inside(left) || inside(right),
-            Expr::Not(inner) | Expr::Try(inner) | Expr::Ok(inner) | Expr::Err(inner) => inside(inner),
-            Expr::EnumConstruct { payload, .. } => payload.as_deref().is_some_and(inside),
+    fn within(expr: &Expr, name: &str) -> bool {
+        match expr {
+            Expr::Closure { params, body, .. } => params.iter().any(|param| param.name == name) || takes_name(body, name),
+            Expr::Match { scrutinee, arms } => {
+                within(scrutinee, name) || arms.iter().any(|arm| arm.binding.as_deref() == Some(name) || within(&arm.body, name))
+            }
+            Expr::FunctionCall { args, .. } => args.iter().any(|arg| within(arg, name)),
+            Expr::BinaryOp { left, right, .. } => within(left, name) || within(right, name),
+            Expr::Not(inner) | Expr::Try(inner) | Expr::Ok(inner) | Expr::Err(inner) => within(inner, name),
+            Expr::EnumConstruct { payload, .. } => payload.as_deref().is_some_and(|inner| within(inner, name)),
             Expr::SimulatePool { .. }
             | Expr::SynthesizePool { .. }
             | Expr::SequencePool { .. }
@@ -3509,65 +3431,18 @@ fn finds(body: &[Declaration], in_decl: &dyn Fn(&Declaration) -> bool, in_expr: 
             | Expr::DeleteExpr(_) => false,
         }
     }
-    let inside = |body: &[Declaration]| finds(body, in_decl, in_expr);
-    body.iter().any(|decl| in_decl(decl) || match decl {
-        Declaration::Let(binding) => within(&binding.expr, in_decl, in_expr),
-        Declaration::If(d) => inside(&d.then_branch) || d.else_branch.as_deref().is_some_and(inside),
-        Declaration::For(d) => inside(&d.body),
-        Declaration::Test(d) => inside(&d.body),
-        Declaration::Operation(_)
-        | Declaration::Pipeline(_)
-        | Declaration::Function(_)
-        | Declaration::Import(_)
-        | Declaration::Pool(_)
-        | Declaration::Strand(_)
-        | Declaration::Sequence(_)
-        | Declaration::Enum(_) => false,
+    body.iter().any(|decl| match decl {
+        Declaration::Let(d) => d.name == name || within(&d.expr, name),
+        Declaration::Pool(d) => d.name == name,
+        Declaration::Strand(d) => d.name == name,
+        Declaration::Sequence(d) => d.name == name,
+        Declaration::If(d) => takes_name(&d.then_branch, name) || d.else_branch.as_deref().is_some_and(|branch| takes_name(branch, name)),
+        Declaration::For(d) => d.binding == name || takes_name(&d.body, name),
+        Declaration::Test(d) => takes_name(&d.body, name),
+        // A function's body sees none of the names around it, and an
+        // operation binds none.
+        Declaration::Function(_) | Declaration::Operation(_) | Declaration::Pipeline(_) | Declaration::Import(_) | Declaration::Enum(_) => false,
     })
-}
-
-/// `expr` with each closure literal's body replaced by the one `resolved`
-/// has for it (see `TypeChecker::resolved_closures`). A closure inside one
-/// of those bodies was replaced when that body's own `let` was checked.
-fn with_resolved_closures(expr: &Expr, resolved: &HashMap<usize, Vec<Declaration>>) -> Expr {
-    let within = |inner: &Expr| Box::new(with_resolved_closures(inner, resolved));
-    match expr {
-        Expr::Closure { type_params, params, return_type, body, span } => Expr::Closure {
-            type_params: type_params.clone(),
-            params: params.clone(),
-            return_type: return_type.clone(),
-            body: resolved.get(&(body.as_ptr() as usize)).unwrap_or(body).clone(),
-            span: *span,
-        },
-        Expr::FunctionCall { name, args, explicit_type_args } => Expr::FunctionCall {
-            name: name.clone(),
-            args: args.iter().map(|arg| with_resolved_closures(arg, resolved)).collect(),
-            explicit_type_args: explicit_type_args.clone(),
-        },
-        Expr::BinaryOp { op, left, right } => Expr::BinaryOp { op: *op, left: within(left), right: within(right) },
-        Expr::Not(inner) => Expr::Not(within(inner)),
-        Expr::Try(inner) => Expr::Try(within(inner)),
-        Expr::Ok(inner) => Expr::Ok(within(inner)),
-        Expr::Err(inner) => Expr::Err(within(inner)),
-        Expr::Match { scrutinee, arms } => Expr::Match {
-            scrutinee: within(scrutinee),
-            arms: arms.iter().map(|arm| MatchArm { body: within(&arm.body), ..arm.clone() }).collect(),
-        },
-        Expr::EnumConstruct { enum_name, variant, payload } => Expr::EnumConstruct {
-            enum_name: enum_name.clone(),
-            variant: variant.clone(),
-            payload: payload.as_deref().map(within),
-        },
-        Expr::SimulatePool { .. }
-        | Expr::SynthesizePool { .. }
-        | Expr::SequencePool { .. }
-        | Expr::Variable(_)
-        | Expr::StringLiteral(_)
-        | Expr::Number(_)
-        | Expr::StoreExpr(_)
-        | Expr::RetrieveExpr(_)
-        | Expr::DeleteExpr(_) => expr.clone(),
-    }
 }
 
 /// A `let` annotation with its type parameters replaced by the profiles

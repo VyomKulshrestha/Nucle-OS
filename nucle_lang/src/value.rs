@@ -9,7 +9,7 @@
 //! consume this -- every other pipeline stage is unaffected.
 
 use crate::ast::{Declaration, FnEffectAnnotation, FnParam, TypeExpr};
-use std::collections::HashMap;
+use crate::names::Names;
 
 /// What a [`Value::Closure`] holds.
 #[derive(Debug, Clone, PartialEq)]
@@ -20,7 +20,7 @@ pub struct Closure {
     pub params: Vec<FnParam>,
     pub return_type: TypeExpr,
     pub body: Vec<Declaration>,
-    pub captured_env: HashMap<String, Value>,
+    pub captured_env: Names<Value>,
     /// The effect ceilings (`Fn(...) -> T confirm hardware`) of every slot
     /// this value was bound into on its way here. The checker promised the
     /// body stays within each; the interpreter holds it to them while it

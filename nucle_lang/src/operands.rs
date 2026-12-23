@@ -37,8 +37,8 @@ pub fn check(program: &Program, report: &mut TypeReport) {
     }
 }
 
-fn functions_in(declarations: &[Declaration]) -> HashMap<String, Rc<FunctionDecl>> {
-    declarations.iter().filter_map(|d| if let Declaration::Function(f) = d { Some((f.name.clone(), Rc::new(f.clone()))) } else { None }).collect()
+fn functions_in(declarations: &[Declaration]) -> HashMap<String, &FunctionDecl> {
+    declarations.iter().filter_map(|d| if let Declaration::Function(f) = d { Some((f.name.clone(), f)) } else { None }).collect()
 }
 
 /// What is known of a pool.
@@ -62,10 +62,10 @@ impl PoolKind {
 
 /// What a name holds.
 #[derive(Clone)]
-enum Held {
+enum Held<'p> {
     File,
     Pool(PoolKind),
-    Closure(Rc<Literal>),
+    Closure(Rc<Literal<'p>>),
     /// A closure whose body is out of sight.
     UnseenClosure,
     /// Something no store or delete can use as a file, by its type.
@@ -75,18 +75,18 @@ enum Held {
 }
 
 /// A closure literal and the scope it captured.
-struct Literal {
+struct Literal<'p> {
     /// Tells it from the others, to remember what calls to it do.
     id: usize,
     /// The name of the `let` it is written in.
-    own: Option<String>,
-    params: Vec<FnParam>,
-    return_type: TypeExpr,
-    body: Vec<Declaration>,
-    scope: Scope,
+    own: Option<&'p str>,
+    params: &'p [FnParam],
+    return_type: &'p TypeExpr,
+    body: &'p [Declaration],
+    scope: Scope<'p>,
 }
 
-type Scope = Names<Held>;
+type Scope<'p> = Names<Held<'p>>;
 
 #[derive(PartialEq)]
 enum Finding {
@@ -103,12 +103,13 @@ struct Followed {
 }
 
 #[derive(Default)]
-struct Walk {
-    functions: HashMap<String, Rc<FunctionDecl>>,
+struct Walk<'p> {
+    functions: HashMap<String, &'p FunctionDecl>,
     pools: HashSet<String>,
-    /// The top-level pools a function's body can name, all of them simulated
-    /// as far as it is concerned: it starts without the program's variables.
-    outer_pools: Scope,
+    /// The program's own pools that a function's body can name, all of them
+    /// simulated as far as it is concerned: it starts without the program's
+    /// variables.
+    outer_pools: Scope<'p>,
     findings: Vec<Finding>,
     /// Set while following a call into a body: only what the call's own
     /// pools lead to is of interest, since the body was walked by itself.
@@ -119,13 +120,14 @@ struct Walk {
     /// one is in progress.
     followed: HashMap<(String, Vec<Option<PoolKind>>), Option<Followed>>,
     literals: usize,
-    in_function: bool,
+    /// In a body or a `test`, whose names are not the program's.
+    inside: bool,
 }
 
-impl Walk {
+impl<'p> Walk<'p> {
     /// Walks `body`, leaving what it binds in `scope`; gives back what its
     /// last `let` holds.
-    fn block(&mut self, body: &[Declaration], scope: &mut Scope) -> Held {
+    fn block(&mut self, body: &'p [Declaration], scope: &mut Scope<'p>) -> Held<'p> {
         let mut last = Held::Unknown;
         for decl in body {
             match decl {
@@ -138,10 +140,10 @@ impl Walk {
                         expr => self.expr(expr, scope, binding.span),
                     };
                     last = bound(&binding.annotation, value);
-                    if let (Held::Pool(_), false) = (&last, self.in_function) {
-                        self.outer_pools.insert(binding.name.clone(), Held::Pool(PoolKind::Simulated));
+                    if let (Held::Pool(_), false) = (&last, self.inside) {
+                        self.outer_pools.insert(&binding.name, Held::Pool(PoolKind::Simulated));
                     }
-                    scope.insert(binding.name.clone(), last.clone());
+                    scope.insert(&binding.name, last.clone());
                 }
                 Declaration::Operation(Operation::Store(op)) => self.store(op, scope),
                 Declaration::Operation(Operation::Delete(op)) => self.file(&op.file, op.span, scope),
@@ -153,8 +155,7 @@ impl Walk {
                     }
                 }
                 Declaration::Function(f) => {
-                    let mut inside = self.outer_pools.clone();
-                    inside.extend(names::in_function(&f.params, anything(&f.params)));
+                    let inside = self.in_function(&f.params, anything(&f.params));
                     self.callable(&f.body, inside);
                 }
                 Declaration::For(for_decl) => {
@@ -165,10 +166,10 @@ impl Walk {
                 }
                 // Its own program, with everything declared before it.
                 Declaration::Test(test) => {
-                    let outer = (self.functions.clone(), self.outer_pools.clone());
+                    let outer = (self.functions.clone(), std::mem::replace(&mut self.inside, true));
                     self.functions.extend(functions_in(&test.body));
                     self.block(&test.body, &mut scope.clone());
-                    (self.functions, self.outer_pools) = outer;
+                    (self.functions, self.inside) = outer;
                 }
                 Declaration::Operation(Operation::Retrieve(_) | Operation::Assert(_) | Operation::Decode(_))
                 | Declaration::Import(_)
@@ -181,8 +182,17 @@ impl Walk {
         last
     }
 
+    /// The scope a function's body starts in.
+    fn in_function(&self, params: &[FnParam], passed: Vec<Held<'p>>) -> Scope<'p> {
+        let mut scope = self.outer_pools.clone();
+        for (name, held) in names::in_function(params, passed).iter() {
+            scope.insert(name, held.clone());
+        }
+        scope
+    }
+
     /// A closure written in `scope`, `own` being the name a `let` gives it.
-    fn closure(&mut self, own: Option<&str>, params: &[FnParam], return_type: &TypeExpr, body: &[Declaration], scope: &Scope) -> Held {
+    fn closure(&mut self, own: Option<&'p str>, params: &'p [FnParam], return_type: &'p TypeExpr, body: &'p [Declaration], scope: &Scope<'p>) -> Held<'p> {
         if self.following.is_none() {
             let itself = own.map(|own| (own, Held::UnseenClosure));
             self.callable(body, names::in_closure(scope, itself, params, anything(params)));
@@ -190,23 +200,23 @@ impl Walk {
         self.literals += 1;
         Held::Closure(Rc::new(Literal {
             id: self.literals,
-            own: own.map(str::to_string),
-            params: params.to_vec(),
-            return_type: return_type.clone(),
-            body: body.to_vec(),
+            own,
+            params,
+            return_type,
+            body,
             scope: scope.clone(),
         }))
     }
 
     /// Walks the body of a function or closure by itself, in `scope`.
-    fn callable(&mut self, body: &[Declaration], mut scope: Scope) {
-        let outer = (std::mem::replace(&mut self.in_function, true), std::mem::take(&mut self.uncertain));
+    fn callable(&mut self, body: &'p [Declaration], mut scope: Scope<'p>) {
+        let outer = (std::mem::replace(&mut self.inside, true), std::mem::take(&mut self.uncertain));
         self.block(body, &mut scope);
-        (self.in_function, self.uncertain) = outer;
+        (self.inside, self.uncertain) = outer;
     }
 
     /// What `expr` gives back, after looking at every operation in it.
-    fn expr(&mut self, expr: &Expr, scope: &Scope, span: Span) -> Held {
+    fn expr(&mut self, expr: &'p Expr, scope: &Scope<'p>, span: Span) -> Held<'p> {
         match expr {
             Expr::SimulatePool { .. } | Expr::SynthesizePool { .. } | Expr::SequencePool { .. } => Held::Pool(PoolKind::Simulated),
             Expr::Variable(name) => match scope.get(name) {
@@ -260,7 +270,7 @@ impl Walk {
         }
     }
 
-    fn call(&mut self, name: &str, args: &[Expr], scope: &Scope, span: Span) -> Held {
+    fn call(&mut self, name: &str, args: &'p [Expr], scope: &Scope<'p>, span: Span) -> Held<'p> {
         let passed: Vec<Held> = args.iter().map(|arg| self.expr(arg, scope, span)).collect();
         let kinds: Vec<Option<PoolKind>> = passed.iter().map(|held| if let Held::Pool(kind) = held { Some(*kind) } else { None }).collect();
         let held = match scope.get(name) {
@@ -271,14 +281,13 @@ impl Walk {
         };
         let (key, body, inner, return_type) = match names::callee(name, held, &self.functions) {
             Callee::Closure(literal) | Callee::Either(literal, _) => {
-                let itself = literal.own.as_deref().map(|own| (own, Held::Closure(literal.clone())));
-                let inner = names::in_closure(&literal.scope, itself, &literal.params, passed_as(&literal.params, &kinds));
-                (format!("#{}", literal.id), literal.body.clone(), inner, literal.return_type.clone())
+                let itself = literal.own.map(|own| (own, Held::Closure(literal.clone())));
+                let inner = names::in_closure(&literal.scope, itself, literal.params, passed_as(literal.params, &kinds));
+                (format!("#{}", literal.id), literal.body, inner, literal.return_type)
             }
             Callee::Function(f) => {
-                let mut inner = self.outer_pools.clone();
-                inner.extend(names::in_function(&f.params, passed_as(&f.params, &kinds)));
-                (f.name.clone(), f.body.clone(), inner, f.return_type.clone())
+                let f: &'p FunctionDecl = f;
+                (f.name.clone(), &f.body[..], self.in_function(&f.params, passed_as(&f.params, &kinds)), &f.return_type)
             }
             Callee::Nothing if name == "consensus_vote" => return Held::Pool(PoolKind::Simulated),
             Callee::Nothing => return Held::Unknown,
@@ -289,7 +298,7 @@ impl Walk {
         if !passes && !matches!(return_type, TypeExpr::Pool(_)) {
             return Held::Unknown;
         }
-        let followed = self.follow(key, &body, inner, &kinds);
+        let followed = self.follow(key, body, inner, &kinds);
         let from_caller = kinds.contains(&Some(PoolKind::Passed));
         if followed.stores && !self.uncertain {
             match &mut self.following {
@@ -319,7 +328,7 @@ impl Walk {
     }
 
     /// Follows a call into `body`, whose scope holds the pools it is passed.
-    fn follow(&mut self, callee: String, body: &[Declaration], mut scope: Scope, kinds: &[Option<PoolKind>]) -> Followed {
+    fn follow(&mut self, callee: String, body: &'p [Declaration], mut scope: Scope<'p>, kinds: &[Option<PoolKind>]) -> Followed {
         const NOTHING: Followed = Followed { returns: PoolKind::Unknown, stores: false };
         let key = (callee, kinds.to_vec());
         if let Some(known) = self.followed.get(&key) {
@@ -327,21 +336,21 @@ impl Walk {
             return known.unwrap_or(NOTHING);
         }
         self.followed.insert((key.0.clone(), key.1.clone()), None);
-        let outer = (self.following.replace(false), std::mem::take(&mut self.uncertain), std::mem::replace(&mut self.in_function, true));
+        let outer = (self.following.replace(false), std::mem::take(&mut self.uncertain), std::mem::replace(&mut self.inside, true));
         let last = self.block(body, &mut scope);
         let stores = self.following == Some(true);
-        (self.following, self.uncertain, self.in_function) = outer;
+        (self.following, self.uncertain, self.inside) = outer;
         let followed = Followed { returns: if let Held::Pool(kind) = last { kind } else { PoolKind::Unknown }, stores };
         self.followed.insert(key, Some(followed));
         followed
     }
 
-    fn store(&mut self, op: &StoreOp, scope: &Scope) {
+    fn store(&mut self, op: &StoreOp, scope: &Scope<'p>) {
         self.file(&op.file, op.span, scope);
         self.target(&op.pool, op.span, scope);
     }
 
-    fn target(&mut self, pool: &str, span: Span, scope: &Scope) {
+    fn target(&mut self, pool: &str, span: Span, scope: &Scope<'p>) {
         match (scope.get(pool), &mut self.following) {
             (Some(Held::Pool(PoolKind::Passed)), Some(stores)) if !self.uncertain => *stores = true,
             (Some(Held::Pool(PoolKind::Simulated)), None) => self.find(Finding::HoldsNoFiles {
@@ -352,7 +361,7 @@ impl Walk {
         }
     }
 
-    fn file(&mut self, file: &FileArg, span: Span, scope: &Scope) {
+    fn file(&mut self, file: &FileArg, span: Span, scope: &Scope<'p>) {
         let FileArg::Name(name) = file else { return };
         let why = match scope.get(name) {
             Some(Held::File | Held::Unknown) => return,
@@ -360,7 +369,8 @@ impl Walk {
             Some(Held::Pool(_)) => format!("'{name}' is a pool, not a file"),
             Some(Held::Closure(_) | Held::UnseenClosure) => format!("'{name}' is a closure, not a file"),
             None => {
-                let files: Vec<String> = scope.iter().filter(|(_, held)| matches!(held, Held::File)).map(|(name, _)| name.clone()).collect();
+                let mut files: Vec<String> = scope.iter().filter(|(_, held)| matches!(held, Held::File)).map(|(name, _)| name.to_string()).collect();
+                files.sort_unstable();
                 format!("there is no variable '{name}' here{}", did_you_mean(suggest_name(name, &files)))
             }
         };
@@ -377,12 +387,12 @@ impl Walk {
 }
 
 /// What parameters hold in a body nobody has called: anything of their type.
-fn anything(params: &[FnParam]) -> Vec<Held> {
+fn anything<'p>(params: &[FnParam]) -> Vec<Held<'p>> {
     params.iter().map(|param| bound(&param.ty, Held::Unknown)).collect()
 }
 
 /// What parameters hold in a body called with these pools.
-fn passed_as(params: &[FnParam], kinds: &[Option<PoolKind>]) -> Vec<Held> {
+fn passed_as<'p>(params: &[FnParam], kinds: &[Option<PoolKind>]) -> Vec<Held<'p>> {
     let held = |kind: &Option<PoolKind>| match kind {
         Some(kind) if kind.holds_no_files() => Held::Pool(PoolKind::Passed),
         Some(kind) => Held::Pool(*kind),
@@ -392,7 +402,7 @@ fn passed_as(params: &[FnParam], kinds: &[Option<PoolKind>]) -> Vec<Held> {
 }
 
 /// What a name of type `ty` holds once bound to `value`.
-fn bound(ty: &TypeExpr, value: Held) -> Held {
+fn bound<'p>(ty: &TypeExpr, value: Held<'p>) -> Held<'p> {
     match (ty, value) {
         (TypeExpr::File | TypeExpr::DnaFile | TypeExpr::Str, _) => Held::File,
         (TypeExpr::Pool(_), Held::Pool(kind)) => Held::Pool(kind),

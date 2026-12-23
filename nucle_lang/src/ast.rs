@@ -467,7 +467,7 @@ pub enum Expr {
     /// anonymous closure literal, never a top-level `Declaration`. Has no
     /// `name` -- it's identified only by whatever `let`/parameter binds
     /// it, exactly like any other value. Capture is real and lexical:
-    /// `typeck::TypeChecker::check_closure_expr` type-checks `body`
+    /// `typeck::TypeChecker::check_closure_body` type-checks `body`
     /// against a snapshot of every binding already in scope at this
     /// literal's own position (see its doc comment for why capture-by-
     /// snapshot is simply correct here, not a design compromise --

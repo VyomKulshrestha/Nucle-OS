@@ -24,41 +24,241 @@
 //!   else, or nothing, the call is to the program's function of that name.
 
 use crate::ast::{FnParam, MatchArm};
+use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
 
 /// The names in scope and what stands behind each.
-pub(crate) type Names<V> = HashMap<String, V>;
+///
+/// A scope is copied for every closure, arm and branch, so a copy shares
+/// everything with the original and costs nothing, and a name bound in one
+/// is not seen in the other. It is a search tree over the names' hashes, in
+/// which binding a name makes new nodes on the way to it and leaves the old
+/// ones as they are.
+pub struct Names<V>(Option<Rc<Node<V>>>);
+
+struct Node<V> {
+    hash: u64,
+    name: Rc<str>,
+    /// `None` for a name that was taken out again.
+    value: Option<Rc<V>>,
+    /// The names before this one, by hash, and those after it.
+    before: Names<V>,
+    after: Names<V>,
+}
+
+impl<V> Clone for Names<V> {
+    fn clone(&self) -> Self {
+        Names(self.0.clone())
+    }
+}
+
+impl<V> Default for Names<V> {
+    fn default() -> Self {
+        Names(None)
+    }
+}
+
+impl<V> Names<V> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn hash(name: &str) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        name.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    fn find(&self, name: &str) -> Option<&Rc<V>> {
+        let hash = Self::hash(name);
+        let mut at = self.0.as_deref();
+        while let Some(node) = at {
+            at = match (hash, name).cmp(&(node.hash, &node.name)) {
+                Ordering::Less => node.before.0.as_deref(),
+                Ordering::Greater => node.after.0.as_deref(),
+                Ordering::Equal => return node.value.as_ref(),
+            };
+        }
+        None
+    }
+
+    pub fn get(&self, name: &str) -> Option<&V> {
+        self.find(name).map(Rc::as_ref)
+    }
+
+    pub fn contains_key(&self, name: &str) -> bool {
+        self.find(name).is_some()
+    }
+
+    /// Binds `name`, and returns what stood behind it.
+    pub fn insert(&mut self, name: impl AsRef<str>, value: V) -> Option<Rc<V>> {
+        self.put(name.as_ref(), Some(Rc::new(value)))
+    }
+
+    /// Takes `name` out of scope, and returns what stood behind it.
+    pub fn remove(&mut self, name: &str) -> Option<Rc<V>> {
+        if self.contains_key(name) {
+            self.put(name, None)
+        } else {
+            None
+        }
+    }
+
+    fn put(&mut self, name: &str, value: Option<Rc<V>>) -> Option<Rc<V>> {
+        fn replaced<V>(tree: &Names<V>, hash: u64, name: &str, value: Option<Rc<V>>, before: &mut Option<Rc<V>>) -> Names<V> {
+            let Some(node) = &tree.0 else {
+                return Names(Some(Rc::new(Node { hash, name: name.into(), value, before: Names(None), after: Names(None) })));
+            };
+            let mut copy = Node { hash: node.hash, name: node.name.clone(), value: node.value.clone(), before: node.before.clone(), after: node.after.clone() };
+            match (hash, name).cmp(&(node.hash, &node.name)) {
+                Ordering::Less => copy.before = replaced(&node.before, hash, name, value, before),
+                Ordering::Greater => copy.after = replaced(&node.after, hash, name, value, before),
+                Ordering::Equal => *before = std::mem::replace(&mut copy.value, value),
+            }
+            Names(Some(Rc::new(copy)))
+        }
+        let mut before = None;
+        *self = replaced(self, Self::hash(name), name, value, &mut before);
+        before
+    }
+
+    /// The names that may stand for different things here and in `other`. If
+    /// one is a copy of the other with some names bound since, or both are
+    /// of a third, that is what this looks at, and not the whole scope.
+    pub fn unlike<'a>(&'a self, other: &'a Self) -> Vec<&'a str> {
+        fn compare<'a, V>(one: &'a Names<V>, other: &'a Names<V>, unlike: &mut Vec<&'a str>) {
+            match (&one.0, &other.0) {
+                (Some(a), Some(b)) if Rc::ptr_eq(a, b) => {}
+                (Some(a), Some(b)) if a.name == b.name => {
+                    if !matches!((&a.value, &b.value), (Some(a), Some(b)) if Rc::ptr_eq(a, b)) {
+                        unlike.push(&a.name);
+                    }
+                    compare(&a.before, &b.before, unlike);
+                    compare(&a.after, &b.after, unlike);
+                }
+                _ => unlike.extend(one.keys().chain(other.keys())),
+            }
+        }
+        let mut unlike = Vec::new();
+        compare(self, other, &mut unlike);
+        unlike.sort_unstable();
+        unlike.dedup();
+        unlike
+    }
+
+    /// Every name in scope with what stands behind it, in no useful order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &V)> {
+        let mut waiting: Vec<&Node<V>> = self.0.as_deref().into_iter().collect();
+        std::iter::from_fn(move || loop {
+            let node = waiting.pop()?;
+            waiting.extend(node.before.0.as_deref().into_iter().chain(node.after.0.as_deref()));
+            if let Some(value) = &node.value {
+                return Some((&*node.name, &**value));
+            }
+        })
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.iter().map(|(name, _)| name)
+    }
+}
+
+impl<V, S: AsRef<str>> Extend<(S, V)> for Names<V> {
+    fn extend<I: IntoIterator<Item = (S, V)>>(&mut self, bindings: I) {
+        for (name, value) in bindings {
+            self.insert(name, value);
+        }
+    }
+}
+
+impl<V, S: AsRef<str>> FromIterator<(S, V)> for Names<V> {
+    fn from_iter<I: IntoIterator<Item = (S, V)>>(bindings: I) -> Self {
+        let mut names = Names::new();
+        names.extend(bindings);
+        names
+    }
+}
+
+impl<V, S: AsRef<str>, const N: usize> From<[(S, V); N]> for Names<V> {
+    fn from(bindings: [(S, V); N]) -> Self {
+        bindings.into_iter().collect()
+    }
+}
+
+impl<V: Clone> Names<V> {
+    /// Everything in scope that the source has a name for, as an ordinary
+    /// map.
+    pub(crate) fn written(&self) -> HashMap<String, V> {
+        self.iter().filter(|(name, _)| first_name(name) == *name).map(|(name, value)| (name.to_string(), value.clone())).collect()
+    }
+}
+
+impl<V: PartialEq> PartialEq for Names<V> {
+    fn eq(&self, other: &Self) -> bool {
+        self.iter().all(|(name, value)| other.get(name) == Some(value)) && other.keys().all(|name| self.contains_key(name))
+    }
+}
+
+impl<V: std::fmt::Debug> std::fmt::Debug for Names<V> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_map().entries(self.iter()).finish()
+    }
+}
+
+/// What sets a second name for something off from the first. No identifier
+/// has one in it, so nothing in a program can take such a name.
+const SECOND: char = '\u{2032}';
+
+/// A name nothing in a program can take, for what `name` stands for; `n` is
+/// a number no other one has.
+pub(crate) fn second_name(name: &str, n: u64) -> String {
+    format!("{name}{SECOND}{n}")
+}
+
+/// The name in the source for what `name` stands for.
+pub(crate) fn first_name(name: &str) -> &str {
+    name.split(SECOND).next().unwrap_or(name)
+}
+
+/// `message` with the names the source has, and no second ones.
+pub(crate) fn with_first_names(message: &str) -> String {
+    let mut parts = message.split(SECOND);
+    let first = parts.next().unwrap_or_default().to_string();
+    parts.fold(first, |message, part| message + part.trim_start_matches(|c: char| c.is_ascii_digit()))
+}
 
 /// The scope a function's body starts in, given what the call passes.
 pub(crate) fn in_function<V>(params: &[FnParam], passed: impl IntoIterator<Item = V>) -> Names<V> {
-    params.iter().map(|param| param.name.clone()).zip(passed).collect()
+    params.iter().map(|param| &param.name).zip(passed).collect()
 }
 
 /// The scope a closure's body starts in: `written_in` is the one the literal
 /// is written in, and `own` the name its `let` gave it, with the closure
 /// itself.
-pub(crate) fn in_closure<V: Clone>(written_in: &Names<V>, own: Option<(&str, V)>, params: &[FnParam], passed: impl IntoIterator<Item = V>) -> Names<V> {
+pub(crate) fn in_closure<V>(written_in: &Names<V>, own: Option<(&str, V)>, params: &[FnParam], passed: impl IntoIterator<Item = V>) -> Names<V> {
     let mut names = written_in.clone();
-    names.extend(own.map(|(name, itself)| (name.to_string(), itself)));
-    names.extend(params.iter().map(|param| param.name.clone()).zip(passed));
+    names.extend(own);
+    names.extend(params.iter().map(|param| &param.name).zip(passed));
     names
 }
 
 /// The scope of a `match` arm that ran because of a variant carrying
 /// `payload`. `None` for a variant that carries nothing: a pattern's name is
 /// then not bound, and still means whatever it meant outside.
-pub(crate) fn in_arm<V: Clone>(around: &Names<V>, arm: &MatchArm, payload: Option<V>) -> Names<V> {
+pub(crate) fn in_arm<V>(around: &Names<V>, arm: &MatchArm, payload: Option<V>) -> Names<V> {
     let mut names = around.clone();
     if let (Some(name), Some(payload)) = (&arm.binding, payload) {
-        names.insert(name.clone(), payload);
+        names.insert(name, payload);
     }
     names
 }
 
 /// The scope of one pass of `for file in files of ...`.
-pub(crate) fn in_pass<V: Clone>(around: &Names<V>, file: &str, value: V) -> Names<V> {
+pub(crate) fn in_pass<V>(around: &Names<V>, file: &str, value: V) -> Names<V> {
     let mut names = around.clone();
-    names.insert(file.to_string(), value);
+    names.insert(file, value);
     names
 }
 
@@ -107,23 +307,72 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_of_a_scope_does_not_see_what_the_other_binds() {
+        let name = |i: usize| format!("n{i}");
+        let one: Names<usize> = (0..100).map(|i| (name(i), i)).collect();
+        let mut other = one.clone();
+        for i in 0..100 {
+            if i % 3 == 0 {
+                assert_eq!(other.remove(&name(i)).as_deref(), Some(&i));
+            } else {
+                assert_eq!(other.insert(name(i), i + 1000).as_deref(), Some(&i));
+            }
+        }
+        assert_eq!(other.remove("n0"), None);
+        for i in 0..100 {
+            assert_eq!(one.get(&name(i)), Some(&i));
+            assert_eq!(other.get(&name(i)).copied(), (i % 3 != 0).then_some(i + 1000));
+        }
+        assert_eq!((one.iter().count(), other.iter().count()), (100, 66));
+        assert_ne!(one, other);
+        assert_eq!(other.written().len(), 66);
+    }
+
+    #[test]
+    fn two_copies_of_a_scope_are_compared_by_what_was_bound_since() {
+        let around: Names<i32> = (0..50).map(|i| (format!("n{i}"), i)).collect();
+        assert_eq!(around.unlike(&around.clone()), Vec::<&str>::new());
+        let (mut one, mut other) = (around.clone(), around.clone());
+        one.insert("a", 1);
+        one.insert("n7", 1);
+        other.insert("b", 1);
+        other.insert("c", 1);
+        other.remove("n9");
+        for (a, b) in [(&one, &other), (&other, &one)] {
+            let unlike = a.unlike(b);
+            assert!(["a", "b", "c", "n7", "n9"].iter().all(|name| unlike.contains(name)), "{unlike:?}");
+            assert!(unlike.len() < 20, "{unlike:?}");
+        }
+        assert_eq!(Names::from([("x", 1)]).unlike(&Names::from([("y", 1)])), ["x", "y"]);
+    }
+
+    #[test]
+    fn a_second_name_can_be_told_from_a_first() {
+        let second = second_name("note", 12);
+        assert_ne!(second, "note");
+        assert_eq!((first_name(&second), first_name("note")), ("note", "note"));
+        assert_eq!(Names::from([(second.as_str(), 1), ("note", 2)]).written(), HashMap::from([("note".to_string(), 2)]));
+        assert_eq!(with_first_names(&format!("'{second}' is not '{second}'s 12")), "'note' is not 'note's 12");
+    }
+
+    #[test]
     fn a_functions_body_sees_only_its_parameters() {
-        assert_eq!(in_function(&params(&["a", "b"]), [1, 2]), Names::from([("a".into(), 1), ("b".into(), 2)]));
+        assert_eq!(in_function(&params(&["a", "b"]), [1, 2]), Names::from([("a", 1), ("b", 2)]));
     }
 
     #[test]
     fn a_closures_parameters_hide_its_own_name_which_hides_what_it_captured() {
-        let around = Names::from([("a".into(), 0), ("own".into(), 0), ("kept".into(), 0)]);
+        let around = Names::from([("a", 0), ("own", 0), ("kept", 0)]);
         let inside = in_closure(&around, Some(("own", 1)), &params(&["a"]), [2]);
-        assert_eq!(inside, Names::from([("a".into(), 2), ("own".into(), 1), ("kept".into(), 0)]));
-        assert_eq!(in_closure(&around, Some(("own", 1)), &params(&["own"]), [2])["own"], 2);
+        assert_eq!(inside, Names::from([("a", 2), ("own", 1), ("kept", 0)]));
+        assert_eq!(in_closure(&around, Some(("own", 1)), &params(&["own"]), [2]).get("own"), Some(&2));
     }
 
     #[test]
     fn a_pattern_binds_only_what_the_variant_carries() {
-        let around = Names::from([("x".into(), 0)]);
-        assert_eq!(in_arm(&around, &arm(Some("x")), Some(1))["x"], 1);
-        assert_eq!(in_arm(&around, &arm(Some("x")), None)["x"], 0);
+        let around = Names::from([("x", 0)]);
+        assert_eq!(in_arm(&around, &arm(Some("x")), Some(1)).get("x"), Some(&1));
+        assert_eq!(in_arm(&around, &arm(Some("x")), None).get("x"), Some(&0));
         assert_eq!(in_arm(&around, &arm(None), Some(1)), around);
     }
 
