@@ -1984,8 +1984,14 @@ so the strands of a pool that needs version 2 need a newer `nucle` to read.
 A header is whatever the reads say it is, so its numbers are checked before
 anything is allocated for them (`FileEntry::impossible`): the data strands
 must be the number a file of that size takes with that codec, within what the
-codec can number, and the parity no more than 255 strands for each of data. A
-file that fails is reported and the others are restored. Both
+codec can number. A file that fails is reported and the others are restored.
+
+Two counts this version would not write are accepted, because releases up to
+v0.1.97 did (`FileEntry::unusual`): 256 or more parity strands per stripe,
+which no version can decode with, so the file is restored from its data
+strands alone; and more Yin-Yang strands than its numbers go to, which only
+the pool directory can put in order. `bootstrap inspect` says so beside the
+entry. Both
 sectors use one code: bytes are XORed with a 32-bit linear congruential
 stream (keeping GC near 50%), split into six base-3 digits each, and every
 digit picks one of the three bases that differ from the previous base, so no

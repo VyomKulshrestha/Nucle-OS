@@ -100,6 +100,8 @@ pub fn cmd_inspect(file: &str, flank: Option<&str>, json: bool) {
         );
         if let Some(why) = f.impossible() {
             println!("      these counts cannot be right: {why}");
+        } else if let Some(note) = f.unusual() {
+            println!("      written by an earlier release: {note}");
         }
     }
 }

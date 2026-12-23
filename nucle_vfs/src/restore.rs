@@ -269,6 +269,7 @@ mod tests {
             (300, u32::MAX, u32::MAX),
             (300, 19, u32::MAX),
             (300, 19, 19 * 255 + 1),
+            (300, 19, 19 * 65_536),
             (300, 20, 4),
             (300, 0, 0),
             (u32::MAX, 268_435_456, 0),
@@ -283,6 +284,24 @@ mod tests {
             assert!(report.files[0].bytes.is_none() && problem.contains("cannot be right"), "{problem}");
             assert_eq!(report.files[1].bytes.as_deref(), Some(&bytes[..]), "{:?}", report.files[1].problem);
         }
+    }
+
+    /// `store -r 256` of releases up to v0.1.97 wrote 256 parity strands for
+    /// each strand of data, which no version can decode with. The data
+    /// strands are as good as any.
+    #[test]
+    fn a_file_stored_with_too_much_parity_comes_back_from_its_data_strands() {
+        let bytes = data(300, 6);
+        let mut os = NucleOS::new(100);
+        os.dna_write_with_codec("old.bin", &bytes, 0, CodecKind::Hedges).unwrap();
+        let mut header = os.archive_header();
+        header.files[0].parity_strands = 256 * header.files[0].data_strands;
+        header.rs_parity = 255;
+        let mut reads = header.to_strands().unwrap();
+        reads.extend(os.pool.all_strands().into_iter().cloned());
+        let report = restore_from_reads(&reads, None).unwrap();
+        assert_eq!(report.files[0].bytes.as_deref(), Some(&bytes[..]), "{:?}", report.files[0].problem);
+        assert!(header.files[0].unusual().unwrap().contains("this version writes at most 255"));
     }
 
     #[test]

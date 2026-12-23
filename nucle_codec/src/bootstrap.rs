@@ -130,20 +130,47 @@ impl FileEntry {
         }
         let limit = match self.codec {
             CODEC_TERNARY => TernaryCodec::MAX_STRANDS,
-            CODEC_YINYANG => YinYangCodec::MAX_STRANDS,
             CODEC_HEDGES => HedgesCodec::MAX_STRANDS.saturating_sub(parity),
             _ => usize::MAX,
         };
         if needed > limit {
             return Some(format!("{codec} cannot number {needed} data strands{}", if self.codec == CODEC_HEDGES { " and the parity after them" } else { "" }));
         }
-        // A Reed-Solomon stripe is 256 strands with at least one of data.
-        if parity > needed.max(data).saturating_mul(255) {
+        // Every stripe has as many parity strands as the next, and past 255
+        // of them every data strand had a stripe of its own.
+        if parity > data.saturating_mul(MAX_PARITY_PER_STRAND) && parity % data != 0 {
             return Some(format!("{data} data strands cannot have {parity} of parity"));
         }
         None
     }
+
+    /// What this entry has that this version would not write, though
+    /// releases up to v0.1.97 did.
+    pub fn unusual(&self) -> Option<String> {
+        let (data, parity) = (self.data_strands as usize, self.parity_strands as usize);
+        if self.impossible().is_some() {
+            return None;
+        }
+        if parity > data.saturating_mul(MAX_PARITY_PER_STRAND) {
+            return Some(format!(
+                "it has {} parity strands per stripe, and this version writes at most 255; more cannot be decoded with, so it is read from its data strands alone",
+                parity / data.max(1)
+            ));
+        }
+        let needed = self.data_strands_needed().unwrap_or(0);
+        if self.codec == CODEC_YINYANG && needed > YinYangCodec::MAX_STRANDS {
+            return Some(format!(
+                "it takes {needed} yin-yang strands, and this version writes at most {}; past that their numbers start again from 0, and only the pool directory knows the order",
+                YinYangCodec::MAX_STRANDS
+            ));
+        }
+        None
+    }
 }
+
+/// Parity strands a data strand can have: a Reed-Solomon stripe is 256
+/// strands with at least one of data.
+const MAX_PARITY_PER_STRAND: usize = 255;
 
 /// Everything a reader needs before decoding any data strand.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -534,6 +561,11 @@ mod tests {
             (CODEC_HEDGES, 1, 1, 255),
             (CODEC_HEDGES, 1_048_576, 65_536, 0),
             (CODEC_HEDGES, 1_040_384, 65_024, 512),
+            // As releases up to v0.1.97 could write them.
+            (CODEC_HEDGES, 300, 19, 19 * 256),
+            (CODEC_TERNARY, 1_073, 44, 44 * 300),
+            (CODEC_YINYANG, 2_400_000, 67_606, 0),
+            (CODEC_YINYANG, 2_400_000, 65_535, 534),
             (9, 300, u32::MAX, u32::MAX),
         ];
         for (codec, size, data, parity) in possible {
@@ -544,7 +576,7 @@ mod tests {
             (CODEC_TERNARY, 13_286_022, 531_442, 0),
             (CODEC_TERNARY, 1_073, 44, 44 * 255 + 1),
             (CODEC_FOUNTAIN, 1_073, 67, 0),
-            (CODEC_YINYANG, 2_326_525, 65_537, 0),
+            (CODEC_YINYANG, 2_326_525, 65_536, 0),
             (CODEC_YINYANG, 1_073, u32::MAX, u32::MAX),
             (CODEC_HEDGES, 300, u32::MAX, u32::MAX),
             (CODEC_HEDGES, 300, 19, u32::MAX),
@@ -553,7 +585,12 @@ mod tests {
         ];
         for (codec, size, data, parity) in impossible {
             assert!(entry(codec, size, data, parity).impossible().is_some(), "{codec} {size} {data} {parity}");
+            assert!(entry(codec, size, data, parity).unusual().is_none());
         }
+        assert!(entry(CODEC_HEDGES, 300, 19, 19 * 256).unusual().unwrap().contains("256 parity strands per stripe"));
+        assert!(entry(CODEC_YINYANG, 2_400_000, 67_606, 0).unusual().unwrap().contains("at most 65536"));
+        assert!(entry(CODEC_YINYANG, 2_326_524, 65_536, 518).unusual().is_none());
+        assert!(entry(CODEC_HEDGES, 1, 1, 255).unusual().is_none());
     }
 
     #[test]
