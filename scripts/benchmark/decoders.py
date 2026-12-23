@@ -9,12 +9,14 @@ this repository. For each pool and cap this writes the reads the cap keeps
 (the same ones, from the same seed), gives them and the strand length to the
 program at its documented default settings, and has `read_benchmark` score
 the answers by the rules it applies to ours. A program never gets a
-reference strand. Rows are added to scripts/benchmark/results/.
+reference strand. Rows are added to scripts/benchmark/results/; those that
+are there already, from the same commit, are not run again.
 
 Standard library only.
 """
 
 import argparse
+import json
 import os
 import pathlib
 import shutil
@@ -159,9 +161,14 @@ DECODERS = {
 }
 
 
+def version(name):
+    return DECODERS[name]["commit"][:12]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("targets", nargs="*", metavar="dataset[/pool]", help="all of them if none is given")
+    parser.add_argument("--again", action="store_true", help="also run what already has a row from the same commit")
     parser.add_argument("--keep", action="store_true", help="keep the prepared copy")
     parser.add_argument("--program", action="append", default=[], metavar="NAME=COMMAND", help=f"a built program, any of {', '.join(DECODERS)}; words of a longer command are separated by |. For trellis_bma: a Python with its imports|its folder")
     parser.add_argument("--data", type=pathlib.Path, default=default_data_dir(), help="where fetch.py put the data (default: %(default)s)")
@@ -189,17 +196,21 @@ def main():
         lengths = {len(line) for line in adapters.lines(folder / "Centers.txt")}
         if len(lengths) != 1:
             sys.exit(f"{dataset}/{pool} has strands of several lengths; these programs take one")
+        done = {(s["decoder"], s["version"], s["cap"]) for s in json.loads(result.read_text(encoding="utf-8"))["scores"]}
         for cap in args.caps.split(","):
+            missing = {n: c for n, c in programs.items() if args.again or (n, version(n), None if cap == "all" else int(cap)) not in done}
+            if not missing:
+                continue
             with tempfile.TemporaryDirectory(prefix="read-benchmark-", dir=args.data) as temporary:
                 temporary = pathlib.Path(temporary)
                 benchmark(folder, "--caps", cap, "--export", temporary / "reads.txt")
-                for name, command in programs.items():
+                for name, command in missing.items():
                     work = temporary / name
                     work.mkdir()
                     start = time.monotonic()
                     answers = DECODERS[name]["run"](command, temporary / "reads.txt", min(lengths), work)
                     seconds = (time.monotonic() - start) * THREADS
-                    benchmark(folder, "--caps", cap, "--answers", answers, "--decoder", name, "--version", DECODERS[name]["commit"][:12], "--seconds", f"{seconds:.1f}", "--out", result)
+                    benchmark(folder, "--caps", cap, "--answers", answers, "--decoder", name, "--version", version(name), "--seconds", f"{seconds:.1f}", "--out", result)
                     print(f"{dataset}/{pool}, {cap} reads, {name}: {seconds:.0f} thread-seconds at most", flush=True)
         if not args.keep:
             shutil.rmtree(folder)

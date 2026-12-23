@@ -351,16 +351,23 @@ MGCPLUS_READS = {
 
 
 def mgcplus_clusters(archive, folder, counts):
-    """The strands of the six codecs, one codec after the other. The reads
-    come sorted by codec, by a tag at the end of each strand, so a read is
-    only compared with the strands of its own."""
+    """The strands of the six codecs, one codec after the other.
+
+    The reads come in one file per codec, sorted by a tag at the end of each
+    strand, but the file names are not relied on: in the Illumina reads those
+    of the filtered and the unfiltered design A are swapped.
+    """
     with zipfile.ZipFile(archive) as z:
+        names, references = [], []
         for codec in MGCPLUS_CODECS:
             with z.open(f"Payloads/{codec}.fasta") as f:
-                names, references = zip(*fasta_records(line.decode("ascii").strip() for line in f))
-            index = KmerIndex(references)
+                for name, reference in fasta_records(line.decode("ascii").strip() for line in f):
+                    names.append(name)
+                    references.append(reference)
+        index = KmerIndex(references)
 
-            def assigned():
+        def assigned():
+            for codec in MGCPLUS_CODECS:
                 with z.open(f"{folder}/{codec}.fastq.gz") as f:
                     for read in single_reads(f, counts):
                         if (strand := index.strand(read)) is None:
@@ -368,7 +375,7 @@ def mgcplus_clusters(archive, folder, counts):
                         else:
                             yield strand, read
 
-            yield from zip(names, references, grouped(assigned(), len(references)), strict=True)
+        yield from zip(names, references, grouped(assigned(), len(references)), strict=True)
 
 
 def mgcplus_pool(raw, name):
@@ -378,9 +385,9 @@ def mgcplus_pool(raw, name):
         name,
         f"DNA-MGC+ in vitro, six codecs, {label}",
         mgcplus_clusters(raw / MGCPLUS_ZIP, folder, counts),
-        "in two parts. The publishers merged read pairs, cut the primers, kept inserts of 120 to 140 bases (130 ordered) and sorted "
-        "them by codec by the last four bases. We gave each read to the strand of its codec most of its 12-mers come from, if at "
-        "least 10 do and no other strand has as many",
+        "in two parts. The publishers merged read pairs, cut the primers and kept inserts of 120 to 140 bases (130 ordered) that "
+        "end in one of the six codecs' tags. We gave each read to the strand most of its 12-mers come from, if at least 10 do and "
+        "no other strand has as many",
         counts,
         source=[raw / MGCPLUS_ZIP / "Source file" / "udhr_4.zlib"],
     )

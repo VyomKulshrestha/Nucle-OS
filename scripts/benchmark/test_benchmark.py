@@ -155,7 +155,9 @@ class Adapters(Folder):
             for codec, (a, b) in strands.items():
                 z.writestr(f"Payloads/{codec}.fasta", f">{codec}_0\n{a}\n>{codec}_1\n{b}\n")
                 write_fastq(self.raw / "reads", [b, a[:60] + a[61:], b, strand(99, 130)])
-                z.write(self.raw / "reads", f"Oxford Nanopore/dorado-fast/{codec}.fastq.gz")
+                # In the published Illumina reads the files of design A are swapped.
+                swap = {"MGC+(A,filtered)": "MGC+(A,unfiltered)", "MGC+(A,unfiltered)": "MGC+(A,filtered)"}
+                z.write(self.raw / "reads", f"Oxford Nanopore/dorado-fast/{swap.get(codec, codec)}.fastq.gz")
         pool, clusters = self.pool("mgcplus", "nanopore_fast")
         self.assertEqual(clusters, [c for a, b in strands.values() for c in ((a, [a[:60] + a[61:]]), (b, [b, b]))])
         self.assertEqual(self.names[-1], "Hedges_1")
