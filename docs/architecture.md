@@ -206,6 +206,21 @@ closure passed such a pool it works out, once per combination of pools
 passed, whether the body is certain to store into it and which pool it gives
 back.
 
+### Checking what a run does against a reference model
+
+`nucle_lang/tests/reference_model.rs` generates random programs as trees,
+writes each out as NucleScript, and runs it through the real lexer, parser,
+checker and interpreter. A second interpreter in the test, about 250 lines
+over the same trees with a map for the variables and a map for the pools,
+says what the source means. The two must agree on every store and delete in
+order, on whether the run fails, and on each stored file's bytes, version,
+parity and noise. The programs mix statements, functions of every return
+type, closures, `if`, the three `for`s, pipelines, simulated stores and `?`,
+and reuse names on purpose: variables, parameters and loop variables are
+called what files on disk and declared pools are called. A program that
+disagrees is cut down before it is printed. CI runs 150;
+`NSL_MODEL_PROGRAMS` runs more.
+
 The language layer now exposes ecosystem-facing integration points:
 
 - `import { ... } from "nuclescript/presets"` validates built-in presets with

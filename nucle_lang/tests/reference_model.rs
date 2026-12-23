@@ -1,0 +1,1053 @@
+//! Runs random programs and compares what they did with what a second,
+//! much smaller interpreter says their source means.
+//!
+//! The generator builds a program as a tree of [`Stmt`]s. [`render`] writes
+//! that tree out as NucleScript, which goes through the real lexer, parser,
+//! checker and interpreter; [`Model`] walks the same tree directly, with a
+//! map for the variables and a map for the pools. The two must agree on
+//! every store and delete, in order, on whether the run failed, and on what
+//! the pools hold at the end: each file's bytes, version and parity, and
+//! whether it went through the noise model.
+//!
+//! The programs use statements, functions returning nothing, a file, a pool
+//! or a `Result`, closures (called, passed on, and written inline), `if`,
+//! the three kinds of `for`, pipelines with and without a store, real and
+//! simulated stores, `?`, files named in quotes and by variable, and
+//! variables, parameters and loop variables that share their names with
+//! files on disk and with declared pools. All of them are valid, so the
+//! checker must accept every one.
+//!
+//! `NSL_MODEL_PROGRAMS` runs more of them than CI's 150.
+
+use nucle_codec::stable_rng::StableRng;
+use nucle_lang::{compile, execute_program, take_run_trace, Effect};
+use nucle_vfs::syscall::NucleOS;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+/// The files on disk, as programs write their paths, and the name a pool
+/// keeps each under. Two of them are also used as variable names.
+const FILES: [(&str, &str); 7] = [
+    ("a.txt", "a.txt"),
+    ("b.txt", "b.txt"),
+    ("keep", "keep"),
+    ("genome", "genome"),
+    ("2025/report.txt", "2025/report.txt"),
+    ("2026/report.txt", "2026/report.txt"),
+    ("../shared/report.txt", "_up/shared/report.txt"),
+];
+
+/// Names for file variables. The last two are no file on disk, so using one
+/// where no such variable is in scope reads a file that is not there.
+const FILE_VARS: [&str; 4] = ["keep", "genome", "note", "draft"];
+
+/// The declared pools and their `redundancy`.
+const POOLS: [(&str, usize); 3] = [("hot", 4), ("cold", 2), ("warm", 6)];
+
+// The program tree.
+
+#[derive(Clone, Debug)]
+enum FileRef {
+    Quoted(String),
+    /// Unquoted: a variable, or a file of that name when there is none.
+    Name(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ParamTy {
+    File,
+    Pool,
+    Closure,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ret {
+    Void,
+    File,
+    Pool,
+    Result,
+}
+
+type Params = Vec<(String, ParamTy)>;
+
+#[derive(Clone, Debug)]
+enum Arg {
+    Quoted(String),
+    Name(String),
+    Closure(Vec<Stmt>),
+}
+
+#[derive(Clone, Debug)]
+enum Step {
+    Encode(String),
+    Protect(usize),
+    Store(String),
+    Verify,
+}
+
+/// How an operation that can fail is written.
+#[derive(Clone, Debug)]
+enum As {
+    /// A statement: failing stops whatever is running.
+    Statement,
+    /// `let r: Result<...> = ...`: failing changes nothing.
+    Let(String),
+    /// `let f: DnaFile = (...)?`: failing returns from the function.
+    Try(String),
+}
+
+#[derive(Clone, Debug)]
+enum Stmt {
+    Store { file: FileRef, pool: String, simulate: bool, parity: Option<usize>, how: As },
+    Delete { file: FileRef, pool: String, how: As },
+    Retrieve(String),
+    Pipeline(String, Vec<Step>),
+    LetFile(String, FileRef),
+    LetPool(String, String),
+    LetClosure(String, Params, Vec<Stmt>),
+    If { condition: &'static str, holds: bool, then: Vec<Stmt>, otherwise: Vec<Stmt> },
+    ForFilesNamed { var: String, items: Vec<FileRef>, body: Vec<Stmt> },
+    ForPools { var: String, pools: Vec<String>, body: Vec<Stmt> },
+    ForFilesOf { var: String, pool: String, body: Vec<Stmt> },
+    Call { to: String, args: Vec<Arg>, returns: Ret, how: As },
+}
+
+#[derive(Clone)]
+struct Function {
+    name: String,
+    params: Params,
+    returns: Ret,
+    body: Vec<Stmt>,
+}
+
+#[derive(Clone)]
+struct Program {
+    functions: Vec<Function>,
+    body: Vec<Stmt>,
+}
+
+// Writing it out as NucleScript.
+
+fn file_text(file: &FileRef) -> String {
+    match file {
+        FileRef::Quoted(path) => format!("\"{path}\""),
+        FileRef::Name(name) => name.clone(),
+    }
+}
+
+fn params_text(params: &Params) -> String {
+    let one = |(name, ty): &(String, ParamTy)| match ty {
+        ParamTy::File => format!("{name}: File"),
+        ParamTy::Pool => format!("{name}: Pool<Illumina>"),
+        ParamTy::Closure => format!("{name}: Fn() -> Void"),
+    };
+    params.iter().map(one).collect::<Vec<_>>().join(", ")
+}
+
+fn closure_type(params: &Params) -> String {
+    let types: Vec<&str> = params.iter().map(|(_, ty)| if *ty == ParamTy::File { "File" } else { "Pool<Illumina>" }).collect();
+    format!("Fn({}) -> Void", types.join(", "))
+}
+
+fn block(body: &[Stmt], indent: usize) -> String {
+    let pad = "    ".repeat(indent);
+    let mut out = String::from("{\n");
+    for stmt in body {
+        render(stmt, indent + 1, &mut out);
+    }
+    out.push_str(&format!("{pad}}}"));
+    out
+}
+
+fn render(stmt: &Stmt, indent: usize, out: &mut String) {
+    let pad = "    ".repeat(indent);
+    let fallible = |how: &As, op: String, ok: &str| match how {
+        As::Statement => op,
+        As::Let(name) => format!("let {name}: Result<{ok}, Str> = {op}"),
+        As::Try(name) => format!("let {name}: {ok} = ({op})?"),
+    };
+    let text = match stmt {
+        Stmt::Store { file, pool, simulate, parity, how } => {
+            let mut options = Vec::new();
+            if let Some(n) = parity {
+                options.push(format!("redundancy: {n}x"));
+            }
+            if *simulate {
+                options.push(format!("coverage: {SIMULATED_COVERAGE}x"));
+            }
+            let options = if options.is_empty() { String::new() } else { format!(" {{ {} }}", options.join(", ")) };
+            fallible(how, format!("{}store {} into {pool}{options}", if *simulate { "simulate " } else { "" }, file_text(file)), "DnaFile")
+        }
+        Stmt::Delete { file, pool, how } => fallible(how, format!("delete {} from {pool} confirm physical_key", file_text(file)), "Void"),
+        Stmt::Retrieve(pool) => format!("retrieve from {pool}"),
+        Stmt::Pipeline(name, steps) => {
+            let steps: Vec<String> = steps
+                .iter()
+                .map(|step| match step {
+                    Step::Encode(path) => format!("encode \"{path}\" using Ternary"),
+                    Step::Protect(n) => format!("protect with redundancy {n}x"),
+                    Step::Store(pool) => format!("store into {pool}"),
+                    Step::Verify => "verify roundtrip".to_string(),
+                })
+                .collect();
+            format!("pipeline {name} {{ {} }}", steps.join(", "))
+        }
+        Stmt::LetFile(name, value) => format!("let {name}: File = {}", file_text(value)),
+        Stmt::LetPool(name, value) => format!("let {name}: Pool<Illumina> = {value}"),
+        Stmt::LetClosure(name, params, body) => {
+            format!("let {name}: {} = fn({}) -> Void {}", closure_type(params), params_text(params), block(body, indent))
+        }
+        Stmt::If { condition, then, otherwise, .. } => {
+            let mut text = format!("if {condition} {}", block(then, indent));
+            if !otherwise.is_empty() {
+                text.push_str(&format!(" else {}", block(otherwise, indent)));
+            }
+            text
+        }
+        Stmt::ForFilesNamed { var, items, body } => {
+            format!("for {var} in [{}] {}", items.iter().map(file_text).collect::<Vec<_>>().join(", "), block(body, indent))
+        }
+        Stmt::ForPools { var, pools, body } => format!("for {var} in [{}] {}", pools.join(", "), block(body, indent)),
+        Stmt::ForFilesOf { var, pool, body } => format!("for {var} in files of {pool} {}", block(body, indent)),
+        Stmt::Call { to, args, returns, how } => {
+            let args: Vec<String> = args
+                .iter()
+                .map(|arg| match arg {
+                    Arg::Quoted(path) => format!("\"{path}\""),
+                    Arg::Name(name) => name.clone(),
+                    Arg::Closure(body) => format!("fn() -> Void {}", block(body, indent)),
+                })
+                .collect();
+            let call = format!("{to}({})", args.join(", "));
+            match (returns, how) {
+                (Ret::Result, As::Try(name)) => format!("let {name}: DnaFile = {call}?"),
+                (Ret::Result, As::Let(name)) => format!("let {name}: Result<DnaFile, Str> = {call}"),
+                (Ret::Void, As::Let(name)) => format!("let {name}: Void = {call}"),
+                (Ret::File, As::Let(name)) => format!("let {name}: File = {call}"),
+                (Ret::Pool, As::Let(name)) => format!("let {name}: Pool<Illumina> = {call}"),
+                _ => unreachable!("a call is always a let"),
+            }
+        }
+    };
+    out.push_str(&format!("{pad}{text}\n"));
+}
+
+impl Program {
+    fn source(&self) -> String {
+        let mut out = String::new();
+        for (pool, parity) in POOLS {
+            out.push_str(&format!("pool {pool}: DnaPool {{ codec: Ternary, redundancy: {parity}x, profile: Illumina }}\n"));
+        }
+        out.push_str("let noisy: Pool<Illumina, 0.35%> = simulate hot under Illumina\n");
+        for f in &self.functions {
+            let returns = match f.returns {
+                Ret::Void => "Void",
+                Ret::File => "File",
+                Ret::Pool => "Pool<Illumina>",
+                Ret::Result => "Result<DnaFile, Str>",
+            };
+            out.push_str(&format!("fn {}({}) returns {returns} {}\n", f.name, params_text(&f.params), block(&f.body, 0)));
+        }
+        for stmt in &self.body {
+            render(stmt, 0, &mut out);
+        }
+        out
+    }
+}
+
+// What the program means.
+
+/// The reads each strand of a simulated store gets: enough, with these
+/// files and the simulator's fixed seed, that the file can be read back, so
+/// a program may copy it.
+const SIMULATED_COVERAGE: usize = 3;
+
+/// What a variable holds.
+#[derive(Clone)]
+enum Val {
+    /// A path on disk.
+    Path(String),
+    /// A file in a pool, by the pool and its name there.
+    Stored(String, String),
+    Pool(String),
+    Closure(Rc<(Params, Vec<Stmt>, Env)>),
+    /// Nothing a store or delete can use.
+    Nothing,
+    /// A `Result` whose operation failed.
+    Err,
+}
+
+type Env = HashMap<String, Val>;
+
+/// One stored version of a file.
+struct Version {
+    bytes: Vec<u8>,
+    parity: usize,
+    simulated: bool,
+}
+
+/// The message does not matter, only that something failed.
+struct Failed;
+
+struct Model<'a> {
+    disk: &'a HashMap<String, Vec<u8>>,
+    functions: HashMap<&'a str, &'a Function>,
+    /// The files in the pools, `<pool>/<name>`, each with its versions.
+    pools: BTreeMap<String, Vec<Version>>,
+    did: Vec<String>,
+    /// Every `<pool>/<name>` the program has stored under or deleted.
+    known: HashSet<String>,
+    /// The program used a pool that does not exist, which only happens to
+    /// one that has been cut down.
+    nonsense: bool,
+}
+
+impl<'a> Model<'a> {
+    fn file(&self, file: &FileRef, env: &Env) -> Val {
+        match file {
+            FileRef::Quoted(path) => Val::Path(path.clone()),
+            FileRef::Name(name) => match env.get(name) {
+                Some(val @ (Val::Path(_) | Val::Stored(..))) => val.clone(),
+                _ => Val::Path(name.clone()),
+            },
+        }
+    }
+
+    fn pool(&self, name: &str, env: &Env) -> String {
+        match env.get(name) {
+            Some(Val::Pool(real)) => real.clone(),
+            _ => name.to_string(),
+        }
+    }
+
+    fn name_in_pool(path: &str) -> String {
+        FILES.iter().find(|(written, _)| *written == path).map_or(path, |(_, kept)| kept).to_string()
+    }
+
+    fn store(&mut self, file: &Val, pool: &str, parity: Option<usize>, simulate: bool) -> Result<Val, Failed> {
+        let (bytes, name) = match file {
+            Val::Path(path) => (self.disk.get(path).ok_or(Failed)?.clone(), Self::name_in_pool(path)),
+            Val::Stored(from, name) => (self.pools.get(&format!("{from}/{name}")).and_then(|v| v.last()).ok_or(Failed)?.bytes.clone(), name.clone()),
+            _ => unreachable!("not a file"),
+        };
+        let Some((_, default)) = POOLS.iter().find(|(declared, _)| *declared == pool) else {
+            self.nonsense = true;
+            return Err(Failed);
+        };
+        let asked = parity.unwrap_or(*default);
+        let coverage = if simulate { SIMULATED_COVERAGE } else { asked };
+        let parity = asked.max(if coverage >= 10 { 3 } else { 4 });
+        let target = format!("{pool}/{name}");
+        self.did.push(format!("{} {target}", if simulate { "simulate" } else { "store" }));
+        self.known.insert(target.clone());
+        self.pools.entry(target).or_default().push(Version { bytes, parity, simulated: simulate });
+        Ok(Val::Stored(pool.to_string(), name))
+    }
+
+    fn delete(&mut self, file: &Val, pool: &str) -> Result<(), Failed> {
+        let mut target = match file {
+            Val::Path(path) => format!("{pool}/{}", Self::name_in_pool(path)),
+            Val::Stored(_, name) => format!("{pool}/{name}"),
+            _ => unreachable!("not a file"),
+        };
+        // A bare name the program never stored under may be the base name
+        // of the one file that has it.
+        if let Val::Path(path) = file {
+            if !path.contains('/') && !self.pools.contains_key(&target) && !self.known.contains(&target) {
+                let same: Vec<&String> = self.pools.keys().filter(|k| k.starts_with(&format!("{pool}/")) && k.ends_with(&format!("/{path}"))).collect();
+                match same[..] {
+                    [] => {}
+                    [only] => target = only.clone(),
+                    _ => return Err(Failed),
+                }
+            }
+        }
+        self.did.push(format!("delete {target}"));
+        self.pools.remove(&target).ok_or(Failed)?;
+        self.known.insert(target);
+        Ok(())
+    }
+
+    fn pipeline(&mut self, steps: &[Step], env: &Env) -> Result<(), Failed> {
+        // What a store uses: the setting written last before it, or the
+        // first one after it when none is.
+        fn in_force<T: Clone>(steps: &[Step], at: usize, pick: impl Fn(&Step) -> Option<T>) -> Option<T> {
+            steps[..at].iter().rev().find_map(&pick).or_else(|| steps[at..].iter().find_map(&pick))
+        }
+        for (i, step) in steps.iter().enumerate() {
+            let Step::Store(pool) = step else { continue };
+            let path = in_force(steps, i, |s| if let Step::Encode(path) = s { Some(path.clone()) } else { None }).unwrap();
+            let parity = in_force(steps, i, |s| if let Step::Protect(n) = s { Some(*n) } else { None });
+            let pool = self.pool(pool, env);
+            self.store(&Val::Path(path), &pool, parity, false)?;
+        }
+        Ok(())
+    }
+
+    /// Runs `body`, and gives back what its last `let` bound.
+    fn run(&mut self, body: &[Stmt], env: &mut Env) -> Result<Val, Failed> {
+        let mut last = Val::Nothing;
+        for stmt in body {
+            match stmt {
+                Stmt::Store { file, pool, simulate, parity, how } => {
+                    let (file, pool) = (self.file(file, env), self.pool(pool, env));
+                    let stored = self.store(&file, &pool, *parity, *simulate);
+                    self.bind(how, stored, env, &mut last)?;
+                }
+                Stmt::Delete { file, pool, how } => {
+                    let (file, pool) = (self.file(file, env), self.pool(pool, env));
+                    let deleted = self.delete(&file, &pool).map(|()| Val::Nothing);
+                    self.bind(how, deleted, env, &mut last)?;
+                }
+                Stmt::Retrieve(_) => {}
+                Stmt::Pipeline(_, steps) => self.pipeline(steps, env)?,
+                Stmt::LetFile(name, value) => {
+                    last = self.file(value, env);
+                    env.insert(name.clone(), last.clone());
+                }
+                Stmt::LetPool(name, value) => {
+                    last = Val::Pool(self.pool(value, env));
+                    env.insert(name.clone(), last.clone());
+                }
+                Stmt::LetClosure(name, params, body) => {
+                    let captured = env.clone();
+                    env.insert(name.clone(), Val::Closure(Rc::new((params.clone(), body.clone(), captured))));
+                }
+                Stmt::If { holds, then, otherwise, .. } => {
+                    self.run(if *holds { then } else { otherwise }, env)?;
+                }
+                Stmt::ForFilesNamed { var, items, body } => {
+                    let items: Vec<Val> = items.iter().map(|item| self.file(item, env)).collect();
+                    self.run_list(var, items, body, env)?;
+                }
+                Stmt::ForPools { var, pools, body } => {
+                    let items: Vec<Val> = pools.iter().map(|pool| Val::Pool(self.pool(pool, env))).collect();
+                    self.run_list(var, items, body, env)?;
+                }
+                Stmt::ForFilesOf { var, pool, body } => {
+                    let pool = self.pool(pool, env);
+                    let names: Vec<String> = self.pools.keys().filter_map(|k| k.strip_prefix(&format!("{pool}/")).map(str::to_string)).collect();
+                    for name in names {
+                        // Names the body binds end with the loop.
+                        let mut inner = env.clone();
+                        inner.insert(var.clone(), Val::Stored(pool.clone(), name));
+                        self.run(body, &mut inner)?;
+                    }
+                }
+                Stmt::Call { to, args, returns, how } => {
+                    let args: Vec<Val> = args
+                        .iter()
+                        .map(|arg| match arg {
+                            Arg::Quoted(path) => Val::Path(path.clone()),
+                            Arg::Closure(body) => Val::Closure(Rc::new((Vec::new(), body.clone(), env.clone()))),
+                            Arg::Name(name) => env.get(name).cloned().unwrap_or_else(|| Val::Pool(name.clone())),
+                        })
+                        .collect();
+                    let (params, body, mut inner) = match env.get(to) {
+                        Some(Val::Closure(closure)) => (closure.0.clone(), closure.1.clone(), closure.2.clone()),
+                        _ => {
+                            let f = self.functions[to.as_str()];
+                            (f.params.clone(), f.body.clone(), Env::new())
+                        }
+                    };
+                    for ((name, _), arg) in params.into_iter().zip(args) {
+                        inner.insert(name, arg);
+                    }
+                    let returned = self.run(&body, &mut inner);
+                    if *returns == Ret::Result {
+                        let returned = returned.and_then(|val| if matches!(val, Val::Err) { Err(Failed) } else { Ok(val) });
+                        self.bind(how, returned, env, &mut last)?;
+                    } else {
+                        // Only a `Result` stops a failure.
+                        let As::Let(name) = how else { unreachable!() };
+                        last = if *returns == Ret::Void { returned.map(|_| Val::Nothing)? } else { returned? };
+                        env.insert(name.clone(), last.clone());
+                    }
+                }
+            }
+        }
+        Ok(last)
+    }
+
+    fn bind(&self, how: &As, outcome: Result<Val, Failed>, env: &mut Env, last: &mut Val) -> Result<(), Failed> {
+        match how {
+            As::Statement => outcome.map(|_| ()),
+            As::Let(name) => {
+                *last = outcome.unwrap_or(Val::Err);
+                env.insert(name.clone(), Val::Nothing);
+                Ok(())
+            }
+            As::Try(name) => {
+                *last = outcome?;
+                env.insert(name.clone(), last.clone());
+                Ok(())
+            }
+        }
+    }
+
+    /// A loop over a list is its body written out once per item: what the
+    /// body binds stays bound, and the loop variable does not.
+    fn run_list(&mut self, var: &str, items: Vec<Val>, body: &[Stmt], env: &mut Env) -> Result<(), Failed> {
+        let outer = env.get(var).cloned();
+        for item in items {
+            env.insert(var.to_string(), item);
+            self.run(body, env)?;
+        }
+        match outer {
+            Some(value) => env.insert(var.to_string(), value),
+            None => env.remove(var),
+        };
+        Ok(())
+    }
+}
+
+// Making programs up.
+
+/// The names a statement may use, and what it may contain.
+#[derive(Clone, Default)]
+struct Scope {
+    /// `File` variables, which can also be passed on.
+    files: Vec<String>,
+    /// `DnaFile` variables.
+    stored: Vec<String>,
+    pools: Vec<String>,
+    closures: Vec<(String, Params)>,
+    /// `?` is allowed.
+    in_result: bool,
+    /// Inside a loop, where a `let` takes a name of its own: the checker
+    /// loses an outer variable a loop's body binds again.
+    in_loop: bool,
+    /// The body of a loop over a list, and a block nested in one. The
+    /// checker refuses a `Result`, pool or closure bound in the latter,
+    /// since the next pass would bind it again.
+    in_list: bool,
+    nested_in_list: bool,
+    /// Names given as items to a loop over a list around this point. The
+    /// checker writes them into the body in the loop variable's place, so a
+    /// parameter in there of the same name would take them over.
+    items: Vec<String>,
+}
+
+impl Scope {
+    /// The scope of a block inside this one.
+    fn block(&self) -> Scope {
+        Scope { in_list: false, nested_in_list: self.nested_in_list || self.in_list, ..self.clone() }
+    }
+
+    /// This scope with the names a block that has run leaves behind.
+    fn after(&self, block: Scope) -> Scope {
+        Scope { in_list: self.in_list, nested_in_list: self.nested_in_list, ..block }
+    }
+
+    /// The scope of a closure's body.
+    fn closure(&self) -> Scope {
+        Scope { in_result: false, in_loop: false, in_list: false, nested_in_list: false, ..self.clone() }
+    }
+}
+
+struct Gen {
+    rng: StableRng,
+    next: usize,
+    functions: Vec<Function>,
+}
+
+impl Gen {
+    fn chance(&mut self, p: f64) -> bool {
+        self.rng.gen_f64() < p
+    }
+
+    fn pick<T: Clone>(&mut self, items: &[T]) -> T {
+        items[self.rng.gen_range(0..items.len())].clone()
+    }
+
+    fn name(&mut self, prefix: &str) -> String {
+        self.next += 1;
+        format!("{prefix}{}", self.next)
+    }
+
+    fn path(&mut self) -> String {
+        self.pick(&FILES).0.to_string()
+    }
+
+    fn file(&mut self, scope: &Scope) -> FileRef {
+        let named: Vec<String> = scope.files.iter().chain(&scope.stored).cloned().collect();
+        match self.rng.gen_range(0..20) {
+            0..=7 if !named.is_empty() => FileRef::Name(self.pick(&named)),
+            // Perhaps a variable, perhaps not.
+            8 => FileRef::Name(self.pick(&FILE_VARS).to_string()),
+            9 => FileRef::Quoted(self.pick(&["missing.txt", "report.txt"]).to_string()),
+            _ => FileRef::Quoted(self.path()),
+        }
+    }
+
+    /// A name for a new file variable.
+    fn file_var(&mut self, scope: &Scope) -> String {
+        if scope.in_loop {
+            self.name("file")
+        } else {
+            self.pick(&FILE_VARS).to_string()
+        }
+    }
+
+    /// A name for a parameter or a loop variable, hiding whatever had it.
+    fn hiding(&mut self, names: &[&str], scope: &Scope) -> Option<String> {
+        let free: Vec<&str> = names.iter().copied().filter(|n| !scope.items.iter().any(|item| item == n)).collect();
+        if free.is_empty() {
+            None
+        } else {
+            Some(self.pick(&free).to_string())
+        }
+    }
+
+    fn pool(&mut self, scope: &Scope) -> String {
+        if !scope.pools.is_empty() && self.chance(0.6) {
+            return self.pick(&scope.pools);
+        }
+        self.pick(&POOLS).0.to_string()
+    }
+
+    fn how(&mut self, scope: &Scope) -> As {
+        if scope.nested_in_list || self.chance(0.4) {
+            As::Statement
+        } else if scope.in_result && self.chance(0.6) {
+            As::Try(if self.chance(0.5) { self.file_var(scope) } else { self.name("saved") })
+        } else {
+            As::Let(self.name("r"))
+        }
+    }
+
+    fn pipeline(&mut self, scope: &Scope) -> Stmt {
+        let mut steps = Vec::new();
+        for _ in 0..1 + self.rng.gen_range(0..2) {
+            steps.push(Step::Encode(self.path()));
+            if self.chance(0.7) {
+                steps.push(Step::Protect(1 + self.rng.gen_range(0..12)));
+            }
+            for _ in 0..self.rng.gen_range(0..3) {
+                steps.push(Step::Store(self.pool(scope)));
+            }
+            if self.chance(0.5) {
+                steps.push(Step::Verify);
+            }
+        }
+        if self.chance(0.15) {
+            let (i, j) = (self.rng.gen_range(0..steps.len()), self.rng.gen_range(0..steps.len()));
+            steps.swap(i, j);
+        }
+        Stmt::Pipeline(self.name("pipe"), steps)
+    }
+
+    fn args(&mut self, params: &Params, scope: &Scope, depth: usize) -> Vec<Arg> {
+        let args = params.iter().map(|(_, ty)| match ty {
+            ParamTy::File if !scope.files.is_empty() && self.chance(0.6) => Arg::Name(self.pick(&scope.files)),
+            ParamTy::File => Arg::Quoted(self.path()),
+            ParamTy::Pool => Arg::Name(self.pool(scope)),
+            ParamTy::Closure => {
+                let ready: Vec<String> = scope.closures.iter().filter(|(_, p)| p.is_empty()).map(|(n, _)| n.clone()).collect();
+                if !ready.is_empty() && self.chance(0.5) {
+                    Arg::Name(self.pick(&ready))
+                } else {
+                    Arg::Closure(self.block(&mut scope.closure(), depth + 1))
+                }
+            }
+        });
+        args.collect()
+    }
+
+    fn block(&mut self, scope: &mut Scope, depth: usize) -> Vec<Stmt> {
+        let count = 1 + self.rng.gen_range(0..3);
+        (0..count).map(|_| self.statement(scope, depth)).collect()
+    }
+
+    /// Up to two parameters, whose names may hide a variable, a file or a
+    /// declared pool.
+    fn params(&mut self, scope: &Scope) -> Params {
+        let mut params: Params = Vec::new();
+        if self.chance(0.6) {
+            params.extend(self.hiding(&FILE_VARS, scope).map(|name| (name, ParamTy::File)));
+        }
+        if self.chance(0.4) {
+            params.extend(self.hiding(&["target", "cold"], scope).map(|name| (name, ParamTy::Pool)));
+        }
+        params
+    }
+
+    fn enter(params: &Params, scope: &mut Scope) {
+        for (name, ty) in params {
+            scope.files.retain(|n| n != name);
+            scope.stored.retain(|n| n != name);
+            match ty {
+                ParamTy::File => scope.files.push(name.clone()),
+                ParamTy::Pool => scope.pools.push(name.clone()),
+                ParamTy::Closure => scope.closures.push((name.clone(), Vec::new())),
+            }
+        }
+    }
+
+    fn bind_file(scope: &mut Scope, name: &str) {
+        scope.stored.retain(|n| n != name);
+        if !scope.files.iter().any(|n| n == name) {
+            scope.files.push(name.to_string());
+        }
+    }
+
+    fn statement(&mut self, scope: &mut Scope, depth: usize) -> Stmt {
+        loop {
+            match self.rng.gen_range(0..26) {
+                0..=6 => {
+                    let how = self.how(scope);
+                    let stmt = Stmt::Store {
+                        file: self.file(scope),
+                        pool: self.pool(scope),
+                        simulate: self.chance(0.2),
+                        parity: if self.chance(0.3) { Some(1 + self.rng.gen_range(0..12)) } else { None },
+                        how: how.clone(),
+                    };
+                    if let As::Try(name) = how {
+                        scope.files.retain(|n| *n != name);
+                        scope.stored.retain(|n| *n != name);
+                        scope.stored.push(name);
+                    }
+                    return stmt;
+                }
+                7..=10 => {
+                    let how = match self.how(scope) {
+                        // What a delete gives back is no file.
+                        As::Try(_) => As::Try(self.name("gone")),
+                        how => how,
+                    };
+                    return Stmt::Delete { file: self.file(scope), pool: self.pool(scope), how };
+                }
+                11 => return Stmt::Retrieve(self.pool(scope)),
+                12 | 13 => return self.pipeline(scope),
+                14 => {
+                    let value = self.file_value(scope);
+                    let name = self.file_var(scope);
+                    Self::bind_file(scope, &name);
+                    return Stmt::LetFile(name, value);
+                }
+                15 | 16 if !scope.nested_in_list && depth < 3 => {
+                    let params = self.params(scope);
+                    let mut inner = scope.closure();
+                    Self::enter(&params, &mut inner);
+                    let body = self.block(&mut inner, depth + 1);
+                    let name = self.name("step");
+                    scope.closures.push((name.clone(), params.clone()));
+                    return Stmt::LetClosure(name, params, body);
+                }
+                17 | 18 if depth < 3 => {
+                    let (condition, holds) = self.pick(&[("noisy > 0.1", true), ("3 > 2", true), ("noisy > 5", false), ("1 > 2", false)]);
+                    // Only the branch that runs leaves its names behind.
+                    let (mut taken, mut skipped) = (scope.block(), scope.block());
+                    let runs = self.block(&mut taken, depth + 1);
+                    let idle = if self.chance(0.6) { self.block(&mut skipped, depth + 1) } else { Vec::new() };
+                    *scope = scope.after(taken);
+                    let (then, otherwise) = if holds { (runs, idle) } else if idle.is_empty() { (vec![Stmt::Retrieve("hot".into())], runs) } else { (idle, runs) };
+                    return Stmt::If { condition, holds, then, otherwise };
+                }
+                19 | 20 if depth < 3 => {
+                    let mut inner = Scope { in_loop: true, in_list: true, ..scope.block() };
+                    if self.chance(0.6) {
+                        let Some(var) = self.hiding(&FILE_VARS, scope) else { continue };
+                        let items: Vec<FileRef> = (0..1 + self.rng.gen_range(0..3)).map(|_| self.file_value(scope)).collect();
+                        inner.items.extend(items.iter().filter_map(|item| if let FileRef::Name(name) = item { Some(name.clone()) } else { None }));
+                        Self::bind_file(&mut inner, &var);
+                        return Stmt::ForFilesNamed { var, items, body: self.block(&mut inner, depth + 1) };
+                    }
+                    let Some(var) = self.hiding(&["each", "cold"], scope) else { continue };
+                    let pools: Vec<String> = (0..1 + self.rng.gen_range(0..3)).map(|_| self.pool(scope)).collect();
+                    inner.items.extend(pools.iter().cloned());
+                    inner.pools.push(var.clone());
+                    return Stmt::ForPools { var, pools, body: self.block(&mut inner, depth + 1) };
+                }
+                21 if depth < 3 => {
+                    let Some(var) = self.hiding(&FILE_VARS, scope) else { continue };
+                    let pool = self.pool(scope);
+                    let mut inner = Scope { in_loop: true, ..scope.block() };
+                    Self::bind_file(&mut inner, &var);
+                    return Stmt::ForFilesOf { var, pool, body: self.block(&mut inner, depth + 1) };
+                }
+                22 | 23 if !self.functions.is_empty() => {
+                    let f = self.pick(&self.functions.clone());
+                    if scope.nested_in_list && matches!(f.returns, Ret::Pool | Ret::Result) {
+                        continue;
+                    }
+                    let args = self.args(&f.params, scope, depth);
+                    let how = match f.returns {
+                        Ret::Void => As::Let(self.name("done")),
+                        Ret::File => {
+                            let name = self.file_var(scope);
+                            Self::bind_file(scope, &name);
+                            As::Let(name)
+                        }
+                        Ret::Pool => {
+                            let name = self.name("place");
+                            scope.pools.push(name.clone());
+                            As::Let(name)
+                        }
+                        Ret::Result if scope.in_result && self.chance(0.6) => {
+                            let name = self.name("saved");
+                            scope.stored.push(name.clone());
+                            As::Try(name)
+                        }
+                        Ret::Result => As::Let(self.name("r")),
+                    };
+                    return Stmt::Call { to: f.name, args, returns: f.returns, how };
+                }
+                24 | 25 if !scope.closures.is_empty() => {
+                    let (to, params) = self.pick(&scope.closures);
+                    return Stmt::Call { to, args: self.args(&params, scope, depth), returns: Ret::Void, how: As::Let(self.name("done")) };
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn function(&mut self) -> Function {
+        let returns = self.pick(&[Ret::Void, Ret::Void, Ret::Result, Ret::Result, Ret::File, Ret::Pool]);
+        let mut params = self.params(&Scope::default());
+        if self.chance(0.3) {
+            params.push(("action".into(), ParamTy::Closure));
+        }
+        if returns == Ret::Pool && !params.iter().any(|(_, ty)| *ty == ParamTy::Pool) {
+            params.push(("target".into(), ParamTy::Pool));
+        }
+        let mut scope = Scope { in_result: returns == Ret::Result, ..Scope::default() };
+        Self::enter(&params, &mut scope);
+        let mut body = self.block(&mut scope, 1);
+        match returns {
+            Ret::Void => {}
+            Ret::File => body.push(Stmt::LetFile("chosen".into(), self.file_value(&scope))),
+            Ret::Pool => {
+                let pool = params.iter().find(|(_, ty)| *ty == ParamTy::Pool).unwrap().0.clone();
+                body.push(Stmt::LetPool("same".into(), pool));
+            }
+            Ret::Result => {
+                let how = if self.chance(0.5) { As::Let(self.name("last")) } else { As::Try(self.name("last")) };
+                body.push(Stmt::Store { file: self.file(&scope), pool: self.pool(&scope), simulate: false, parity: None, how });
+            }
+        }
+        Function { name: self.name("f"), params, returns, body }
+    }
+
+    /// A `File` value: a quoted path, or a variable that has one.
+    fn file_value(&mut self, scope: &Scope) -> FileRef {
+        if !scope.files.is_empty() && self.chance(0.5) {
+            FileRef::Name(self.pick(&scope.files))
+        } else {
+            FileRef::Quoted(self.path())
+        }
+    }
+
+    fn program(seed: u64) -> Program {
+        let mut gen = Gen { rng: StableRng::seed_from_u64(seed), next: 0, functions: Vec::new() };
+        for _ in 0..1 + gen.rng.gen_range(0..4) {
+            let f = gen.function();
+            gen.functions.push(f);
+        }
+        // Something to delete, copy and loop over.
+        let mut body: Vec<Stmt> = (0..3)
+            .map(|_| Stmt::Store { file: FileRef::Quoted(gen.path()), pool: gen.pick(&POOLS).0.into(), simulate: false, parity: None, how: As::Statement })
+            .collect();
+        let mut scope = Scope::default();
+        for _ in 0..4 + gen.rng.gen_range(0..6) {
+            body.push(gen.statement(&mut scope, 0));
+        }
+        Program { functions: gen.functions, body }
+    }
+}
+
+// Comparing the two.
+
+fn bench() -> Bench {
+    let root = std::env::temp_dir().join(format!("nsl-reference-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let base = root.join("prog");
+    let mut disk = HashMap::new();
+    for (i, (path, _)) in FILES.iter().enumerate() {
+        let bytes: Vec<u8> = (0..32u8).map(|b| b.wrapping_mul(37).wrapping_add(i as u8 * 11)).collect();
+        let on_disk = base.join(path);
+        std::fs::create_dir_all(on_disk.parent().unwrap()).unwrap();
+        std::fs::write(&on_disk, &bytes).unwrap();
+        disk.insert(path.to_string(), bytes);
+    }
+    Bench { base, disk, spare: NucleOS::new(400) }
+}
+
+/// Where programs run: a folder, what is in it, and a file system to take
+/// primers from, which take longer to make than most programs do to run.
+struct Bench {
+    base: PathBuf,
+    disk: HashMap<String, Vec<u8>>,
+    spare: NucleOS,
+}
+
+const REFUSED: &str = "the checker refused it";
+
+/// What `program` did, or the first way that differs from the model.
+fn compare(program: &Program, bench: &Bench) -> Result<Vec<String>, String> {
+    let mut plan = compile(&program.source()).map_err(|e| format!("{REFUSED}: {e}"))?;
+    let mut model = Model {
+        disk: &bench.disk,
+        functions: program.functions.iter().map(|f| (f.name.as_str(), f)).collect(),
+        pools: BTreeMap::new(),
+        did: Vec::new(),
+        known: HashSet::new(),
+        nonsense: false,
+    };
+    let failed = model.run(&program.body, &mut Env::new()).is_err();
+    if model.nonsense {
+        return Err(format!("{REFUSED}: or should have"));
+    }
+    let mut os = NucleOS::new(1);
+    os.primers = bench.spare.primers.clone();
+    let outcome = execute_program(&mut os, &mut plan, &bench.base);
+    let trace = take_run_trace();
+    let did: Vec<String> = trace
+        .effects
+        .iter()
+        .map(|e| {
+            let verb = match e.effect {
+                Effect::Destructive => "delete",
+                Effect::Pure => "simulate",
+                _ => "store",
+            };
+            format!("{verb} {}", e.target)
+        })
+        .collect();
+    if did != model.did {
+        let at = did.iter().zip(&model.did).position(|(a, b)| a != b).unwrap_or(did.len().min(model.did.len()));
+        return Err(format!("operation {}: the source says {:?}, the run did {:?}", at + 1, model.did.get(at), did.get(at)));
+    }
+    if outcome.is_err() != failed {
+        return Err(format!("the source says it {}, the run gave {:?}", if failed { "fails" } else { "finishes" }, outcome.map(|r| r.steps)));
+    }
+    if !trace.faults.is_empty() {
+        return Err(format!("type faults: {:?}", trace.faults));
+    }
+    let mut held: Vec<String> = os.dna_list("").into_iter().map(|f| f.filename).collect();
+    held.sort();
+    let expected: Vec<String> = model.pools.keys().cloned().collect();
+    if held != expected {
+        return Err(format!("the pools hold {held:?}, not {expected:?}"));
+    }
+    for (name, versions) in &model.pools {
+        let file = os.catalog.get_by_name(name).unwrap().clone();
+        let last = versions.last().unwrap();
+        if file.version as usize != versions.len() {
+            return Err(format!("{name} is version {}, not {}", file.version, versions.len()));
+        }
+        if file.rs_parity_per_stripe != last.parity {
+            return Err(format!("{name} has parity {}, not {}", file.rs_parity_per_stripe, last.parity));
+        }
+        let noisy = file.manifest.as_ref().is_some_and(|m| m.simulation_assumptions.is_some());
+        if noisy != last.simulated {
+            return Err(format!("{name} {} through the noise model, and its store {} simulated", if noisy { "went" } else { "did not go" }, if last.simulated { "was" } else { "was not" }));
+        }
+        // Reading the file back would check this too, and take most of the
+        // test's time.
+        if file.content_hash != Sha256::digest(&last.bytes)[..8] {
+            return Err(format!("{name} does not hold the bytes it should"));
+        }
+    }
+    Ok(did)
+}
+
+/// `body` with one statement left out, or with one of its blocks smaller.
+fn smaller_bodies(body: &[Stmt]) -> Vec<Vec<Stmt>> {
+    let mut out = Vec::new();
+    for i in 0..body.len() {
+        let mut put = |with: Vec<Stmt>| out.push([&body[..i], &with[..], &body[i + 1..]].concat());
+        put(Vec::new());
+        match &body[i] {
+            Stmt::If { condition, holds, then, otherwise } => {
+                put(if *holds { then.clone() } else { otherwise.clone() });
+                for then in smaller_bodies(then).into_iter().filter(|b| !b.is_empty()) {
+                    put(vec![Stmt::If { condition, holds: *holds, then, otherwise: otherwise.clone() }]);
+                }
+                for otherwise in smaller_bodies(otherwise) {
+                    put(vec![Stmt::If { condition, holds: *holds, then: then.clone(), otherwise }]);
+                }
+            }
+            Stmt::LetClosure(name, params, inner) => {
+                smaller_bodies(inner).into_iter().for_each(|b| put(vec![Stmt::LetClosure(name.clone(), params.clone(), b)]));
+            }
+            Stmt::ForFilesNamed { var, items, body } => {
+                smaller_bodies(body).into_iter().for_each(|body| put(vec![Stmt::ForFilesNamed { var: var.clone(), items: items.clone(), body }]));
+            }
+            Stmt::ForPools { var, pools, body } => {
+                smaller_bodies(body).into_iter().for_each(|body| put(vec![Stmt::ForPools { var: var.clone(), pools: pools.clone(), body }]));
+            }
+            Stmt::ForFilesOf { var, pool, body } => {
+                smaller_bodies(body).into_iter().for_each(|body| put(vec![Stmt::ForFilesOf { var: var.clone(), pool: pool.clone(), body }]));
+            }
+            Stmt::Pipeline(name, steps) => {
+                for j in 0..steps.len() {
+                    put(vec![Stmt::Pipeline(name.clone(), [&steps[..j], &steps[j + 1..]].concat())]);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The smallest program found by leaving parts of `program` out that still
+/// differs from the model, and how.
+fn shrink(mut program: Program, mut why: String, bench: &Bench) -> (Program, String) {
+    let differs = |p: &Program| compare(p, bench).err().filter(|why| !why.starts_with(REFUSED));
+    'smaller: loop {
+        let mut tries: Vec<Program> = smaller_bodies(&program.body).into_iter().map(|body| Program { body, ..program.clone() }).collect();
+        for i in 0..program.functions.len() {
+            let mut without = program.clone();
+            let f = without.functions.remove(i);
+            if !program.source().contains(&format!("= {}(", f.name)) {
+                tries.push(without.clone());
+            }
+            for body in smaller_bodies(&f.body) {
+                let mut functions = program.functions.clone();
+                functions[i].body = body;
+                tries.push(Program { functions, body: program.body.clone() });
+            }
+        }
+        for smaller in tries {
+            if let Some(still) = differs(&smaller) {
+                (program, why) = (smaller, still);
+                continue 'smaller;
+            }
+        }
+        return (program, why);
+    }
+}
+
+#[test]
+fn programs_do_what_a_reference_model_says_their_source_means() {
+    let bench = bench();
+    let programs: u64 = std::env::var("NSL_MODEL_PROGRAMS").ok().and_then(|n| n.parse().ok()).unwrap_or(150);
+    let (mut operations, mut deletes, mut differences) = (0, 0, Vec::new());
+    for seed in 0..programs {
+        let program = Gen::program(seed);
+        match compare(&program, &bench) {
+            Ok(did) => {
+                operations += did.len();
+                deletes += did.iter().filter(|d| d.starts_with("delete")).count();
+            }
+            Err(why) => differences.push((seed, program, why)),
+        }
+    }
+    eprintln!("{programs} programs ran {operations} stores and deletes ({deletes} deletes); {} differed from the model", differences.len());
+    let count = differences.len();
+    let shown: Vec<String> = differences
+        .into_iter()
+        .take(3)
+        .map(|(seed, program, why)| {
+            let (program, why) = if why.starts_with(REFUSED) { (program, why) } else { shrink(program, why, &bench) };
+            format!("seed {seed}: {why}\n--- the program, cut down ---\n{}", program.source())
+        })
+        .collect();
+    let _ = std::fs::remove_dir_all(bench.base.parent().unwrap());
+    assert!(shown.is_empty(), "{count} of {programs} programs did something else:\n\n{}", shown.join("\n"));
+    assert!(operations as u64 >= programs * 8 && deletes as u64 >= programs, "too little ran to compare: {operations} operations, {deletes} deletes");
+}

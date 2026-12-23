@@ -2,7 +2,7 @@
 //! every operation, in the order written, on the file and pool it names.
 //!
 //! Each test here is a program that once checked clean and then did
-//! something else.
+//! something else. `reference_model.rs` looks for more of them at random.
 
 use nucle_lang::typeck::DiagnosticLevel;
 use nucle_lang::{check_source, compile, execute_program, run_tests, take_run_trace, Effect, Lexer, Parser};
