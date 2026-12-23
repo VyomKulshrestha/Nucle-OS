@@ -95,6 +95,13 @@ function of that name, whatever the binding's type promises. So:
 | `for x in [a, b]` | the union over a copy of the body for each item, where `x` stands for the item |
 | a block `d₁ ... dₙ` | the union of E(dᵢ), where `let x = fn ...` in dᵢ puts `x` in Γ for dᵢ₊₁ ... dₙ, `let x = y` puts `x` in Γ as whatever `y` is, and `let x: Fn(...) -> T confirm k = e` puts `x` in Γ with ceiling `k`, where `e` gives a closure whose type names it |
 
+An `if` in a function is resolved once, where the function is declared. A
+pool parameter in its condition has the error rate its type declares, and 0
+if it declares none, not the rate of the pool a call passes: `if p > 1` with
+`p: Pool<Recovered, 0.1%>` takes the same branch for every caller, one that
+passes a pool at 5% included. So a function does one thing, whoever calls
+it, and its effects are known without its callers.
+
 A recursive call contributes ∅ to its own component, which gives the least
 fixed point: a recursive function that deletes is still Destructive, and a
 pure one stays Pure.

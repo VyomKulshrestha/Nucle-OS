@@ -1007,3 +1007,22 @@ fn a_closure_is_held_to_a_ceiling_in_its_own_body() {
         assert_eq!(count(&codes, "E-FN-EFFECT-ARG-MISMATCH"), 0, "{held}: {codes:?}");
     }
 }
+
+/// An `if` in a function goes by the error rate its parameter's type
+/// declares, not by the pool a call passes, so what the function does does
+/// not depend on who calls it.
+#[test]
+fn an_if_uses_the_rate_a_parameter_declares() {
+    let program = |declared: &str| {
+        format!(
+            "{POOL}{WIPE}pool long: DnaPool {{ codec: Ternary, redundancy: 3x, profile: Nanopore }}\nlet noisy: Pool<Nanopore, 5.0%> = simulate long under Nanopore\nlet weak: Pool<Recovered, 5.0%> = consensus_vote(noisy, coverage: 1x)\n\
+             fn work(p: Pool<Recovered{declared}>) returns Void {{\n    if p > 1 {{\n        delete \"a.txt\" from archive confirm physical_key\n    }}\n}}\n"
+        )
+    };
+    for (declared, deletes) in [("", 0), (", 0.1%", 0), (", 5.0%", 1)] {
+        let src = format!("{}let t: Void = work(weak)\n", program(declared));
+        assert_eq!(deletes_when_run(&src).len(), deletes, "{src}");
+        let codes = diagnostic_codes(&format!("{}let t: Void = run(fn() -> Void {{\n    let u: Void = work(weak)\n}})\n", program(declared)));
+        assert_eq!(codes.contains(&"E-FN-EFFECT-ARG-MISMATCH".to_string()), deletes > 0, "{codes:?}");
+    }
+}
