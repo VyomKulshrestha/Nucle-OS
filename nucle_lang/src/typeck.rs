@@ -141,8 +141,8 @@ struct TypeChecker {
     sequences: HashMap<String, Span>,
     functions: HashMap<String, FunctionDecl>,
     /// True while the program-level pass is checking bodies after first
-    /// collecting every top-level function signature. Nested functions
-    /// are still registered incrementally by their fresh body checker.
+    /// collecting every top-level function signature. A `test` block's
+    /// functions are still registered as its fresh body checker meets them.
     functions_predeclared: bool,
     /// Bindings whose inferred type is `Result<Ok, Err>` -- parallel to
     /// `pool_bindings`, but for the structurally different "this is a
@@ -226,6 +226,12 @@ struct TypeChecker {
     /// borrowed: its span does not, since every declaration spliced in by
     /// an `import` has the import's.
     resolved_closures: HashMap<usize, Vec<Declaration>>,
+    /// Checking the body of a function or closure, where a `fn` can be
+    /// written but never called.
+    in_callable: bool,
+    /// The functions declared in the body being checked, to explain why a
+    /// call to one is undeclared.
+    nested_functions: HashSet<String>,
     report: TypeReport,
 }
 
@@ -276,7 +282,9 @@ impl TypeChecker {
             declarations.extend(self.check_declaration_single(declaration));
         }
         self.functions_predeclared = false;
-        Program { declarations }
+        let checked = Program { declarations };
+        crate::operands::check(&checked, &mut self.report);
+        checked
     }
 
     /// Collect top-level signatures before checking any body, making
@@ -2129,6 +2137,12 @@ impl TypeChecker {
                     };
                 }
                 let Some(func) = self.lookup_function(name) else {
+                    if self.nested_functions.contains(name) {
+                        self.report.error(span, "E-FUNCTION-UNDECLARED", format!(
+                            "function '{name}' is declared inside another function or closure, and only functions declared at the top level can be called"
+                        ));
+                        return None;
+                    }
                     let candidates = self.function_name_candidates();
                     let suggestion = suggest_name(name, &candidates);
                     self.report.error(span, "E-FUNCTION-UNDECLARED", format!("function '{}' is undeclared{}", name, did_you_mean(suggestion)));
@@ -2442,6 +2456,7 @@ impl TypeChecker {
             enums: self.enums.clone(),
             enum_bindings: self.enum_bindings.clone(),
             instantiating: self.instantiating.clone(),
+            in_callable: true,
             ..Default::default()
         }
     }
@@ -2466,6 +2481,8 @@ impl TypeChecker {
             enum_bindings: self.enum_bindings.clone(),
             instantiating: self.instantiating.clone(),
             type_substitution: self.type_substitution.clone(),
+            nested_functions: self.nested_functions.clone(),
+            in_callable: true,
             ..Default::default()
         }
     }
@@ -2540,7 +2557,19 @@ impl TypeChecker {
                 self.report.error(func.span, "E-FUNCTION-DUPLICATE", format!("function '{}' is declared more than once", func.name));
                 return func.clone();
             }
-            self.functions.insert(func.name.clone(), func.clone());
+            if self.in_callable {
+                // Only the program's own functions exist when it runs. One
+                // that is never called did no harm in 1.0, so declaring it
+                // is a warning; calling it always failed, and is
+                // `E-FUNCTION-UNDECLARED`.
+                self.report.warning(func.span, "E-FUNCTION-NESTED", format!(
+                    "function '{}' is declared inside another function or closure, where nothing can call it; declare it at the top level, or bind a closure with `let`",
+                    func.name
+                ));
+                self.nested_functions.insert(func.name.clone());
+            } else {
+                self.functions.insert(func.name.clone(), func.clone());
+            }
         }
 
         let mut param_names = HashSet::new();
@@ -2909,7 +2938,7 @@ fn edit_distance(a: &str, b: &str) -> usize {
 /// The closest name to `target` among `candidates` within edit distance 2
 /// (typo-sized) -- `None` if nothing is close enough to be worth
 /// suggesting, so a "did you mean X?" never fires on a wild guess.
-fn suggest_name(target: &str, candidates: &[String]) -> Option<String> {
+pub(crate) fn suggest_name(target: &str, candidates: &[String]) -> Option<String> {
     candidates
         .iter()
         .map(|c| (c.clone(), edit_distance(target, c)))
@@ -2918,7 +2947,7 @@ fn suggest_name(target: &str, candidates: &[String]) -> Option<String> {
         .map(|(name, _)| name)
 }
 
-fn did_you_mean(suggestion: Option<String>) -> String {
+pub(crate) fn did_you_mean(suggestion: Option<String>) -> String {
     match suggestion {
         Some(name) => format!(" (did you mean '{}'?)", name),
         None => String::new(),

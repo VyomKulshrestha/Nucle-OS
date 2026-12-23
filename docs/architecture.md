@@ -195,6 +195,17 @@ now resolves through (`codegen::Source::resolve`). The AST keeps whether
 the name was quoted (`ast::FileArg`), since only an unquoted one can be a
 variable.
 
+### What a store's names hold
+
+Types do not say everything a `store` needs to know about its two names, so
+`operands::check` walks the desugared program after type checking with the
+scope the interpreter will have at each point. It warns about an unquoted
+file name that is no variable there, and rejects a store into a pool that
+exists only while checking. The second follows calls: for each function or
+closure passed such a pool it works out, once per combination of pools
+passed, whether the body is certain to store into it and which pool it gives
+back.
+
 The language layer now exposes ecosystem-facing integration points:
 
 - `import { ... } from "nuclescript/presets"` validates built-in presets with

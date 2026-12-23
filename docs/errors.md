@@ -75,7 +75,7 @@ Codes are grouped by which declaration/operation they check, matching
 | `E-CONSENSUS-INVALID-SOURCE` | error | `consensus_vote(source, ...)`'s `source` isn't a probabilistic pool binding (i.e. wasn't produced by `simulate`/`synthesize`/`sequence`). |
 | `E-CONSENSUS-NOOP-COVERAGE` | warning | `consensus_vote(..., coverage: 1x)` — voting across a single copy doesn't reduce the error budget at all. |
 | `E-CONSENSUS-INVALID-COVERAGE` | error | `consensus_vote`'s second argument isn't a coverage number. Only reachable by hand-constructing an AST that bypasses the parser's `consensus_vote(source, coverage: N)` grammar — see [`docs/stdlib.md`](stdlib.md). |
-| `E-FUNCTION-UNDECLARED` | error | A function call references a name with no matching `fn` declaration, or a typo'd built-in (`consensus_vote`/`protect` — see [`docs/stdlib.md`](stdlib.md)). Includes a "did you mean X?" suggestion against declared function names. |
+| `E-FUNCTION-UNDECLARED` | error | A function call references a name with no matching `fn` declaration, or a typo'd built-in (`consensus_vote`/`protect` — see [`docs/stdlib.md`](stdlib.md)). Includes a "did you mean X?" suggestion against declared function names. Also reported for a call to a function declared inside another function or a closure, which does not exist when the program runs. |
 | `E-FUNCTION-ARITY` | error | A function call passes the wrong number of arguments. |
 | `E-ARG-TYPE-INVALID` | error | An argument bound to a `Pool<...>`-typed parameter doesn't infer to a pool type at all. |
 | `E-ARG-TYPE-MISMATCH` | error | An argument's inferred type doesn't match the parameter's declared type, including pool-state mismatches. |
@@ -88,6 +88,7 @@ Codes are grouped by which declaration/operation they check, matching
 | Code | Level | Meaning |
 |------|-------|---------|
 | `E-FUNCTION-DUPLICATE` | error | Two `fn` declarations share the same name. |
+| `E-FUNCTION-NESTED` | warning | A `fn` is declared inside another function or a closure, where nothing can call it. Declare it at the top level, or bind a closure with `let`. |
 | `E-PARAM-DUPLICATE` | error | A function declares the same parameter name twice. |
 | `E-RETURN-TYPE-MISMATCH` | error | A non-`Void` function's last value-producing `let` binding does not match its declared return type. Pool returns additionally validate their concrete state/error budget. NucleScript has no explicit `return`; the last value-producing binding is the implicit return value. |
 | `E-RETURN-TYPE-NOT-RESULT` | error | A function declared to return `Result<T, E>` doesn't end in a `let` binding that produces one at all (still-wrapped, or unwrapped via `?`), or its body doesn't end in a `let` binding. |
@@ -141,13 +142,15 @@ A diagnostic that a generic body raises only for one concrete profile is reporte
 |------|-------|---------|
 | `E-STORE-SYNTHESIS-WITHOUT-SIMULATE` | warning | A non-`simulate` `store` has a `Synthesis` effect — real hardware submission, not a dry run. |
 | `E-STORE-POOL-UNDECLARED` | error | `store ... into <pool>` references an undeclared pool. Includes a "did you mean X?" suggestion. |
+| `E-STORE-POOL-SIMULATED` | error | `store ... into <pool>`, or a pipeline's `store into <pool>`, names a pool that `simulate`, `synthesise`, `sequence` or `consensus_vote` gave back. Such a pool exists only while checking and holds no files. Also reported for a call that passes one to a function or closure that is certain to store into it; where the store is in a `match` arm or a loop over a pool's files, and may never run, it fails when it does. |
+| `E-FILE-NAME-UNDECLARED` | warning | `store name into ...` or `delete name from ...` where `name`, written without quotes, is not a variable that holds a file. It means the file called `name`, as it did in 1.0, which is also what a misspelt variable looks like. Includes a "did you mean X?" suggestion. |
 | `E-STORE-CRITICAL-LOW-REDUNDANCY` | warning | A store tagged `"critical"` uses only `1x` redundancy. |
 | `E-RETAIN-WITHOUT-STORAGE` | error | A `store` sets `retain: Ny` but its pool declares no `storage:` conditions, so there is no decay rate to check against. |
 | `E-RETAIN-INVALID` | error | `retain:` is zero or negative. |
 | `E-STORE-UNSATISFIABLE-RECOVERY` | warning | `expect recovery > 99.5%` is requested for a Nanopore-profile pool at `1x` or less coverage — statistically unreachable at that coverage. |
 | `E-STORE-IMPLICIT-COVERAGE` | warning | A `simulate store` doesn't set `coverage` explicitly, so it silently inherits the redundancy value as the assumed coverage. |
 
-**Fix:** prefix with `simulate` for a dry run, declare the target pool, raise redundancy for critical data, raise coverage or lower the recovery target, or set `coverage` explicitly.
+**Fix:** prefix with `simulate` for a dry run, declare the target pool, quote a file name that is meant as one or correct the variable's, raise redundancy for critical data, raise coverage or lower the recovery target, or set `coverage` explicitly.
 
 `store`/`delete`/`retrieve` used in *expression* position (part of
 `Result<T, E>`/`?`, see [docs/grammar.md](grammar.md)) run through this

@@ -360,6 +360,9 @@ fn put(genome: File) returns Void {
   is in, needing nothing on disk, and `delete saved from hot` deletes it by
   its name there. The variable of `for f in files of pool` is the same.
 - An unquoted name that is no such variable means the file called that.
+  Programs written for 1.0 name files this way, so it works, with an
+  `E-FILE-NAME-UNDECLARED` warning, since it is also what a misspelt
+  variable looks like. Quoting the name removes the warning.
 
 ### Pools are namespaces
 
@@ -934,6 +937,16 @@ sees the compile-time constants declared before it at top level (simulated
 and recovered pools, strands, sequences), so it can pass a package's
 recovery profile along; top-level run-time values such as a stored
 `Result<DnaFile, Str>` are not visible inside it.
+
+Only a declared pool holds files. A pool that `simulate`, `synthesise`,
+`sequence` or `consensus_vote` gives back exists only while checking, so
+storing into one, or passing one to a function that stores into the
+parameter, is `E-STORE-POOL-SIMULATED`.
+
+Functions are declared at the top level, or in a `test` block for that test.
+One declared inside a function or a closure cannot be called: declaring it
+is an `E-FUNCTION-NESTED` warning, and calling it is
+`E-FUNCTION-UNDECLARED`. A closure bound with `let` does that job.
 
 Functions and closures may call themselves. Run-time nesting is capped at 64
 calls: recursion that reaches a base case stays far below it, and recursion

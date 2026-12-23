@@ -82,6 +82,11 @@ fn errors(body: &str) -> Vec<String> {
     diagnostics(body, DiagnosticLevel::Error).into_iter().map(|(code, _)| code).collect()
 }
 
+/// Warnings other than the one every real store gets.
+fn warnings(body: &str) -> Vec<(String, String)> {
+    diagnostics(body, DiagnosticLevel::Warning).into_iter().filter(|(code, _)| code != "E-STORE-SYNTHESIS-WITHOUT-SIMULATE").collect()
+}
+
 // `if` and `for` inside a closure.
 
 const BRANCH_AND_LOOP: &str = "\
@@ -249,6 +254,52 @@ let x: Void = put(Job::Put(\"b.txt\"))
     assert_eq!(run(by_pattern).did, ["store hot/b.txt"]);
 }
 
+/// Programs written for 1.0 do this, so it still works, with a warning that
+/// quoting the name removes.
+#[test]
+fn an_unquoted_name_that_is_no_variable_is_a_file_of_that_name_and_warned_about() {
+    assert_eq!(run("store genome into hot\ndelete genome from hot confirm physical_key\n").did, ["store hot/genome", "delete hot/genome"]);
+    let found = warnings("store genome into hot\ndelete genome from hot confirm physical_key\n");
+    assert_eq!(found.iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), ["E-FILE-NAME-UNDECLARED", "E-FILE-NAME-UNDECLARED"], "{found:?}");
+    assert!(warnings("store \"genome\" into hot\n").is_empty());
+}
+
+#[test]
+fn a_misspelt_file_variable_is_warned_about_with_the_name_it_resembles() {
+    let found = warnings("fn put(genome: File) returns Void {\n  store genmoe into hot\n}\nlet x: Void = put(\"a.txt\")\n");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "E-FILE-NAME-UNDECLARED");
+    assert!(found[0].1.contains("did you mean 'genome'?"), "{found:?}");
+}
+
+/// Every way a name can hold a file, none of which is worth a warning; and
+/// two names that exist but hold none here.
+#[test]
+fn only_names_that_hold_no_file_are_warned_about() {
+    let fine = "\
+enum Job { Put(Str), Skip }
+let top: File = \"a.txt\"
+store top into hot
+let c: Fn(File) -> Void = fn(given: File) -> Void { store given into hot  store top into cold }
+fn put(given: File, job: Job) returns Result<DnaFile, Str> {
+    let saved: DnaFile = (store given into hot)?
+    let second: Result<DnaFile, Str> = match job { Put(name) => store name into hot, Skip => store saved into cold }
+    let third: DnaFile = match second { Ok(file) => (store file into cold)?, Err(why) => (store given into cold)? }
+}
+for f in [\"a.txt\", top] { store f into hot }
+for f in files of hot { delete f from hot confirm physical_key }
+test \"names\" { store top into hot }
+";
+    assert_eq!(errors(fine), Vec::<String>::new());
+    assert_eq!(warnings(fine), Vec::new());
+    // A function starts without the program's own variables, and a Result
+    // is not a file until it is unwrapped.
+    let hidden = "let top: File = \"a.txt\"\nfn put() returns Void { store top into hot }\n";
+    assert_eq!(warnings(hidden).len(), 1, "{:?}", warnings(hidden));
+    let wrapped = "let r: Result<DnaFile, Str> = store \"a.txt\" into hot\nstore r into cold\n";
+    assert_eq!(warnings(wrapped).len(), 1, "{:?}", warnings(wrapped));
+}
+
 // Variables that hold a file.
 
 #[test]
@@ -407,6 +458,58 @@ fn a_file_an_earlier_version_stored_is_found_by_its_old_name() {
 }
 
 // Programs that could never work.
+
+#[test]
+fn calling_a_function_declared_inside_another_is_rejected() {
+    let nested = "fn outer() returns Void {\n  fn inner() returns Void { store \"a.txt\" into hot }\n  let x: Void = inner()\n}\nlet y: Void = outer()\n";
+    let found = diagnostics(nested, DiagnosticLevel::Error);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "E-FUNCTION-UNDECLARED");
+    assert!(found[0].1.contains("top level"), "{found:?}");
+    let in_closure = "let c: Fn() -> Void = fn() -> Void {\n  fn inner() returns Void { store \"a.txt\" into hot }\n  let x: Void = inner()\n}\n";
+    assert_eq!(errors(in_closure), ["E-FUNCTION-UNDECLARED"]);
+    // Declared and never called, it did no harm, so it is only a warning.
+    let unused = "fn outer() returns Void {\n  fn inner() returns Void { store \"a.txt\" into hot }\n  store \"b.txt\" into hot\n}\nlet y: Void = outer()\n";
+    assert_eq!(errors(unused), Vec::<String>::new());
+    assert_eq!(warnings(unused).iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(), ["E-FUNCTION-NESTED"]);
+    assert_eq!(run(unused).did, ["store hot/b.txt"]);
+    // A `test` block is a program of its own, where one works.
+    assert_eq!(errors("test \"t\" {\n  fn inner() returns Void { store \"a.txt\" into hot }\n  let x: Void = inner()\n}\n"), Vec::<String>::new());
+}
+
+#[test]
+fn a_store_into_a_simulated_pool_is_rejected() {
+    let put = "fn put(t: Pool<Illumina>) returns Void { store \"a.txt\" into t }\n";
+    for body in [
+        "store \"a.txt\" into noisy\n".to_string(),
+        "let r: Result<DnaFile, Str> = store \"a.txt\" into noisy\n".to_string(),
+        "let recovered: Pool<Recovered> = consensus_vote(noisy, coverage: 10x)\nstore \"a.txt\" into recovered\n".to_string(),
+        "fn put(t: Pool<Illumina>) returns Void { let again: Pool<Illumina> = t  store \"a.txt\" into again }\nlet x: Void = put(noisy)\n".to_string(),
+        "fn put(t: Pool<Illumina>) returns Void { pipeline p { encode \"a.txt\" using Ternary, protect with redundancy 4x, store into t } }\nlet x: Void = put(noisy)\n".to_string(),
+        "fn f() returns Void { store \"a.txt\" into noisy }\n".to_string(),
+        "let c: Fn() -> Void = fn() -> Void { store \"a.txt\" into noisy }\n".to_string(),
+        format!("{put}let x: Void = put(noisy)\n"),
+        format!("{put}fn relay(t: Pool<Illumina>) returns Void {{ let x: Void = put(t) }}\nlet x: Void = relay(noisy)\n"),
+        "let c: Fn(Pool<Illumina>) -> Void = fn(t: Pool<Illumina>) -> Void { store \"a.txt\" into t }\nlet x: Void = c(noisy)\n".to_string(),
+        "fn polish(t: Pool<Illumina>) returns Pool<Recovered> { let r: Pool<Recovered> = consensus_vote(t, coverage: 10x) }\nlet p: Pool<Recovered> = polish(noisy)\nstore \"a.txt\" into p\n".to_string(),
+    ] {
+        assert_eq!(errors(&body), ["E-STORE-POOL-SIMULATED"], "{body}");
+    }
+}
+
+/// None of these stores into a simulated pool, or not for certain.
+#[test]
+fn stores_that_can_work_are_not_taken_for_ones_into_a_simulated_pool() {
+    for body in [
+        "fn put(t: Pool<Illumina>) returns Void { store \"a.txt\" into t }\nlet x: Void = put(hot)\n",
+        "fn put(t: Pool<Illumina>) returns Void { let again: Pool<Illumina> = t  store \"a.txt\" into again }\nlet x: Void = put(hot)\n",
+        "fn look(t: Pool<Illumina>) returns Pool<Recovered> { let r: Pool<Recovered> = consensus_vote(t, coverage: 10x) }\nlet x: Pool<Recovered> = look(noisy)\n",
+        "enum Job { Put, Skip }\nfn act(t: Pool<Illumina>, job: Job) returns Result<DnaFile, Str> {\n  let r: Result<DnaFile, Str> = match job { Put => store \"a.txt\" into t, Skip => store \"a.txt\" into hot }\n}\nlet x: Result<DnaFile, Str> = act(noisy, Job::Skip)\n",
+    ] {
+        assert_eq!(errors(body), Vec::<String>::new(), "{body}");
+        assert!(run(body).outcome.is_ok(), "{body}");
+    }
+}
 
 /// A parameter hides a declared pool of its own name, simulated or not.
 #[test]
