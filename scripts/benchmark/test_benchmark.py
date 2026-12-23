@@ -19,6 +19,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import adapters
 import cnr_cycle
+import decoders
 import fetch
 import inserts
 import report
@@ -269,6 +270,55 @@ class Inserts(unittest.TestCase):
         self.assertIsNone(index.strand(a[32:]), "strands 0 and 2 share this end")
         self.assertIsNone(index.strand(a[:20]), "nine k-mers are too few")
         self.assertIsNone(index.strand(strand(3, 60)))
+
+
+class Decoders(Folder):
+    """The published programs, each played by a script that answers with the
+    first read of every cluster it finds in the input the real one takes."""
+
+    BBS = """
+import sys
+assert sys.argv[2:] == ["-l", "8", "-t", "4"]
+blocks = open(sys.argv[1]).read().split("=" * 20 + "\\n")[1:]
+print(*[b.split("\\n")[0] for b in blocks], sep="\\n")
+"""
+    CPL = """
+import sys
+cases = open(sys.argv[1]).read().split("\\n\\n\\n")[:-1]
+fail, success = (open(sys.argv[2] + "/output-results-" + n + ".txt", "w") for n in ("fail", "success"))
+for i, case in enumerate(cases, 1):
+    reference, stars, *reads = case.split("\\n")
+    assert reference == "A" * 8 and set(stars) == {"*"}
+    print(f"Cluster Num: {i}", reference, reads[0], "Distance: 1", "", sep="\\n", file=success if reads[0] == reference else fail)
+"""
+    ACOR = """
+import csv, os, pathlib, sys
+option = dict(zip(sys.argv[2::1], sys.argv[3::1]))
+assert sys.argv[1] == "run" and "--no-aim" in sys.argv and len(option["--seeds"]) == 32
+local = lambda p: p[5] + ":" + p[6:] if os.name == "nt" else p
+rows = csv.DictReader(open(local(option["--data"]) + "/reads.tsv"), delimiter="\\t")
+first = {}
+for r in rows:
+    assert r["design_length"] == "8"
+    first.setdefault(r["cluster_id"], r["read_sequence"])
+folder = pathlib.Path(local(option["--results"])) / "session" / "t4"
+folder.mkdir(parents=True)
+with open(folder / "pred.tsv", "w") as out:
+    print("row_key", "cluster_id", "reconstructed_sequence", "status", sep="\\t", file=out)
+    for c, s in reversed(first.items()):
+        print("x", c, s, "OK", sep="\\t", file=out)
+"""
+
+    def test_each_program_gets_its_own_format_and_its_answers_come_back_in_order(self):
+        firsts = ["ACGTACGT", "", "AAAAAAAA", "TTTT", "", "GGGGCCCC", "CATG"]
+        reads = self.raw / "reads.txt"
+        reads.write_text("".join("=" * 20 + "\n" + (f"{r}\nACGA\n" if r else "") for r in firsts), newline="\n")
+        for name, script in (("bbs", self.BBS), ("cpl", self.CPL), ("acor", self.ACOR)):
+            (self.raw / f"{name}.py").write_text(script)
+            work = self.raw / name
+            work.mkdir()
+            answers = decoders.DECODERS[name]["run"]([sys.executable, str(self.raw / f"{name}.py")], reads, 8, work)
+            self.assertEqual(answers.read_text().split("\n")[: len(firsts)], firsts, name)
 
 
 class Cycle(unittest.TestCase):

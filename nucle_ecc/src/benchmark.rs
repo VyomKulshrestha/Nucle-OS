@@ -38,8 +38,7 @@ pub const SAMPLE_SEED: u64 = 2021;
 pub const SHARED_K: usize = 16;
 
 /// A decoder of this workspace, as the README scores it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decoder {
     /// Partial-order vote.
     Vote,
@@ -51,10 +50,11 @@ pub enum Decoder {
 impl Decoder {
     pub const ALL: [Decoder; 2] = [Decoder::Vote, Decoder::VoteAndPolish];
 
-    pub fn label(self) -> &'static str {
+    /// Its name in [`Score::decoder`].
+    pub fn name(self) -> &'static str {
         match self {
             Decoder::Vote => "vote",
-            Decoder::VoteAndPolish => "vote + length-aware polish",
+            Decoder::VoteAndPolish => "vote_and_polish",
         }
     }
 }
@@ -73,7 +73,8 @@ fn decode(reads: &[DnaStrand], length: usize) -> [(Option<DnaStrand>, Duration);
 /// What one decoder recovered at one cap.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Score {
-    pub decoder: Decoder,
+    /// [`Decoder::name`], or the name given to [`score_answers`].
+    pub decoder: String,
     /// Most reads used per strand; `None` for all of them.
     pub cap: Option<usize>,
     /// Strands designed.
@@ -217,8 +218,7 @@ pub fn score<E: Send>(
                 let found = match *cap {
                     Some(cap) if cap < cluster.reads.len() => {
                         *reads += cap;
-                        let kept: Vec<DnaStrand> = sample(cluster.reads.len(), cap, seed, i).into_iter().map(|r| cluster.reads[r].clone()).collect();
-                        measure(&kept, reference)
+                        measure(&kept_reads(&cluster, Some(cap), seed, i).cloned().collect::<Vec<_>>(), reference)
                     }
                     _ => {
                         *reads += cluster.reads.len();
@@ -244,7 +244,7 @@ pub fn score<E: Send>(
     for (c, &cap) in caps.iter().enumerate() {
         for (d, decoder) in Decoder::ALL.into_iter().enumerate() {
             scores.push(Score {
-                decoder,
+                decoder: decoder.name().to_string(),
                 cap,
                 strands: sum(&|t| t.strands),
                 strands_with_reads: sum(&|t| t.with_reads),
@@ -257,6 +257,42 @@ pub fn score<E: Send>(
         }
     }
     Ok(Outcome { raw_edits: sum(&|t| t.raw_edits), raw_bases: sum(&|t| t.raw_bases), scores })
+}
+
+/// The reads of strand number `strand` that a cap keeps, as [`score`] gives
+/// them to its decoders.
+pub fn kept_reads(cluster: &ReadCluster, cap: Option<usize>, seed: u64, strand: usize) -> impl Iterator<Item = &DnaStrand> {
+    sample(cluster.reads.len(), cap.unwrap_or(usize::MAX), seed, strand).into_iter().map(|r| &cluster.reads[r])
+}
+
+/// Score strands that some other program rebuilt from the [`kept_reads`]:
+/// one answer per strand, in order, `None` where it gave none. A strand
+/// with reads but no answer counts as wrong in every base. The answer for a
+/// strand without a read is not looked at.
+pub fn score_answers<E>(
+    clusters: impl Iterator<Item = Result<ReadCluster, E>>,
+    mut answers: impl Iterator<Item = Option<DnaStrand>>,
+    decoder: &str,
+    cap: Option<usize>,
+    decode_seconds: f64,
+) -> Result<Score, E> {
+    let mut score = Score { decoder: decoder.to_string(), cap, strands: 0, strands_with_reads: 0, reads: 0, exact: 0, edits: 0, bases: 0, decode_seconds };
+    for cluster in clusters {
+        let cluster = cluster?;
+        let answer = answers.next().flatten();
+        score.strands += 1;
+        if cluster.reads.is_empty() {
+            continue;
+        }
+        let reference = cluster.reference.bases();
+        let edits = answer.map_or(reference.len(), |a| edit_distance(a.bases(), reference));
+        score.strands_with_reads += 1;
+        score.reads += cluster.reads.len().min(cap.unwrap_or(usize::MAX));
+        score.exact += usize::from(edits == 0);
+        score.edits += edits;
+        score.bases += reference.len();
+    }
+    Ok(score)
 }
 
 /// Reads a `Centers.txt` / `Clusters.txt` pair one strand at a time, for
@@ -409,7 +445,7 @@ mod tests {
     fn counts_recovery_over_read_strands_and_over_all_strands() {
         let outcome = run(tiny(), &[None], SAMPLE_SEED, 1);
         let score = &outcome.scores[0];
-        assert_eq!((score.decoder, score.cap), (Decoder::Vote, None));
+        assert_eq!((score.decoder.as_str(), score.cap), ("vote", None));
         assert_eq!((score.strands, score.strands_with_reads, score.missing(), score.reads), (3, 2, 1, 4));
         assert_eq!((score.exact, score.edits, score.bases), (1, 1, 20));
         assert_eq!(score.recovered_of_read(), 0.5);
@@ -432,6 +468,23 @@ mod tests {
         }
         // Three reads are all the reads.
         assert_eq!(together.scores[0].edits, together.scores[6].edits);
+    }
+
+    #[test]
+    fn another_programs_answers_are_scored_as_our_own_are() {
+        for cap in [None, Some(1), Some(2)] {
+            let answers: Vec<_> = tiny()
+                .iter()
+                .enumerate()
+                .map(|(i, c)| build_consensus(&kept_reads(c, cap, SAMPLE_SEED, i).cloned().collect::<Vec<_>>()).map(|r| r.sequence))
+                .collect();
+            let ours = run(tiny(), &[cap], SAMPLE_SEED, 1).scores.remove(0);
+            let theirs = score_answers(tiny().into_iter().map(Ok::<_, ()>), answers.into_iter(), "vote", cap, ours.decode_seconds).unwrap();
+            assert_eq!(ours, theirs);
+        }
+        // No answers at all: every base of the strands with reads is wrong.
+        let silent = score_answers(tiny().into_iter().map(Ok::<_, ()>), std::iter::empty(), "silent", None, 0.0).unwrap();
+        assert_eq!((silent.strands, silent.strands_with_reads, silent.exact, silent.edits, silent.bases), (3, 2, 0, 20, 20));
     }
 
     #[test]
@@ -521,6 +574,6 @@ mod tests {
     #[test]
     fn the_shipped_nanopore_sample_scores_as_the_readme_says() {
         let scores = run(shipped_sample(), &[None], SAMPLE_SEED, 2).scores;
-        assert_eq!((scores[1].decoder, scores[1].exact, scores[1].strands), (Decoder::VoteAndPolish, 46, 50));
+        assert_eq!((scores[1].decoder.as_str(), scores[1].exact, scores[1].strands), ("vote_and_polish", 46, 50));
     }
 }

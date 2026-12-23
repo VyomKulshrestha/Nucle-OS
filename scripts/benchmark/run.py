@@ -22,6 +22,8 @@ import adapters
 from fetch import HERE, default_data_dir
 
 RESULTS = HERE / "results"
+# Hours of work: let everything else on the machine go first.
+POLITE = {"creationflags": subprocess.BELOW_NORMAL_PRIORITY_CLASS} if sys.platform == "win32" else {}
 CARGO = ["cargo", "run", "--release", "--quiet", "-p", "nucle_ecc", "--example", "read_benchmark", "--"]
 
 
@@ -56,9 +58,7 @@ def main():
         command += [str(folder.resolve()), "--out", str(RESULTS / f"{dataset}.{pool}.json")]
         command += ["--threads", str(args.threads)] + (["--idle"] if args.idle else [])
         command += ["--caps", args.caps] if args.caps else []
-        # Hours of work: let everything else on the machine go first.
-        polite = {"creationflags": subprocess.BELOW_NORMAL_PRIORITY_CLASS} if sys.platform == "win32" and not args.idle else {}
-        subprocess.run(command, check=True, cwd=HERE.parents[1], **polite)
+        subprocess.run(command, check=True, cwd=HERE.parents[1], **({} if args.idle else POLITE))
         if not args.keep:
             shutil.rmtree(folder)
 

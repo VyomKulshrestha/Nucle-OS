@@ -130,6 +130,7 @@ zero for strands that do not overlap.
 | Clustered Nanopore Reads, MinION | 10,000 | 16 | 269,709 | 27.0 | 5.77% | 100.00% |
 | DNAformer, MinION R9.4.1 | 110,000 | 24 | 2,354,584 | 21.4 | 4.40% | 0.42% |
 | DNAformer, Illumina | 110,000 | 56 | 3,183,840 | 29.0 | 0.12% | 0.42% |
+| ERP173549, high fidelity, 1000 copies per strand | 11,293 | 84 | 704,242 | 62.8 | 0.17% | 9.25% |
 
 ### Against published figures
 
@@ -167,6 +168,7 @@ zero for strands that do not overlap.
 | Clustered Nanopore Reads, MinION | 1.95 | 3.83 | 31.93 | 71.43 | 90.65 | 93.73 | 94.10 |
 | DNAformer, MinION R9.4.1 | 14.72 | 18.75 | 57.70 | 86.14 | 96.84 | 98.14 | 98.23 |
 | DNAformer, Illumina | 89.49 | 91.22 | 99.91 | 99.99 | 99.99 | 99.99 | 99.99 |
+| ERP173549, high fidelity, 1000 copies per strand | 89.62 | 91.69 | 99.22 | 99.63 | 99.73 | 99.73 | 99.74 |
 
 ### Recovered exactly, % of all strands designed (vote + length-aware polish)
 
@@ -175,6 +177,7 @@ zero for strands that do not overlap.
 | Clustered Nanopore Reads, MinION | 1.95 | 3.82 | 31.88 | 71.32 | 90.50 | 93.58 | 93.95 |
 | DNAformer, MinION R9.4.1 | 14.72 | 18.75 | 57.69 | 86.12 | 96.82 | 98.12 | 98.21 |
 | DNAformer, Illumina | 89.45 | 91.17 | 99.86 | 99.94 | 99.94 | 99.94 | 99.94 |
+| ERP173549, high fidelity, 1000 copies per strand | 88.95 | 91.00 | 98.49 | 98.89 | 98.99 | 98.99 | 99.00 |
 
 ### Errors left, % of bases (vote + length-aware polish)
 
@@ -183,6 +186,7 @@ zero for strands that do not overlap.
 | Clustered Nanopore Reads, MinION | 5.818 | 5.338 | 1.760 | 0.553 | 0.182 | 0.133 | 0.127 |
 | DNAformer, MinION R9.4.1 | 4.302 | 4.072 | 1.100 | 0.353 | 0.156 | 0.126 | 0.121 |
 | DNAformer, Illumina | 0.126 | 0.097 | 0.001 | 0.000 | 0.000 | 0.000 | 0.000 |
+| ERP173549, high fidelity, 1000 copies per strand | 0.296 | 0.121 | 0.019 | 0.008 | 0.008 | 0.007 | 0.007 |
 
 ### Recovered exactly, % of the strands with a read (vote alone)
 
@@ -191,9 +195,10 @@ zero for strands that do not overlap.
 | Clustered Nanopore Reads, MinION | 1.95 | 1.70 | 6.17 | 31.48 | 67.97 | 81.02 | 82.14 |
 | DNAformer, MinION R9.4.1 | 14.72 | 13.22 | 27.48 | 59.53 | 84.15 | 92.31 | 93.00 |
 | DNAformer, Illumina | 89.49 | 89.89 | 99.62 | 99.95 | 99.99 | 99.99 | 99.99 |
+| ERP173549, high fidelity, 1000 copies per strand | 89.62 | 90.37 | 98.82 | 99.42 | 99.67 | 99.69 | 99.70 |
 
 ### Decoding time, thread-seconds per 1,000 strands read (vote + length-aware polish)
 
-To be re-measured on an idle machine (`run.py --idle`): Clustered Nanopore Reads, MinION; DNAformer, MinION R9.4.1; DNAformer, Illumina.
+To be re-measured on an idle machine (`run.py --idle`): Clustered Nanopore Reads, MinION; DNAformer, MinION R9.4.1; DNAformer, Illumina; ERP173549, high fidelity, 1000 copies per strand.
 
 <!-- end of tables -->
