@@ -23,7 +23,7 @@ impl FileExportProvider {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create directories: {}", e))?;
         }
-        nucle_durable::write_atomic(&self.export_path, json_str.as_bytes())
+        nucle_durable::replace(&self.export_path, json_str.as_bytes())
             .map_err(|e| format!("Failed to write batch file: {}", e))?;
         Ok(format!("Successfully exported batch of {} requests to '{}'", batch.len(), self.export_path.display()))
     }

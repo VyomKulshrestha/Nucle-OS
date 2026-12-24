@@ -231,8 +231,13 @@ pub(crate) fn create<D: Stored>(device: &D, path: &Path, replace: bool) -> Resul
     make_directory(path)?;
     nucle_durable::locked(&lock_path(path), || {
         let previous = nucle_durable::previous_path(path);
-        if !replace && (path.exists() || previous.exists()) {
+        if !replace && path.exists() {
             return Err(format!("image '{}' already exists", path.display()));
+        }
+        // An image has files of these names, and what has one now is not its.
+        let theirs = [previous.clone()].into_iter().chain(nucle_durable::leftovers(path)).find(|beside| !replace && beside.exists());
+        if let Some(theirs) = theirs {
+            return Err(format!("no image '{}' was made, because it keeps files of its own beside it, and '{}' already exists", path.display(), theirs.display()));
         }
         let bytes = sealed(device)?;
         nucle_durable::write_atomic(path, &bytes)

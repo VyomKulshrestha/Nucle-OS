@@ -8,6 +8,7 @@
 //!   renames it over the old one. Renaming without the flush is what a power
 //!   cut punishes: the name can reach the disk before the bytes, and the
 //!   file comes back as zeros.
+//!   [`replace`] does it for a user's file, whose neighbours are the user's.
 //! - [`save`] does the same and keeps the file it replaces as
 //!   `<name>.previous`.
 //! - [`seal`] puts a SHA-256 of a JSON document into it, and [`check_seal`]
@@ -65,10 +66,28 @@ fn sync_directory_of(path: &Path) {
 /// Writes `bytes` to a new file beside `path` and flushes them.
 fn write_beside(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     let tmp = beside(path, ".tmp");
-    let written = File::create(&tmp).and_then(|mut file| {
-        file.write_all(bytes)?;
-        file.sync_all()
-    });
+    let file = File::create(&tmp)?;
+    fill(file, tmp, bytes)
+}
+
+/// The same under a name that nothing has.
+fn write_beside_others(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    let names = std::iter::once(".tmp".to_string()).chain((2..).map(|n| format!(".tmp-{n}")));
+    for tmp in names.map(|name| beside(path, &name)) {
+        match OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(file) => return fill(file, tmp, bytes),
+            // It is there, or a folder is.
+            Err(_) if fs::symlink_metadata(&tmp).is_ok() => {}
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!("there is always another number")
+}
+
+/// Writes and flushes a file that was just made at `tmp`.
+fn fill(mut file: File, tmp: PathBuf, bytes: &[u8]) -> io::Result<PathBuf> {
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
     match written {
         Ok(()) => Ok(tmp),
         Err(e) => {
@@ -82,7 +101,20 @@ fn write_beside(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
 /// disk; until then, and if it fails, the old file is untouched. A path that
 /// is something other than a file, such as `/dev/stdout`, is written to as
 /// it is, and a symbolic link keeps pointing where it did.
+///
+/// This is for a file whose `<name>.tmp` is the program's too. See [`replace`]
+/// for any other.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_through(path, bytes, write_beside)
+}
+
+/// [`write_atomic`] for a file among files of the user's, one of which may be
+/// called `<name>.tmp`. None of them is touched.
+pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_through(path, bytes, write_beside_others)
+}
+
+fn write_through(path: &Path, bytes: &[u8], write_beside: impl Fn(&Path, &[u8]) -> io::Result<PathBuf>) -> io::Result<()> {
     let target = match fs::metadata(path) {
         Ok(existing) if !existing.is_file() => return fs::write(path, bytes),
         Ok(_) => fs::canonicalize(path)?,
@@ -583,6 +615,23 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"second");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "nothing is left beside it");
         assert!(write_atomic(&dir.join("no/such/dir"), b"x").is_err());
+    }
+
+    #[test]
+    fn replace_leaves_what_is_beside_the_file() {
+        let dir = scratch("replace");
+        let path = dir.join("a.txt");
+        fs::write(&path, "old").unwrap();
+        fs::write(dir.join("a.txt.tmp"), "a file").unwrap();
+        fs::create_dir(dir.join("a.txt.tmp-2")).unwrap();
+        replace(&path, b"new").unwrap();
+        assert_eq!((fs::read(&path).unwrap(), fs::read(dir.join("a.txt.tmp")).unwrap()), (b"new".to_vec(), b"a file".to_vec()));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 3, "something was left behind");
+        // And a file that is not there yet.
+        replace(&dir.join("b.txt"), b"b").unwrap();
+        assert_eq!(fs::read(dir.join("b.txt")).unwrap(), b"b");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -2411,7 +2411,7 @@ fn cmd_fmt(source: &str, check: bool, write: bool, json: bool) {
         let mut value = serde_json::json!({"ok": !check || formatted_now, "language": nucle_lang::LANGUAGE_VERSION, "file": source, "formatted": formatted_now});
         if write {
             if !already {
-                if let Err(e) = nucle_durable::write_atomic(source.as_ref(), formatted.as_bytes()) {
+                if let Err(e) = nucle_durable::replace(source.as_ref(), formatted.as_bytes()) {
                     eprintln!("Error writing file '{source}': {e}");
                     std::process::exit(1);
                 }
@@ -2445,7 +2445,7 @@ fn cmd_fmt(source: &str, check: bool, write: bool, json: bool) {
     if write {
         if formatted == source_content {
             println!("{} is already formatted", source);
-        } else if let Err(e) = nucle_durable::write_atomic(source.as_ref(), formatted.as_bytes()) {
+        } else if let Err(e) = nucle_durable::replace(source.as_ref(), formatted.as_bytes()) {
             eprintln!("Error writing file '{}': {}", source, e);
             std::process::exit(1);
         } else {
@@ -2982,7 +2982,7 @@ fn cmd_package(action: PackageAction, json: bool) {
                 lock.upsert(nucle_lang::lockfile::generate(&manifest, manifest_json, &sources));
             }
             let content = lock.to_json().unwrap();
-            if let Err(e) = nucle_durable::write_atomic(nucle_lang::lockfile::LOCK_FILE_NAME.as_ref(), content.as_bytes()) {
+            if let Err(e) = nucle_durable::replace(nucle_lang::lockfile::LOCK_FILE_NAME.as_ref(), content.as_bytes()) {
                 eprintln!("Failed to write {}: {}", nucle_lang::lockfile::LOCK_FILE_NAME, e);
                 std::process::exit(1);
             }

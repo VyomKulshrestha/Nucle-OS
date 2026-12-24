@@ -293,7 +293,9 @@ nucle block write rewrite.dnaimg 0 replacement.bin
 
 Images use a versioned JSON envelope, are flushed and checksummed like pool
 state, and keep the image before the last write as `<image>.previous`, which is
-opened with a warning if the image is missing or damaged. Processes writing to
+opened with a warning if the image is missing or damaged. `block create` starts no
+image, without `--force`, where another file has a name the image would use:
+`<image>.previous`, `<image>.damaged` or one of them with `.tmp`. Processes writing to
 one image take turns. A write reads its block back and fails, leaving the block
 as it was, if it cannot. Releases up to v0.1.98 refuse an image once this one
 has written a block to it. A block they wrote is read with a warning that it

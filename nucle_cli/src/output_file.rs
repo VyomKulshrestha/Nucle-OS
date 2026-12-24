@@ -43,7 +43,7 @@ impl<'a> OutputFile<'a> {
     pub fn write(&self, bytes: &[u8]) -> Result<(), String> {
         self.check()?;
         let written = if self.force || self.path.exists() {
-            nucle_durable::write_atomic(self.path, bytes)
+            nucle_durable::replace(self.path, bytes)
         } else {
             nucle_durable::write_new(self.path, bytes)
         };

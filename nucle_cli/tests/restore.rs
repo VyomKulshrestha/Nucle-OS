@@ -213,6 +213,8 @@ fn every_restored_file_has_a_file_of_its_own() {
     let names = [
         "case.txt", "CASE.TXT", "Case.txt.", "dot.txt", "dot.txt.", "dot.txt ", "f", "F/inner.txt", "F/other.txt", "D/x.txt", "d", "NUL", "con.txt", "ab:cd", "a:b", "q?.txt", "...",
         "caf\u{e9}.txt", "cafe\u{301}.txt", "CAF\u{c9}.TXT",
+        // What a file is called while `t.txt` is written.
+        "T.txt.tmp", "t.txt",
     ];
     let strands = exported_as(&dir, &names);
     let out = dir.join("restored");
@@ -248,4 +250,48 @@ fn a_file_of_the_users_is_not_replaced_under_another_spelling() {
     assert_eq!(std::fs::read(out.join("notes.TXT")).unwrap(), b"mine");
     // One file where the disk takes the two names for one, or both.
     assert_eq!(files_under(&out).len(), if ok { 2 } else { 1 }, "{json}");
+}
+
+/// A file is written under another name first. That was `<name>.tmp`, whoever's
+/// file that was, and it was gone afterwards.
+#[test]
+fn a_file_beside_the_one_that_is_written_stays() {
+    let dir = scratch("beside");
+    std::fs::write(dir.join("a.txt"), "alpha").unwrap();
+    let program = "pool   hot: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }\n";
+    for name in ["out", "p.nsl", "batch.json", "nucle.lock"] {
+        std::fs::write(dir.join(name), program).unwrap();
+        std::fs::write(dir.join(format!("{name}.tmp")), format!("mine, beside {name}")).unwrap();
+    }
+    std::fs::write(dir.join("s.nsl"), format!("{program}store \"a.txt\" into hot\n")).unwrap();
+    let run = |args: &[&str]| {
+        let out = nucle().current_dir(&dir).args(["--pool-dir", "pool"]).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    run(&["store", "a.txt"]);
+    run(&["retrieve", "a.txt", "-o", "out", "--force"]);
+    assert_eq!(std::fs::read(dir.join("out")).unwrap(), b"alpha");
+    for output in ["encode a.txt -o out --force", "bootstrap export out --force", "doc s.nsl --output out --force", "fmt p.nsl --write", "fmt p.nsl --write --json"] {
+        std::fs::write(dir.join("p.nsl"), program).unwrap();
+        run(&output.split(' ').collect::<Vec<_>>());
+    }
+    run(&["hardware", "export", "s.nsl", "--confirm", "-o", "batch.json"]);
+    std::fs::remove_file(dir.join("nucle.lock")).unwrap();
+    run(&["package", "lock"]);
+    for name in ["out", "p.nsl", "batch.json", "nucle.lock"] {
+        let beside = std::fs::read_to_string(dir.join(format!("{name}.tmp")));
+        assert_eq!(beside.ok(), Some(format!("mine, beside {name}")));
+    }
+    // An image keeps files of its own beside it, so it is not started where
+    // another file has the name of one.
+    for suffix in ["tmp", "previous", "previous.tmp", "damaged"] {
+        let (image, theirs) = (format!("{suffix}.img"), dir.join(format!("{suffix}.img.{suffix}")));
+        std::fs::write(&theirs, "mine").unwrap();
+        let create = ["block", "create", &image, "--backend", "synthesis-array", "--block-size", "16", "--capacity-blocks", "4"];
+        let out = nucle().current_dir(&dir).args(create).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && said.contains(&format!("{suffix}.img.{suffix}' already exists")), "{suffix}: {said}");
+        assert_eq!(std::fs::read(&theirs).unwrap(), b"mine", "{suffix}");
+        assert!(!dir.join(&image).exists());
+    }
 }
