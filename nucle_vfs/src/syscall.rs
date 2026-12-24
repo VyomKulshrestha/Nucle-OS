@@ -356,11 +356,29 @@ fn version_after_lost_saves(pool_dir: &std::path::Path, version: u64) -> u64 {
     version.max(logged).saturating_add(1).max(now)
 }
 
+fn remove_all(files: &[std::path::PathBuf]) -> Result<(), String> {
+    files.iter().try_for_each(|path| match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("'{}' could not be removed: {e}", path.display())),
+        _ => Ok(()),
+    })
+}
+
+/// What beside a state that was just saved is not the same state, and so can
+/// have files that this one no longer has.
+fn still_with_deleted(state: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let saved = std::fs::read(state).ok();
+    let copy = [nucle_durable::previous_path(state)].into_iter().filter(|path| path.exists() && std::fs::read(path).ok() != saved);
+    copy.chain(nucle_durable::leftovers(state).into_iter().filter(|path| path.exists())).collect()
+}
+
 /// What becomes of the state a save replaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Previous {
     /// It is kept to go back to.
     Keep,
+    /// The new state is written there too, because files were deleted, and the
+    /// old one still has their strands.
+    WithoutDeleted,
     /// The new state is written there too. When encryption is turned on the
     /// old state would stay behind in plain text, and when it is turned off
     /// under a key that is about to be removed.
@@ -420,6 +438,10 @@ pub struct NucleOS {
     /// What reading files found out about them, by file ID, and is not saved
     /// yet (see [`Self::take_reads`]).
     reads: Vec<(String, RecoveryManifest)>,
+    /// Whether a file was deleted since the last save.
+    deleted: bool,
+    /// See [`Self::may_hold_deleted`].
+    may_hold_deleted: Vec<std::path::PathBuf>,
     /// The data-encryption key for this pool, if it's encrypted -- `None`
     /// for a plain, unencrypted pool (today's unchanged default). Set by
     /// `open_encrypted`/`enable_encryption`; used by `persist()` to decide
@@ -452,6 +474,8 @@ impl NucleOS {
             recovery_notice: None,
             lock_held: false,
             reads: Vec::new(),
+            deleted: false,
+            may_hold_deleted: Vec::new(),
             dek: None,
         }
     }
@@ -674,6 +698,8 @@ impl NucleOS {
             recovery_notice,
             lock_held,
             reads: Vec::new(),
+            deleted: false,
+            may_hold_deleted: Vec::new(),
             dek,
         })
     }
@@ -825,7 +851,16 @@ impl NucleOS {
     /// entire check-and-write before the other even starts checking.
     pub fn persist(&mut self, pool_dir: &std::path::Path) -> Result<(), String> {
         let write_dek = self.dek;
-        self.persist_inner(pool_dir, write_dek.as_ref(), Previous::Keep)
+        let previous = if self.deleted { Previous::WithoutDeleted } else { Previous::Keep };
+        self.persist_inner(pool_dir, write_dek.as_ref(), previous)
+    }
+
+    /// The pool's files that can still hold strands of the files deleted before
+    /// the last save. A state that was damaged is kept, since it can be all that
+    /// is left of other files; and a copy that could not be written stays what
+    /// it was until the next save.
+    pub fn may_hold_deleted(&self) -> &[std::path::PathBuf] {
+        &self.may_hold_deleted
     }
 
     /// The real implementation behind `persist()`, `enable_encryption()`,
@@ -850,6 +885,8 @@ impl NucleOS {
                 self.loaded_version = *version;
                 self.dek = write_dek.copied();
                 self.reads.clear();
+                self.may_hold_deleted = if self.deleted { still_with_deleted(&pool_dir.join(STATE_FILE_NAME)) } else { Vec::new() };
+                self.deleted = false;
                 self.audit.iter_mut().for_each(|trail| trail.saved(*version));
             }
             Err(e) => self.audit.iter_mut().for_each(|trail| trail.not_saved(e)),
@@ -917,19 +954,22 @@ impl NucleOS {
         let state_path = pool_dir.join(STATE_FILE_NAME);
         let failed = |e: std::io::Error| format!("failed to write pool state to '{}': {}", state_path.display(), e);
         nucle_durable::save(&state_path, &bytes, current).map_err(failed)?;
-        let beside = match (previous, write_dek) {
-            (Previous::Keep, None) => {
+        let copied = match previous {
+            Previous::Keep => Ok(()),
+            _ => nucle_durable::write_atomic(&nucle_durable::previous_path(&state_path), &bytes).map_err(failed),
+        };
+        let beside = copied.and_then(|()| match (previous, write_dek) {
+            (Previous::Rewrite, _) => remove_all(&nucle_durable::leftovers(&state_path)),
+            (_, None) => {
                 crate::crypto::forget_the_copy(pool_dir);
                 Ok(())
             }
-            (Previous::Keep, Some(_)) => crate::crypto::encrypt_what_is_beside(&state_path, &bytes),
-            (Previous::Rewrite, _) => nucle_durable::write_atomic(&nucle_durable::previous_path(&state_path), &bytes).map_err(failed).and_then(|()| {
-                nucle_durable::leftovers(&state_path).iter().try_for_each(|path| match std::fs::remove_file(path) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("'{}' could not be removed: {e}", path.display())),
-                    _ => Ok(()),
-                })
-            }),
-        };
+            (_, Some(_)) => crate::crypto::encrypt_what_is_beside(&state_path, &bytes),
+        });
+        if previous == Previous::WithoutDeleted {
+            // What a save that was cut off had written. Not the damaged state.
+            let _ = remove_all(&nucle_durable::leftovers(&state_path)[..2]);
+        }
         // From here on nothing in plain text belongs to the pool. If that is not
         // noted now, the next save does.
         if let (Some(dek), Ok(())) = (write_dek, &beside) {
@@ -1887,6 +1927,7 @@ impl NucleOS {
         // here, since a history entry with no current version to point
         // back to would be an orphan nothing else in this crate expects.
         let versions = self.catalog.take_all_versions(filename);
+        self.deleted = true;
         let mut strands_removed = 0;
         for version in &versions {
             strands_removed += self.pool.remove_file(&version.file_id);

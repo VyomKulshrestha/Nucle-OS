@@ -404,7 +404,7 @@ impl Executor {
     pub fn run_with(os: &mut NucleOS, command: &str, files: &dyn Files, confirm: bool) -> Result<ExecutionReport, String> {
         let plan = Planner::plan(command)?;
         if let Some(name) = plan.deletes().filter(|_| !confirm) {
-            return Err(format!("nothing was deleted: this removes '{name}' and every stored version; confirm it with Executor::run_with"));
+            return Err(format!("nothing was deleted: this removes '{name}' and every stored version, and there is no way back; confirm it with Executor::run_with"));
         }
         Ok(Self::execute_with(os, &plan, files))
     }

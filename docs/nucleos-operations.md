@@ -26,7 +26,7 @@ Pools of older releases open as before. The first command that saves one writes
 it in a format that takes less than a tenth of the space, and releases up to
 v0.1.98 refuse it from then on. To go back to one of those, rename
 `state.json.previous` to `state.json` before a second save; what the first save
-changed is then lost.
+changed is then lost. After a `delete` as the first save there is no such copy.
 
 ```bash
 nucle --pool-dir ./archive store report.bin -r 4 --codec ternary
@@ -224,6 +224,12 @@ absolute one. `./docs/a.txt` and `docs//a.txt` are `docs/a.txt`, and so is
 its name; if a pool has two that differ in the spelling only, each is found by its
 own, with a note about the other, and `rename` tells them apart. Upper and lower
 case are two names on every system.
+
+A deleted file's strands are in none of the pool's files afterwards: the state
+from before, which is kept as `state.json.previous` after any other command, is
+replaced by the new one too, so there is no way back. If a damaged state was kept
+as `state.json.damaged`, it stays, since it can be all that is left of other
+files, and `delete` names it. The audit log keeps the name.
 
 Rename is metadata-only and moves the complete version chain; archive IDs,
 primers, and DNA strands do not change. Rename refuses collisions. Delete

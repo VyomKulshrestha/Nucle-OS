@@ -1102,6 +1102,9 @@ fn try_change_pool_if<T>(pool: &PoolAt, failed: &str, nothing: &str, change: imp
             if let Some(notice) = done.recovery_notice {
                 eprintln!("Warning: {}", notice);
             }
+            for path in done.may_hold_deleted {
+                eprintln!("Note: '{}' is from before this command, and can still hold the strands of what was deleted. Remove it if you do not need it to get other files back.", path.display());
+            }
             return Ok(done.value);
         }
         Err(UpdateError::Open(e)) => format!("Failed to open pool at '{}': {}", pool.dir.display(), e),
@@ -1330,7 +1333,7 @@ fn cmd_rename(old_name: &str, new_name: &str, pool: &PoolAt, json: bool) {
 fn cmd_delete(name: &str, confirm: bool, pool: &PoolAt, json: bool) {
     if !confirm {
         eprintln!(
-            "Delete refused: this removes '{}' and every stored version; rerun with --confirm",
+            "Delete refused: this removes '{}' and every stored version, and there is no way back; rerun with --confirm",
             name
         );
         std::process::exit(1);

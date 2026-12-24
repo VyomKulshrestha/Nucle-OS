@@ -113,7 +113,7 @@ fn sentence(words: &[String], confirm: bool) -> (String, bool) {
 /// was.
 fn run(plan: &Plan, confirm: bool, pool: &PoolAt) -> Result<ExecutionReport, String> {
     if let Some(name) = plan.deletes().filter(|_| !confirm) {
-        return Err(format!("nothing was deleted: this removes '{name}' and every stored version; rerun with --confirm"));
+        return Err(format!("nothing was deleted: this removes '{name}' and every stored version, and there is no way back; rerun with --confirm"));
     }
     if !plan.steps.iter().any(|call| call.tool.changes_pool()) {
         let mut os = try_open_pool(pool.dir, pool.passphrase)?;

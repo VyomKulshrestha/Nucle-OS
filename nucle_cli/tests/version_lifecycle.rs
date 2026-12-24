@@ -82,6 +82,7 @@ fn delete_requires_confirmation_and_removes_the_complete_version_chain() {
     let refused = run(&pool_dir, &["delete", "versioned.txt"]);
     assert!(!refused.status.success());
     assert!(String::from_utf8_lossy(&refused.stderr).contains("rerun with --confirm"));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("no way back"));
 
     let still_there = run(&pool_dir, &["--json", "history", "versioned.txt"]);
     assert!(still_there.status.success());
@@ -99,5 +100,64 @@ fn delete_requires_confirmation_and_removes_the_complete_version_chain() {
     assert!(!missing.status.success());
     assert!(String::from_utf8_lossy(&missing.stderr).contains("not found"));
 
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The strands of a deleted file stayed in the copy of the state until the next
+/// save, with nothing said about it.
+#[test]
+fn a_deleted_file_is_in_none_of_the_pools_files() {
+    let root = scratch_dir("deleted_strands");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let pool_dir = root.join("pool");
+    let run = |args: &[&str]| {
+        let out = run(&pool_dir, args);
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    for name in ["kept.txt", "gone.txt"] {
+        for version in ["first", "second"] {
+            std::fs::write(root.join(name), format!("{name} {version}")).unwrap();
+            run(&["store", root.join(name).to_str().unwrap()]);
+        }
+    }
+    // Every strand of the file, of both its versions.
+    let state: serde_json::Value = serde_json::from_slice(&std::fs::read(pool_dir.join("state.json")).unwrap()).unwrap();
+    fn strings(value: &serde_json::Value, found: &mut Vec<String>) {
+        match value {
+            serde_json::Value::String(text) if text.len() > 60 && text.bytes().all(|b| b"ACGT".contains(&b)) => found.push(text.clone()),
+            serde_json::Value::Array(list) => list.iter().for_each(|value| strings(value, found)),
+            serde_json::Value::Object(fields) => fields.values().for_each(|value| strings(value, found)),
+            _ => {}
+        }
+    }
+    let mut before = Vec::new();
+    strings(&state, &mut before);
+    assert_eq!(before.len(), 12, "3 strands for each of 4 versions");
+    run(&["delete", "gone.txt", "--confirm"]);
+
+    let mut left = Vec::new();
+    strings(&serde_json::from_slice(&std::fs::read(pool_dir.join("state.json")).unwrap()).unwrap(), &mut left);
+    let gone: Vec<&String> = before.iter().filter(|strand| !left.contains(strand)).collect();
+    assert_eq!((left.len(), gone.len()), (6, 6));
+    for entry in std::fs::read_dir(&pool_dir).unwrap() {
+        let path = entry.unwrap().path();
+        let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+        assert!(!gone.iter().any(|strand| text.contains(*strand)), "'{}' holds a strand of the deleted file", path.display());
+    }
+    // What is kept of a damaged state can be all there is of other files, so it
+    // stays, and the answer names it.
+    std::fs::write(root.join("more.txt"), "more").unwrap();
+    run(&["store", root.join("more.txt").to_str().unwrap()]);
+    let damaged = pool_dir.join("state.json.damaged");
+    std::fs::write(&damaged, "what is left of a state").unwrap();
+    let out = self::run(&pool_dir, &["delete", "more.txt", "--confirm"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && said.contains("state.json.damaged") && !said.contains("state.json.previous") && damaged.exists(), "{said}");
+    // There is still a copy to go back to.
+    std::fs::remove_file(pool_dir.join("state.json")).unwrap();
+    let listed = run(&["list"]);
+    assert!(listed.contains("kept.txt") && !listed.contains("gone.txt"), "{listed}");
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -2377,6 +2377,16 @@ audit log. After a loss every store the log has since the copy counts as one
 more pair, too. If both the file and the log are gone, the pairs given out
 since the copy are not known.
 
+##### After a delete
+
+The copy of the save before still has the strands of a file that was just
+deleted. They used to stay there until the next save, with nothing said. A save
+after a delete writes the new state into both files, as turning encryption on
+does, and removes what an interrupted save had left. There are still two good
+copies. `state.json.damaged` is not removed: it can be the last that is left of
+files that a disk lost. The command names it, and the copy as well if that could
+not be written.
+
 ##### The key and its copy
 
 Turning encryption on or off rewrites the previous copy as well and removes

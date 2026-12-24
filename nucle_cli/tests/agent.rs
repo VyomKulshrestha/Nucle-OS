@@ -176,7 +176,7 @@ fn a_delete_is_of_the_one_file_that_is_named_and_asks_first() {
     let all = pool(&dir);
     assert_eq!(all["one.txt"].1, 2);
     let why = refused(&dir, &["agent", "delete one.txt"]);
-    assert!(why.contains("'one.txt' and every stored version") && why.contains("--confirm"), "{why}");
+    assert!(why.contains("'one.txt' and every stored version") && why.contains("no way back") && why.contains("--confirm"), "{why}");
     for sentence in [
         "don't delete one.txt", "do not delete one.txt", "never remove one.txt", "delete one.txt and two.txt", "delete one.txt, two.txt", "delete everything",
         "delete all files", "delete *.txt", "delete my notes.txt", "delete the old one.txt", "delete version 1 of one.txt", "delete one.txt unless two.txt is there",
