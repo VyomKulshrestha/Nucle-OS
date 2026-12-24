@@ -538,6 +538,15 @@ impl Gen {
         let x = self.fresh("last", &[]);
         let done = || Box::new(St::Ret(x.clone(), Box::new(ret.clone())));
         let named: Vec<Name> = visible(scope).into_iter().filter(|(_, t, c)| t == ty && c == k).map(|(y, _, _)| y).collect();
+        // Now and then a value of another type under this one, which both
+        // checkers must refuse. (What a `Result` holds is one the core takes
+        // for its `Ok`.)
+        if self.chance(0.02) {
+            let others: Vec<Name> = visible(scope).into_iter().filter(|(_, t, _)| *t != Ty::Taken && t != ty && ty.ok().is_none_or(|(ok, _)| ok != *t)).map(|(y, _, _)| y).collect();
+            if !others.is_empty() {
+                return Some(St::Alias(x.clone(), self.pick(&others), ty.clone(), *k, done()));
+            }
+        }
         if let (Some(ok), true) = (ty.ok(), self.chance(0.3)) {
             if let Some(src) = self.a_result(scope, ty, depth) {
                 return Some(St::Try(x.clone(), Box::new(ok), src, done()));

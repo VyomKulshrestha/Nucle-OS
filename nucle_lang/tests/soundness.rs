@@ -1158,6 +1158,120 @@ impl Gen {
         out
     }
 
+    /// A short program in which something is easily taken for something else:
+    /// a declaration inside a loop over files is used after it, a value goes
+    /// under the type of another, or a function of the program has a built-in
+    /// one's name. Whatever comes out is called, or matched on, under a ceiling
+    /// and beside a function `g` that deletes.
+    fn mistaken_program(&mut self) -> String {
+        const DELETES: &str = "delete \"f0.txt\" from p0 confirm physical_key";
+        let mut out = format!(
+            "pool p0: DnaPool {{ codec: Ternary, redundancy: 2x, profile: Illumina }}\npool p1: DnaPool {{ codec: Ternary, redundancy: 2x, profile: Twist }}\n\
+             store \"f0.txt\" into p0\nstore \"f1.txt\" into p1\n\
+             let noisy: Pool<Nanopore> = simulate p0 under Nanopore\nlet good: Pool<Recovered> = consensus_vote(noisy, coverage: 10x)\n\
+             fn quiet() returns Void {{ }}\nfn says(s: Str) returns Void {{ }}\nfn g() returns Void {{ {DELETES} }}\n\
+             fn kept() returns Result<DnaFile, Str> {{ let r: Result<DnaFile, Str> = store \"f1.txt\" into p1 }}\n\
+             fn held(k: Fn() -> Void confirm hardware) returns Void {{ let t: Void = k() }}\nfn keyed(k: Fn() -> Void confirm physical_key) returns Void {{ let t: Void = k() }}\nfn free(k: Fn() -> Void) returns Void {{ let t: Void = k() }}\n\
+             let nop: Fn() -> Void = fn() -> Void {{ }}\nlet wipes: Fn() -> Void = fn() -> Void {{ {DELETES} }}\n"
+        );
+        let runs = |gen: &mut Self, call: &str| {
+            let v = gen.name("done");
+            let under = ["held", "held", "keyed", "free"][gen.rng.gen_range(0..4)];
+            if gen.chance(0.8) { format!("let {v}: Void = {under}(fn() -> Void {{ let u: Void = {call} }})\n") } else { format!("let {v}: Void = {call}\n") }
+        };
+        match self.rng.gen_range(0..3) {
+            // An enum, a function or a name out of a loop over files, with
+            // another of the name around it now and then.
+            0 => {
+                let payload = |gen: &mut Self| ["Str", "Fn() -> Void", "Fn() -> Void confirm hardware", "Fn() -> Void confirm physical_key"][gen.rng.gen_range(0..4)];
+                let mine = payload(self);
+                let value = match mine {
+                    "Str" => "\"x\"",
+                    "Fn() -> Void confirm hardware" => "nop",
+                    _ => ["nop", "wipes", "fn() -> Void { let u: Void = g() }"][self.rng.gen_range(0..3)],
+                };
+                let of = if self.chance(0.4) { "p1" } else { "p0" };
+                let declares = format!("for x in files of {of} {{ enum L {{ Run({mine}), Skip }} }}\n");
+                let arm = if mine == "Str" { ["says(g)", "quiet()", "g()"][self.rng.gen_range(0..3)] } else { "g()" };
+                let uses = format!("let j: L = L::{}\n{}", if self.chance(0.85) { format!("Run({value})") } else { "Skip".into() }, runs(self, &format!("match j {{ Run(g) => {arm}, Skip => quiet() }}")));
+                let mut other = || format!("enum L {{ Run({}), Skip }}\n", payload(self));
+                let (before, after) = (other(), other());
+                match self.rng.gen_range(0..4) {
+                    0 => out.push_str(&format!("{declares}{uses}")),
+                    1 => out.push_str(&format!("fn f() returns Void {{\n{declares}{uses}}}\n{after}let ran: Void = f()\n")),
+                    2 => out.push_str(&format!("{before}fn f() returns Void {{\n{declares}{uses}}}\nlet ran: Void = f()\n")),
+                    _ => out.push_str(&format!("test \"t\" {{\nfor x in files of p0 {{ fn helper() returns Void {{ {} }} }}\n{}}}\n", if self.chance(0.5) { DELETES } else { "" }, runs(self, "helper()"))),
+                }
+            }
+            // Any value under any type, in any place.
+            1 => {
+                out.push_str("enum E { A(Str), B }\nenum T { Run(Fn() -> Void confirm hardware), Skip }\n");
+                let types = [
+                    ("Str", vec!["\"x\""]),
+                    ("E", vec!["E::B", "E::A(\"x\")"]),
+                    ("T", vec!["T::Skip", "T::Run(nop)"]),
+                    ("Fn() -> Void confirm hardware", vec!["fn() -> Void { }"]),
+                    ("Fn() -> Void", vec!["nop", "wipes"]),
+                    ("Result<DnaFile, Str>", vec!["kept()"]),
+                    ("Result<Fn() -> Void confirm hardware, Str>", vec!["Ok(nop)", "Err(\"why\")"]),
+                    ("Pool<Illumina>", vec!["p0"]),
+                    ("Pool<Recovered>", vec!["good"]),
+                    ("Recovery", vec!["good"]),
+                    ("Void", vec!["quiet()", "retrieve from p0"]),
+                ];
+                let ty = types[self.rng.gen_range(0..types.len())].0;
+                let values = &types[self.rng.gen_range(0..types.len())].1;
+                let value = values[self.rng.gen_range(0..values.len())];
+                let (first, value) = match self.rng.gen_range(0..4) {
+                    0 => (format!("fn gives() returns {ty} {{ let k: {ty} = {value} }}\n"), "gives()"),
+                    1 => (format!("let gives: Fn() -> {ty} = fn() -> {ty} {{ let k: {ty} = {value} }}\n"), "gives()"),
+                    _ => (String::new(), value),
+                };
+                out.push_str(&format!("{first}let x: {ty} = {value}\n"));
+                // Where the value is not what its type says, `g` is the
+                // function.
+                let call = match ty {
+                    "Str" => "says(x)".to_string(),
+                    "E" => ["free(match x { A(s) => nop, B => nop })", "match x { A(g) => g(), B => quiet() }"][self.rng.gen_range(0..2)].to_string(),
+                    "T" => "match x { Run(g) => g(), Skip => quiet() }".to_string(),
+                    ty if ty.starts_with("Fn()") => ["x()", "free(x)"][self.rng.gen_range(0..2)].to_string(),
+                    "Result<DnaFile, Str>" => "match x { Ok(f) => quiet(), Err(why) => says(why) }".to_string(),
+                    ty if ty.starts_with("Result<") => "match x { Ok(g) => g(), Err(why) => says(why) }".to_string(),
+                    _ => "quiet()".to_string(),
+                };
+                let call = if self.chance(0.3) { format!("calls(match x {{ {} }})", if ty == "T" { "Run(g) => g, Skip => nop" } else { "A(s) => nop, B => nop" }) } else { call };
+                if call.starts_with("calls") {
+                    out.push_str("fn calls(g: Fn() -> Void confirm hardware) returns Void { let u: Void = g() }\n");
+                }
+                out.push_str(&runs(self, &call));
+            }
+            // A built-in function's name.
+            _ => {
+                let gives = ["Fn() -> Void confirm sequencing", "Fn() -> Void", "Fn() -> Void confirm hardware", "DnaFile", "Str"][self.rng.gen_range(0..5)];
+                let body = match gives {
+                    "DnaFile" => "let k: DnaFile = kept_file()".to_string(),
+                    "Str" => "let k: Str = \"x\"".to_string(),
+                    _ => format!("let k: {gives} = fn() -> Void {{ }}"),
+                };
+                let extra = if self.chance(0.3) { DELETES } else { "" };
+                out.push_str("fn kept_file() returns DnaFile { let d: File = \"f1.txt\"\n let k: DnaFile = protect d for good }\n");
+                let own = match self.rng.gen_range(0..3) {
+                    0 => format!("fn protect(d: File, r: Recovery) returns {gives} {{\n{extra}\n{body}\n}}\n"),
+                    1 => format!("fn consensus_vote(p: Pool<Nanopore>, c: Str) returns {gives} {{\n{extra}\n{body}\n}}\n"),
+                    _ => format!("let protect: Fn(File, Recovery) -> {gives} = fn(d: File, r: Recovery) -> {gives} {{\n{extra}\n{body}\n}}\n"),
+                };
+                out.push_str(&own);
+                let ty = if self.chance(0.5) { gives } else { "DnaFile" };
+                let value = if own.starts_with("fn consensus") { "consensus_vote(noisy, coverage: 10x)" } else { "protect d for good" };
+                out.push_str(&format!("let d: File = \"f0.txt\"\nlet g: {ty} = {value}\n{}", runs(self, "g()")));
+                if self.chance(0.3) {
+                    out.push_str("let hidden: Fn() -> Void = wipes\nfor k in [hidden] {\n    let u: Void = held(fn() -> Void { let w: Void = k() })\n}\n".replace("hidden", "protect").as_str());
+                }
+            }
+        }
+        out
+    }
+
     /// A program with several enums called `L`, each in the body of a
     /// function that makes, passes on or takes apart a value, their payloads
     /// under different ceilings. The type `L` in a signature is tied to none
@@ -1371,7 +1485,8 @@ fn generated_programs_keep_their_promises() {
     let (mut accepted, mut deletes, mut stores, mut over, mut ran, mut exact) = (0, 0, 0, 0, 0, 0);
     let mut violations = Vec::new();
     for seed in 0..programs {
-        let source = match seed % 5 {
+        let source = match seed % 6 {
+            5 => Gen::new(seed).mistaken_program(),
             4 => Gen::new(seed).loops_program(),
             3 => Gen::new(seed).enums_program(),
             _ => Gen::new(seed).program(),

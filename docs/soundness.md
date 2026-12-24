@@ -73,6 +73,13 @@ function of that name, whatever the binding's type promises. So:
   what a pattern takes out has only the ceilings that every `L` gives it:
   with none on one of them, a call through it has every effect. A closure
   that takes closures under another ceiling in each may not be passed on.
+- An enum declared in a block is declared from there on: after an `if` or a
+  loop too, however often the loop runs. `typeck::TypeChecker::back_to` names
+  every table the checker has and says which of them a block leaves as they
+  were, so a new kind of declaration does not compile until that is decided.
+- What a call runs is decided in one place, `names::callee`, for the checker of
+  effects, the plan and the run: the built-in function if it is written as
+  one, then the closure of that name, then the function.
 - What a scope starts with, what a pattern or a pass of a loop adds to it,
   and what a call through a name reaches are written once, in
   `nucle_lang/src/names.rs`. The interpreter, the effect walk and
@@ -274,19 +281,24 @@ reported effect, and no fault was recorded. It runs two sets of programs:
     the same names bound again further down;
   - names used again: a closure bound by `let`, a parameter, a pattern or
     a loop's file called what a function or another binding is, with calls
-    through the name on both sides of the new binding.
+    through the name on both sides of the new binding;
+  - things taken for others: an enum or a function declared in a loop over
+    files and used after it, any value under the type of any other, and the
+    program's own function or closure called `protect` or `consensus_vote`,
+    each put to use under a ceiling beside a function that deletes. One program
+    in six holds nothing else.
 
   About one delete in twenty-five drops its confirmation, and about one
   closure in twenty is given a ceiling its body does not fit, so the
   checker's rejections are exercised too. Some functions take a closure
   without a ceiling and pass it on to one that has a ceiling, by name or
-  inside a closure of their own. Of the 300, 146 were accepted; they ran
-  1,097 stores and 185 deletes.
+  inside a closure of their own. Of the 300, 137 were accepted; they ran
+  940 stores and 141 deletes.
 
 A longer run of 5,000 programs (`NSL_SOUNDNESS_PROGRAMS=5000`) on 24
-December 2026 accepted 2,538, ran 20,667 stores and 3,079 deletes, and broke
-no promise. The reports are also close to exact: of the 20,658 top-level
-declarations that ran an operation, 701 were reported with a worse effect
+December 2026 accepted 2,258, ran 17,058 stores and 2,639 deletes, and broke
+no promise. The reports are also close to exact: of the 17,376 top-level
+declarations that ran an operation, 581 were reported with a worse effect
 than they performed. The rules allow that: a closure the analysis cannot
 trace may do anything, every arm counts whether it runs or not, and a run
 that stops early never reaches its later operations.
@@ -464,6 +476,31 @@ found these:
   deletes passed for one held to `confirm hardware`. The monitor had the same
   fault the other way round: it held a closure to the ceiling in the
   program's enum of that name, whichever one it was made with.
+- **An enum went out of scope for one checker and not for the other.** After
+  `for f in files of a { enum L { Run(Fn() -> Void) } }` the type checker still
+  meant that `L`, and the walk of effects the program's own. If that one says
+  `Run(Str)`, a pattern took out a string to the walk and a closure that deletes
+  to the run, so a call through it passed under `confirm hardware`. Where the
+  program had no other `L`, the run ended in an internal error, which 1.0 did
+  not. Both mean the one in the loop now, and so does the run.
+- **A name could hold something else than its type says.** `let k: E = a`, with
+  a pool `a` and an enum `E`, was bound as if it fitted, and could be returned.
+  A `match` on it ran no arm, so what its arms would have given a name was not
+  there, and a call through that name ran the function called the same, past the
+  ceiling on its type. Strands, sequences and what `retrieve` gives went under
+  other types too. A `let` whose value is of another type is refused, a body
+  gives back only what was bound, and
+  `a_value_under_the_type_of_another_is_refused_or_does_no_harm` tries every
+  value under every type in eight places, 24,640 programs.
+- **`protect` was two functions.** A program can declare its own `fn protect`.
+  The checker then took `protect d for r` for a call to that, with its type and
+  its effects, and the run for the built-in one, which gives back the file. What
+  is written that way is the built-in function to both now, as it was to every
+  run, and a program is warned that nothing calls its own.
+- **A variant called `Err` was a failure to the plan.** Given back out of a
+  function that returns a `Result`, `E::Err("no")` in an `Ok` was taken for the
+  `Result`'s own `Err`, and `nucle plan` showed the wrong arm of a `match` on
+  it, without a delete that ran. The checker had it right.
 
 A ceiling also used to be passed over in silence if the checker could not
 resolve the closure under it. No program was found to get there. What the
