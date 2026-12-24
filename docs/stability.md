@@ -69,6 +69,49 @@ program, is logged below and recorded by running the test with
 
 ## Log
 
+- **24 December 2026, NucleOS v0.1.99:** run-time fixes to reading a pool
+  back from a sequencer's reads. The checker's record of the 33 programs in
+  the 1.0 corpus is unchanged.
+  - The archive header has parity, primers and an error-correcting code of
+    its own. Through the measured low-fidelity array channel at 10 reads per
+    strand it could be read in 87 of 200 simulated runs, and now in 200 of
+    200. Headers in the formats of earlier releases still read. The other
+    way round they do not: earlier releases cannot read an export or order
+    sheet of this one. Their `restore` and `bootstrap inspect` end with "no
+    intact sector-zero strand found", and `restore` may search for minutes
+    before it says so: v0.1.98 took 2 seconds for 195 strands and 274 for
+    18,904. Read it with this release or a later one.
+  - `nucle restore` rebuilds files of every codec. It used to rebuild HEDGES
+    files only, and it lost some of a pool that had stored more than 10
+    files and had stored one again or deleted one.
+  - `restore`, `bootstrap inspect` and `decode reads` take reads that run
+    either way, have adapters on, have lost one primer or hold two strands.
+    A read had to start within 4 bases of its primer and have both.
+  - When one Reed-Solomon stripe of a HEDGES file or a block cannot be
+    corrected, the others are. The error of any file that cannot be read
+    names the stripes and their missing strands.
+  - The consensus no longer lets 4 reads that share an extra base outvote 6
+    without it. `decode reads` recovers 94.48% of the 9,984 MinION strands
+    exactly, where it recovered 94.10%; the 95% interval of the gain is 0.17
+    to 0.59 points.
+- **24 December 2026, NucleOS v0.1.99:** measured numbers. The share of its
+  error a pool keeps through `consensus_vote` was measured again with that
+  consensus: 0.87 instead of 0.93 at 2 reads, 0.22 instead of 0.25 at 3,
+  0.14 instead of 0.15 at 4 and 0.060 instead of 0.079 at 5. At 10 reads it
+  is still 0.037. A program that wrote the old rate into a pool's type can
+  get `E-BINDING-ERROR-RATE-MISMATCH`, with the new rate in the message.
+- **24 December 2026, NucleOS v0.1.99:** changes to the CLI, outside the
+  language.
+  - `nucle benchmark` with no file runs on the four fixtures of
+    `docs/examples` wherever it is started. Outside the repository it ran on
+    19 bytes of placeholder text under their names.
+  - An export or order sheet has more header strands: 5 or 6 for one file,
+    where it had 2 or 3, all as long as a HEDGES strand. Many small files
+    with long names can have a header larger than themselves. `--in-tube`
+    still takes older sheets.
+  - `restore` writes a second file of one name and version as `name-2`, and
+    `restore` and `bootstrap inspect` say when the reads hold a header they
+    cannot read.
 - **24 December 2026, NucleOS v0.1.99:** closures that go through values, and
   what a plan leaves out.
   - Programs 1.0 refused are accepted: a closure that a call, a `?` or a
