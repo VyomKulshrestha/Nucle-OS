@@ -147,3 +147,34 @@ test \"wrong expectation\" {{
     let errs = errors(&src);
     assert!(errs.iter().any(|e| e.starts_with("E-ASSERTION-FAILED")), "{errs:?}");
 }
+
+/// A pool of a `test` took the place of the program's own of the same name, for
+/// the program's own statements too.
+#[test]
+fn a_pool_of_a_test_is_not_the_programs() {
+    let dir = std::env::temp_dir().join(format!("nucle_test_pools_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), "alpha").unwrap();
+    let run = |source: &str| {
+        let plan = nucle_lang::compile(source).unwrap_or_else(|e| panic!("{e}\n{source}"));
+        let ran = nucle_lang::execute_test(&mut nucle_vfs::syscall::NucleOS::new(4), &plan.program, 0, &dir);
+        (ran, nucle_lang::take_run_trace())
+    };
+    let program = "pool a: DnaPool { codec: Ternary, redundancy: 3x, profile: Illumina, storage: encapsulated at 4C }\nfn keep(p: Pool<Illumina>) returns Void { store \"a.txt\" into p { retain: 10y } }\nfn own() returns Void { store \"a.txt\" into a { retain: 10y } }\n";
+    let of_test = "pool a: DnaPool { codec: Ternary, redundancy: 3x, profile: Nanopore }\n";
+    for (test, statements) in [
+        // The statements of the program store into the pool it declares, and
+        // hold it to its storage.
+        ("", "let x: Void = keep(a)\nlet y: Void = own()\nlet c: Fn() -> Void = fn() -> Void { store \"a.txt\" into a { retain: 10y } }\nlet z: Void = c()\n"),
+        // So does a function of the program that the test calls, and the test
+        // means its own.
+        ("fn takes(p: Pool<Nanopore>) returns Void { store \"a.txt\" into p }\nfn mine() returns Void { store \"a.txt\" into a }\nlet x: Void = own()\nlet y: Void = takes(a)\nlet z: Void = mine()\nlet c: Fn() -> Void = fn() -> Void { store \"a.txt\" into a }\nlet w: Void = calls(c)\n", "fn calls(c: Fn() -> Void) returns Void { let x: Void = c() }\n"),
+    ] {
+        let source = format!("test \"t\" {{\n{of_test}{test}}}\n{program}{statements}");
+        let (ran, trace) = run(&source);
+        let steps = ran.unwrap_or_else(|e| panic!("{e}\n{source}"));
+        assert_eq!(trace.faults, Vec::<String>::new());
+        assert_eq!(trace.effects.len(), if test.is_empty() { 3 } else { 4 }, "{steps:?}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

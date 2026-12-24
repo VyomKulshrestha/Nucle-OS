@@ -26,6 +26,7 @@ mod recovery;
 pub mod sim_backend;
 #[cfg(feature = "runtime")]
 mod simulated;
+mod tables;
 pub mod stdlib;
 pub mod stored_name;
 #[cfg(feature = "runtime")]

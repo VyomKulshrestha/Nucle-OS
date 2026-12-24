@@ -14,6 +14,7 @@ use crate::ast::{
     Span, TypeExpr,
 };
 use crate::names::{self, Callee, Held, Names};
+use crate::tables::Tables;
 use crate::typeck::{never_runs, Diagnostic, DiagnosticLevel, NeverRuns};
 use crate::value::same_kind;
 use serde::{Deserialize, Serialize};
@@ -135,15 +136,9 @@ impl std::fmt::Display for EffectSet {
 /// redeclaring one of their names (unusual, but not forbidden) shadows
 /// it, the same precedence an ordinary language stdlib gives user code.
 pub fn function_table(program: &Program) -> FunctionTable {
-    let mut table = crate::stdlib::builtin_functions();
-    // Imported functions too, spliced in as the checker splices them, so a
-    // call to one resolves to its body instead of an untraceable callable.
-    let expanded = crate::imports::expand_imports(program);
-    table.extend(expanded.declarations.iter().filter_map(|decl| match decl {
-        Declaration::Function(func) => Some((func.name.clone(), func.clone())),
-        _ => None,
-    }));
-    table
+    // Imported functions too, so a call to one resolves to its body instead of
+    // an untraceable callable.
+    Tables::of(program).functions
 }
 
 /// Does `actual` fall within what `declared` promises? `Pure` always
@@ -1126,9 +1121,7 @@ impl ProgramEffects {
 /// programs in its own words, so that comes second in the result: it only
 /// matters if nothing else was found wrong.
 pub(crate) fn check(declarations: &[Declaration]) -> (Vec<Diagnostic>, Vec<Diagnostic>) {
-    let mut functions = crate::stdlib::builtin_functions();
-    functions.extend(declarations.iter().filter_map(|decl| if let Declaration::Function(f) = decl { Some((f.name.clone(), f.clone())) } else { None }));
-    let effects = ProgramEffects::new(&functions, declarations);
+    let effects = ProgramEffects::new(&Tables::of_declarations(declarations).functions, declarations);
     let checking = Checking::default();
     let walk = Walk { checking: Some(&checking), ..effects.walk() };
     walk.block(declarations, &mut Scope::default());

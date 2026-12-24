@@ -8,7 +8,7 @@
 //! execution path) and `sim_backend.rs` (its narrating counterpart)
 //! consume this -- every other pipeline stage is unaffected.
 
-use crate::ast::{Declaration, EnumDecl, FnEffectAnnotation, FnParam, TypeExpr};
+use crate::ast::{Declaration, EnumDecl, FnEffectAnnotation, FnParam, PoolDecl, TypeExpr};
 use crate::names::{self, Names};
 use std::rc::Rc;
 
@@ -27,6 +27,9 @@ pub struct Closure {
     /// body stays within each; the interpreter holds it to them while it
     /// runs (see `codegen::observe`).
     pub ceilings: Vec<FnEffectAnnotation>,
+    /// Whether it is written in the `test` that is running, and sees what that
+    /// declares (`tables::Sight`).
+    pub in_test: bool,
 }
 
 /// A value NucleScript code can bind and pass around at runtime. Never
@@ -46,7 +49,7 @@ pub enum Value {
     /// A declared pool passed as an argument to a `Pool<...>` parameter;
     /// `store`/`delete`/`retrieve` against the parameter's name resolve to
     /// this pool.
-    PoolRef(String),
+    PoolRef(Rc<PoolDecl>),
     /// A simulated, synthesized, sequenced or recovered pool bound to a
     /// `Pool<...>` name: it exists only while checking, and the name must
     /// not be mistaken for a declared pool's.
@@ -133,7 +136,7 @@ impl Value {
             Value::DnaFile { .. } => "a file".to_string(),
             Value::Deleted { .. } | Value::Unit => "nothing".to_string(),
             Value::Str(_) => "a text".to_string(),
-            Value::PoolRef(name) => format!("the pool '{name}'"),
+            Value::PoolRef(pool) => format!("the pool '{}'", pool.name),
             Value::SimulatedPool => "a simulated pool".to_string(),
             Value::Result(Ok(inner)) => format!("a Result that holds {}", inner.kind()),
             Value::Result(Err(_)) => "a Result that failed".to_string(),

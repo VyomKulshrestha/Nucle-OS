@@ -289,3 +289,21 @@ fn a_store_shows_the_coverage_it_has() {
     let text = plan.to_string();
     assert!(text.contains("store a.txt into hot redundancy=4x profile=Illumina") && text.contains("store b.txt into hot redundancy=4x coverage=9x profile=Illumina"), "{text}");
 }
+
+/// An `import` in an `if` brings nothing in, and `plan` and the report of effects
+/// took it for one that does: for the program's own function of the name they
+/// had the package's, which deletes nothing.
+#[test]
+fn an_import_in_an_if_does_not_hide_a_function() {
+    let own = "fn archive_with_guarantee(data: File, target: Pool<Illumina>, guarantee: Recovery) returns Void {\n    delete data from target confirm physical_key\n}\n";
+    let import = "import { archive_with_guarantee } from \"nuclescript/presets\"";
+    for block in [format!("if 1 < 2 {{ {import} }}\n"), format!("if 1 > 2 {{ }} else {{ {import} }}\n"), format!("for x in [\"a\"] {{ {import} }}\n")] {
+        for program in [format!("{own}{block}"), format!("{block}{own}")] {
+            let source = format!("{POOLS}store \"a.txt\" into hot\n{program}let noisy: Pool<Illumina, 0.35%> = simulate hot under Illumina\nlet rec: Pool<Recovered> = consensus_vote(noisy, coverage: 10x)\nlet y: Void = archive_with_guarantee(\"a.txt\", hot, rec)\n");
+            let steps = compile_for_simulation(&source).unwrap_or_else(|e| panic!("{e}")).steps;
+            assert_eq!(steps.iter().filter(|step| matches!(step, SimulationStep::Delete { file, pool, .. } if file == "a.txt" && pool == "hot")).count(), 1, "{steps:?}\n{source}");
+            let checked = nucle_lang::compile(&source).unwrap().program;
+            assert_eq!(nucle_lang::effects::effect_summary(&checked).declarations.last().unwrap().effect, nucle_lang::Effect::Destructive, "{source}");
+        }
+    }
+}

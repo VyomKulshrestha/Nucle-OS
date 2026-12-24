@@ -16,13 +16,14 @@
 //! of the function it is in.
 
 use crate::ast::*;
-use crate::effects::{effect_satisfies_annotation, effect_summary, function_table, EffectSet, FunctionTable};
+use crate::effects::{effect_satisfies_annotation, effect_summary, EffectSet};
 use crate::middle::{lower_pipeline, redundancy_written, MirOp};
 use crate::names::{self, BuiltIn, Callee, Held, Names, MAX_CALL_DEPTH};
 use crate::query::{self, StoredFile};
 use crate::recovery;
 use crate::simulated::{self, Channel};
 use crate::stored_name::{pool_path, stored_name};
+use crate::tables::{Sight, Tables};
 use crate::typeck::TypeReport;
 use crate::value::{same_kind, Closure, EvalOutcome, Failure, Value};
 use nucle_vfs::file::DnaFile;
@@ -114,13 +115,6 @@ thread_local! {
     static CEILINGS: std::cell::RefCell<Vec<FnEffectAnnotation>> = const { std::cell::RefCell::new(Vec::new()) };
     /// What `nucle explain` reports for each of the program's declarations.
     static REPORTED: std::cell::RefCell<Vec<EffectSet>> = const { std::cell::RefCell::new(Vec::new()) };
-    /// The enums the program declares at its top level. One a body declares
-    /// is in that body's scope (`Value::Enum`), and hides any other of its
-    /// name.
-    static ENUMS: std::cell::RefCell<HashMap<String, Rc<EnumDecl>>> = std::cell::RefCell::new(HashMap::new());
-    /// The functions and the enums of the `test` block being run: its
-    /// functions see its enums, and the program's do not.
-    static TEST: std::cell::RefCell<(HashSet<String>, Vec<Rc<EnumDecl>>)> = std::cell::RefCell::new((HashSet::new(), Vec::new()));
     /// Every `<pool>/<name>` this run has stored a file under or deleted:
     /// see `Source::find_in`.
     static NAMES_USED: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
@@ -186,10 +180,10 @@ fn bound_into(value: Value, ty: &TypeExpr) -> Value {
 }
 
 /// The enum that `name` means in the scope `env`.
-fn enum_in_sight(name: &str, env: &Names<Value>) -> Option<Rc<EnumDecl>> {
+fn enum_in_sight(name: &str, env: &Names<Value>, sight: Sight<'_>) -> Option<Rc<EnumDecl>> {
     match env.get(&names::of_enum(name)) {
         Some(Value::Enum(decl)) => Some(decl.clone()),
-        _ => ENUMS.with(|e| e.borrow().get(name).cloned()),
+        _ => sight.enumeration(name).cloned(),
     }
 }
 
@@ -210,18 +204,16 @@ fn fault(what: String) -> Failure {
 /// `value` in the place `what` names, which takes a `ty`, or a stop if it is not
 /// one. A declared pool must also have the profile a concrete `Pool<Profile>`
 /// names.
-fn placed(value: Value, ty: &TypeExpr, pools: &HashMap<String, PoolDecl>, what: impl FnOnce() -> String) -> Result<Value, Failure> {
-    if has_wrong_profile(&value, ty, pools) || !value.conforms_to(ty) {
+fn placed(value: Value, ty: &TypeExpr, what: impl FnOnce() -> String) -> Result<Value, Failure> {
+    if has_wrong_profile(&value, ty) || !value.conforms_to(ty) {
         return Err(fault(format!("the run stopped at {}: it is {}, where the program says {}. Nothing was done with it", what(), value.kind(), crate::docgen::render_type(ty))));
     }
     Ok(bound_into(value, ty))
 }
 
-fn has_wrong_profile(value: &Value, ty: &TypeExpr, pools: &HashMap<String, PoolDecl>) -> bool {
+fn has_wrong_profile(value: &Value, ty: &TypeExpr) -> bool {
     match (value, ty) {
-        (Value::PoolRef(name), TypeExpr::Pool(PoolType { state: PoolState::Profile(profile), .. })) => {
-            pools.get(name).is_some_and(|pool| pool.profile != *profile)
-        }
+        (Value::PoolRef(pool), TypeExpr::Pool(PoolType { state: PoolState::Profile(profile), .. })) => pool.profile != *profile,
         _ => false,
     }
 }
@@ -277,29 +269,14 @@ fn run_on_this_thread(os: &mut NucleOS, program: &Program, test: Option<usize>, 
         Some(Declaration::Test(test)) => Some((at, test)),
         _ => None,
     });
-    // What a test declares exists while it runs.
-    let declared = || program.declarations.iter().chain(test.iter().flat_map(|(_, test)| &test.body));
+    let (tables, of_test) = (Tables::of(program), test.map(|(_, test)| Tables::of_test(&test.body)));
+    let sight = Sight { program: &tables, test: of_test.as_ref(), in_test: false };
     let mut steps = Vec::new();
     RUN_TRACE.with(|t| *t.borrow_mut() = RunTrace::default());
     CEILINGS.with(|c| c.borrow_mut().clear());
     REPORTED.with(|r| *r.borrow_mut() = effect_summary(program).declarations.into_iter().map(|decl| decl.effects).collect());
     NAMES_USED.with(|n| n.borrow_mut().clear());
     simulated::take();
-    let enums = |of: &[Declaration]| -> Vec<Rc<EnumDecl>> {
-        of.iter().filter_map(|decl| if let Declaration::Enum(decl) = decl { Some(Rc::new(decl.clone())) } else { None }).collect()
-    };
-    ENUMS.with(|e| *e.borrow_mut() = enums(&program.declarations).into_iter().map(|decl| (decl.name.clone(), decl)).collect());
-    let of_test = test.map_or(&[][..], |(_, test)| &test.body);
-    let own = of_test.iter().filter_map(|decl| if let Declaration::Function(func) = decl { Some(func.name.clone()) } else { None }).collect();
-    TEST.with(|t| *t.borrow_mut() = (own, enums(of_test)));
-    let mut funcs = function_table(program);
-    funcs.extend(declared().filter_map(|decl| if let Declaration::Function(func) = decl { Some((func.name.clone(), func.clone())) } else { None }));
-    let pools: HashMap<String, PoolDecl> = declared()
-        .filter_map(|decl| match decl {
-            Declaration::Pool(pool) => Some((pool.name.clone(), pool.clone())),
-            _ => None,
-        })
-        .collect();
     let mut env: Names<Value> = Names::new();
     let mut in_test = Names::new();
     // Top-level `?` is impossible: typeck rejects it outside a
@@ -311,12 +288,13 @@ fn run_on_this_thread(os: &mut NucleOS, program: &Program, test: Option<usize>, 
         if test.is_some_and(|(at, _)| at == index) {
             in_test = env.clone();
         }
-        exec_declaration(declaration, &mut env, &funcs, &pools, os, base_dir, &mut steps).map_err(Failure::message)?;
+        exec_declaration(declaration, &mut env, sight, os, base_dir, &mut steps).map_err(Failure::message)?;
     }
     if let Some((at, test)) = test {
         CURRENT_DECLARATION.with(|d| d.set(at));
+        let sight = Sight { in_test: true, ..sight };
         for declaration in &test.body {
-            exec_declaration(declaration, &mut in_test, &funcs, &pools, os, base_dir, &mut steps).map_err(Failure::message)?;
+            exec_declaration(declaration, &mut in_test, sight, os, base_dir, &mut steps).map_err(Failure::message)?;
         }
     }
     Ok(steps)
@@ -332,26 +310,25 @@ fn run_on_this_thread(os: &mut NucleOS, program: &Program, test: Option<usize>, 
 fn eval_expr(
     expr: &Expr,
     env: &Names<Value>,
-    funcs: &FunctionTable,
-    pools: &HashMap<String, PoolDecl>,
+    sight: Sight<'_>,
     os: &mut NucleOS,
     base_dir: &Path,
     steps: &mut Vec<String>,
 ) -> EvalOutcome {
     match expr {
-        Expr::Try(inner) => match eval_expr(inner, env, funcs, pools, os, base_dir, steps) {
+        Expr::Try(inner) => match eval_expr(inner, env, sight, os, base_dir, steps) {
             EvalOutcome::Value(Value::Result(Ok(v))) => EvalOutcome::Value(*v),
             EvalOutcome::Value(Value::Result(Err(msg))) => EvalOutcome::Err(msg),
             EvalOutcome::Value(value) => fault(format!("the run stopped at a `?` on {}, which is not a Result", value.kind())).into(),
             failed => failed,
         },
-        Expr::StoreExpr(op) => as_result(exec_store(op, env, pools, os, base_dir, steps)),
+        Expr::StoreExpr(op) => as_result(exec_store(op, env, sight, os, base_dir, steps)),
         Expr::DeleteExpr(op) => as_result(exec_delete(op, env, os, steps)),
-        Expr::Ok(inner) => match eval_expr(inner, env, funcs, pools, os, base_dir, steps) {
+        Expr::Ok(inner) => match eval_expr(inner, env, sight, os, base_dir, steps) {
             EvalOutcome::Value(v) => EvalOutcome::Value(Value::Result(Ok(Box::new(v)))),
             failed => failed,
         },
-        Expr::Err(inner) => match eval_expr(inner, env, funcs, pools, os, base_dir, steps) {
+        Expr::Err(inner) => match eval_expr(inner, env, sight, os, base_dir, steps) {
             EvalOutcome::Value(Value::Str(message)) => EvalOutcome::Value(Value::Result(Err(message))),
             EvalOutcome::Value(value) => fault(format!("the run stopped at an Err(...) of {}, which is not a Str", value.kind())).into(),
             failed => failed,
@@ -364,23 +341,23 @@ fn eval_expr(
         // ordinary (not propagating) code path. `env` itself is never
         // mutated, so a pattern binding can't leak into the surrounding
         // function's own bindings once the arm returns.
-        Expr::Match { scrutinee, arms } => eval_match(scrutinee, arms, env, funcs, pools, os, base_dir, steps),
+        Expr::Match { scrutinee, arms } => eval_match(scrutinee, arms, env, sight, os, base_dir, steps),
         // Constructs a user enum instance -- mirrors `Expr::Ok`'s own
         // construction exactly: the payload (if any) is evaluated for
         // real, since it may itself be fallible (e.g. `MyEnum::Fallback(
         // some_function_call())`), propagating any `Err` short-circuit
         // through `?` if so.
         Expr::EnumConstruct { enum_name, variant, payload } => {
-            let Some(of) = enum_in_sight(enum_name, env) else {
+            let Some(of) = enum_in_sight(enum_name, env, sight) else {
                 return fault(format!("the run stopped at {enum_name}::{variant}, where no enum '{enum_name}' is in sight")).into();
             };
-            let payload = match payload.as_deref().map(|inner| eval_expr(inner, env, funcs, pools, os, base_dir, steps)) {
+            let payload = match payload.as_deref().map(|inner| eval_expr(inner, env, sight, os, base_dir, steps)) {
                 // A closure takes on the ceiling this enum names for it.
                 Some(EvalOutcome::Value(value)) => {
                     let Some(Some(ty)) = payload_type(&of, variant) else {
                         return fault(format!("the run stopped at {enum_name}::{variant}, which carries nothing and was given {}", value.kind())).into();
                     };
-                    match placed(value, ty, pools, || format!("what {enum_name}::{variant} carries")) {
+                    match placed(value, ty, || format!("what {enum_name}::{variant} carries")) {
                         Ok(value) => Some(Box::new(value)),
                         Err(stop) => return stop.into(),
                     }
@@ -397,16 +374,16 @@ fn eval_expr(
             exec_retrieve(op, env, os, steps);
             EvalOutcome::Value(Value::Unit)
         }
-        Expr::Variable(name) => match env.get(name) {
-            Some(value) => EvalOutcome::Value(value.clone()),
+        Expr::Variable(name) => EvalOutcome::Value(match (env.get(name), sight.pool(name)) {
+            (Some(value), _) => value.clone(),
             // A declared pool passed as an argument to a `Pool<...>`
             // parameter.
-            None if pools.contains_key(name) => EvalOutcome::Value(Value::PoolRef(name.clone())),
+            (None, Some(pool)) => Value::PoolRef(pool.clone()),
             // Anything else the type checker accepted is a compile-time
             // value with no runtime shape (a simulated pool or a recovery
             // profile passed as a `Recovery` guarantee).
-            None => EvalOutcome::Value(Value::Unit),
-        },
+            (None, None) => Value::Unit,
+        }),
         // Capture *is* this `env.clone()` -- see `Value::Closure`'s doc
         // comment in value.rs. Nothing to filter: a captured `Pool`/
         // `Strand`/`Sequence` binding (if present in `env` at all --
@@ -422,6 +399,7 @@ fn eval_expr(
             body: body.clone(),
             captured_env: env.clone(),
             ceilings: Vec::new(),
+            in_test: sight.in_test,
         }))),
         // `explicit_type_args` is purely a typeck-time hint (which
         // concrete profile a `PoolState::Var` unifies to) -- by the time
@@ -429,7 +407,7 @@ fn eval_expr(
         // determines everything the interpreter needs, so it's ignored
         // here entirely, same as `type_params` on a `FunctionDecl` always
         // has been.
-        Expr::FunctionCall { name, args, .. } => eval_call(name, args, env, funcs, pools, os, base_dir, steps),
+        Expr::FunctionCall { name, args, .. } => eval_call(name, args, env, sight, os, base_dir, steps),
         // A real `Value::Str`, not just an inert placeholder -- this is
         // what makes a `File`/`Str`-typed parameter's argument (a plain
         // string literal at the call site) become a real, bound value
@@ -472,17 +450,16 @@ fn eval_match(
     scrutinee: &Expr,
     arms: &[MatchArm],
     env: &Names<Value>,
-    funcs: &FunctionTable,
-    pools: &HashMap<String, PoolDecl>,
+    sight: Sight<'_>,
     os: &mut NucleOS,
     base_dir: &Path,
     steps: &mut Vec<String>,
 ) -> EvalOutcome {
-    match eval_expr(scrutinee, env, funcs, pools, os, base_dir, steps) {
-        EvalOutcome::Value(Value::Result(Ok(v))) => run_match_arm(arms, "Ok", Some(*v), env, funcs, pools, os, base_dir, steps),
-        EvalOutcome::Value(Value::Result(Err(msg))) => run_match_arm(arms, "Err", Some(Value::Str(msg)), env, funcs, pools, os, base_dir, steps),
-        EvalOutcome::Value(Value::EnumInstance { of, variant, payload }) => match of_another_enum(&of, &variant, payload.as_deref(), arms, env, pools) {
-            None => run_match_arm(arms, &variant, payload.map(|b| *b), env, funcs, pools, os, base_dir, steps),
+    match eval_expr(scrutinee, env, sight, os, base_dir, steps) {
+        EvalOutcome::Value(Value::Result(Ok(v))) => run_match_arm(arms, "Ok", Some(*v), env, sight, os, base_dir, steps),
+        EvalOutcome::Value(Value::Result(Err(msg))) => run_match_arm(arms, "Err", Some(Value::Str(msg)), env, sight, os, base_dir, steps),
+        EvalOutcome::Value(Value::EnumInstance { of, variant, payload }) => match of_another_enum(&of, &variant, payload.as_deref(), arms, env, sight) {
+            None => run_match_arm(arms, &variant, payload.map(|b| *b), env, sight, os, base_dir, steps),
             Some(why) => {
                 let line = arms.first().map_or(0, |arm| arm.span.line);
                 RUN_TRACE.with(|t| t.borrow_mut().wrong_enum = Some((line, why.clone())));
@@ -500,8 +477,8 @@ fn eval_match(
 /// (`names::uses_payload`), and that is of another kind than it was written
 /// for. A run must not go on from there. What an arm uses is then always of
 /// the kind the checker said.
-fn of_another_enum(of: &EnumDecl, variant: &str, payload: Option<&Value>, arms: &[MatchArm], env: &Names<Value>, pools: &HashMap<String, PoolDecl>) -> Option<String> {
-    let expected = enum_in_sight(&of.name, env).filter(|expected| **expected != *of)?;
+fn of_another_enum(of: &EnumDecl, variant: &str, payload: Option<&Value>, arms: &[MatchArm], env: &Names<Value>, sight: Sight<'_>) -> Option<String> {
+    let expected = enum_in_sight(&of.name, env, sight).filter(|expected| **expected != *of)?;
     let what = |ty: Option<&TypeExpr>| ty.map_or("nothing".to_string(), |ty| format!("a {}", crate::docgen::render_type(ty)));
     let why = match arms.iter().find(|arm| arm.variant.as_deref() == Some(variant)) {
         Some(arm) if !names::uses_payload(arm) => return None,
@@ -511,7 +488,7 @@ fn of_another_enum(of: &EnumDecl, variant: &str, payload: Option<&Value>, arms: 
                 (Some(made), Some(taken), Some(value)) => {
                     let names_a_file = |ty: &TypeExpr| matches!(ty, TypeExpr::Str | TypeExpr::File | TypeExpr::DnaFile);
                     let alike = names_a_file(made) && names_a_file(taken) || matches!((made, taken), (TypeExpr::Pool(_), TypeExpr::Pool(_)));
-                    same_kind(made, taken) || (alike && value.conforms_to(taken) && !has_wrong_profile(value, taken, pools))
+                    same_kind(made, taken) || (alike && value.conforms_to(taken) && !has_wrong_profile(value, taken))
                 }
                 (made, taken, _) => made.is_none() && taken.is_none(),
             };
@@ -536,8 +513,7 @@ fn eval_call(
     name: &str,
     args: &[Expr],
     env: &Names<Value>,
-    funcs: &FunctionTable,
-    pools: &HashMap<String, PoolDecl>,
+    sight: Sight<'_>,
     os: &mut NucleOS,
     base_dir: &Path,
     steps: &mut Vec<String>,
@@ -546,13 +522,14 @@ fn eval_call(
         Some(Value::Closure(closure)) => Held::Closure(closure),
         _ => Held::NoClosure,
     };
-    let callee = names::callee(name, held, funcs);
+    let (functions, inside) = sight.function(name);
+    let callee = names::callee(name, held, functions);
     match callee {
         // At runtime the plan for a protected file carries the same path as
         // the file does. The guarantee is of the checker's, and has no value.
         Callee::BuiltIn(BuiltIn::Protect) => {
             return match args.first() {
-                Some(data) => eval_expr(data, env, funcs, pools, os, base_dir, steps),
+                Some(data) => eval_expr(data, env, sight, os, base_dir, steps),
                 None => EvalOutcome::Value(Value::Unit),
             };
         }
@@ -562,14 +539,14 @@ fn eval_call(
     }
     let mut arg_values = Vec::with_capacity(args.len());
     for arg in args {
-        match eval_expr(arg, env, funcs, pools, os, base_dir, steps) {
+        match eval_expr(arg, env, sight, os, base_dir, steps) {
             EvalOutcome::Value(v) => arg_values.push(v),
             failed => return failed,
         }
     }
     match callee {
-        Callee::Closure(closure) | Callee::Either(closure, _) => call_closure(name, closure, arg_values, funcs, pools, os, base_dir, steps),
-        Callee::Function(func) => call_user_function(func, arg_values, funcs, pools, os, base_dir, steps),
+        Callee::Closure(closure) | Callee::Either(closure, _) => call_closure(name, closure, arg_values, sight, os, base_dir, steps),
+        Callee::Function(func) => call_user_function(func, arg_values, inside, os, base_dir, steps),
         Callee::BuiltIn(_) | Callee::Nothing => fault(format!("the run stopped at a call of '{name}', which is no function or closure here")).into(),
     }
 }
@@ -589,8 +566,7 @@ fn run_match_arm(
     variant: &str,
     payload: Option<Value>,
     env: &Names<Value>,
-    funcs: &FunctionTable,
-    pools: &HashMap<String, PoolDecl>,
+    sight: Sight<'_>,
     os: &mut NucleOS,
     base_dir: &Path,
     steps: &mut Vec<String>,
@@ -602,17 +578,17 @@ fn run_match_arm(
     let Some(arm) = arm else {
         return fault(format!("the run stopped at a `match` that has no arm for the variant '{variant}'")).into();
     };
-    eval_expr(&arm.body, &names::in_arm(env, arm, payload), funcs, pools, os, base_dir, steps)
+    eval_expr(&arm.body, &names::in_arm(env, arm, payload), sight, os, base_dir, steps)
 }
 
-/// The declared pool `pool` names here: the one the caller passed, for a
-/// `Pool<...>` parameter or another name for one, and otherwise the pool
+/// The name of the declared pool `pool` means here: the one the caller passed,
+/// for a `Pool<...>` parameter or another name for one, and otherwise the pool
 /// itself. `None` for a pool that is simulated, synthesized, sequenced or
 /// recovered: those exist only while checking and hold no files, even when
 /// the name hides a declared pool of the same name.
 fn resolve_pool<'a>(pool: &'a str, env: &'a Names<Value>) -> Option<&'a str> {
     match env.get(pool) {
-        Some(Value::PoolRef(real)) => Some(real),
+        Some(Value::PoolRef(real)) => Some(&real.name),
         Some(Value::SimulatedPool) => None,
         _ => Some(pool),
     }
@@ -624,10 +600,18 @@ fn holds_no_files(pool: &str) -> String {
     format!("'{pool}' is a simulated, synthesized, sequenced or recovered pool, or one declared inside a function, and holds no files; name a pool the program declares")
 }
 
-/// The declaration of the pool called `name`. Only the program's own pools
-/// exist when it runs, not one declared inside a function.
-fn declared_pool<'a>(name: &str, pools: &'a HashMap<String, PoolDecl>) -> Result<&'a PoolDecl, Failure> {
-    pools.get(name).ok_or_else(|| fault(format!("the run stopped before a store into '{name}', which is not a pool the program declares at its top level. Nothing of that was done")))
+/// The declaration of the pool `pool` means here, to store into. Only the pools
+/// a program or a `test` declares at its top level exist when it runs, not one
+/// declared inside a function.
+fn declared_pool(pool: &str, env: &Names<Value>, sight: Sight<'_>) -> Result<Rc<PoolDecl>, Failure> {
+    match env.get(pool) {
+        Some(Value::PoolRef(real)) => Ok(real.clone()),
+        Some(Value::SimulatedPool) => Err(Failure::Err(holds_no_files(pool))),
+        _ => sight
+            .pool(pool)
+            .cloned()
+            .ok_or_else(|| fault(format!("the run stopped before a store into '{pool}', which is not a pool the program declares at its top level. Nothing of that was done"))),
+    }
 }
 
 /// The file a `store` or `delete` works on, with its name resolved.
@@ -794,15 +778,16 @@ fn store_file_here(source: &Source, pool: &str, settings: &StoreSettings, os: &m
 }
 
 /// `store <file> into <pool> { ... }`, as a statement or an expression.
-fn exec_store(op: &StoreOp, env: &Names<Value>, pools: &HashMap<String, PoolDecl>, os: &mut NucleOS, base_dir: &Path, steps: &mut Vec<String>) -> Result<Value, Failure> {
+fn exec_store(op: &StoreOp, env: &Names<Value>, sight: Sight<'_>, os: &mut NucleOS, base_dir: &Path, steps: &mut Vec<String>) -> Result<Value, Failure> {
     let source = Source::resolve(&op.file, env);
-    let pool = match resolve_pool(&op.pool, env) {
-        Some(name) => declared_pool(name, pools)?,
-        None => {
-            let msg = holds_no_files(&op.pool);
-            steps.push(format!("✗ store into {}: {}", op.pool, msg));
-            tried("store", &source, &op.pool, false);
-            return Err(Failure::Err(msg));
+    let pool = match declared_pool(&op.pool, env, sight) {
+        Ok(pool) => pool,
+        Err(why) => {
+            if let Failure::Err(msg) = &why {
+                steps.push(format!("✗ store into {}: {}", op.pool, msg));
+                tried("store", &source, &op.pool, false);
+            }
+            return Err(why);
         }
     };
     // The checker refuses this for a pool named outright; one a parameter
@@ -874,17 +859,18 @@ fn exec_delete(op: &DeleteOp, env: &Names<Value>, os: &mut NucleOS, steps: &mut 
 /// A `pipeline`, step by step (see `middle::lower_pipeline`): each store,
 /// and each `verify roundtrip` reading back what was stored before it. One
 /// that stores nothing has nothing to verify either.
-fn exec_pipeline(pipeline: &PipelineDecl, env: &Names<Value>, pools: &HashMap<String, PoolDecl>, os: &mut NucleOS, base_dir: &Path, steps: &mut Vec<String>) -> Result<(), Failure> {
+fn exec_pipeline(pipeline: &PipelineDecl, env: &Names<Value>, sight: Sight<'_>, os: &mut NucleOS, base_dir: &Path, steps: &mut Vec<String>) -> Result<(), Failure> {
     for step in &pipeline.steps {
         if let PipelineStep::Store { pool } = step {
-            let Some(name) = resolve_pool(pool, env) else {
-                RUN_TRACE.with(|t| t.borrow_mut().attempts.push((format!("pipeline {}", pipeline.name), false)));
-                return Err(Failure::Err(holds_no_files(pool)));
-            };
-            declared_pool(name, pools)?;
+            if let Err(why) = declared_pool(pool, env, sight) {
+                if matches!(why, Failure::Err(_)) {
+                    RUN_TRACE.with(|t| t.borrow_mut().attempts.push((format!("pipeline {}", pipeline.name), false)));
+                }
+                return Err(why);
+            }
         }
     }
-    let ops = lower_pipeline(pipeline, |name| resolve_pool(name, env).and_then(|name| pools.get(name)).cloned());
+    let ops = lower_pipeline(pipeline, |name| declared_pool(name, env, sight).ok().map(|pool| (*pool).clone()));
     if ops.is_empty() {
         steps.push(format!("- pipeline {}: no store step, so nothing was stored or verified", pipeline.name));
     }
@@ -1008,8 +994,7 @@ impl Drop for CallDepth {
 fn call_user_function(
     func: &FunctionDecl,
     args: Vec<Value>,
-    funcs: &FunctionTable,
-    pools: &HashMap<String, PoolDecl>,
+    sight: Sight<'_>,
     os: &mut NucleOS,
     base_dir: &Path,
     steps: &mut Vec<String>,
@@ -1020,24 +1005,18 @@ fn call_user_function(
             func.name, MAX_CALL_DEPTH
         ));
     };
-    let passed = match passed_to(&func.params, args, pools, || format!("'{}'", func.name)) {
+    let passed = match passed_to(&func.params, args, || format!("'{}'", func.name)) {
         Ok(passed) => passed,
         Err(stop) => return stop.into(),
     };
     let mut env = names::in_function(&func.params, passed);
-    TEST.with(|t| {
-        let (functions, enums) = &*t.borrow();
-        if functions.contains(&func.name) {
-            env.extend(enums.iter().map(|decl| (names::of_enum(&decl.name), Value::Enum(decl.clone()))));
-        }
-    });
-    let outcome = exec_function_body(&func.body, &mut env, funcs, pools, os, base_dir, steps);
+    let outcome = exec_function_body(&func.body, &mut env, sight, os, base_dir, steps);
 
-    given_back(outcome, &func.return_type, pools, || format!("'{}'", func.name))
+    given_back(outcome, &func.return_type, || format!("'{}'", func.name))
 }
 
 /// The arguments of a call of `callee` as its parameters take them.
-fn passed_to(params: &[FnParam], args: Vec<Value>, pools: &HashMap<String, PoolDecl>, callee: impl Fn() -> String) -> Result<Vec<Value>, Failure> {
+fn passed_to(params: &[FnParam], args: Vec<Value>, callee: impl Fn() -> String) -> Result<Vec<Value>, Failure> {
     let pass = |(param, arg): (&FnParam, Value)| {
         // 1.0 took any value but a closure for a parameter that is a `Void`,
         // which carries nothing. What names a file or a pool still does.
@@ -1048,7 +1027,7 @@ fn passed_to(params: &[FnParam], args: Vec<Value>, pools: &HashMap<String, PoolD
                 arg => return Ok(arg),
             }
         }
-        placed(arg, &param.ty, pools, || format!("argument '{}' of {}", param.name, callee()))
+        placed(arg, &param.ty, || format!("argument '{}' of {}", param.name, callee()))
     };
     params.iter().zip(args).map(pass).collect()
 }
@@ -1060,7 +1039,7 @@ fn passed_to(params: &[FnParam], args: Vec<Value>, pools: &HashMap<String, PoolD
 /// The last `let` may hold a Result already (`let x: Result<T, E> = store f into
 /// p`), which is given back as it is, or what a `?` took out of one (`let x: T =
 /// <fallible>?`), which is wrapped into `Ok(T)` here, as `check_function` says.
-fn given_back(outcome: EvalOutcome, return_type: &TypeExpr, pools: &HashMap<String, PoolDecl>, callee: impl Fn() -> String) -> EvalOutcome {
+fn given_back(outcome: EvalOutcome, return_type: &TypeExpr, callee: impl Fn() -> String) -> EvalOutcome {
     let fallible = matches!(return_type, TypeExpr::Result(_, _));
     let value = match outcome {
         EvalOutcome::Err(msg) if fallible => {
@@ -1075,7 +1054,7 @@ fn given_back(outcome: EvalOutcome, return_type: &TypeExpr, pools: &HashMap<Stri
         EvalOutcome::Value(value) => value,
         failed => return failed,
     };
-    match placed(value, return_type, pools, || format!("the value {} returned", callee())) {
+    match placed(value, return_type, || format!("the value {} returned", callee())) {
         Ok(value) => EvalOutcome::Value(value),
         Err(stop) => stop.into(),
     }
@@ -1097,8 +1076,7 @@ fn call_closure(
     name: &str,
     closure: &Closure,
     args: Vec<Value>,
-    funcs: &FunctionTable,
-    pools: &HashMap<String, PoolDecl>,
+    sight: Sight<'_>,
     os: &mut NucleOS,
     base_dir: &Path,
     steps: &mut Vec<String>,
@@ -1109,21 +1087,21 @@ fn call_closure(
             name, MAX_CALL_DEPTH
         ));
     };
-    let Closure { own_name, params, return_type, body, captured_env, ceilings } = closure;
+    let Closure { own_name, params, return_type, body, captured_env, ceilings, in_test } = closure;
     let own = own_name.as_deref().map(|own_name| (own_name, Value::Closure(Box::new(closure.clone()))));
-    let passed = match passed_to(params, args, pools, || format!("closure '{name}'")) {
+    let passed = match passed_to(params, args, || format!("closure '{name}'")) {
         Ok(passed) => passed,
         Err(stop) => return stop.into(),
     };
     let mut env = names::in_closure(captured_env, own, params, passed);
     CEILINGS.with(|c| c.borrow_mut().extend_from_slice(ceilings));
-    let outcome = exec_function_body(body, &mut env, funcs, pools, os, base_dir, steps);
+    let outcome = exec_function_body(body, &mut env, Sight { in_test: *in_test, ..sight }, os, base_dir, steps);
     CEILINGS.with(|c| {
         let mut stack = c.borrow_mut();
         let keep = stack.len() - ceilings.len();
         stack.truncate(keep);
     });
-    given_back(outcome, return_type, pools, || format!("closure '{name}'"))
+    given_back(outcome, return_type, || format!("closure '{name}'"))
 }
 
 /// `retrieve from <pool> where ...`, as a statement or an expression. Never
@@ -1179,14 +1157,13 @@ fn exec_retrieve(op: &RetrieveOp, env: &Names<Value>, os: &NucleOS, steps: &mut 
 fn exec_declaration(
     decl: &Declaration,
     env: &mut Names<Value>,
-    funcs: &FunctionTable,
-    pools: &HashMap<String, PoolDecl>,
+    sight: Sight<'_>,
     os: &mut NucleOS,
     base_dir: &Path,
     steps: &mut Vec<String>,
 ) -> Result<Option<Value>, Failure> {
     caught();
-    let outcome = exec_declaration_here(decl, env, funcs, pools, os, base_dir, steps);
+    let outcome = exec_declaration_here(decl, env, sight, os, base_dir, steps);
     if outcome.is_err() {
         RUN_TRACE.with(|t| {
             t.borrow_mut().failed_at.get_or_insert(decl.span());
@@ -1204,24 +1181,23 @@ fn caught() {
 fn exec_declaration_here(
     decl: &Declaration,
     env: &mut Names<Value>,
-    funcs: &FunctionTable,
-    pools: &HashMap<String, PoolDecl>,
+    sight: Sight<'_>,
     os: &mut NucleOS,
     base_dir: &Path,
     steps: &mut Vec<String>,
 ) -> Result<Option<Value>, Failure> {
     match decl {
-        Declaration::Let(binding) => return exec_let(binding, env, funcs, pools, os, base_dir, steps).map(Some),
+        Declaration::Let(binding) => return exec_let(binding, env, sight, os, base_dir, steps).map(Some),
         Declaration::Operation(Operation::Store(op)) => {
-            exec_store(op, env, pools, os, base_dir, steps)?;
+            exec_store(op, env, sight, os, base_dir, steps)?;
         }
         Declaration::Operation(Operation::Delete(op)) => {
             exec_delete(op, env, os, steps)?;
         }
         Declaration::Operation(Operation::Retrieve(op)) => exec_retrieve(op, env, os, steps),
         Declaration::Operation(Operation::Decode(op)) => exec_decode_reads(op, base_dir, steps)?,
-        Declaration::Pipeline(pipeline) => exec_pipeline(pipeline, env, pools, os, base_dir, steps)?,
-        Declaration::For(for_decl) if for_decl.files_of.is_some() => run_files_loop(for_decl, env, funcs, pools, os, base_dir, steps)?,
+        Declaration::Pipeline(pipeline) => exec_pipeline(pipeline, env, sight, os, base_dir, steps)?,
+        Declaration::For(for_decl) if for_decl.files_of.is_some() => run_files_loop(for_decl, env, sight, os, base_dir, steps)?,
         // The checker resolves both away, in every body it returns.
         Declaration::If(_) | Declaration::For(_) => {
             return Err(fault("the run stopped at an `if` or a `for` over a list that the checker left in the program".to_string()));
@@ -1248,20 +1224,19 @@ fn exec_declaration_here(
 fn exec_let(
     binding: &LetDecl,
     env: &mut Names<Value>,
-    funcs: &FunctionTable,
-    pools: &HashMap<String, PoolDecl>,
+    sight: Sight<'_>,
     os: &mut NucleOS,
     base_dir: &Path,
     steps: &mut Vec<String>,
 ) -> Result<Value, Failure> {
-    let value = eval_expr(&binding.expr, env, funcs, pools, os, base_dir, steps).into_value()?;
+    let value = eval_expr(&binding.expr, env, sight, os, base_dir, steps).into_value()?;
     let mut value = match &binding.expr {
         // 1.0 took a name of any type for what `retrieve` gives, which is
         // nothing, and one for a pool of another profile. It dropped the name,
         // so it stands for nothing here: for no file and no pool.
         Expr::RetrieveExpr(_) => Value::Unit,
-        Expr::Variable(_) if has_wrong_profile(&value, &binding.annotation, pools) => Value::SimulatedPool,
-        _ => placed(value, &binding.annotation, pools, || format!("'{}'", binding.name))?,
+        Expr::Variable(_) if has_wrong_profile(&value, &binding.annotation) => Value::SimulatedPool,
+        _ => placed(value, &binding.annotation, || format!("'{}'", binding.name))?,
     };
     if let (Expr::Closure { .. }, Value::Closure(closure)) = (&binding.expr, &mut value) {
         closure.own_name = Some(binding.name.clone());
@@ -1280,8 +1255,7 @@ fn exec_let(
 fn exec_function_body(
     body: &[Declaration],
     env: &mut Names<Value>,
-    funcs: &FunctionTable,
-    pools: &HashMap<String, PoolDecl>,
+    sight: Sight<'_>,
     os: &mut NucleOS,
     base_dir: &Path,
     steps: &mut Vec<String>,
@@ -1289,7 +1263,7 @@ fn exec_function_body(
     let given = names::given_back(body);
     let mut gives = Value::Unit;
     for decl in body {
-        match exec_declaration(decl, env, funcs, pools, os, base_dir, steps) {
+        match exec_declaration(decl, env, sight, os, base_dir, steps) {
             Ok(Some(value)) if names::gives_back(&given, decl) => gives = value,
             Ok(_) => {}
             Err(failure) => return failure.into(),
@@ -1308,8 +1282,7 @@ fn exec_function_body(
 fn run_files_loop(
     for_decl: &ForDecl,
     env: &Names<Value>,
-    funcs: &FunctionTable,
-    pools: &HashMap<String, PoolDecl>,
+    sight: Sight<'_>,
     os: &mut NucleOS,
     base_dir: &Path,
     steps: &mut Vec<String>,
@@ -1321,7 +1294,7 @@ fn run_files_loop(
     steps.push(format!("for {} in files of {pool}: {} file(s)", for_decl.binding, names.len()));
     for filename in names {
         let mut scope = names::in_pass(env, &for_decl.binding, Value::DnaFile { filename, pool: pool.clone(), simulated: false });
-        exec_function_body(&for_decl.body, &mut scope, funcs, pools, os, base_dir, steps).into_value()?;
+        exec_function_body(&for_decl.body, &mut scope, sight, os, base_dir, steps).into_value()?;
     }
     Ok(())
 }

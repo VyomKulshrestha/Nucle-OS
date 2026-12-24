@@ -754,6 +754,11 @@ impl TypeChecker {
             Declaration::Test(test) => vec![Declaration::Test(self.check_test(test))],
             mut declaration => {
                 self.check_simple_declaration(&mut declaration);
+                // Only an `import` at the top level brings something in. One in
+                // an `if` or a loop would seem to be there once that is resolved.
+                if self.in_block && matches!(declaration, Declaration::Import(_)) {
+                    return Vec::new();
+                }
                 vec![declaration]
             }
         }

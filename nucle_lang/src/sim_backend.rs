@@ -1,11 +1,12 @@
 //! Simulation backend for NucleScript programs.
 
 use crate::ast::*;
-use crate::effects::{closure_type, effect_summary, function_table, Bound, EffectSet, EffectSummary, FunctionTable, ProgramEffects, Scope};
+use crate::effects::{closure_type, effect_summary, Bound, EffectSet, EffectSummary, FunctionTable, ProgramEffects, Scope};
 use crate::middle::{lower_pipeline, lower_program, query_to_mir_search, redundancy_written, MirOp};
 use crate::names::{self, first_name, BuiltIn, Callee, Names, MAX_CALL_DEPTH};
 use crate::recovery::MOST_READS_SIMULATED;
 use crate::stored_name::stored_name;
+use crate::tables::Tables;
 use crate::typeck::TypeReport;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -97,7 +98,7 @@ impl SimulationStep {
 pub fn compile_simulation(program: Program, type_report: TypeReport) -> SimulationPlan {
     let mir = lower_program(&program);
     let mut simulated = mir.ops.into_iter().filter(|op| matches!(op, MirOp::ProbabilisticBind { .. })).peekable();
-    let functions = function_table(&program);
+    let tables = Tables::of(&program);
     let mut planner = Planner {
         program: &program,
         at: 0,
@@ -106,8 +107,8 @@ pub fn compile_simulation(program: Program, type_report: TypeReport) -> Simulati
         bound: HashMap::new(),
         own_enums: false,
         left_out: Vec::new(),
-        functions: &functions,
-        pools: program.declarations.iter().filter_map(|decl| if let Declaration::Pool(pool) = decl { Some((pool.name.as_str(), pool)) } else { None }).collect(),
+        functions: &tables.functions,
+        pools: tables.pools.iter().map(|(name, pool)| (name.as_str(), &**pool)).collect(),
         steps: Vec::new(),
         notes: Vec::new(),
         calls: Vec::new(),
