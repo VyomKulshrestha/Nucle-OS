@@ -1213,12 +1213,18 @@ fn exec_declaration_here(
         Declaration::Enum(decl) => {
             env.insert(names::of_enum(&decl.name), Value::Enum(Rc::new(decl.clone())));
         }
+        // One that is not in the tables is declared in a body. It holds no
+        // files, and hides the program's own of its name.
+        Declaration::Pool(pool) => {
+            if sight.pool(&pool.name).is_none_or(|declared| **declared != *pool) {
+                env.insert(pool.name.clone(), Value::SimulatedPool);
+            }
+        }
         // An `assert` is evaluated during type-checking (see
         // `typeck::TypeChecker::check_assert`). The rest declare something,
         // and declaring it does nothing; a `test` runs under `nucle test`.
         Declaration::Operation(Operation::Assert(_))
         | Declaration::Import(_)
-        | Declaration::Pool(_)
         | Declaration::Strand(_)
         | Declaration::Sequence(_)
         | Declaration::Function(_)

@@ -178,3 +178,20 @@ fn a_pool_of_a_test_is_not_the_programs() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Of a pool declared in a function and one of the program's by the same name,
+/// further down, the run passed on the program's.
+#[test]
+fn a_pool_in_a_body_is_not_the_programs() {
+    let takes = "fn takes(p: Pool<Illumina>) returns Void { retrieve from p }\n";
+    let own = "pool v: DnaPool { codec: Ternary, redundancy: 3x, profile: Illumina }\n    let x: Void = takes(v)\n";
+    let programs = "pool v: DnaPool { codec: Ternary, redundancy: 3x, profile: Twist }\n";
+    for body in [format!("fn f() returns Void {{\n    {own}}}\n"), format!("let f: Fn() -> Void = fn() -> Void {{\n    {own}}}\n")] {
+        let source = format!("{takes}{body}{programs}let y: Void = f()\n");
+        let mut plan = nucle_lang::compile(&source).unwrap_or_else(|e| panic!("{e}\n{source}"));
+        let ran = nucle_lang::execute_program(&mut nucle_vfs::syscall::NucleOS::new(1), &mut plan, std::path::Path::new("."));
+        assert_eq!((ran.err(), nucle_lang::take_run_trace().faults), (None, vec![]), "{source}");
+        let steps = nucle_lang::compile_for_simulation(&source).unwrap().steps;
+        assert!(!steps.iter().any(|step| step.to_string().contains("retrieve from v")), "{steps:?}");
+    }
+}

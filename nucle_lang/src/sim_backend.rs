@@ -595,12 +595,18 @@ impl<'p> Planner<'p> {
             Declaration::If(_)
             | Declaration::Operation(Operation::Assert(_) | Operation::Decode(_))
             | Declaration::Import(_)
-            | Declaration::Pool(_)
             | Declaration::Strand(_)
             | Declaration::Sequence(_)
             | Declaration::Function(_)
             | Declaration::Test(_) => {}
             Declaration::Enum(_) => self.own_enums |= !self.calls.is_empty(),
+            // One declared in a body holds no files, and hides the program's
+            // own of its name.
+            Declaration::Pool(pool) => {
+                if self.pools.get(pool.name.as_str()).is_none_or(|declared| **declared != *pool) {
+                    scope.insert(&pool.name, Held::Other);
+                }
+            }
         }
         None
     }
