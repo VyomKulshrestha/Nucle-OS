@@ -6,7 +6,7 @@ use crate::names::{self, BuiltIn, Names};
 use crate::middle::redundancy_written;
 use crate::package::{package_exists, resolve_import};
 use crate::probabilistic::{consensus_error_rate_percent, profile_error_rate_percent, ProbPoolType, RATE_TOLERANCE_PERCENT};
-use crate::recovery;
+use crate::recovery::{self, MOST_READS_SIMULATED};
 use nucle_codec::base::DnaStrand;
 use nucle_codec::constraints::{ConstraintConfig, ConstraintValidator};
 use std::cell::{Cell, RefCell};
@@ -4288,6 +4288,12 @@ impl TypeChecker {
             self.check_recovery_target(store, target, profile, (!passed).then_some(pool.redundancy));
         }
         self.check_guarantee(store, profile);
+        if let Some(asked) = store.options.coverage.filter(|&asked| store.simulate && asked > MOST_READS_SIMULATED) {
+            self.report.warning(store.span, "E-STORE-COVERAGE-HIGH", format!(
+                "simulate store '{}' asks for {asked} reads of each strand, and the simulator makes {MOST_READS_SIMULATED}: more change nothing in what comes back",
+                store.file
+            ));
+        }
         if store.simulate && store.options.coverage.is_none() {
             self.report.warning(store.span, "E-STORE-IMPLICIT-COVERAGE", format!(
                 "simulate store '{}' uses implicit {}x coverage from redundancy",

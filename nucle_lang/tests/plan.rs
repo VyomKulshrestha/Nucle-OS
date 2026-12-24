@@ -278,3 +278,14 @@ fn a_variant_called_err_is_no_failed_result() {
     let source = format!("{WIPES}enum E {{ Ok(Str), Err(Str) }}\nfn f(r: Result<E, Str>) returns Result<E, Str> {{ let e: E = r? }}\nlet x: Result<E, Str> = f(Ok(E::Err(\"no\")))\nlet t: Void = match x {{ Ok(e) => wipe(), Err(w) => quiet() }}\n");
     lists(&source, &["if the call of `f` succeeds: delete a.txt from hot"]);
 }
+
+/// A store that says nothing of coverage was shown with its redundancy as one.
+#[test]
+fn a_store_shows_the_coverage_it_has() {
+    let source = "store \"a.txt\" into hot\nstore \"b.txt\" into hot { coverage: 9x }\nsimulate store \"c.txt\" into hot\nsimulate store \"d.txt\" into hot { coverage: 1000x }\n";
+    let plan = compile_for_simulation(&format!("{POOLS}{source}")).unwrap();
+    let coverage: Vec<Option<usize>> = plan.steps.iter().filter_map(|step| if let SimulationStep::Store { coverage, .. } = step { Some(*coverage) } else { None }).collect();
+    assert_eq!(coverage, [None, Some(9), Some(4), Some(300)]);
+    let text = plan.to_string();
+    assert!(text.contains("store a.txt into hot redundancy=4x profile=Illumina") && text.contains("store b.txt into hot redundancy=4x coverage=9x profile=Illumina"), "{text}");
+}

@@ -22,6 +22,12 @@ pub(crate) fn profile_to_hardware(profile: Profile) -> HardwareProfile {
 /// none of so many is not there to be read.
 const MOST_READS: usize = 30;
 
+/// Reads per strand a simulated store makes and no more. Making and voting on a
+/// read takes about 0.15 ms and 2 KB, so 5 KB of file take some seconds here;
+/// at 100000x a file of five letters does not come to an end. A few dozen reads
+/// already give a strand back at any profile's error rate.
+pub(crate) const MOST_READS_SIMULATED: usize = 300;
+
 /// Whether a strand gets a read does not hang on how long it is, and a short
 /// one is simulated sooner.
 const SAMPLE_LENGTH: usize = 16;

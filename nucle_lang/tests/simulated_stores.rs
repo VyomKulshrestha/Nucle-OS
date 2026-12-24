@@ -177,3 +177,19 @@ fn a_run_says_whether_a_simulated_file_came_back() {
         assert_eq!(bad.contains("the pool keeps the file it really holds"), !before.is_empty(), "{bad}");
     }
 }
+
+/// `coverage: 100000x` did not come to an end, for a file of thirty bytes.
+#[test]
+fn a_simulated_store_makes_only_so_many_reads() {
+    let files = Files::new("reads");
+    let started = std::time::Instant::now();
+    let (_, steps) = run("simulate store \"small.txt\" into a { coverage: 100000x }\n", &files.0);
+    let steps = steps.unwrap().join("\n");
+    assert!(steps.contains("simulated with 300 reads per strand (of the 100000 asked for: the simulator makes no more): 'a/small.txt' came back"), "{steps}");
+    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+    let high = |coverage: &str| {
+        let report = nucle_lang::check_source(&format!("{POOLS}simulate store \"small.txt\" into a {{ coverage: {coverage} }}\nstore \"small.txt\" into a {{ coverage: 100000x }}\n"));
+        report.diagnostics.into_iter().filter(|d| d.code == "E-STORE-COVERAGE-HIGH").map(|d| d.span.line).collect::<Vec<_>>()
+    };
+    assert_eq!((high("301x"), high("300x")), (vec![3], vec![]));
+}

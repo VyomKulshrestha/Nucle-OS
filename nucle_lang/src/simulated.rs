@@ -16,7 +16,7 @@
 //! - `retrieve` and `files of` list the pool's own files, and a simulated one
 //!   only where there is no real file of its name.
 
-use crate::recovery::profile_to_hardware;
+use crate::recovery::{profile_to_hardware, MOST_READS_SIMULATED};
 use crate::ast::Profile;
 use nucle_synth::noise::SimulationConfig;
 use nucle_vfs::file::DnaFile;
@@ -96,10 +96,11 @@ pub(crate) struct Channel {
 /// Writes the file's strands through the noise of its pool's profile and reads
 /// them back. Gives back what was written, and a line on how it went.
 pub(crate) fn store(path: &str, data: &[u8], channel: &Channel, tags: &[String], os: &NucleOS) -> Result<(WriteResult, String), String> {
+    let coverage = channel.coverage.min(MOST_READS_SIMULATED);
     let (result, came_back) = OF_RUN.with_borrow_mut(|of| {
         let files = of.files.get_or_insert_with(|| NucleOS::new(1));
         files.simulate_noise = true;
-        files.noise_config = SimulationConfig::realistic(profile_to_hardware(channel.profile), channel.coverage as u32, 42);
+        files.noise_config = SimulationConfig::realistic(profile_to_hardware(channel.profile), coverage as u32, 42);
         let written = files.dna_write_with_codec(path, data, channel.redundancy, channel.codec);
         files.simulate_noise = false;
         let result = written?;
@@ -112,8 +113,9 @@ pub(crate) fn store(path: &str, data: &[u8], channel: &Channel, tags: &[String],
         Ok::<_, String>((result, came_back))
     })?;
     let kept = if os.catalog.contains_name(path) { "; the pool keeps the file it really holds under that name" } else { "" };
-    let reads = if channel.coverage == 1 { "1 read".to_string() } else { format!("{} reads", channel.coverage) };
-    Ok((result, format!("  simulated with {reads} per strand: '{path}' {came_back}, and no real strand was written{kept}")))
+    let reads = if coverage == 1 { "1 read".to_string() } else { format!("{coverage} reads") };
+    let asked = if channel.coverage > coverage { format!(" (of the {} asked for: the simulator makes no more)", channel.coverage) } else { String::new() };
+    Ok((result, format!("  simulated with {reads} per strand{asked}: '{path}' {came_back}, and no real strand was written{kept}")))
 }
 
 /// The bytes of a simulated file, from its noisy strands. If those do not give

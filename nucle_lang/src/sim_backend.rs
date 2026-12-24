@@ -4,6 +4,7 @@ use crate::ast::*;
 use crate::effects::{closure_type, effect_summary, function_table, Bound, EffectSet, EffectSummary, FunctionTable, ProgramEffects, Scope};
 use crate::middle::{lower_pipeline, lower_program, query_to_mir_search, redundancy_written, MirOp};
 use crate::names::{self, first_name, BuiltIn, Callee, Names, MAX_CALL_DEPTH};
+use crate::recovery::MOST_READS_SIMULATED;
 use crate::stored_name::stored_name;
 use crate::typeck::TypeReport;
 use std::cell::OnceCell;
@@ -35,7 +36,9 @@ pub enum SimulationStep {
         file: String,
         pool: String,
         redundancy: usize,
-        coverage: usize,
+        /// Reads of each strand: as many as the program says, and for a
+        /// simulated store as many as it has copies if it does not.
+        coverage: Option<usize>,
         profile: String,
         hardware_free: bool,
     },
@@ -571,8 +574,8 @@ impl<'p> Planner<'p> {
                     let ops = lower_pipeline(pipeline, |name| planner.pool(name, scope).cloned());
                     for op in ops {
                         // Reading back what it just stored is no step of its own.
-                        if let MirOp::Store { file, pool, redundancy, coverage, profile, .. } = op {
-                            planner.stored(&Held::Text(file), &pool, profile, redundancy, coverage, false);
+                        if let MirOp::Store { file, pool, redundancy, profile, .. } = op {
+                            planner.stored(&Held::Text(file), &pool, profile, redundancy, None, false);
                         }
                     }
                     Held::Unknown
@@ -913,18 +916,19 @@ impl<'p> Planner<'p> {
                 file: file_name(&file),
                 pool: first_name(&op.pool).to_string(),
                 redundancy: asked,
-                coverage: op.options.coverage.unwrap_or(asked),
+                coverage: op.options.coverage.or(op.simulate.then_some(asked)),
                 profile: "unknown".to_string(),
                 hardware_free: op.simulate,
             });
             return Held::Attempt(Cause::Step(step), Rc::new(Held::Other));
         };
         let asked = op.options.redundancy.unwrap_or(pool.redundancy);
-        self.stored(&file, &pool.name, pool.profile, asked, op.options.coverage.unwrap_or(asked), op.simulate)
+        self.stored(&file, &pool.name, pool.profile, asked, op.options.coverage, op.simulate)
     }
 
-    fn stored(&mut self, file: &Held<'p>, pool: &str, profile: Profile, asked: usize, coverage: usize, simulate: bool) -> Held<'p> {
-        let redundancy = redundancy_written(profile, coverage, asked);
+    fn stored(&mut self, file: &Held<'p>, pool: &str, profile: Profile, asked: usize, coverage: Option<usize>, simulate: bool) -> Held<'p> {
+        let redundancy = redundancy_written(profile, coverage.unwrap_or(asked), asked);
+        let coverage = coverage.or(simulate.then_some(asked)).map(|reads| if simulate { reads.min(MOST_READS_SIMULATED) } else { reads });
         if redundancy > asked {
             let note = format!("optimiser raised redundancy for '{}' from {asked}x to {redundancy}x under {profile}", file_name(file));
             if !self.notes.contains(&note) {
@@ -1091,8 +1095,8 @@ impl std::fmt::Display for SimulationStep {
                 hardware_free,
             } => write!(
                 f,
-                "store {} into {} redundancy={}x coverage={}x profile={} hardware_free={}",
-                file, pool, redundancy, coverage, profile, hardware_free
+                "store {} into {} redundancy={}x{} profile={} hardware_free={}",
+                file, pool, redundancy, coverage.map_or(String::new(), |reads| format!(" coverage={reads}x")), profile, hardware_free
             ),
             Self::Retrieve { pool, query } => write!(f, "retrieve from {} where {}", pool, query),
             Self::Delete {
