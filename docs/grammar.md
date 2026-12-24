@@ -1046,7 +1046,7 @@ A `Pool<Profile>` parameter accepts either a probabilistic pool expression or
 the name of a declared `pool` whose profile matches; a generic `Pool<P>`
 binds `P` to that pool's profile. Inside the function, `store`, `delete` and
 `retrieve` against the parameter's name reach the pool the caller passed. A
-`Recovery` parameter accepts a recovered pool (`Pool<Recovered>`), the shape
+`Recovery` parameter or payload accepts a recovered pool (`Pool<Recovered>`), the shape
 packages export as recovery profiles. A `let` of function type bound from a
 call (`let f: Fn() -> T = make_f()`) is callable as `f()`. A function body
 sees the compile-time constants declared before it at top level (simulated

@@ -1554,6 +1554,7 @@ impl TypeChecker {
         if let Expr::Match { .. } = &binding.expr {
             self.expected = Some(binding.annotation.clone());
             if let Some(matched_ty) = self.check_match(&binding.expr, binding.span) {
+                let matched_ty = if stands_for_recovery(&binding.annotation, &matched_ty) { TypeExpr::Recovery } else { matched_ty };
                 if let Some((expected, matched)) = same_state(&binding.annotation, &matched_ty) {
                     // A pool-valued match is a probabilistic pool binding
                     // like any other, so conditions and return checks
@@ -2526,7 +2527,8 @@ impl TypeChecker {
 
     /// The type of what goes into an `Ok(...)` or an enum's variant. A quoted
     /// path is a `File` where one is expected, as it is for a `let` or a
-    /// parameter, and a `Str` anywhere else.
+    /// parameter, and a `Str` anywhere else. A recovered pool is a `Recovery`
+    /// where one is expected, as it is for a parameter.
     fn infer_payload_type(&mut self, expr: &Expr, expected: Option<&TypeExpr>, span: Span) -> Option<TypeExpr> {
         if matches!(expr, Expr::StringLiteral(_)) && expected == Some(&TypeExpr::File) {
             return Some(TypeExpr::File);
@@ -2548,6 +2550,12 @@ impl TypeChecker {
             (Expr::Match { .. }, Some(_)) => {
                 self.expected = expected.cloned();
                 self.check_match(expr, span)
+            }
+            // It prints what it finds and gives nothing.
+            (Expr::RetrieveExpr(_), Some(TypeExpr::Void)) => Some(TypeExpr::Void),
+            (_, Some(expected @ TypeExpr::Recovery)) => {
+                let ty = self.infer_value_type(expr, span)?;
+                Some(if stands_for_recovery(expected, &ty) { TypeExpr::Recovery } else { ty })
             }
             _ => self.infer_value_type(expr, span),
         }
@@ -3033,13 +3041,10 @@ impl TypeChecker {
             (Expr::Ok(_) | Expr::Err(_) | Expr::Match { .. }, TypeExpr::Result(..)) => self.infer_payload_type(arg, Some(expected), span),
             _ => self.argument_type(arg, span),
         };
-        // A `Recovery` guarantee is supplied as a recovered pool: the
-        // `Pool<Recovered>` bindings packages export as recovery profiles.
         let compatible = actual.as_ref().is_some_and(|actual| {
             same_but_rates(expected, actual)
                 || (matches!(expected, TypeExpr::File) && matches!(actual, TypeExpr::Str))
-                || (matches!(expected, TypeExpr::Recovery)
-                    && matches!(actual, TypeExpr::Pool(p) if p.state == PoolState::Recovered))
+                || stands_for_recovery(expected, actual)
         });
         // What has no type because something in it is wrong has been reported.
         if !compatible && (actual.is_some() || !self.report.has_errors_since(before)) {
@@ -4571,6 +4576,12 @@ fn same_but_rates(one: &TypeExpr, other: &TypeExpr) -> bool {
         (TypeExpr::Result(ok, err), TypeExpr::Result(other_ok, other_err)) => same_but_rates(ok, other_ok) && same_but_rates(err, other_err),
         _ => one == other,
     }
+}
+
+/// A `Recovery` guarantee is supplied as a recovered pool: the
+/// `Pool<Recovered>` bindings packages export as recovery profiles.
+fn stands_for_recovery(expected: &TypeExpr, given: &TypeExpr) -> bool {
+    matches!((expected, given), (TypeExpr::Recovery, TypeExpr::Pool(pool)) if pool.state == PoolState::Recovered)
 }
 
 /// The pool in a value of this type, by itself or in a `Result`.
