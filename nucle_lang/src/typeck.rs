@@ -2436,6 +2436,10 @@ impl TypeChecker {
                 return Some(value_ty);
             }
         }
+        // `retrieve` prints what it finds and gives nothing.
+        if matches!(body, Expr::RetrieveExpr(_)) {
+            return Some(TypeExpr::Void);
+        }
         // 9. Pool-producing intrinsic expressions (simulate,
         // synthesize, sequence). Function calls and bound pool variables
         // already resolved through the general value path above.

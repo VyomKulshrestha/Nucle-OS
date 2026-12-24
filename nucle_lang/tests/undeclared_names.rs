@@ -84,3 +84,15 @@ fn a_value_for_a_void_parameter_is_warned_of() {
     // The built-ins declare theirs loosely.
     assert_eq!(warnings("let n: Pool<Illumina> = simulate a under Illumina\nlet r: Pool<Recovered> = consensus_vote(n, coverage: 10x)\nlet f: File = \"a.txt\"\nlet g: DnaFile = protect f for r\n"), Vec::<String>::new());
 }
+
+/// 1.0 took a `match` whose arms are a `retrieve` for a `Void` parameter. It
+/// gives nothing, as a `let` of type `Void` says of it.
+#[test]
+fn a_retrieve_can_be_the_arm_of_a_match() {
+    let pool = "pool hot: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }\nenum Side { Left, Right }\nfn take(v: Void) returns Void { }\nlet side: Side = Side::Left\n";
+    let look = "match side { Left => retrieve from hot, Right => retrieve from hot where { name contains \"a\" } }";
+    for statement in [format!("let done: Void = take({look})\n"), format!("let found: Void = {look}\n")] {
+        let report = nucle_lang::check_source(&format!("{pool}{statement}"));
+        assert!(report.ok && report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    }
+}
