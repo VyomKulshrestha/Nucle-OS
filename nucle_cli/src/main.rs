@@ -2,6 +2,7 @@
 //!
 //! Unified command-line tool tying all layers together.
 
+mod agent_cli;
 mod bootstrap_cli;
 mod cost_cli;
 mod export_strands;
@@ -18,7 +19,6 @@ mod tube;
 use clap::{Parser, Subcommand};
 use nucle_hardware::JobHandle;
 use nucle_vfs::syscall::NucleOS;
-use nucle_agent::executor::Executor;
 use nucle_agent::tools;
 use nucle_codec::base::DnaCodec;
 use nucle_codec::ternary::{TernaryCodec, TernaryConfig};
@@ -575,9 +575,16 @@ enum Commands {
     Doctor,
 
     /// Run a natural language command via the agent
+    ///
+    /// It does what the whole sentence says, or nothing: store, retrieve,
+    /// search for, delete or migrate one file, or show the pool's status, its
+    /// files or the tools.
     Agent {
         /// Natural language command
         command: Vec<String>,
+        /// Required to delete a file, because that removes every version
+        #[arg(long)]
+        confirm: bool,
     },
 
     /// Show available agent tools
@@ -874,7 +881,7 @@ fn run() {
         Commands::Package { action } => cmd_package(action, cli.json),
         Commands::Hardware { subcommand } => cmd_hardware(subcommand, &pool_dir, passphrase.as_deref(), cli.json),
         Commands::Doctor => cmd_doctor(cli.json),
-        Commands::Agent { command } => cmd_agent(&command.join(" "), &pool),
+        Commands::Agent { command, confirm } => agent_cli::cmd_agent(&command, confirm, &pool, cli.json),
         Commands::Tools => cmd_help(),
     }
 }
@@ -1038,6 +1045,14 @@ fn resolve_passphrase(explicit: Option<&str>) -> Option<String> {
 /// noted rather than silently ignored, in case the caller expected it to
 /// matter.
 fn open_pool(pool_dir: &std::path::Path, passphrase: Option<&str>) -> NucleOS {
+    try_open_pool(pool_dir, passphrase).unwrap_or_else(|why| {
+        eprintln!("{why}");
+        std::process::exit(1);
+    })
+}
+
+/// The same for a command that has more to say of a failure.
+fn try_open_pool(pool_dir: &std::path::Path, passphrase: Option<&str>) -> Result<NucleOS, String> {
     note_unused_passphrase(pool_dir, passphrase);
     let result = match passphrase {
         Some(p) => NucleOS::open_encrypted(pool_dir, MAX_FILES, p),
@@ -1048,12 +1063,9 @@ fn open_pool(pool_dir: &std::path::Path, passphrase: Option<&str>) -> NucleOS {
             if let Some(notice) = os.recovery_notice() {
                 eprintln!("Warning: {}", notice);
             }
-            os
+            Ok(os)
         }
-        Err(e) => {
-            eprintln!("Failed to open pool at '{}': {}", pool_dir.display(), e);
-            std::process::exit(1);
-        }
+        Err(e) => Err(format!("Failed to open pool at '{}': {}", pool_dir.display(), e)),
     }
 }
 
@@ -1143,19 +1155,7 @@ fn cmd_store(
         }
     };
 
-    // A relative source path (e.g. "docs/readme.txt") is stored under that
-    // same path-like name, giving the pool's own flat namespace a
-    // directory-like structure -- "docs/readme.txt" and
-    // "downloads/readme.txt" don't collide, and `nucle list docs/` finds
-    // just the first. An absolute path strips to just the leaf name, since
-    // the local filesystem's own absolute structure isn't something a
-    // caller usually wants literally preserved in pool metadata.
-    let path = std::path::Path::new(file);
-    let filename: &str = if path.is_absolute() {
-        path.file_name().and_then(|n| n.to_str()).unwrap_or(file)
-    } else {
-        file
-    };
+    let filename = nucle_vfs::pool_files::stored_name(file);
 
     let codec_kind = match nucle_vfs::syscall::CodecKind::from_codec_name(codec) {
         Some(kind) => kind,
@@ -3729,23 +3729,6 @@ fn cmd_doctor(json: bool) {
         println!("\n## Overall Status");
         println!("- **System Health**: **{}**", overall_status);
     }
-}
-
-fn cmd_agent(command: &str, pool: &PoolAt) {
-    if command.is_empty() {
-        println!("Usage: nucle agent <natural language command>");
-        println!("\nExamples:");
-        println!("  nucle agent store readme.txt with 3x redundancy");
-        println!("  nucle agent retrieve readme.txt");
-        println!("  nucle agent search for text files");
-        println!("  nucle agent pool status");
-        return;
-    }
-
-    // A single agent command could be any tool, including several that change
-    // the pool (store/retrieve/delete/migrate), so all of them run as a change.
-    let report = change_pool(pool, "Agent error", "nothing was changed", |os| Executor::run(os, command));
-    println!("{}", report);
 }
 
 fn cmd_help() {

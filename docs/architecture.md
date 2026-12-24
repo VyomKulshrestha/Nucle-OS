@@ -2764,6 +2764,53 @@ Beyond durable persistence, concurrency safety, encryption at rest, proactive in
 
 These boundaries are intentional. The VFS owns the question "how do I store and retrieve a named blob in DNA, durably?" — everything else belongs to layers above it.
 
+## Agent
+
+`nucle agent` takes one command in a sentence (`nucle_agent`). It reads by
+rules, with no language model, and does what the whole sentence says or nothing:
+a word that it has no place for ends the command with exit code 1, and the answer
+says what was understood and what was not.
+
+```bash
+nucle agent "store readme.txt with 3x redundancy"
+nucle agent "store readme.txt as notes.txt using the yin-yang codec"
+nucle agent "store the text 'Call the lab' as todo.txt"
+nucle agent "retrieve readme.txt"
+nucle agent "retrieve readme.txt to copy.txt and replace it"
+nucle agent "migrate readme.txt to codec hedges with 4x redundancy"
+nucle agent "search for text files"
+nucle agent "list files"
+nucle agent "delete todo.txt" --confirm
+```
+
+- **Files.** A file is named by a word with a dot or a slash in it, or by
+  anything in quotes. A sentence is about one file. A store reads it from the
+  folder the command runs in, under the rules of `nucle store`; a text is stored
+  only if it is in quotes and the sentence calls it a text, data, content or a
+  message.
+- **`3x redundancy`** is 3 Reed-Solomon parity strands per stripe, as
+  `redundancy: 3x` is in NucleScript and `-r 3` for `nucle store`, and not three
+  times the strands. The answer has the number of strands of either kind.
+- **Retrieve** shows a file that is text, and writes any file where the sentence
+  says. A file that exists stays unless the sentence ends with "and replace it",
+  and the files of a pool stay in any case.
+- **Delete** removes every version, so it needs `--confirm`, as `nucle delete`
+  does. A migration keeps the version from before and does not.
+- **Search** ranks all files by the look of name, type and size, as `nucle
+  search` does.
+- **`--json`** gives one JSON value for every sentence: `ok`, `command`, `plan`,
+  `steps` and `error`.
+
+A step that fails leaves the pool as it was. The pool's status, its files and a
+search do not wait for others that change the pool, and make none where there is
+none. A retrieve does not wait to read either, and records what it found as
+`nucle retrieve` does.
+
+A program can use the tools without sentences (`nucle tools` lists them):
+`Executor::execute` runs a `Plan` of `ToolCall`s, and `Executor::execute_with`
+takes a `Files`, through which every file outside the pool is read and written.
+There a `delete_file` asks for nothing, as `NucleOS::dna_delete` does not.
+
 ## Hardware Bridge and Provider Boundaries
 
 The hardware boundary separates the high-level compiler planner from the physical/simulation hardware execution:

@@ -4,12 +4,14 @@
 //! a VFS syscall and provides structured input/output for the planner.
 //!
 //! Tools:
-//! - `store_file` — encode and store data in DNA
+//! - `store_file` — encode and store a file, or a text, in DNA
 //! - `retrieve_file` — read data back from DNA
 //! - `search_files` — metadata-similarity file search
 //! - `pool_status` — get storage pool statistics
 //! - `delete_file` — remove a file from storage
 //! - `list_files` — list all stored files
+//! - `migrate_file` — write a file again with other parity or another codec
+//! - `help` — list the tools
 
 use std::fmt;
 
@@ -72,19 +74,24 @@ impl ToolName {
         }
     }
 
+    /// Whether this tool changes what is in the pool.
+    pub fn changes_pool(&self) -> bool {
+        matches!(self, ToolName::StoreFile | ToolName::DeleteFile | ToolName::MigrateFile)
+    }
+
     /// Human-readable description of this tool.
     pub fn description(&self) -> &'static str {
         match self {
             ToolName::StoreFile =>
-                "Store a file in DNA storage. Encodes data, adds ECC parity, tags with primers, and stores in the pool.",
+                "Store a file, or a text, in DNA storage. Encodes data, adds ECC parity, tags with primers, and stores in the pool.",
             ToolName::RetrieveFile =>
-                "Retrieve a file from DNA storage. Uses CRISPR to select strands, applies ECC recovery, and decodes.",
+                "Retrieve a file from DNA storage, to show it if it is text or to write it to a file. Uses CRISPR to select strands, applies ECC recovery, and decodes.",
             ToolName::SearchFiles =>
                 "Search for files by name, type, size, or a metadata-similarity query (ranked by structural resemblance, not meaning). Returns ranked results.",
             ToolName::PoolStatus =>
                 "Get DNA storage pool statistics: file count, strand count, nucleotides, redundancy.",
             ToolName::DeleteFile =>
-                "Delete a file from DNA storage. Removes all strands, catalog entry, and search index.",
+                "Delete a file from DNA storage. Removes the strands of every version, catalog entry, and search index.",
             ToolName::ListFiles =>
                 "List all files currently stored in the DNA pool with their metadata.",
             ToolName::MigrateFile =>
@@ -99,11 +106,15 @@ impl ToolName {
         match self {
             ToolName::StoreFile => vec![
                 ToolParam::required("filename", "Name for the stored file"),
-                ToolParam::required("data", "Binary data to store (as text or hex)"),
-                ToolParam::optional("redundancy", "Number of RS parity strands (default: 2)"),
+                ToolParam::optional("path", "File to read, from the folder the command runs in; this or data is needed"),
+                ToolParam::optional("data", "Text to store as it is, in place of a file"),
+                ToolParam::optional("redundancy", "Number of RS parity strands per stripe (default: 2)"),
+                ToolParam::optional("codec", "Codec, by the names migrate_file takes (default: ternary-rotating-cipher)"),
             ],
             ToolName::RetrieveFile => vec![
                 ToolParam::required("filename", "Name of the file to retrieve"),
+                ToolParam::optional("output", "File to write it to; without it the file is shown, if it is text"),
+                ToolParam::optional("replace", "true to replace the output file if there is one"),
             ],
             ToolName::SearchFiles => vec![
                 ToolParam::required("query", "Search query (supports name:, type:, size: filters)"),

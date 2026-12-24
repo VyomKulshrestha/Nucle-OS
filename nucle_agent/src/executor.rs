@@ -7,11 +7,82 @@
 //! ```text
 //! Plan → Executor → NucleOS (VFS) → Result
 //! ```
+//!
+//! What a plan names outside the pool goes through [`Files`]: the file that is
+//! stored, and the one that a retrieved file is written to.
 
 use crate::tools::{tools_help, ToolName, ToolCall, ToolResult};
 use crate::planner::{Plan, Planner};
-use nucle_vfs::syscall::NucleOS;
+use nucle_vfs::migrate::SUPPORTED_CODECS;
+use nucle_vfs::pool_files::is_pool_file;
+use nucle_vfs::syscall::{CodecKind, NucleOS};
 use std::fmt;
+use std::io::Write;
+use std::path::PathBuf;
+
+// ---------------------------------------------------------------------------
+// Files outside the pool
+// ---------------------------------------------------------------------------
+
+/// The files on the disk that a plan reads and writes.
+pub trait Files {
+    /// The bytes of the file at `path`.
+    fn read(&self, path: &str) -> Result<Vec<u8>, String>;
+
+    /// Whether [`Self::write`] could write there, for a plan to ask before it
+    /// does the work. One that exists is only replaced with `replace`.
+    fn check(&self, path: &str, replace: bool) -> Result<(), String>;
+
+    /// Writes the file at `path`.
+    fn write(&self, path: &str, data: &[u8], replace: bool) -> Result<(), String>;
+}
+
+/// The files by their path from one folder.
+#[derive(Debug, Clone)]
+pub struct Folder(pub PathBuf);
+
+impl Folder {
+    /// The folder that the program runs in.
+    pub fn current() -> Self {
+        Folder(PathBuf::new())
+    }
+}
+
+/// What a file that is in the way is answered with.
+pub fn exists_already(path: &str) -> String {
+    format!("'{path}' exists already and was not replaced; end the sentence with \"and replace it\" to replace it")
+}
+
+impl Files for Folder {
+    fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+        let at = self.0.join(path);
+        if at.is_dir() {
+            return Err(format!("'{path}' is a folder; name one file in it"));
+        }
+        std::fs::read(at).map_err(|e| format!("could not read the file '{path}': {e}"))
+    }
+
+    fn check(&self, path: &str, replace: bool) -> Result<(), String> {
+        let at = self.0.join(path);
+        if is_pool_file(&at) {
+            return Err(format!("'{path}' is one of the files a pool is kept in; write to another file"));
+        }
+        if at.is_dir() {
+            return Err(format!("'{path}' is a folder; name a file in it"));
+        }
+        if !replace && at.exists() { Err(exists_already(path)) } else { Ok(()) }
+    }
+
+    fn write(&self, path: &str, data: &[u8], replace: bool) -> Result<(), String> {
+        self.check(path, replace)?;
+        let mut open = std::fs::OpenOptions::new();
+        let open = if replace { open.write(true).create(true).truncate(true) } else { open.write(true).create_new(true) };
+        open.open(self.0.join(path)).and_then(|mut file| file.write_all(data)).map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => exists_already(path),
+            _ => format!("could not write '{path}': {e}"),
+        })
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Execution Result
@@ -56,13 +127,20 @@ impl fmt::Display for ExecutionReport {
 pub struct Executor;
 
 impl Executor {
-    /// Execute a plan against the given NucleOS instance.
+    /// Execute a plan against the given NucleOS instance, with the files of
+    /// the folder the program runs in.
     pub fn execute(os: &mut NucleOS, plan: &Plan) -> ExecutionReport {
+        Self::execute_with(os, plan, &Folder::current())
+    }
+
+    /// Execute a plan against the given NucleOS instance, with `files` for
+    /// those it names outside the pool.
+    pub fn execute_with(os: &mut NucleOS, plan: &Plan, files: &dyn Files) -> ExecutionReport {
         let mut step_results = Vec::new();
         let mut all_success = true;
 
         for call in &plan.steps {
-            let result = Self::execute_tool(os, call);
+            let result = Self::execute_tool(os, call, files);
             if !result.success {
                 all_success = false;
             }
@@ -80,10 +158,10 @@ impl Executor {
     }
 
     /// Execute a single tool call.
-    fn execute_tool(os: &mut NucleOS, call: &ToolCall) -> ToolResult {
+    fn execute_tool(os: &mut NucleOS, call: &ToolCall, files: &dyn Files) -> ToolResult {
         match call.tool {
-            ToolName::StoreFile => Self::exec_store(os, call),
-            ToolName::RetrieveFile => Self::exec_retrieve(os, call),
+            ToolName::StoreFile => Self::exec_store(os, call, files),
+            ToolName::RetrieveFile => Self::exec_retrieve(os, call, files),
             ToolName::SearchFiles => Self::exec_search(os, call),
             ToolName::PoolStatus => Self::exec_status(os),
             ToolName::DeleteFile => Self::exec_delete(os, call),
@@ -93,22 +171,26 @@ impl Executor {
         }
     }
 
-    /// Execute store_file tool.
-    fn exec_store(os: &mut NucleOS, call: &ToolCall) -> ToolResult {
-        let filename = match call.require_arg("filename") {
-            Ok(f) => f,
-            Err(e) => return ToolResult::err(&e),
+    /// Execute store_file tool, on the file at `path` or the text in `data`.
+    fn exec_store(os: &mut NucleOS, call: &ToolCall, files: &dyn Files) -> ToolResult {
+        let store = |os: &mut NucleOS| {
+            let filename = call.require_arg("filename")?;
+            let redundancy = number(call, "redundancy")?.unwrap_or(2);
+            let codec = match call.get_arg("codec") {
+                Some(name) => CodecKind::from_codec_name(name).ok_or_else(|| format!("unknown codec '{name}'; expected one of {}", SUPPORTED_CODECS.join(", ")))?,
+                None => CodecKind::Ternary,
+            };
+            let (data, from) = match (call.get_arg("path"), call.get_arg("data")) {
+                (Some(path), None) => (files.read(path)?, format!("the file '{path}'")),
+                (None, Some(text)) => (text.as_bytes().to_vec(), "the text in the sentence".to_string()),
+                (None, None) => return Err("missing required argument: path or data".to_string()),
+                (Some(_), Some(_)) => return Err("path and data are both given; a store is of one of them".to_string()),
+            };
+            Ok((os.dna_write_with_codec(filename, &data, redundancy, codec)?, from))
         };
-
-        let data = call.get_arg("data").unwrap_or("").as_bytes();
-
-        let redundancy: usize = call.get_arg("redundancy")
-            .and_then(|r| r.parse().ok())
-            .unwrap_or(2);
-
-        match os.dna_write(filename, data, redundancy) {
-            Ok(result) => ToolResult::ok_with_data(
-                &format!("{}", result),
+        match store(os) {
+            Ok((result, from)) => ToolResult::ok_with_data(
+                &format!("{result}, from {from}"),
                 &format!(
                     "file_id={}, strands={}, parity={}",
                     result.file_id, result.data_strand_count, result.parity_strand_count
@@ -118,23 +200,35 @@ impl Executor {
         }
     }
 
-    /// Execute retrieve_file tool.
-    fn exec_retrieve(os: &mut NucleOS, call: &ToolCall) -> ToolResult {
-        let filename = match call.require_arg("filename") {
-            Ok(f) => f,
-            Err(e) => return ToolResult::err(&e),
-        };
-
-        match os.dna_read(filename) {
-            Ok(data) => {
-                let text = String::from_utf8_lossy(&data);
-                ToolResult::ok_with_data(
-                    &format!("Retrieved '{}' ({} bytes)", filename, data.len()),
-                    &format!("{}", text),
-                )
+    /// Execute retrieve_file tool. The bytes are written to `output`, or are the
+    /// result's data if they are text.
+    fn exec_retrieve(os: &mut NucleOS, call: &ToolCall, files: &dyn Files) -> ToolResult {
+        let retrieve = |os: &mut NucleOS| {
+            let filename = call.require_arg("filename")?;
+            let output = call.get_arg("output");
+            let replace = match call.get_arg("replace") {
+                None | Some("false") => false,
+                Some("true") => true,
+                Some(other) => return Err(format!("replace is '{other}'; expected true or false")),
+            };
+            if let Some(path) = output {
+                files.check(path, replace)?;
             }
-            Err(e) => ToolResult::err(&e),
-        }
+            let data = os.dna_read(filename)?;
+            if let Some(path) = output {
+                files.write(path, &data, replace)?;
+                return Ok(ToolResult::ok(&format!("Retrieved '{filename}' ({} bytes) and wrote it to '{path}'", data.len())));
+            }
+            let size = data.len();
+            match String::from_utf8(data) {
+                Ok(text) if !text.contains('\0') => Ok(ToolResult::ok_with_data(&format!("Retrieved '{filename}' ({size} bytes)"), &text)),
+                _ => {
+                    let leaf = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
+                    Err(format!("'{filename}' is {size} bytes that are not text and cannot be shown; say where to write it, such as: retrieve {} to {}", quoted(filename), quoted(&format!("copy-of-{leaf}"))))
+                }
+            }
+        };
+        retrieve(os).unwrap_or_else(|e: String| ToolResult::err(&e))
     }
 
     /// Execute search_files tool.
@@ -143,10 +237,10 @@ impl Executor {
             Ok(q) => q,
             Err(e) => return ToolResult::err(&e),
         };
-
-        let top_k: usize = call.get_arg("top_k")
-            .and_then(|k| k.parse().ok())
-            .unwrap_or(5);
+        let top_k = match number(call, "top_k") {
+            Ok(top_k) => top_k.unwrap_or(5),
+            Err(e) => return ToolResult::err(&e),
+        };
 
         let results = os.dna_search(query, top_k);
 
@@ -183,7 +277,7 @@ impl Executor {
 
         match os.dna_delete(filename) {
             Ok(result) => ToolResult::ok(
-                &format!("Deleted '{}' ({} strands removed)", result.filename, result.strands_removed),
+                &format!("Deleted '{}' ({} strands across {} version(s))", result.filename, result.strands_removed, result.versions_removed),
             ),
             Err(e) => ToolResult::err(&e),
         }
@@ -196,7 +290,10 @@ impl Executor {
             Err(e) => return ToolResult::err(&e),
         };
 
-        let redundancy: Option<usize> = call.get_arg("redundancy").and_then(|r| r.parse().ok());
+        let redundancy = match number(call, "redundancy") {
+            Ok(redundancy) => redundancy,
+            Err(e) => return ToolResult::err(&e),
+        };
         let codec = call.get_arg("codec");
 
         match nucle_vfs::migrate::migrate_object(os, filename, redundancy, codec) {
@@ -251,6 +348,23 @@ impl Executor {
         let plan = Planner::plan(command)?;
         Ok(Self::execute(os, &plan))
     }
+
+    /// The same with `files` for those that the command names outside the pool.
+    pub fn run_with(os: &mut NucleOS, command: &str, files: &dyn Files) -> Result<ExecutionReport, String> {
+        let plan = Planner::plan(command)?;
+        Ok(Self::execute_with(os, &plan, files))
+    }
+}
+
+/// A number among the arguments of a call. One that is none is an error, and
+/// not what the tool does without it.
+fn number(call: &ToolCall, name: &str) -> Result<Option<usize>, String> {
+    call.get_arg(name).map(|value| value.parse().map_err(|_| format!("{name} is '{value}'; expected a whole number"))).transpose()
+}
+
+/// A name as a sentence has to have it.
+fn quoted(name: &str) -> String {
+    if name.contains(char::is_whitespace) || !name.contains(['.', '/']) { format!("\"{name}\"") } else { name.to_string() }
 }
 
 // ---------------------------------------------------------------------------
@@ -272,6 +386,56 @@ mod tests {
         // Retrieve
         let report = Executor::run(&mut os, "retrieve test.txt").unwrap();
         assert!(report.success);
+    }
+
+    /// A folder on the disk with a file in it.
+    fn folder(name: &str) -> Folder {
+        let dir = std::env::temp_dir().join(format!("nucle_agent_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "from the disk").unwrap();
+        Folder(dir)
+    }
+
+    #[test]
+    fn a_plan_reads_and_writes_the_files_of_its_folder() {
+        let (mut os, folder) = (NucleOS::new(10), folder("reads"));
+        let mut run = |command: &str| {
+            let report = Executor::run_with(&mut os, command, &folder).unwrap();
+            (report.success, report.step_results[0].result.message.clone())
+        };
+        assert!(run("store a.txt").1.ends_with("from the file 'a.txt'"));
+        assert!(run("retrieve a.txt to b.txt").0);
+        assert_eq!(std::fs::read(folder.0.join("b.txt")).unwrap(), b"from the disk");
+        for (command, says) in [("retrieve a.txt to b.txt", "'b.txt' exists already"), ("store missing.txt", "could not read the file 'missing.txt'"), ("retrieve a.txt to none/b.txt", "could not write 'none/b.txt'")] {
+            let (done, message) = run(command);
+            assert!(!done && message.contains(says), "{command}: {message}");
+        }
+        std::fs::remove_dir_all(folder.0).unwrap();
+    }
+
+    /// A program that makes its own calls is told what is wrong with them. They
+    /// went on with what the tool does without the argument.
+    #[test]
+    fn an_argument_that_is_wrong_is_an_error() {
+        let mut os = NucleOS::new(10);
+        os.dna_write("a.txt", b"as it was", 2).unwrap();
+        let store = || ToolCall::new(ToolName::StoreFile).arg("filename", "a.txt");
+        let migrate = || ToolCall::new(ToolName::MigrateFile).arg("filename", "a.txt");
+        for (call, says) in [
+            (store().arg("data", "x").arg("redundancy", "3x"), "redundancy is '3x'"),
+            (store().arg("data", "x").arg("codec", "morse"), "unknown codec 'morse'"),
+            (store(), "path or data"),
+            (store().arg("data", "x").arg("path", "a.txt"), "path and data are both given"),
+            (migrate().arg("redundancy", "-1"), "redundancy is '-1'"),
+            (ToolCall::new(ToolName::SearchFiles).arg("query", "a").arg("top_k", "all"), "top_k is 'all'"),
+            (ToolCall::new(ToolName::RetrieveFile).arg("filename", "a.txt").arg("output", "a.txt").arg("replace", "yes"), "replace is 'yes'"),
+        ] {
+            let report = Executor::execute(&mut os, &Plan::new("").step(call.clone()));
+            assert!(!report.success && report.step_results[0].result.message.contains(says), "{call}: {report}");
+        }
+        assert_eq!(os.dna_history("a.txt").len(), 1);
+        assert_eq!(os.dna_read("a.txt").unwrap(), b"as it was");
     }
 
     #[test]

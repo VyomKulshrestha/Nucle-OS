@@ -6,10 +6,16 @@
 //! Input → Parse → Reason → Select Tool → Build ToolCall → Execute → Observe
 //! ```
 //!
-//! No external LLM dependency — uses pattern matching and keyword
-//! extraction for natural language → tool call translation.
+//! No external LLM dependency: a sentence is read by rules, word for word. A
+//! plan is made only if every word of it has been understood. Otherwise the
+//! error says what has been, and what has not, and nothing is guessed: not a
+//! file's name, nor what is to be in it.
 
+use crate::sentence::{Part, Sentence};
 use crate::tools::{ToolName, ToolCall};
+use nucle_vfs::migrate::SUPPORTED_CODECS;
+use nucle_vfs::pool_files::stored_name;
+use nucle_vfs::syscall::{CodecKind, CODECS};
 use std::fmt;
 
 // ---------------------------------------------------------------------------
@@ -68,330 +74,481 @@ impl fmt::Display for Plan {
 /// The ReAct planner: translates natural language commands into plans.
 pub struct Planner;
 
+/// The things that can be done, and the words a sentence asks for them with.
+const VERBS: [(Wish, &[&str]); 5] = [
+    (Wish::Store, &["store", "save", "write", "encode", "upload"]),
+    (Wish::Retrieve, &["retrieve", "read", "get", "load", "decode", "download"]),
+    (Wish::Search, &["search", "find", "query", "look"]),
+    (Wish::Delete, &["delete", "remove", "rm", "erase"]),
+    (Wish::Migrate, &["migrate"]),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wish {
+    Store,
+    Retrieve,
+    Search,
+    Delete,
+    Migrate,
+}
+
+fn wish(word: &str) -> Option<Wish> {
+    VERBS.iter().find(|(_, words)| words.contains(&word)).map(|(wish, _)| *wish)
+}
+
+/// What can come before a wish and changes nothing about it. "Can I" is a
+/// question.
+const POLITE: &[&[&str]] = &[
+    &["please"], &["kindly"], &["now"], &["let's"], &["can", "you"], &["could", "you"], &["would", "you"], &["will", "you"],
+    &["i", "want", "to"], &["i", "need", "to"], &["i", "would", "like", "to"], &["i'd", "like", "to"],
+];
+/// And what can come after it.
+const POLITE_AT_THE_END: &[&str] = &["please", "now", "thanks"];
+
+/// Words for what a quoted text is.
+const TEXT: &[&str] = &["text", "data", "content", "contents", "words", "message"];
+
+/// The Reed-Solomon parity strands per stripe of a store that does not say.
+const PARITY: usize = 2;
+
 impl Planner {
     /// Plan a natural language command.
     ///
     /// Returns a Plan with one or more tool calls, or an error if
-    /// the command couldn't be understood.
+    /// the command couldn't be understood, all of it.
     pub fn plan(input: &str) -> Result<Plan, String> {
-        let lower = input.to_lowercase();
-        let tokens: Vec<&str> = lower.split_whitespace().collect();
-
-        if tokens.is_empty() {
+        let mut said = Sentence::new(input)?;
+        if said.is_done() {
             return Err("empty command".into());
         }
-
-        // ── Store / Write ──
-        if Self::matches_any(&lower, &["store", "save", "write", "encode", "upload"]) {
-            return Self::plan_store(input, &lower);
+        if let Some(no) = said.rest().iter().filter_map(Part::word).find(|word| is_a_no(word)) {
+            return Err(format!("nothing was done: the sentence has \"{no}\" in it, and only what to do is understood, not what to leave. Put it in quotes if it belongs to a name or a text"));
         }
-
-        // ── Retrieve / Read ──
-        if Self::matches_any(&lower, &["retrieve", "read", "get", "load", "decode", "download"]) {
-            return Self::plan_retrieve(input, &lower);
+        if let Some(plan) = Self::about_the_pool(&said) {
+            return Ok(plan);
         }
-
-        // ── Search / Find ──
-        if Self::matches_any(&lower, &["search", "find", "query", "look"]) {
-            return Self::plan_search(input, &lower);
+        while POLITE.iter().any(|phrase| said.skip_phrase(phrase)) {}
+        let wish = said.word(0).and_then(|word| wish(&word)).ok_or_else(|| {
+            format!("could not understand command: '{input}'. Begin with store, retrieve, search, delete or migrate and one file, or say pool status, list files or help")
+        })?;
+        said.go_on(1);
+        match wish {
+            Wish::Store => Self::plan_store(said),
+            Wish::Retrieve => Self::plan_retrieve(said),
+            Wish::Search => Self::plan_search(said),
+            Wish::Delete => Self::plan_delete(said),
+            Wish::Migrate => Self::plan_migrate(said),
         }
-
-        // ── Delete / Remove ──
-        if Self::matches_any(&lower, &["delete", "remove", "rm", "erase"]) {
-            return Self::plan_delete(input, &lower);
-        }
-
-        // ── Migrate ── (checked before Status/List so "migrate ... to
-        // codec/redundancy N" isn't swallowed by a broader keyword first)
-        if Self::matches_any(&lower, &["migrate"]) {
-            return Self::plan_migrate(input, &lower);
-        }
-
-        // ── Status / Info ──
-        if Self::matches_any(&lower, &["status", "info", "stats", "stat", "pool", "health"]) {
-            return Ok(Plan::new("Get pool status")
-                .step(ToolCall::new(ToolName::PoolStatus)));
-        }
-
-        // ── List ──
-        if Self::matches_any(&lower, &["list", "ls", "dir", "files"]) {
-            return Ok(Plan::new("List all files")
-                .step(ToolCall::new(ToolName::ListFiles)));
-        }
-
-        // ── Help ──
-        if Self::matches_any(&lower, &["help", "tools", "commands"]) {
-            return Ok(Plan::new("Show help")
-                .step(ToolCall::new(ToolName::Help)));
-        }
-
-        Err(format!("could not understand command: '{}'", input))
     }
 
-    /// Plan a store operation.
-    fn plan_store(input: &str, lower: &str) -> Result<Plan, String> {
-        // Extract filename (look for quoted string or word after "as" / file-like tokens)
-        let filename = Self::extract_filename(input)
-            .unwrap_or_else(|| "untitled.dat".to_string());
-
-        // Extract redundancy
-        let redundancy = Self::extract_redundancy(lower);
-
-        // Extract data (everything that isn't a keyword)
-        let data = Self::extract_data(input);
-
-        let mut call = ToolCall::new(ToolName::StoreFile)
-            .arg("filename", &filename);
-
-        if !data.is_empty() {
-            call = call.arg("data", &data);
+    /// The plan of a sentence that names no file: every word of it is one that
+    /// such a sentence can have, and one says which it is.
+    fn about_the_pool(said: &Sentence) -> Option<Plan> {
+        const ANY: &[&str] = &["please", "can", "could", "you", "i", "me", "us", "show", "get", "print", "give", "tell", "the", "a", "of", "for", "in", "is", "are", "what", "what's", "how", "how's", "my", "our", "dna", "storage", "all", "now"];
+        let about = |about: &[&str], also: &[&str]| {
+            let words: Option<Vec<String>> = said.rest().iter().map(Part::word).collect();
+            words.is_some_and(|words| words.iter().any(|word| about.contains(&word.as_str())) && words.iter().all(|word| [about, also, ANY].iter().any(|known| known.contains(&word.as_str()))))
+        };
+        if about(&["list", "ls", "dir", "files"], &["pool", "every", "file", "stored", "there", "which", "have", "do", "names"]) {
+            return Some(Plan::new("List all files").step(ToolCall::new(ToolName::ListFiles)));
         }
+        if about(&["status", "info", "stats", "stat", "statistics", "pool", "health"], &[]) {
+            return Some(Plan::new("Get pool status").step(ToolCall::new(ToolName::PoolStatus)));
+        }
+        if about(&["help", "tools", "commands"], &["list", "ls", "available", "there", "which"]) || about(&["do"], &["what", "can", "you"]) {
+            return Some(Plan::new("Show help").step(ToolCall::new(ToolName::Help)));
+        }
+        None
+    }
 
+    /// Plan a store operation: of a file, under its own name or another, or of
+    /// a text that stands in quotes and is said to be one.
+    fn plan_store(mut said: Sentence) -> Result<Plan, String> {
+        let text = |said: &mut Sentence| {
+            said.if_it_is(|said| {
+                said.skip(&["the", "this"]);
+                said.skip(TEXT).then(|| said.quoted())?
+            })
+        };
+        let mut typed = text(&mut said);
+        let named = if typed.is_none() { Some(file(&mut said, "store a file")?) } else { None };
+        let mut name = None;
+        let mut more = Written::default();
+        let wish = |typed: &Option<String>, path: Option<&str>, name: Option<&str>| {
+            let what = match (typed, path) {
+                (Some(text), _) => format!("store a text of {} bytes", text.len()),
+                (None, path) => format!("store the file '{}'", path.unwrap_or_default()),
+            };
+            let name = if typed.is_some() { name.or(path) } else { name.filter(|name| path != Some(name)) };
+            name.map_or(what.clone(), |name| format!("{what} as '{name}'"))
+        };
+        loop {
+            let as_what = |said: &mut Sentence, words: &[&str]| {
+                said.if_it_is(|said| {
+                    said.skip(&["and"]);
+                    said.skip(words).then_some(())?;
+                    said.if_it_is(|said| {
+                        said.skip(&["the"]);
+                        said.skip(&["name"]).then_some(())
+                    });
+                    said.file()
+                })
+            };
+            let into: &[&str] = if typed.is_some() { &["as", "under", "to", "in", "into"] } else { &["as", "under"] };
+            if name.is_none() {
+                if let Some(given) = as_what(&mut said, into) {
+                    name = Some(one_file(given)?);
+                    continue;
+                }
+            }
+            if typed.is_none() {
+                typed = said.if_it_is(|said| {
+                    said.skip(&["and"]);
+                    if said.skip(&["containing", "saying", "holding"]) {
+                        return said.quoted().or_else(|| text(said));
+                    }
+                    said.skip(&["with"]);
+                    text(said)
+                });
+                if typed.is_some() {
+                    continue;
+                }
+            }
+            if !more.read(&mut said, &["with", "using", "in", "at", "by"]).map_err(|but| not_done(&wish(&typed, named.as_deref(), name.as_deref()), &but))? {
+                break;
+            }
+        }
+        // A text is stored under the one name that the sentence has.
+        let (filename, path) = match (&typed, named, name) {
+            (Some(_), Some(one), None) | (Some(_), None, Some(one)) => (one, None),
+            (Some(_), Some(one), Some(other)) => return Err(not_done(&wish(&typed, None, Some(&other)), &format!("It names '{one}' too; a text is stored under one name."))),
+            (Some(_), None, None) => {
+                let (wish, hint) = (wish(&typed, None, None), "It needs a name: end with, say, as note.txt");
+                all_read(&said, &wish, hint)?;
+                return Err(not_done(&wish, hint));
+            }
+            (None, file, name) => {
+                let path = file.unwrap_or_default();
+                (name.unwrap_or_else(|| stored_name(&path).to_string()), Some(path))
+            }
+        };
+        let redundancy = more.redundancy.unwrap_or(PARITY);
+        let wish = wish(&typed, path.as_deref(), Some(&filename)) + &more.in_words();
+        let also = said.rest().iter().filter_map(Part::word).any(|word| TEXT.contains(&word.as_str())) || path.as_ref().is_some_and(|path| !path.contains('.'));
+        let hint = format!("To store a text, put it in quotes and say so: store the text \"...\" as {}", if filename.contains('.') { &filename } else { "note.txt" });
+        let hint = if typed.is_none() && also { &hint } else { name_hint(&said) };
+        all_read(&said, &wish, hint)?;
+
+        let mut call = ToolCall::new(ToolName::StoreFile).arg("filename", &filename);
+        call = match (&typed, &path) {
+            (Some(text), _) => call.arg("data", text),
+            (None, path) => call.arg("path", path.as_deref().unwrap_or_default()),
+        };
         call = call.arg("redundancy", &redundancy.to_string());
-
-        let desc = format!(
-            "Store '{}' with {}× redundancy",
-            filename, redundancy
-        );
-
-        Ok(Plan::new(&desc).step(call))
+        if let Some(codec) = more.codec {
+            call = call.arg("codec", codec);
+        }
+        let with = more.codec.map_or(String::new(), |codec| format!(" and codec '{codec}'"));
+        Ok(Plan::new(&format!("Store '{filename}' with {redundancy} parity strands per stripe{with}")).step(call))
     }
 
-    /// Plan a retrieve operation.
-    fn plan_retrieve(input: &str, _lower: &str) -> Result<Plan, String> {
-        let filename = Self::extract_filename(input)
-            .ok_or("could not determine filename to retrieve")?;
-
-        Ok(Plan::new(&format!("Retrieve '{}'", filename))
-            .step(ToolCall::new(ToolName::RetrieveFile)
-                .arg("filename", &filename)))
+    /// Plan a retrieve operation, to show the file or to write it to another.
+    fn plan_retrieve(mut said: Sentence) -> Result<Plan, String> {
+        let filename = file(&mut said, "retrieve a file")?;
+        let (mut output, mut replace) = (None, false);
+        loop {
+            if in_the_pool(&mut said, &["from", "in", "of"]) || said.skip(POLITE_AT_THE_END) {
+                continue;
+            }
+            if output.is_none() {
+                let to = said.if_it_is(|said| {
+                    said.skip(&["and"]);
+                    if said.skip(&["save", "write", "store", "put"]) {
+                        said.skip(&["it"]).then_some(())?;
+                    }
+                    said.skip(&["to", "into", "as", "in"]).then_some(())?;
+                    said.file()
+                });
+                if let Some(to) = to {
+                    output = Some(one_file(to)?);
+                    continue;
+                }
+            } else if !replace {
+                replace = said
+                    .if_it_is(|said| {
+                        said.skip(&["and"]);
+                        said.skip(&["replace", "replacing", "overwrite", "overwriting"]).then_some(())?;
+                        said.skip(&["it"]);
+                        Some(())
+                    })
+                    .is_some();
+                if replace {
+                    continue;
+                }
+            }
+            break;
+        }
+        let mut wish = format!("retrieve '{filename}'");
+        let mut call = ToolCall::new(ToolName::RetrieveFile).arg("filename", &filename);
+        if let Some(output) = &output {
+            wish += &format!(" to the file '{output}'");
+            call = call.arg("output", output);
+        }
+        if replace {
+            wish += " and replace that";
+            call = call.arg("replace", "true");
+        }
+        all_read(&said, &wish, name_hint(&said))?;
+        let to = output.map_or(String::new(), |output| format!(" to '{output}'"));
+        Ok(Plan::new(&format!("Retrieve '{filename}'{to}")).step(call))
     }
 
-    /// Plan a search operation.
-    fn plan_search(input: &str, lower: &str) -> Result<Plan, String> {
-        // Extract the search query (everything after "search"/"find")
-        let query = Self::extract_after_keyword(lower, &["search", "find", "query", "look for"])
-            .unwrap_or_else(|| input.to_string());
-
-        Ok(Plan::new(&format!("Search for '{}'", query))
+    /// Plan a search operation. Any words can be searched for, but not the ones
+    /// that ask for something else.
+    fn plan_search(mut said: Sentence) -> Result<Plan, String> {
+        said.skip(&["me"]);
+        said.skip(&["for", "up"]);
+        said.drop_last(POLITE_AT_THE_END);
+        let another = (0..said.rest().len()).find(|&at| said.word(at).is_some_and(|word| ["and", "then"].contains(&word.as_str())) && (1..3).any(|on| said.word(at + on).is_some_and(|word| wish(&word).is_some())));
+        if let Some(at) = another {
+            let mut rest = said.clone();
+            rest.go_on(at);
+            let query = said.unread();
+            let query = query.strip_suffix(&rest.unread()).unwrap_or(&query).trim();
+            return Err(not_done(&format!("search for '{query}'"), &format!("Not understood: \"{}\". One thing at a time.", rest.unread())));
+        }
+        let only_quoted = match said.rest() {
+            [Part::Quoted(text)] => Some(text.clone()),
+            _ => None,
+        };
+        let query = only_quoted.unwrap_or_else(|| said.unread());
+        if query.trim().is_empty() || said.rest().iter().all(|part| part.word().is_some_and(|word| ["all", "any", "the", "my", "file", "files"].contains(&word.as_str()))) {
+            return Err(not_done("search the pool", "It does not say for what. To see every file, say: list files"));
+        }
+        Ok(Plan::new(&format!("Search for '{query}'"))
             .step(ToolCall::new(ToolName::SearchFiles)
                 .arg("query", &query)
                 .arg("top_k", "5")))
     }
 
-    /// Plan a delete operation.
-    fn plan_delete(input: &str, _lower: &str) -> Result<Plan, String> {
-        let filename = Self::extract_filename(input)
-            .ok_or("could not determine filename to delete")?;
-
-        Ok(Plan::new(&format!("Delete '{}'", filename))
+    /// Plan a delete operation: of one file, with its versions, which is all
+    /// that a delete can be of.
+    fn plan_delete(mut said: Sentence) -> Result<Plan, String> {
+        let filename = file(&mut said, "delete a file")?;
+        loop {
+            let versions = said.if_it_is(|said| {
+                said.skip(&["and", "with", "including"]);
+                said.skip(&["all", "every"]).then_some(())?;
+                said.skip(&["its", "the", "of"]);
+                said.skip(&["stored"]);
+                said.skip(&["version", "versions"]).then_some(())
+            });
+            if versions.is_none() && !in_the_pool(&mut said, &["from", "in"]) && !said.skip(POLITE_AT_THE_END) {
+                break;
+            }
+        }
+        all_read(&said, &format!("delete '{filename}'"), "")?;
+        Ok(Plan::new(&format!("Delete '{filename}'"))
             .step(ToolCall::new(ToolName::DeleteFile)
                 .arg("filename", &filename)))
     }
 
     /// Plan a migrate operation.
-    fn plan_migrate(input: &str, lower: &str) -> Result<Plan, String> {
-        let filename = Self::extract_filename(input)
-            .ok_or("could not determine filename to migrate")?;
-
-        let redundancy = Self::extract_redundancy_opt(lower);
-        let codec = Self::extract_codec(lower);
-
-        if redundancy.is_none() && codec.is_none() {
-            return Err(format!(
-                "could not determine what to migrate '{}' to -- say a redundancy (e.g. '5x') or a codec (e.g. 'codec yin-yang')",
-                filename
-            ));
-        }
+    fn plan_migrate(mut said: Sentence) -> Result<Plan, String> {
+        let filename = file(&mut said, "migrate a file")?;
+        let mut more = Written::default();
+        while more.read(&mut said, &["to", "with", "using", "in", "at", "by"]).map_err(|but| not_done(&format!("migrate '{filename}'"), &but))? {}
+        all_read(&said, &format!("migrate '{filename}'{}", more.in_words()), "")?;
 
         let mut call = ToolCall::new(ToolName::MigrateFile)
             .arg("filename", &filename);
-        if let Some(r) = redundancy {
+        if let Some(r) = more.redundancy {
             call = call.arg("redundancy", &r.to_string());
         }
-        if let Some(ref c) = codec {
+        if let Some(c) = more.codec {
             call = call.arg("codec", c);
         }
 
-        let desc = match (redundancy, &codec) {
-            (Some(r), Some(c)) => format!("Migrate '{}' to {}x redundancy and codec '{}'", filename, r, c),
-            (Some(r), None) => format!("Migrate '{}' to {}x redundancy", filename, r),
+        let desc = match (more.redundancy, more.codec) {
+            (Some(r), Some(c)) => format!("Migrate '{}' to {} parity strands per stripe and codec '{}'", filename, r, c),
+            (Some(r), None) => format!("Migrate '{}' to {} parity strands per stripe", filename, r),
             (None, Some(c)) => format!("Migrate '{}' to codec '{}'", filename, c),
-            (None, None) => unreachable!("checked above"),
+            (None, None) => {
+                return Err(format!(
+                    "could not determine what to migrate '{}' to -- say a redundancy (e.g. '5x') or a codec (e.g. 'codec yin-yang')",
+                    filename
+                ))
+            }
         };
 
         Ok(Plan::new(&desc).step(call))
     }
+}
 
-    // -----------------------------------------------------------------------
-    // Extraction helpers
-    // -----------------------------------------------------------------------
+/// How a sentence can say a file is to be written.
+#[derive(Debug, Default)]
+struct Written {
+    redundancy: Option<usize>,
+    codec: Option<&'static str>,
+}
 
-    /// Check if the input contains any of the given keywords.
-    fn matches_any(input: &str, keywords: &[&str]) -> bool {
-        keywords.iter().any(|k| {
-            input.split_whitespace().any(|w| w == *k)
-        })
+impl Written {
+    /// Reads one more thing about it, after one of the words of `before` or
+    /// without. Whether there was one; `Err` says why it is one that cannot be.
+    fn read(&mut self, said: &mut Sentence, before: &[&str]) -> Result<bool, String> {
+        if in_the_pool(said, &["in", "into", "to", "on"]) || said.skip(POLITE_AT_THE_END) {
+            return Ok(true);
+        }
+        let mut on = said.clone();
+        on.skip(&["and"]);
+        on.skip(before);
+        if let Some(amount) = amount(&mut on)? {
+            if let Some(other) = self.redundancy.replace(amount) {
+                return Err(format!("It says {other} parity strands and {amount}; say one."));
+            }
+        } else if let Some(name) = codec(&mut on)? {
+            if let Some(other) = self.codec.replace(name) {
+                return Err(format!("It names two codecs, {other} and {name}; say one."));
+            }
+        } else {
+            return Ok(false);
+        }
+        *said = on;
+        Ok(true)
     }
 
-    /// Extract a filename from the input.
-    ///
-    /// Looks for:
-    /// 1. Quoted strings: "filename.txt" or 'filename.txt'
-    /// 2. Words with file extensions: readme.txt, photo.jpg
-    /// 3. Word after "as": store data as myfile.txt
-    fn extract_filename(input: &str) -> Option<String> {
-        // Check for quoted strings
-        if let Some(start) = input.find('"') {
-            if let Some(end) = input[start + 1..].find('"') {
-                return Some(input[start + 1..start + 1 + end].to_string());
-            }
+    fn in_words(&self) -> String {
+        let parity = self.redundancy.map(|n| format!("{n} parity strands per stripe"));
+        let codec = self.codec.map(|name| format!("codec {name}"));
+        match (parity, codec) {
+            (Some(parity), Some(codec)) => format!(" with {parity} and {codec}"),
+            (Some(one), None) | (None, Some(one)) => format!(" with {one}"),
+            (None, None) => String::new(),
         }
-        if let Some(start) = input.find('\'') {
-            if let Some(end) = input[start + 1..].find('\'') {
-                return Some(input[start + 1..start + 1 + end].to_string());
-            }
-        }
-
-        // Check for "as <filename>"
-        let lower = input.to_lowercase();
-        if let Some(pos) = lower.find(" as ") {
-            let after = input[pos + 4..].trim();
-            let word = after.split_whitespace().next();
-            if let Some(w) = word {
-                if w.contains('.') {
-                    return Some(w.to_string());
-                }
-            }
-        }
-
-        // Look for words with common file extensions
-        let extensions = [
-            ".txt", ".bin", ".dat", ".csv", ".json", ".xml", ".md",
-            ".jpg", ".png", ".gif", ".pdf", ".doc", ".zip", ".tar",
-            ".log", ".html", ".rs", ".py", ".js", ".toml", ".yaml",
-        ];
-
-        for word in input.split_whitespace() {
-            let clean = word.trim_matches(|c: char| !c.is_alphanumeric() && c != '.' && c != '_' && c != '-');
-            if extensions.iter().any(|ext| clean.to_lowercase().ends_with(ext)) {
-                return Some(clean.to_string());
-            }
-        }
-
-        None
     }
+}
 
-    /// Extract redundancy level from input.
-    ///
-    /// Looks for patterns like "3x redundancy", "redundancy 4", "with 2x"
-    fn extract_redundancy(lower: &str) -> usize {
-        // Pattern: Nx redundancy
-        for word in lower.split_whitespace() {
-            if word.ends_with('x') || word.ends_with("×") {
-                let num_str = word.trim_end_matches('x').trim_end_matches('×');
-                if let Ok(n) = num_str.parse::<usize>() {
-                    return n;
-                }
-            }
-        }
-
-        // Pattern: "redundancy N" or "parity N"
-        let tokens: Vec<&str> = lower.split_whitespace().collect();
-        for (i, &token) in tokens.iter().enumerate() {
-            if (token == "redundancy" || token == "parity") && i + 1 < tokens.len() {
-                if let Ok(n) = tokens[i + 1].parse::<usize>() {
-                    return n;
-                }
-            }
-        }
-
-        // Default: 2 parity strands
-        2
+/// How much parity comes next: "3x", "3x redundancy", "redundancy 3",
+/// "parity of 3" or "3 parity strands". `Err` for a number that is none.
+fn amount(said: &mut Sentence) -> Result<Option<usize>, String> {
+    const WHAT: &[&str] = &["redundancy", "parity"];
+    let mut on = said.clone();
+    on.skip(&["a", "the"]);
+    let before = on.skip(WHAT);
+    if before {
+        on.skip(&["of", "level"]);
     }
-
-    /// Like `extract_redundancy`, but returns `None` rather than defaulting
-    /// to 2 when no redundancy is mentioned -- `plan_migrate` needs to tell
-    /// "keep the current redundancy" (`None`) apart from "explicitly set it
-    /// to some value," which `extract_redundancy`'s always-has-a-default
-    /// shape can't express.
-    fn extract_redundancy_opt(lower: &str) -> Option<usize> {
-        for word in lower.split_whitespace() {
-            if word.ends_with('x') || word.ends_with("×") {
-                let num_str = word.trim_end_matches('x').trim_end_matches('×');
-                if let Ok(n) = num_str.parse::<usize>() {
-                    return Some(n);
-                }
-            }
-        }
-
-        let tokens: Vec<&str> = lower.split_whitespace().collect();
-        for (i, &token) in tokens.iter().enumerate() {
-            if (token == "redundancy" || token == "parity") && i + 1 < tokens.len() {
-                if let Ok(n) = tokens[i + 1].parse::<usize>() {
-                    return Some(n);
-                }
-            }
-        }
-
-        None
+    let Some(word) = on.word(0) else { return Ok(None) };
+    let digits = word.trim_end_matches(['x', '×']);
+    let times = digits.len() < word.len();
+    if !digits.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '-' | '+' | '.')) || !digits.chars().all(|c| c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | ',')) {
+        return Ok(None);
     }
-
-    /// Extract a target codec name from input, e.g. "migrate x.bin to codec
-    /// yin-yang". A small alias table maps the friendlier names a person
-    /// would actually type ("ternary", "fountain", "yinyang") onto the exact strings
-    /// `nucle_vfs::migrate::migrate_object` accepts
-    /// (`nucle_vfs::migrate::SUPPORTED_CODECS`) -- the raw CLI flag doesn't
-    /// do this aliasing, but a natural-language agent should be friendlier
-    /// than a flag, not just as strict.
-    fn extract_codec(lower: &str) -> Option<String> {
-        let tokens: Vec<&str> = lower.split_whitespace().collect();
-        let raw = tokens.iter().position(|&t| t == "codec")
-            .and_then(|i| tokens.get(i + 1))
-            .copied()?;
-
-        Some(match raw {
-            "ternary" | "ternary-rotating-cipher" => "ternary-rotating-cipher".to_string(),
-            "fountain" | "dna-fountain" => "dna-fountain".to_string(),
-            "yin-yang" | "yinyang" | "yin_yang" => "yin-yang".to_string(),
-            other => other.to_string(),
-        })
+    on.go_on(1);
+    let after = !before && on.skip(WHAT);
+    if after {
+        on.skip(&["strand", "strands"]);
     }
+    if !(times || before || after) {
+        return Ok(None);
+    }
+    *said = on;
+    digits.parse().map(Some).map_err(|_| format!("'{word}' is no number of parity strands; say a whole one, such as 3x redundancy."))
+}
 
-    /// Extract data content from input (everything after data-like keywords).
-    fn extract_data(input: &str) -> String {
-        // Look for content in quotes after "data" or "content"
-        let lower = input.to_lowercase();
-        for keyword in &["data", "content", "text", "message"] {
-            if let Some(pos) = lower.find(keyword) {
-                let after = &input[pos + keyword.len()..];
-                let trimmed = after.trim().trim_start_matches([':', '=', ' ']);
-                if !trimmed.is_empty() {
-                    // Take quoted content or first sentence
-                    if let Some(quoted) = trimmed.strip_prefix('"') {
-                        if let Some(end) = quoted.find('"') {
-                            return quoted[..end].to_string();
-                        }
-                    }
-                    return trimmed.to_string();
-                }
-            }
+/// Which codec comes next: "codec yin-yang", "the yin-yang codec" or
+/// "yin-yang". `Err` for one there is not.
+///
+/// "ternary", "fountain" and "yinyang" are what a person would type; the plan
+/// has the names that files are stored with
+/// (`nucle_vfs::migrate::SUPPORTED_CODECS`).
+fn codec(said: &mut Sentence) -> Result<Option<&'static str>, String> {
+    let named = |word: &str| -> Option<&'static str> {
+        let kind = CodecKind::from_codec_name(&word.replace('_', "-"))?;
+        SUPPORTED_CODECS.iter().copied().find(|name| CodecKind::from_codec_name(name) == Some(kind))
+    };
+    let mut on = said.clone();
+    on.skip(&["the"]);
+    let first = on.skip(&["codec"]);
+    let Some(word) = on.word(0) else { return Ok(None) };
+    on.go_on(1);
+    let last = !first && on.skip(&["codec"]);
+    match named(&word) {
+        Some(name) => {
+            *said = on;
+            Ok(Some(name))
         }
-        String::new()
+        None if first || last => Err(format!("There is no codec '{word}'; expected {CODECS}.")),
+        None => Ok(None),
     }
+}
 
-    /// Extract text after a keyword.
-    fn extract_after_keyword(input: &str, keywords: &[&str]) -> Option<String> {
-        for keyword in keywords {
-            if let Some(pos) = input.find(keyword) {
-                let after = input[pos + keyword.len()..].trim();
-                if !after.is_empty() {
-                    return Some(after.to_string());
-                }
-            }
-        }
-        None
+/// Goes past "in the pool", "from dna storage" and the like.
+fn in_the_pool(said: &mut Sentence, before: &[&str]) -> bool {
+    said.if_it_is(|said| {
+        said.skip(before).then_some(())?;
+        said.skip(&["the", "my"]);
+        said.skip_all(&["dna", "storage", "pool"]).then_some(())
+    })
+    .is_some()
+}
+
+/// The file that a sentence is to name next.
+fn file(said: &mut Sentence, wish: &str) -> Result<String, String> {
+    if let Some(name) = said.file() {
+        return one_file(name);
     }
+    let rest = said.unread();
+    Err(match said.file_ahead() {
+        Some((name, to_there)) => {
+            let the = if to_there.contains('"') { String::new() } else { format!(" If \"{to_there}\" is one name, put it in quotes.") };
+            let before = to_there.strip_suffix(name).unwrap_or(&to_there).trim();
+            not_done(wish, &format!("Not understood: \"{before}\" before '{name}'.{the}"))
+        }
+        None if rest.is_empty() => not_done(wish, "It does not say which."),
+        None => not_done(wish, &format!("No file is named in \"{rest}\". {A_NAME}")),
+    })
+}
+
+/// What makes a word the name of a file.
+const A_NAME: &str = "A name has a dot or a slash in it, or stands in quotes.";
+
+/// That, if the rest of a sentence is of another file but names none.
+fn name_hint(said: &Sentence) -> &'static str {
+    let of_a_file = said.word(0).is_some_and(|word| ["to", "into", "as", "under"].contains(&word.as_str()));
+    if of_a_file && said.file_ahead().is_none() { A_NAME } else { "" }
+}
+
+fn one_file(name: Result<String, String>) -> Result<String, String> {
+    match name {
+        Ok(name) if name.trim().is_empty() => Err("nothing was done: a name in quotes is empty".to_string()),
+        Ok(name) => Ok(name),
+        Err(pattern) => Err(format!("nothing was done: '{pattern}' is a pattern, and a command is for one file. Put it in quotes if it is a name")),
+    }
+}
+
+/// Whether all of the sentence has been understood, which is `wish`.
+fn all_read(said: &Sentence, wish: &str, hint: &str) -> Result<(), String> {
+    if said.is_done() {
+        return Ok(());
+    }
+    let another = said.rest().iter().filter_map(Part::word).any(|word| self::wish(&word).is_some());
+    let why = match said.file_ahead() {
+        _ if another => " One thing at a time.".to_string(),
+        Some((name, _)) => format!(" It names '{name}' too; one file at a time."),
+        None => String::new(),
+    };
+    let hint = if hint.is_empty() { String::new() } else { format!(" {hint}") };
+    Err(not_done(wish, &format!("Not understood: \"{}\".{why}{hint}", said.unread())))
+}
+
+fn not_done(wish: &str, but: &str) -> String {
+    format!("nothing was done. Understood: {wish}. {but}")
+}
+
+/// A word that turns a sentence round.
+fn is_a_no(word: &str) -> bool {
+    ["not", "no", "never", "without", "nothing", "none", "cannot", "dont", "cant", "avoid"].contains(&word) || word.ends_with("n't")
 }
 
 // ---------------------------------------------------------------------------
@@ -514,9 +671,84 @@ mod tests {
 
     #[test]
     fn test_extract_redundancy() {
-        assert_eq!(Planner::extract_redundancy("3x redundancy"), 3);
-        assert_eq!(Planner::extract_redundancy("with parity 5"), 5);
-        assert_eq!(Planner::extract_redundancy("no special keywords"), 2); // default
+        let redundancy = |said: &str| Planner::plan(&format!("store a.txt {said}")).unwrap().steps[0].get_arg("redundancy").unwrap().to_string();
+        assert_eq!(redundancy("3x redundancy"), "3");
+        assert_eq!(redundancy("with parity 5"), "5");
+        assert_eq!(redundancy(""), "2"); // default
+    }
+
+    #[test]
+    fn a_sentence_is_one_call_with_all_that_it_says() {
+        for (sentence, call) in [
+            ("store readme.txt with 3x redundancy", r#"store_file(filename="readme.txt", path="readme.txt", redundancy="3")"#),
+            ("Could you please store the file Notes/Readme.TXT in the pool?", r#"store_file(filename="Notes/Readme.TXT", path="Notes/Readme.TXT", redundancy="2")"#),
+            ("save 'last year's report.pdf' as 2025.pdf, using the fountain codec and 4 parity strands", r#"store_file(filename="2025.pdf", path="last year's report.pdf", redundancy="4", codec="dna-fountain")"#),
+            ("store a.txt with codec yin-yang-screened and redundancy of 5, please.", r#"store_file(filename="a.txt", path="a.txt", redundancy="5", codec="yin-yang-screened")"#),
+            ("store the text \"delete b.txt, not c.txt\" as a.txt in dna", r#"store_file(filename="a.txt", data="delete b.txt, not c.txt", redundancy="2")"#),
+            ("store a.txt data: \"x\" with 0x redundancy", r#"store_file(filename="a.txt", data="x", redundancy="0")"#),
+            ("write the message 'it's done' to a.txt", r#"store_file(filename="a.txt", data="it's done", redundancy="2")"#),
+            ("get a.txt from the pool", r#"retrieve_file(filename="a.txt")"#),
+            ("read a.txt and write it to \"b c.txt\", replacing it", r#"retrieve_file(filename="a.txt", output="b c.txt", replace="true")"#),
+            ("remove \"my file\" with all its versions", r#"delete_file(filename="my file")"#),
+            ("migrate a.txt to the yinyang codec with 4x redundancy", r#"migrate_file(filename="a.txt", redundancy="4", codec="yin-yang")"#),
+            ("migrate a.txt to 3 parity strands", r#"migrate_file(filename="a.txt", redundancy="3")"#),
+            ("look for tax and payroll files please", r#"search_files(query="tax and payroll files", top_k="5")"#),
+            ("search for \"files to delete, and store\"", r#"search_files(query="files to delete, and store", top_k="5")"#),
+            ("can you show me the pool status", "pool_status()"),
+            ("What files are in the pool?", "list_files()"),
+            ("what can you do", "help()"),
+            ("Please, I would like to delete a.txt now", r#"delete_file(filename="a.txt")"#),
+        ] {
+            let plan = Planner::plan(sentence).unwrap_or_else(|why| panic!("{sentence}: {why}"));
+            assert_eq!(plan.steps.iter().map(ToString::to_string).collect::<Vec<_>>(), [call], "{sentence}");
+        }
+    }
+
+    #[test]
+    fn a_question_is_no_wish() {
+        for sentence in ["can i delete a.txt?", "should you delete a.txt", "would you like to delete a.txt?", "why delete a.txt", "who would delete a.txt", "to delete a.txt"] {
+            assert!(Planner::plan(sentence).unwrap_err().starts_with("could not understand command"), "{sentence}");
+        }
+    }
+
+    /// Sentences out of the words that matter, at random. Few of them are
+    /// planned, and a plan leaves out nothing of its sentence: no file, no
+    /// number, no codec, no second wish, and no word that was not understood.
+    #[test]
+    fn a_plan_leaves_out_nothing_of_the_sentence() {
+        const WORDS: &[&str] = &[
+            "store", "save", "retrieve", "delete", "migrate", "a.txt", "a.txt", "b.txt", "\"c d\"", "the", "file", "and", "to", "as", "with", "in", "from", "3x", "redundancy", "4", "parity", "codec", "yin-yang", "hedges", "text",
+            "data", "it", "replace", "all", "its", "versions", "pool", "please", "not", "don't", "old", "but", "or", "2.5x", "*.txt", "status",
+        ];
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 16) as usize % below
+        };
+        let mut planned = 0;
+        for i in 0..200_000 {
+            // Every other one begins as a sentence does.
+            let start = if i % 2 == 0 { vec![WORDS[next(5)], "a.txt"] } else { Vec::new() };
+            let words: Vec<&str> = start.into_iter().chain((0..next(7)).map(|_| WORDS[next(WORDS.len())])).collect();
+            let sentence = words.join(" ");
+            let Ok(plan) = Planner::plan(&sentence) else { continue };
+            planned += 1;
+            let [call] = &plan.steps[..] else { panic!("{sentence}: {plan}") };
+            let has = |word: &str| words.contains(&word);
+            assert!(!["not", "don't", "old", "but", "or", "2.5x", "*.txt"].iter().any(|word| has(word)), "{sentence}: {call}");
+            let wishes = words.iter().filter(|word| wish(word).is_some()).count();
+            assert!(wishes == 1 || wishes == 2 && call.tool == ToolName::RetrieveFile && has("save") && has("it") || wishes == 0 && !call.tool.changes_pool(), "{sentence}: {call}");
+            assert_eq!(call.tool == ToolName::DeleteFile, has("delete"), "{sentence}: {call}");
+            let named: std::collections::BTreeSet<&str> = words.iter().filter(|word| word.contains(['.', '"'])).map(|word| word.trim_matches('"')).collect();
+            let used: std::collections::BTreeSet<&str> = ["filename", "path", "data", "output"].iter().filter_map(|arg| call.get_arg(arg)).collect();
+            assert_eq!(named, used, "{sentence}: {call}");
+            for (word, arg, value) in [("3x", "redundancy", "3"), ("4", "redundancy", "4"), ("yin-yang", "codec", "yin-yang"), ("hedges", "codec", "hedges"), ("replace", "replace", "true")] {
+                assert!(!has(word) || call.get_arg(arg) == Some(value), "{sentence}: {call}");
+            }
+        }
+        assert!(planned > 2_000, "only {planned} sentences were planned");
     }
 
     #[test]

@@ -25,6 +25,18 @@ pub fn is_pool_file(path: &Path) -> bool {
     own && is_pool
 }
 
+/// The name that a file on the disk is stored under.
+///
+/// A relative path (e.g. "docs/readme.txt") is its own name, giving the pool's
+/// flat namespace a directory-like structure: "docs/readme.txt" and
+/// "downloads/readme.txt" don't collide, and `nucle list docs/` finds the
+/// first alone. Of an absolute path it is the last part, since where the local
+/// file system keeps a file is not something a caller wants in the pool.
+pub fn stored_name(path: &str) -> &str {
+    let at = Path::new(path);
+    if at.is_absolute() { at.file_name().and_then(|name| name.to_str()).unwrap_or(path) } else { path }
+}
+
 /// The directory a file is or would be in, and its name there, with symbolic
 /// links followed.
 fn resolve(path: &Path) -> Option<(PathBuf, String)> {
