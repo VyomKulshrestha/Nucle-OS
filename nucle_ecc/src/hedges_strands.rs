@@ -79,11 +79,13 @@ pub const HEDGES_PER_READ_EXPANSIONS: usize = 50_000;
 /// judging whether that is working, the search states each trial read
 /// gets, and the share of reads that must decode for it to carry on. Even
 /// at this small budget most reads of the measured low-fidelity array
-/// channel decode and almost no Nanopore-grade ones do, so the trial tells
-/// the two apart for a fraction of the time a full search would take.
+/// channel decode, 81% or more, and of Nanopore-grade ones one in ten, so the
+/// trial tells the two apart for a fraction of the time a full search would
+/// take. Between them the consensus is quicker: a read that does not decode
+/// takes a hundred times as long as one that does.
 const HEDGES_TRIAL_STRANDS: usize = 8;
 const HEDGES_TRIAL_EXPANSIONS: usize = 20_000;
-const HEDGES_PER_READ_MIN_SHARE: f64 = 0.25;
+const HEDGES_PER_READ_MIN_SHARE: f64 = 0.5;
 
 /// The exact data strands of a HEDGES file, from its reads. Every strand,
 /// parity included, is rebuilt read by read ([`HedgesCodec::repair`]) or,
@@ -96,7 +98,7 @@ const HEDGES_PER_READ_MIN_SHARE: f64 = 0.25;
 /// Reads noisier than HEDGES can follow one at a time (Nanopore-grade,
 /// about 7% error) make every per-read search run to its limit, so the
 /// first strands are tried read by read to see whether that pays: if fewer
-/// than a quarter of the reads tried decode, the rest go straight to
+/// than half of the reads tried decode, the rest go straight to
 /// consensus. Strands are independent, so after that trial they are
 /// decoded on every available core.
 pub fn hedges_rebuild_data_strands(

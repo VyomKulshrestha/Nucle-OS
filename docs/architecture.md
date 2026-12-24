@@ -1268,9 +1268,11 @@ Reading a HEDGES file takes three steps:
 
 1. **Trial.** The first 8 strands are decoded read by read, in parallel, at
    20,000 search states per read. On the measured low-fidelity channel 81 to
-   100% of those reads decode; at Nanopore-grade noise at most 2 of 30 do. If
-   a quarter or more decode, the remaining strands are also decoded read by
-   read, at 50,000 states per read.
+   100% of those reads decode; at Nanopore-grade noise about one in ten does.
+   If half or more decode, the remaining strands are also decoded read by
+   read, at 50,000 states per read. The bar was a quarter, which Nanopore
+   reads pass now and then, and a read that does not decode takes a hundred
+   times as long as one that does.
 2. **Consensus fallback.** A strand whose reads do not decode on their own,
    or every strand once the trial has failed, is rebuilt from the
    length-aware consensus of its reads (`build_consensus_with_length` at
@@ -1283,10 +1285,14 @@ Reading a HEDGES file takes three steps:
    3,000 states where the plain one runs out.
 3. **Parallel.** Strands are independent, so after the trial they are
    decoded on every available core, up to 16 threads
-   (`nucle_ecc::parallel`), handed out one at a time so a few hard strands
+   (`nucle_codec::parallel`), handed out one at a time so a few hard strands
    do not leave the other threads idle. A search keeps every state it has
    seen, so at the full budget one that finds nothing holds 73 MB; at most six
-   of those run at once in the program, however many files it is reading.
+   of those run at once in the program, however many files it is reading. That
+   has a price where most searches find nothing. A 10 KB file at 3 Nanopore
+   reads per strand, too few for its 40 parity strands, took 67 s to refuse and
+   460 MB on a PC with 24 threads, and with sixteen at once 52 s and 999 MB. At
+   10 reads, where it comes back, both took 1.4 to 1.5 s.
 
 The search itself keys its visited states with a multiply-and-rotate hash
 instead of the default SipHash, which halved single-read decoding time
@@ -1396,10 +1402,14 @@ DNA → [Primer retrieval] → [Consensus] → [Outer RS decode] → [Recorded c
 The consensus stage and combined error-and-erasure Reed-Solomon outer code are
 both implemented and wired together in `dna_read`. The ternary decoder remains
 strict — it rejects a noise-corrupted strand rather than attempting soft
-decoding — so `dna_write` records which stored strands are coverage copies of
-the same logical strand (via `PoolEntry::source_index`), and `dna_read` groups
-them and runs `nucle_ecc::consensus::build_consensus` per group before RS
-decode. Consensus corrects substitution/indel noise across copies;
+decoding — so `dna_read` first sorts a simulated pool's reads by the strand
+they are of and runs `nucle_ecc::consensus::build_consensus` per group before RS
+decode. It sorts them as `nucle restore` does, from the reads alone: the file's
+primers pick them out of the pool, and what a strand starts with says which one
+it is ([channel.md](channel.md#how-reads-are-sorted)). `PoolEntry::source_index`
+still holds the strand each read came from, for measuring; only files whose
+simulated reads were left labelled, as in pools from before this, are sorted by
+it. Consensus corrects substitution/indel noise across copies;
 Reed-Solomon then corrects residual same-length wrong-but-present strands
 and reconstructs known missing strands: always within
 `2*errors + erasures <= parity_count`, and mostly up to one wrong strand less
@@ -2223,9 +2233,12 @@ Query → [Vector Index] → [Primer Resolution] → [Strands of the file]
 - Each file tagged with unique PCR primer pair
 - Vector index enables content-addressable lookup
 - `nucle_index::crispr_sim` simulates picking strands by primer, with a share
-  of targets missed and of other strands picked. `dna_read` runs it on the
-  pool and stops if it finds nothing, but takes the file's strands from the
-  catalog, so what it misses or picks wrongly does not reach the decoder
+  of targets missed and of other strands picked. `dna_read` runs it only for
+  strands that lie in the pool by number: it stops if nothing is found, and
+  takes the strands from the catalog, so what it misses or picks wrongly does
+  not reach the decoder. Simulated reads are picked by
+  `nucle_index::locate`, and those it misses or takes for another file's are
+  missing or wrong for the decoder too
 
 **Honest naming: this is metadata similarity, not semantic search.**
 `nucle_index::vector_index` represents each file as a fixed-length vector

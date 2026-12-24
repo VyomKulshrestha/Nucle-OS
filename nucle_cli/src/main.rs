@@ -1362,6 +1362,9 @@ fn cmd_retrieve(name: &str, version: Option<u32>, to: Option<OutputFile>, pool: 
                     eprintln!("Observed Error Rate: {:.4}%", manifest.observed_error_rate * 100.0);
                     eprintln!("Consensus Method:    {}", manifest.consensus_method);
                     eprintln!("Sequencing Profile:  {}", manifest.sequencing_profile);
+                    if let Some(how) = &manifest.reads_sorted_by {
+                        eprintln!("Reads Sorted By:     {how}");
+                    }
                     eprintln!("Recovered Strands:   {}", manifest.recovered_strands);
                     eprintln!("ECC Success:         {}", manifest.ecc_success);
                     if manifest.observed_errors.strands > 0 {

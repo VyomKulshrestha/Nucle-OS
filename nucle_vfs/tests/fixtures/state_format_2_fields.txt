@@ -44,10 +44,14 @@ file.manifest.recovery_manifest.observed_errors: object
 file.manifest.recovery_manifest.observed_errors.mismatch_rate: fraction
 file.manifest.recovery_manifest.observed_errors.strands: number
 file.manifest.recovery_manifest.observed_errors.strands_with_errors: number
+file.manifest.recovery_manifest.reads_sorted_by: null or text
 file.manifest.recovery_manifest.recovered_strands: number
 file.manifest.recovery_manifest.sequencing_profile: text
 file.manifest.redundancy: number
 file.manifest.simulation_assumptions: null or object
+file.manifest.simulation_assumptions.as_sequenced: bool
+file.manifest.simulation_assumptions.channel: text
+file.manifest.simulation_assumptions.copies: fraction or null
 file.manifest.simulation_assumptions.coverage_depth: number
 file.manifest.simulation_assumptions.seed: number
 file.manifest.simulation_assumptions.sequencing_profile: text

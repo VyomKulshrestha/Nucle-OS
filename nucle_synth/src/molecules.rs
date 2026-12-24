@@ -14,6 +14,11 @@
 //! 5. **Sequencing** draws reads from the families. Each read has an error
 //!    rate of its own, and some places are misread more often, in every read.
 //!
+//! [`sequence`] gives each read as the strand it is of, in the direction it was
+//! written. [`Sequenced::as_the_sequencer_gives`] turns them into what a
+//! sequencer gives: either way round, between adapters, some cut short, two in
+//! one read, and in no order.
+//!
 //! There is no rate of lost strands. A strand is lost because it had no
 //! molecule or no read, and errors two reads share come from one molecule,
 //! which more reads do not vote out.
@@ -175,7 +180,36 @@ pub struct Instrument {
     /// How much reads differ in quality: the variance of a read's error
     /// rate over the square of its mean.
     pub unevenness: f64,
+    pub library: Library,
 }
+
+/// What reads hold besides one whole strand.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Library {
+    /// Bases of the adapter in front of a strand and behind it, the fewest
+    /// and the most.
+    pub before: (usize, usize),
+    pub after: (usize, usize),
+    /// Share of reads that end 7 to 14 bases before the strand does.
+    pub cut_short: f64,
+    /// Share of reads that hold two strands, one after the other.
+    pub joined: f64,
+    /// Share of reads that begin as one strand and go on as another.
+    pub spliced: f64,
+}
+
+impl Library {
+    /// Pairs of Illumina reads, merged into whole strands.
+    pub const MERGED_PAIRS: Library = Library { before: (0, 0), after: (0, 0), cut_short: 0.0, joined: 0.0, spliced: 0.001 };
+
+    /// Ligated for a MinION: as the raw reads of LCRC's high-fidelity pool
+    /// (SRR33980962) hold them.
+    pub const LIGATED: Library = Library { before: (26, 40), after: (9, 15), cut_short: 0.41, joined: 0.05, spliced: 0.001 };
+}
+
+/// The end of Oxford Nanopore's ligation adapter that is read before a
+/// strand. What is read after one is its complement, back to front.
+const LIGATION_ADAPTER: &str = "GTTTAACCTTTTTTTTTTAATGTACTTCGTTCAGTTACGTATTGCT";
 
 /// One tube, stored and sequenced once.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -196,6 +230,64 @@ pub struct Sequenced {
     pub reads: Vec<SynthStrand>,
     /// Molecules that broke in storage.
     pub broken: u64,
+}
+
+impl Sequenced {
+    /// The reads as a sequencer gives them. Each still knows its strand
+    /// ([`SynthStrand::source`]), and of two that were joined the other as
+    /// well ([`SynthStrand::joined_to`]), for measuring what software makes
+    /// of them; nothing in the bases says it.
+    pub fn as_the_sequencer_gives(self, library: Library, seed: u64) -> Vec<SynthStrand> {
+        let mut rng = StableRng::seed_from_u64(seed ^ 0x5EC0_1D5E_0DDB_A115);
+        let mut reads = self.reads;
+        for last in (1..reads.len()).rev() {
+            reads.swap(last, rng.gen_range(0..last + 1));
+        }
+        let spliced: Vec<Option<DnaStrand>> = (0..reads.len())
+            .map(|i| {
+                let other = rng.gen_range(0..reads.len());
+                let (head, tail) = (reads[i].sequence.bases(), reads[other].sequence.bases());
+                let at = (head.len().min(tail.len()) as f64 * rng.gen_f64_range(0.2..0.8)) as usize;
+                (rng.gen_f64() < library.spliced && other != i).then(|| DnaStrand::new([&head[..at], &tail[at..]].concat()))
+            })
+            .collect();
+        for (read, spliced) in reads.iter_mut().zip(spliced) {
+            read.sequence = spliced.unwrap_or_else(|| std::mem::replace(&mut read.sequence, DnaStrand::new(Vec::new())));
+        }
+
+        let front = DnaStrand::from_str(LIGATION_ADAPTER).expect("the adapter is DNA");
+        let back = front.reverse_complement();
+        let between = |rng: &mut StableRng, (fewest, most): (usize, usize)| rng.gen_range(fewest..most + 1);
+        let mut out: Vec<SynthStrand> = Vec::with_capacity(reads.len());
+        let mut reads = reads.into_iter();
+        while let Some(mut read) = reads.next() {
+            let next = if rng.gen_f64() < library.joined { reads.next() } else { None };
+            read.joined_to = next.as_ref().map(|next| next.source);
+            let mut either_way = |strand: DnaStrand| if rng.gen_f64() < 0.5 { strand.reverse_complement() } else { strand };
+            let whole = std::mem::replace(&mut read.sequence, DnaStrand::new(Vec::new()));
+            let mut bases = either_way(whole).bases().to_vec();
+            if let Some(next) = next {
+                let next = either_way(next.sequence);
+                // Half are joined end to end, half with both adapters between.
+                if rng.gen_f64() < 0.5 {
+                    bases.extend_from_slice(&back.bases()[..between(&mut rng, library.after)]);
+                    bases.extend_from_slice(&front.bases()[front.len() - between(&mut rng, library.before)..]);
+                }
+                bases.extend_from_slice(next.bases());
+            }
+            if rng.gen_f64() < library.cut_short {
+                bases.truncate(bases.len().saturating_sub(rng.gen_range(7..15)));
+            } else {
+                bases.extend_from_slice(&back.bases()[..between(&mut rng, library.after)]);
+            }
+            let from = front.len() - between(&mut rng, library.before);
+            read.sequence = DnaStrand::new([&front.bases()[from..], &bases].concat());
+            read.quality_scores = vec![read.quality_scores.first().copied().unwrap_or(40); read.sequence.len()];
+            read.strand_id = out.len() as u64;
+            out.push(read);
+        }
+        out
+    }
 }
 
 // ---------------------------------------------------------------------------

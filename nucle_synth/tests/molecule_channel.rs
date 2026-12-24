@@ -3,7 +3,7 @@
 
 use nucle_codec::base::{DnaStrand, Nucleotide, StrandCollection};
 use nucle_codec::stable_rng::StableRng;
-use nucle_synth::molecules::{sequence, Errors, Instrument, Run, Synthesis, Yield};
+use nucle_synth::molecules::{sequence, Errors, Instrument, Library, Run, Synthesis, Yield};
 use nucle_synth::noise::{NoiseEngine, SimulationConfig};
 use nucle_synth::profiles::HardwareProfile;
 
@@ -86,7 +86,7 @@ fn reads_average_the_depth_asked_for_and_spread_over_strands() {
 /// The share of errors of one read that a second read of the strand has too.
 fn shared_errors(copies: f64) -> f64 {
     let strands = random_strands(400, 200);
-    let clean = Instrument { errors: Errors::none(), unevenness: 0.0 };
+    let clean = Instrument { errors: Errors::none(), unevenness: 0.0, library: Library::MERGED_PAIRS };
     let run = Run { seed: 4, reads: 8.0, copies, breaks_per_nt: 0.0 };
     let out = sequence(&strands, &HardwareProfile::ColumnSynthesis.synthesis(), &clean, run);
     let (mut both, mut wrong) = (0.0, 0.0);
@@ -132,7 +132,7 @@ fn more_strands_change_nothing_for_those_before_them() {
 fn the_chance_of_no_read_follows_from_the_amounts() {
     for amounts in [Yield::EVEN, Yield { spread: 0.3, weak: 0.05 }, Yield { spread: 0.6, weak: 1.0 }] {
         let synthesis = Synthesis { amounts, errors: Errors::none(), gaps: 0.0 };
-        let clean = Instrument { errors: Errors::none(), unevenness: 0.0 };
+        let clean = Instrument { errors: Errors::none(), unevenness: 0.0, library: Library::MERGED_PAIRS };
         let strands = random_strands(40_000, 4);
         for mean in [2.0, 5.0] {
             // So deep that a strand is missing only if it has no molecule.
@@ -193,4 +193,34 @@ fn reads_have_the_error_rates_the_docs_give() {
         let found = 100.0 * errors as f64 / (150 * whole.len()) as f64;
         assert!((found / percent - 1.0).abs() < 0.1, "{}: {found:.3}%, said to be {percent}%", profile.name());
     }
+}
+
+/// Reads come from a sequencer either way round, with adapters on, some cut
+/// short and some two strands long, and shuffled. Taken apart again they are
+/// the reads the strands gave.
+#[test]
+fn a_sequencer_gives_reads_with_what_the_library_put_on_them() {
+    let strands = random_strands(500, 120);
+    let config = SimulationConfig::realistic(HardwareProfile::OxfordNanopore, 10, 5);
+    let collection = StrandCollection::from_strands(strands.clone(), 0);
+    let clean = NoiseEngine::new(config.clone()).simulate(&collection).pool.strands;
+    let raw = NoiseEngine::new(config).sequence(&collection).pool.strands;
+
+    let joined = raw.iter().filter(|r| r.joined_to.is_some()).count();
+    assert_eq!(raw.len() + joined, clean.len());
+    let mut per_strand = vec![0i64; strands.len()];
+    clean.iter().for_each(|r| per_strand[r.source] += 1);
+    raw.iter().flat_map(|r| [Some(r.source), r.joined_to]).flatten().for_each(|s| per_strand[s] -= 1);
+    assert!(per_strand.iter().all(|&n| n == 0));
+    let share = joined as f64 / raw.len() as f64;
+    assert!((0.035..0.065).contains(&share), "{share}");
+    assert!(raw.windows(2).any(|w| w[0].source > w[1].source), "in the order of the strands");
+
+    // Whether a strand's middle is in the read as written or turned.
+    let middle = |r: &DnaStrand, s: usize| strands[s].bases()[40..80].windows(12).filter(|w| r.bases().windows(12).any(|x| x == *w)).count();
+    let turned = raw.iter().filter(|r| r.joined_to.is_none() && middle(&r.sequence, r.source) < middle(&r.sequence.reverse_complement(), r.source)).count();
+    let share = turned as f64 / raw.len() as f64;
+    assert!((0.4..0.55).contains(&share), "{share}");
+    let longer = raw.iter().filter(|r| r.len() > 130).count() as f64 / raw.len() as f64;
+    assert!(longer > 0.97, "{longer} have adapters");
 }

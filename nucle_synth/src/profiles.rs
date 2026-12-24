@@ -28,7 +28,7 @@
 //! of its own ([`crate::noise::Channel::IndependentCopies`]).
 
 use crate::errors::{ErrorRates, MeasuredFeatures, StandardErrorModel};
-use crate::molecules::{Errors, Instrument, Synthesis, Yield};
+use crate::molecules::{Errors, Instrument, Library, Synthesis, Yield};
 use serde::{Serialize, Deserialize};
 
 /// Enumeration of known hardware platforms.
@@ -242,9 +242,10 @@ impl HardwareProfile {
         let illumina = |features: MeasuredFeatures| Instrument {
             errors: Errors { insertion: 1.0e-5, deletion: 1.0e-5, features, repeats: 0.99, hot_spots: HOT_SPOTS },
             unevenness: if *self == HardwareProfile::ArrayLowFidelity { 1.0 } else { 30.0 },
+            library: Library::MERGED_PAIRS,
         };
         match self {
-            HardwareProfile::Pristine => Instrument { errors: Errors::none(), unevenness: 0.0 },
+            HardwareProfile::Pristine => Instrument { errors: Errors::none(), unevenness: 0.0, library: Library::MERGED_PAIRS },
             HardwareProfile::OxfordNanopore => Instrument {
                 errors: Errors {
                     insertion: 0.0182,
@@ -264,6 +265,7 @@ impl HardwareProfile {
                     hot_spots: HOT_SPOTS,
                 },
                 unevenness: 0.22,
+                library: Library::LIGATED,
             },
             HardwareProfile::OxfordNanoporeSup => Instrument {
                 errors: Errors {
@@ -284,6 +286,7 @@ impl HardwareProfile {
                     hot_spots: HOT_SPOTS,
                 },
                 unevenness: 1.5,
+                library: Library::LIGATED,
             },
             HardwareProfile::ArrayHighFidelity | HardwareProfile::ArrayLowFidelity => {
                 let features = self.measured_features().unwrap_or_else(|| Errors::none().features);

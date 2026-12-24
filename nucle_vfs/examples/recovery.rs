@@ -8,16 +8,18 @@
 //! Each row is given at 1,000 and at 10 copies of each strand, unless
 //! `--copies` says otherwise.
 //!
+//! `dna_read` sorts the reads by what is in them. `--labelled` gives it the
+//! number of the strand each read is of instead, which a sequencer does not
+//! give, to see what the sorting costs.
+//!
 //! Every run stores `--size` random bytes in a pool of its own and reads
 //! them back; run `i` uses the same bytes and the same noise seed for every
 //! row. Each row gives the files that came back, with a 95% Wilson interval.
 
 use nucle_codec::stable_rng::StableRng;
-use nucle_ecc::parallel::parallel_map;
 use nucle_synth::noise::SimulationConfig;
 use nucle_synth::profiles::HardwareProfile;
 use nucle_vfs::syscall::{CodecKind, NucleOS};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn profile(name: &str) -> HardwareProfile {
     match name {
@@ -51,7 +53,8 @@ fn main() {
     let number = |name: &str, default: &str| -> usize { option(name, default)[0].parse().unwrap_or_else(|e| panic!("{name}: {e}")) };
     let (size, runs, seed) = (number("--size", "1000"), number("--runs", "20"), number("--seed", "1000") as u64);
 
-    println!("{size} bytes, {runs} runs a row\n");
+    let labelled = args.iter().any(|a| a == "--labelled");
+    println!("{size} bytes, {runs} runs a row, reads sorted by {}\n", if labelled { "labels" } else { "what is in them" });
     println!("| Channel | Reads per strand | Codec | Parity | Copies | Files back | 95% interval |");
     println!("|---|---:|---|---:|---:|---:|---:|");
     for channel in option("--channel", "illumina") {
@@ -61,23 +64,26 @@ fn main() {
                     let kind = CodecKind::from_codec_name(&codec).unwrap_or_else(|| panic!("no codec is called {codec}"));
                     let coverage: u32 = reads.parse().expect("--reads takes numbers");
                     let molecules: f64 = copies.parse().expect("--copies takes numbers");
-                    let numbers: Vec<u64> = (0..runs as u64).collect();
-                    let planned = AtomicUsize::new(0);
-                    let back = parallel_map(&numbers, |&run| {
+                    let mut planned = 0;
+                    // One file after the other: reading one uses every core
+                    // already, and a HEDGES search takes tens of megabytes.
+                    let one = |run: u64| {
                         let mut rng = StableRng::seed_from_u64(0xB17E5 ^ run);
                         let data: Vec<u8> = (0..size).map(|_| rng.gen_u8()).collect();
                         let mut os = NucleOS::new(10).with_noise(SimulationConfig::realistic(profile(&channel), coverage, seed + run).with_copies(molecules));
+                        os.labelled_reads = labelled;
                         let parity = if parity == "planned" {
                             let plan = os.plan_parity(&data, kind, 1e-3)?;
-                            planned.fetch_add(plan.parity, Ordering::Relaxed);
+                            planned += plan.parity;
                             plan.parity
                         } else {
                             parity.parse().map_err(|e| format!("--parity: {e}"))?
                         };
                         os.dna_write_with_codec("f", &data, parity, kind)?;
                         Ok::<bool, String>(os.dna_read("f").is_ok_and(|read| read == data))
-                    });
-                    let parity = if parity == "planned" { format!("planned, {:.0}", planned.into_inner() as f64 / runs as f64) } else { parity };
+                    };
+                    let back: Vec<Result<bool, String>> = (0..runs as u64).map(one).collect();
+                    let parity = if parity == "planned" { format!("planned, {:.0}", planned as f64 / runs as f64) } else { parity };
                     match back.iter().find_map(|run| run.as_ref().err()) {
                         Some(why) => println!("| {channel} | {reads} | {codec} | {parity} | {copies} | {why} | |"),
                         None => {

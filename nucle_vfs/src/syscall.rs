@@ -20,7 +20,9 @@ use crate::pool::{DnaPool, PoolEntry};
 use crate::file::{DnaFile, StorageManifest, SimulationAssumptions};
 use crate::catalog::Catalog;
 use crate::state::{PersistedState, StateToSave};
+use crate::restore::{PoolReads, StrandReads};
 use nucle_codec::base::{DnaCodec, DnaStrand, StrandCollection};
+use nucle_codec::bootstrap::{codec_id, FileEntry};
 use nucle_codec::fountain::{FountainCodec, FountainConfig};
 use nucle_codec::ternary::{TernaryCodec, TernaryConfig};
 use nucle_codec::screened::{outside_practice, ScreenedTernary, ScreenedYinYang};
@@ -32,11 +34,13 @@ use nucle_ecc::realdata::edit_distance;
 use nucle_ecc::pipeline::{
     pack_bases, retry_decode_within, Place, vote_groups_of_lengths, ObservedErrors, Recovered, RecoveryManifest, RetryLimit, Slot, StrandLayout, RETRY_WORK,
 };
+use nucle_index::locate::PrimerSearch;
 use nucle_index::primer::{PrimerLibrary, PrimerPair};
 use nucle_index::crispr_sim::{CrisprSimulator, CrisprConfig};
 use nucle_index::search::{SearchEngine, FileMeta, SearchResult};
 use nucle_synth::noise::{Channel, NoiseEngine, SimulationConfig};
-use nucle_synth::planning::{unread_share, ParityPlan, StrandOutcomes, DEFAULT_LOSS_SAMPLES};
+use nucle_synth::planning::{ParityPlan, StrandOutcomes, DEFAULT_LOSS_SAMPLES};
+use nucle_synth::strand::SynthStrand;
 use crate::screened::Screened;
 use serde::{Serialize, Deserialize};
 use sha2::{Sha256, Digest};
@@ -164,49 +168,84 @@ fn check_strands_hold(data: &[u8], tagged: &[DnaStrand], pair: &PrimerPair, code
     }
 }
 
-/// Optionally run strands through synthesis/sequencing noise, returning
-/// each surviving strand alongside the logical (pre-coverage-expansion)
-/// index of the strand it's a copy of, in that order.
-///
-/// When `simulate` is false, this is the identity mapping (`source_index ==
-/// position`). When true, each read names the strand it is of
-/// (`SynthStrand::source`), as no sequencer does. Copies the older channel
-/// lost (`!is_intact`) carry no information and are not stored.
-fn simulate_with_provenance(
-    simulate: bool,
-    noise_config: &SimulationConfig,
-    strands: Vec<DnaStrand>,
-    original_size: usize,
-) -> (Vec<DnaStrand>, Vec<usize>) {
-    if !simulate {
-        let sources = (0..strands.len()).collect();
-        return (strands, sources);
-    }
-
-    let collection = StrandCollection::from_strands(strands, original_size);
+/// The reads `noise_config` gives of `strands`, each with the number of the
+/// strand it is of. If `raw`, they are as a sequencer gives them
+/// ([`NoiseEngine::sequence`]), and the number, which no sequencer says, is
+/// there for measuring. Copies the older channel lost (`!is_intact`) carry no
+/// information and are left out.
+fn simulated_reads(noise_config: &SimulationConfig, raw: bool, strands: &[DnaStrand]) -> Vec<SynthStrand> {
+    let collection = StrandCollection::from_strands(strands.to_vec(), 0);
     let engine = NoiseEngine::new(noise_config.clone());
-    let result = engine.simulate(&collection);
+    let result = if raw { engine.sequence(&collection) } else { engine.simulate(&collection) };
+    result.pool.strands.into_iter().filter(|s| s.is_intact && !s.is_truncated).collect()
+}
 
-    result.pool.strands.into_iter()
-        .filter(|s| s.is_intact && !s.is_truncated)
-        .map(|s| (s.sequence, s.source))
-        .unzip()
+/// A file as an archive header lists it.
+fn file_entry(f: &DnaFile) -> FileEntry {
+    let mut hash_prefix = [0u8; 4];
+    for (slot, b) in hash_prefix.iter_mut().zip(&f.content_hash) {
+        *slot = *b;
+    }
+    FileEntry {
+        name: f.filename.clone(),
+        codec: codec_id(&f.codec),
+        size: u32::try_from(f.size).unwrap_or(u32::MAX),
+        version: f.version,
+        data_strands: u32::try_from(f.data_strand_count).unwrap_or(u32::MAX),
+        parity_strands: u32::try_from(f.parity_strand_count).unwrap_or(u32::MAX),
+        hash_prefix,
+        primer: f.primer_number(),
+        rs_parity: Some(f.rs_parity_per_stripe.min(u8::MAX as usize) as u8),
+    }
+}
+
+/// A way to tell which strand each read of a file is of.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    /// By the number the pool has beside it.
+    ByLabel,
+    /// By the first bases alone ([`PoolReads::by_start`]).
+    ByStart,
+    /// In every way `nucle restore` has ([`PoolReads::rebuilt`]).
+    Rebuilt,
+}
+
+/// What came of reading a file one way.
+struct Attempt {
+    decoded: Result<Vec<u8>, String>,
+    recovery_manifest: RecoveryManifest,
+    /// The stripes that failed and the retries made.
+    said: String,
 }
 
 /// Reads a [`observed_error_rate`] compares, at most.
 const READS_COMPARED: usize = 2_000;
 
 /// Errors per base of a file's reads: the substitutions, insertions and
-/// deletions between each read and the strand its group was corrected to,
-/// over the bases of those strands. Of a file with many reads, evenly spaced
-/// ones are compared.
-fn observed_error_rate(reads: &[Vec<DnaStrand>], corrected: &[Option<&DnaStrand>]) -> f64 {
-    let pairs: Vec<(&DnaStrand, &DnaStrand)> =
-        reads.iter().zip(corrected).filter_map(|(group, strand)| Some((group, (*strand)?))).flat_map(|(group, strand)| group.iter().map(move |read| (read, strand))).collect();
+/// deletions between each read and the strand it is of, over the bases of
+/// those strands. Of a file with many reads, evenly spaced ones are compared.
+fn observed_error_rate(reads: &[(usize, &DnaStrand)], strands: &[Option<&DnaStrand>]) -> f64 {
+    let pairs: Vec<(&DnaStrand, &DnaStrand)> = reads.iter().filter_map(|&(i, read)| Some((read, strands[i]?))).collect();
     let compared: Vec<(&DnaStrand, &DnaStrand)> = pairs.iter().step_by(pairs.len().div_ceil(READS_COMPARED).max(1)).copied().collect();
     let edits: usize = parallel_map(&compared, |(read, strand)| edit_distance(read.bases(), strand.bases())).iter().sum();
     let bases: usize = compared.iter().map(|(_, strand)| strand.len()).sum();
     if bases == 0 { 0.0 } else { edits as f64 / bases as f64 }
+}
+
+/// One read of each of `strands` strands, not always the first: those that
+/// were told by their number alone have none wrong there.
+fn one_read_of_each<'a>(reads: &[(usize, &'a DnaStrand)], strands: usize) -> Vec<Option<&'a DnaStrand>> {
+    let mut count = vec![0usize; strands];
+    reads.iter().for_each(|&(i, _)| count[i] += 1);
+    let mut chosen = vec![None; strands];
+    let mut seen = vec![0usize; strands];
+    for &(i, read) in reads {
+        if seen[i] == i % count[i] {
+            chosen[i] = Some(read);
+        }
+        seen[i] += 1;
+    }
+    chosen
 }
 
 /// Bases of a data strand per Reed-Solomon symbol in files written now
@@ -430,6 +469,11 @@ pub struct NucleOS {
     pub simulate_noise: bool,
     /// Noise simulation config (used when simulate_noise is true).
     pub noise_config: SimulationConfig,
+    /// Whether simulated reads are stored as clean strands with the number of
+    /// the strand each is of, for [`Self::dna_read`] to sort them by. A
+    /// sequencer gives no such number; this is for measuring what sorting
+    /// reads by what is in them costs.
+    pub labelled_reads: bool,
     /// Number of primer pairs used so far.
     primers_used: usize,
     /// The `PersistedState::version` this instance last loaded or wrote --
@@ -484,6 +528,7 @@ impl NucleOS {
             crispr: CrisprSimulator::new(CrisprConfig::ideal()),
             simulate_noise: false,
             noise_config: SimulationConfig::pristine(),
+            labelled_reads: false,
             primers_used: 0,
             loaded_version: 0,
             max_nucleotides: None,
@@ -500,6 +545,12 @@ impl NucleOS {
     /// Create with default capacity (100 files).
     pub fn default_os() -> Self {
         Self::new(100)
+    }
+
+    /// Leave simulated reads labelled ([`Self::labelled_reads`]).
+    pub fn with_labelled_reads(mut self) -> Self {
+        self.labelled_reads = true;
+        self
     }
 
     /// Enable noise simulation with a given config.
@@ -708,6 +759,7 @@ impl NucleOS {
             crispr: CrisprSimulator::new(CrisprConfig::ideal()),
             simulate_noise: false,
             noise_config: SimulationConfig::pristine(),
+            labelled_reads: false,
             primers_used: persisted.primers_used,
             loaded_version: persisted.version,
             max_nucleotides: persisted.max_nucleotides,
@@ -1052,14 +1104,13 @@ impl NucleOS {
     ///
     /// The file's own strands, tagged with a primer pair and repeated up to
     /// [`DEFAULT_LOSS_SAMPLES`], go through the configured noise to find the
-    /// share that get no read with both primers recognizable, since
-    /// [`Self::dna_read`] can use no other. A few whole noisy copies of the
-    /// file then go through the decoder [`Self::dna_read`] uses for each
-    /// strand (HEDGES per read or per consensus, the other codecs' consensus
-    /// vote) to find how often a strand that was read still comes back
-    /// missing or wrong; parity follows from [`ParityPlan::new`]. The parity
-    /// strands of `ternary-screened` are written in another way than its data,
-    /// so some of those take part. Without
+    /// share that get no read [`Self::dna_read`] can find a strand in. A few
+    /// whole noisy copies of the file then go through its sorting and through
+    /// the decoder it uses for each strand (HEDGES per read or per consensus,
+    /// the other codecs' consensus vote) to find how often a strand that was
+    /// read still comes back missing or wrong; parity follows from
+    /// [`ParityPlan::new`]. The parity strands of `ternary-screened` are
+    /// written in another way than its data, so some of those take part. Without
     /// simulated noise nothing is lost and the plan is zero parity.
     pub fn plan_parity(&self, data: &[u8], codec_kind: CodecKind, max_failure: f64) -> Result<ParityPlan, String> {
         if !(max_failure > 0.0 && max_failure < 1.0) {
@@ -1087,23 +1138,58 @@ impl NucleOS {
         let outcomes = match self.primers.assign_next(0) {
             Some(pair) if self.simulate_noise && !strands.is_empty() => {
                 let tagged: Vec<DnaStrand> = strands.iter().map(|s| pair.tag_strand(s)).collect();
+                let search = PrimerSearch::new([pair]).of_lengths(vec![strands.iter().map(DnaStrand::len).collect()]);
+                let entry = FileEntry {
+                    name: String::new(),
+                    codec: codec_id(codec.name()),
+                    size: data.len() as u32,
+                    version: 1,
+                    data_strands: strands.len() as u32,
+                    parity_strands: 0,
+                    hash_prefix: [0; 4],
+                    primer: None,
+                    rs_parity: Some(0),
+                };
+                let raw = !self.labelled_reads && self.noise_config.gives_raw_reads();
+                let of = |read: &SynthStrand| [Some(read.source), read.joined_to].into_iter().flatten();
+
                 let samples: Vec<DnaStrand> = tagged.iter().cycle().take(DEFAULT_LOSS_SAMPLES).cloned().collect();
-                let unread = unread_share(&self.noise_config, &samples, |read| pair.untag_strand(read).is_some());
+                let mut config = self.noise_config.clone();
+                config.seed ^= 0x9E37_79B9_7F4A_7C15;
+                let reads = simulated_reads(&config, raw, &samples);
+                let found = parallel_map(&reads, |read| if raw { search.locate(&read.sequence).len() } else { usize::from(pair.untag_strand(&read.sequence).is_some()) });
+                let mut was_read = vec![false; samples.len()];
+                for (read, found) in reads.iter().zip(found) {
+                    if found >= of(read).count() {
+                        of(read).for_each(|strand| was_read[strand] = true);
+                    }
+                }
+                let unread = was_read.iter().filter(|&&r| !r).count() as f64 / samples.len() as f64;
 
                 // Decode trial: whole noisy copies of the file through the
-                // read path's per-strand step, each strand checked against
-                // what was written.
+                // read path's sorting and per-strand step, each strand
+                // checked against what was written.
                 let expected_rows = (codec_kind == CodecKind::Hedges).then(|| hedges_rows(data, strands.len()));
                 let lengths: Vec<usize> = strands.iter().map(DnaStrand::len).collect();
                 let (mut attempts, mut undecoded, mut wrong) = (0, 0, 0);
                 for run in 0..PLAN_DECODE_SAMPLES.div_ceil(strands.len()) {
                     let mut config = self.noise_config.clone();
                     config.seed ^= 0xA076_1D64_78BD_642F_u64.wrapping_add(run as u64);
-                    let (reads, sources) = simulate_with_provenance(true, &config, tagged.clone(), data.len());
+                    let reads = simulated_reads(&config, raw, &tagged);
+                    let mut had_reads = vec![false; strands.len()];
                     let mut groups = vec![Vec::new(); strands.len()];
-                    for (read, source) in reads.iter().zip(sources) {
-                        if let Some(untagged) = pair.untag_strand(read) {
-                            groups[source].push(untagged);
+                    if raw {
+                        // A strand whose reads nothing could place counts as
+                        // one that did not decode.
+                        reads.iter().flat_map(of).for_each(|strand| had_reads[strand] = true);
+                        let reads: Vec<DnaStrand> = reads.into_iter().map(|read| read.sequence).collect();
+                        groups = PoolReads::find(&reads, pair, &entry, fountain_config.as_ref()).as_a_read_sorts(strands);
+                    } else {
+                        for read in reads {
+                            if let Some(untagged) = pair.untag_strand(&read.sequence) {
+                                had_reads[read.source] = true;
+                                groups[read.source].push(untagged);
+                            }
                         }
                     }
                     let right: Vec<Option<bool>> = match &expected_rows {
@@ -1118,10 +1204,7 @@ impl NucleOS {
                             .map(|(i, (got, want))| Some(held(i, got?.sequence)? == held(i, want.clone())?))
                             .collect(),
                     };
-                    for (group, right) in groups.iter().zip(right) {
-                        if group.is_empty() {
-                            continue;
-                        }
+                    for (_, right) in had_reads.iter().zip(right).filter(|(had_reads, _)| **had_reads) {
                         attempts += 1;
                         match right {
                             None => undecoded += 1,
@@ -1318,19 +1401,21 @@ impl NucleOS {
 
         // ── Layer 2: Synth (optional) ── simulate noise
         //
-        // The simulation gives each strand's reads. Which strand a read is of
-        // is preserved through to storage so `dna_read` can regroup
-        // and consensus-vote coverage copies of the same logical strand
-        // before Reed-Solomon ever sees them -- RS alone can only recover a
-        // strand that's entirely missing, never one that survived corrupted.
+        // What the pool holds of a simulated file is the reads of its
+        // strands. The number of the strand each is of is kept beside it for
+        // measuring; `dna_read` looks at it only for a file whose reads were
+        // left labelled (`labelled_reads`).
         //
         // Data and parity are one tube and go through one simulation. Apart,
         // each from the start of the same random stream, parity strand `i`
         // lost the reads data strand `i` lost.
         let all_tagged: Vec<DnaStrand> = tagged_data.into_iter().chain(tagged_parity).collect();
-        let (mut final_data, mut final_data_sources) = simulate_with_provenance(self.simulate_noise, &self.noise_config, all_tagged, data.len());
-        let of_data = final_data_sources.partition_point(|&source| source < data_strand_count);
-        let (final_parity, final_parity_sources) = (final_data.split_off(of_data), final_data_sources.split_off(of_data));
+        let as_sequenced = self.simulate_noise && !self.labelled_reads && self.noise_config.gives_raw_reads();
+        let entries: Vec<(DnaStrand, usize)> = if self.simulate_noise {
+            simulated_reads(&self.noise_config, as_sequenced, &all_tagged).into_iter().map(|read| (read.sequence, read.source)).collect()
+        } else {
+            all_tagged.into_iter().enumerate().map(|(i, strand)| (strand, i)).collect()
+        };
 
         // ── Compute content hash
         let mut hasher = Sha256::new();
@@ -1374,8 +1459,7 @@ impl NucleOS {
         // computing the exact figure first -- only the actual insertion
         // below is the thing capacity is protecting.
         if let Some(max) = self.max_nucleotides {
-            let incoming: usize = final_data.iter().map(|s| s.len()).sum::<usize>()
-                + final_parity.iter().map(|s| s.len()).sum::<usize>();
+            let incoming: usize = entries.iter().map(|(strand, _)| strand.len()).sum();
             let used = self.pool.total_nucleotides();
             if used + incoming > max {
                 return Err(format!(
@@ -1387,24 +1471,10 @@ impl NucleOS {
         }
 
         // ── Layer 5: VFS ── store in pool
-        for (i, (strand, source_index)) in final_data.into_iter().zip(final_data_sources).enumerate() {
-            self.pool.add_strand(PoolEntry {
-                strand,
-                file_id: file_id.clone(),
-                strand_index: i,
-                source_index,
-                is_parity: false,
-            });
-        }
-
-        for (i, (strand, source_index)) in final_parity.into_iter().zip(final_parity_sources).enumerate() {
-            self.pool.add_strand(PoolEntry {
-                strand,
-                file_id: file_id.clone(),
-                strand_index: data_strand_count + i,
-                source_index: source_index - data_strand_count,
-                is_parity: true,
-            });
+        for (strand_index, (strand, source)) in entries.into_iter().enumerate() {
+            let is_parity = source >= data_strand_count;
+            let source_index = if is_parity { source - data_strand_count } else { source };
+            self.pool.add_strand(PoolEntry { strand, file_id: file_id.clone(), strand_index, source_index, is_parity });
         }
 
         // Logical counts describe the file structure that was asked for
@@ -1426,6 +1496,7 @@ impl NucleOS {
                 channel: self.noise_config.channel.name().to_string(),
                 coverage_depth: self.noise_config.coverage_depth,
                 copies: (self.noise_config.channel == Channel::Molecules).then_some(self.noise_config.copies),
+                as_sequenced,
                 synthesis_profile: self.noise_config.synthesis_profile.name().to_string(),
                 sequencing_profile: self.noise_config.sequencing_profile.name().to_string(),
             })
@@ -1655,7 +1726,39 @@ impl NucleOS {
         self.decode_dna_file(filename, &dna_file)
     }
 
-    /// The real decode pipeline (CRISPR retrieval → untag → consensus/RS →
+    /// The strands of a file that lie in the pool by their numbers: the
+    /// strands themselves, or simulated reads that were left labelled.
+    fn sorted_by_label(&self, filename: &str, dna_file: &DnaFile, primer_pair: &PrimerPair, pool_entries: &[&PoolEntry]) -> Result<StrandReads, String> {
+        if self.crispr.retrieve(self.pool.all_strands(), primer_pair).target_strands.is_empty() {
+            return Err(format!("CRISPR retrieval failed for file '{filename}': no strands amplified"));
+        }
+        // Dense: a strand no read of which arrived has an empty group.
+        let mut data_groups: Vec<Vec<DnaStrand>> = vec![Vec::new(); dna_file.data_strand_count];
+        let mut parity_groups: Vec<Vec<DnaStrand>> = vec![Vec::new(); dna_file.parity_strand_count];
+        for entry in pool_entries {
+            let Some(strand) = primer_pair.untag_strand(&entry.strand) else { continue };
+            let groups = if entry.is_parity { &mut parity_groups } else { &mut data_groups };
+            let Some(group) = groups.get_mut(entry.source_index) else { continue };
+            // Most have one read, and a vector that grows makes room for four.
+            if group.is_empty() {
+                group.reserve_exact(1);
+            }
+            group.push(strand);
+        }
+        Ok(StrandReads::new(data_groups, parity_groups))
+    }
+
+    /// The reads of one file out of everything the tube gave, in the order it
+    /// was read: its primers pick them, and what they hold says which strand
+    /// each is of.
+    fn reads_as_sequenced<'a>(&self, primer_pair: &PrimerPair, entry: &'a FileEntry, fountain_config: Option<&FountainConfig>) -> PoolReads<'a> {
+        let mut entries: Vec<(u64, &PoolEntry)> = self.pool.entries().collect();
+        entries.sort_unstable_by_key(|(id, _)| *id);
+        let reads: Vec<&DnaStrand> = entries.into_iter().map(|(_, entry)| &entry.strand).collect();
+        PoolReads::find(&reads, primer_pair, entry, fountain_config)
+    }
+
+    /// The real decode pipeline (retrieval → sorting → consensus/RS →
     /// codec decode → hash check), parameterized on an already-resolved
     /// `DnaFile` rather than always re-looking-up "whatever's current for
     /// this filename" -- shared by `dna_read_impl` (current version) and
@@ -1668,42 +1771,9 @@ impl NucleOS {
             return Err(why);
         }
 
-        // ── Layer 4: Index ── CRISPR selective retrieval
+        // ── Layer 4: Index ── the primers that pick the file's strands
         let primer_pair = self.primers.get(&dna_file.primer_id)
             .ok_or(format!("primer '{}' not found", dna_file.primer_id))?;
-
-        let retrieval = self.crispr.retrieve(self.pool.all_strands(), primer_pair);
-        if retrieval.target_strands.is_empty() {
-            return Err(format!(
-                "CRISPR retrieval failed for file '{}': no strands amplified",
-                filename
-            ));
-        }
-
-        // ── Layer 4: Index ── untag strands (remove primers), grouped by
-        // which logical strand each retrieved copy is a coverage-read of
-        // (see `simulate_with_provenance` in `dna_write`). With no coverage
-        // simulation this is just one read per group, same as before.
-
-        // Dense: a strand no read of which arrived has an empty group.
-        let mut data_groups: Vec<Vec<DnaStrand>> = vec![Vec::new(); dna_file.data_strand_count];
-        let mut parity_groups: Vec<Vec<DnaStrand>> = vec![Vec::new(); dna_file.parity_strand_count];
-        for &entry in &pool_entries {
-            let Some(strand) = primer_pair.untag_strand(&entry.strand) else { continue };
-            let groups = if entry.is_parity { &mut parity_groups } else { &mut data_groups };
-            let Some(group) = groups.get_mut(entry.source_index) else { continue };
-            // Most have one read, and a vector that grows makes room for four.
-            if group.is_empty() {
-                group.reserve_exact(1);
-            }
-            group.push(strand);
-        }
-
-        // ── Layer 3: ECC ── consensus-vote coverage copies of each logical
-        // strand, then Reed-Solomon over the consensus results (see
-        // `nucle_ecc::pipeline::consensus_then_rs_decode` for why this is
-        // what actually lets redundancy help under substitution-heavy
-        // noise, which RS alone cannot).
 
         // ── Layer 1: Codec ── set up ahead of the ECC step so its
         // validator can be reused as the ECC retry's ground-truth check
@@ -1714,92 +1784,147 @@ impl NucleOS {
             .manifest
             .as_ref()
             .and_then(|manifest| manifest.fountain_config.clone());
-        let codec = codec_kind.to_boxed(fountain_config, dna_file.size, dna_file.rs_parity_per_stripe, primer_pair);
-        // The file, once some strands have given it.
-        let mut right = None;
+        let codec = codec_kind.to_boxed(fountain_config.clone(), dna_file.size, dna_file.rs_parity_per_stripe, primer_pair);
         let is_right = |file: &[u8]| Sha256::digest(file)[..8] == dna_file.content_hash;
-        let is_valid = |strands: &[Slot], many: bool| -> bool {
-            let strands: Vec<DnaStrand> = strands.iter().flatten().map(|strand| strand.as_ref().clone()).collect();
-            if strands.is_empty() {
-                return false;
-            }
-            let collection = StrandCollection::from_strands(strands, dna_file.size);
-            right = codec.decode_right(&collection, many, &is_right);
-            right.is_some()
-        };
-
         let consensus_method = if codec_kind == CodecKind::Hedges { "hedges-per-read-vote" } else { "majority-vote" };
-        // What was tried, for the error when the file does not come back.
-        let mut retries = String::new();
-        // One slot per data strand, empty where nothing could be restored.
-        let recovered: Recovered = if codec_kind == CodecKind::Hedges {
-            hedges_rebuild_data_strands(&data_groups, &parity_groups, dna_file.rs_parity_per_stripe)
-        } else if let Some(screened) = Screened::of(codec_kind) {
-            let limit = RetryLimit { work: RETRY_WORK, per_check: 1_000 * dna_file.data_strand_count as u64, spare: 0 };
-            let (retried, file) = screened.read((&data_groups, &parity_groups), dna_file.size, dna_file.rs_parity_per_stripe, limit, &is_right);
-            if !retried.valid {
-                retries = format!("; {retried}");
+
+        // The ways to sort the file's strands, the likeliest first, until one
+        // gives the file's hash. What the pool says of its reads only sets the
+        // order: the strands themselves and labelled reads lie there by their
+        // numbers, and reads as sequenced have to be told by what they hold.
+        let assumed = dna_file.manifest.as_ref().and_then(|manifest| manifest.simulation_assumptions.as_ref());
+        let ways: &[Way] = match assumed.map(|assumed| assumed.as_sequenced) {
+            Some(true) => &[Way::ByStart, Way::Rebuilt, Way::ByLabel],
+            Some(false) => &[Way::ByLabel, Way::ByStart, Way::Rebuilt],
+            None => &[Way::ByLabel],
+        };
+        let entry = file_entry(dna_file);
+        let mut found: Option<PoolReads> = None;
+        let mut first: Option<Attempt> = None;
+        let mut nothing = None;
+        let manifest = |sorted: &StrandReads, strands: &[Option<&DnaStrand>], way: Way, right: bool| {
+            let reads = sorted.placed(strands);
+            RecoveryManifest {
+                observed_error_rate: observed_error_rate(&reads, strands),
+                consensus_method: consensus_method.to_string(),
+                sequencing_profile: if self.simulate_noise { self.noise_config.sequencing_profile.name() } else { "pristine" }.to_string(),
+                recovered_strands: strands.iter().flatten().count(),
+                ecc_success: right,
+                // Real per-position signal: where correction actually changed
+                // bases, derived from the strands themselves rather than a
+                // profile estimate: one read of each against what came of it.
+                observed_errors: ObservedErrors::between(one_read_of_each(&reads, strands.len()), strands.iter().copied()),
+                reads_sorted_by: assumed.is_some().then(|| if way == Way::ByLabel { "labels" } else { "primers and contents" }.to_string()),
             }
-            right = file;
-            retried.recovered
-        } else {
-            let rs_config = match dna_file.parity_strand_count {
-                0 => RsConfig::new(0),
-                _ => RsConfig::new(dna_file.rs_parity_per_stripe).with_bases_per_symbol(dna_file.rs_bases_per_symbol),
+        };
+        for &way in ways {
+            // Retries are for the way the pool says is right, and for the one
+            // that has them all.
+            let work = if way == ways[0] && way == Way::ByLabel { RETRY_WORK } else { RETRY_WORK / 32 };
+            if way != Way::ByLabel && found.is_none() {
+                found = Some(self.reads_as_sequenced(primer_pair, &entry, fountain_config.as_ref()));
+            }
+            let sorted = match (way, &found) {
+                (Way::ByLabel, _) => self.sorted_by_label(filename, dna_file, primer_pair, &pool_entries),
+                (_, Some(found)) if found.is_empty() => Err(format!("none of the pool's {} reads has the primers of file '{filename}'", self.pool.total_strands())),
+                (Way::ByStart, Some(found)) => found.by_start().ok_or_else(String::new),
+                (_, found) => {
+                    let Some(found) = found else { continue };
+                    let decoded = found.rebuilt(RETRY_WORK).ok().filter(|bytes| is_right(bytes));
+                    if let Some(decoded) = decoded {
+                        // What the reads were is told by writing it again.
+                        let written = encode_for_pool(&decoded, codec.as_ref(), fountain_config.as_ref(), dna_file.data_strand_count, primer_pair)?.strands;
+                        let recovery_manifest = manifest(&found.of_written(&written), &written.iter().map(Some).collect::<Vec<_>>(), way, true);
+                        first = Some(Attempt { decoded: Ok(decoded), recovery_manifest, said: String::new() });
+                        break;
+                    }
+                    Err(format!("{} reads have the primers of file '{filename}', and they do not decode to its hash, whichever way they are sorted", found.len()))
+                }
             };
-            // The codec and the file's size say how long each strand is,
-            // which strands that were lost cannot.
-            let lengths: Option<Vec<usize>> = (0..dna_file.data_strand_count).map(|i| codec.strand_length(dna_file.size, i)).collect();
-            let layout = StrandLayout { rs_config, data_lengths: lengths.as_deref() };
-            // What decoding and hashing the file takes. Of a Fountain file's
-            // droplets, one in twenty is a sum over half the file.
-            let strands = dna_file.data_strand_count as u64;
-            let per_check = if codec_kind == CodecKind::Fountain { 1_500 * strands + strands * strands } else { 1_000 * strands };
-            let spare = dna_file.data_strand_count - codec.strands_needed(dna_file.size, dna_file.data_strand_count);
-            let retried = retry_decode_within(&data_groups, &parity_groups, layout, RetryLimit { work: RETRY_WORK, per_check, spare }, is_valid);
-            if !retried.valid {
-                retries = format!("; {retried}");
+            let sorted = match sorted {
+                Ok(sorted) => sorted,
+                Err(why) => {
+                    nothing = nothing.or(Some(why).filter(|why| !why.is_empty()));
+                    continue;
+                }
+            };
+
+            // The file, once some strands have given it.
+            let mut right = None;
+            let is_valid = |strands: &[Slot], many: bool| -> bool {
+                let strands: Vec<DnaStrand> = strands.iter().flatten().map(|strand| strand.as_ref().clone()).collect();
+                if strands.is_empty() {
+                    return false;
+                }
+                let collection = StrandCollection::from_strands(strands, dna_file.size);
+                right = codec.decode_right(&collection, many, &is_right);
+                right.is_some()
+            };
+
+            // What was tried, for the error when the file does not come back.
+            let mut retries = String::new();
+            // ── Layer 3: ECC ── consensus-vote the reads of each strand, then
+            // Reed-Solomon over the consensus results (see
+            // `nucle_ecc::pipeline::consensus_then_rs_decode` for why this is
+            // what actually lets redundancy help under substitution-heavy
+            // noise, which RS alone cannot). One slot per data strand, empty
+            // where nothing could be restored.
+            let recovered: Recovered = if codec_kind == CodecKind::Hedges {
+                hedges_rebuild_data_strands(&sorted.data, &sorted.parity, dna_file.rs_parity_per_stripe)
+            } else if let Some(screened) = Screened::of(codec_kind) {
+                let limit = RetryLimit { work, per_check: 1_000 * dna_file.data_strand_count as u64, spare: 0 };
+                let (retried, file) = screened.read((&sorted.data, &sorted.parity), dna_file.size, dna_file.rs_parity_per_stripe, limit, &is_right);
+                if !retried.valid {
+                    retries = format!("; {retried}");
+                }
+                right = file;
+                retried.recovered
+            } else {
+                let rs_config = match sorted.parity.len() {
+                    0 => RsConfig::new(0),
+                    _ => RsConfig::new(dna_file.rs_parity_per_stripe).with_bases_per_symbol(dna_file.rs_bases_per_symbol),
+                };
+                // The codec and the file's size say how long each strand is,
+                // which strands that were lost cannot.
+                let lengths: Option<Vec<usize>> = (0..dna_file.data_strand_count).map(|i| codec.strand_length(dna_file.size, i)).collect();
+                let layout = StrandLayout { rs_config, data_lengths: lengths.as_deref() };
+                // What decoding and hashing the file takes. Of a Fountain file's
+                // droplets, one in twenty is a sum over half the file.
+                let strands = dna_file.data_strand_count as u64;
+                let per_check = if codec_kind == CodecKind::Fountain { 1_500 * strands + strands * strands } else { 1_000 * strands };
+                let spare = dna_file.data_strand_count - codec.strands_needed(dna_file.size, dna_file.data_strand_count);
+                let retried = retry_decode_within(&sorted.data, &sorted.parity, layout, RetryLimit { work, per_check, spare }, is_valid);
+                if !retried.valid {
+                    retries = format!("; {retried}");
+                }
+                retried.recovered
+            };
+
+            let failures = recovered.failures();
+            let recovery_manifest = manifest(&sorted, &recovered.strands.iter().map(Option::as_deref).collect::<Vec<_>>(), way, right.is_some());
+            let decoded = match right {
+                _ if recovery_manifest.recovered_strands == 0 => Err(format!("no data strands after ECC decode{failures}")),
+                Some(decoded) => Ok(decoded),
+                None => {
+                    let strands = recovered.strands.into_iter().flatten().map(Cow::into_owned).collect();
+                    codec.decode(&StrandCollection::from_strands(strands, dna_file.size)).map_err(|e| format!("codec decoding failed: {e}{failures}{retries}"))
+                }
+            };
+            let right = decoded.as_ref().is_ok_and(|decoded| is_right(decoded));
+            // What is said of a file that does not come back is of the way it
+            // was most likely to.
+            if right || first.is_none() {
+                first = Some(Attempt { decoded, recovery_manifest: RecoveryManifest { ecc_success: right, ..recovery_manifest }, said: format!("{failures}{retries}") });
             }
-            retried.recovered
-        };
-
-        let failures = recovered.failures();
-        // Real per-position signal: where correction actually changed bases,
-        // derived from the strands themselves rather than a profile estimate:
-        // one arbitrary raw read of each against what came of it.
-        let observed_errors = ObservedErrors::between(data_groups.iter().map(|group| group.first()), recovered.strands.iter().map(Option::as_deref));
-        let observed_error = observed_error_rate(&data_groups, &recovered.strands.iter().map(Option::as_deref).collect::<Vec<_>>());
-
-        let recovered_strands_count = recovered.strands.iter().flatten().count();
-        if recovered_strands_count == 0 {
-            return Err(format!("no data strands after ECC decode{failures}"));
+            if right {
+                break;
+            }
         }
-        let decoded = match right {
-            Some(decoded) => decoded,
-            None => {
-                let strands = recovered.strands.into_iter().flatten().map(Cow::into_owned).collect();
-                codec.decode(&StrandCollection::from_strands(strands, dna_file.size)).map_err(|e| format!("codec decoding failed: {e}{failures}{retries}"))?
-            }
+        let Some(Attempt { decoded, recovery_manifest, said }) = first else {
+            return Err(nothing.unwrap_or_else(|| "no reads were sorted".to_string()));
         };
-
-        // ── Verify content hash
-        let recovered_hash = Sha256::digest(&decoded)[..8].to_vec();
-
-        let ecc_success = recovered_hash == dna_file.content_hash;
-        let seq_profile = if self.simulate_noise {
-            self.noise_config.sequencing_profile.name().to_string()
-        } else {
-            "pristine".to_string()
-        };
-
-        let recovery_manifest = RecoveryManifest {
-            observed_error_rate: observed_error,
-            consensus_method: consensus_method.to_string(),
-            sequencing_profile: seq_profile,
-            recovered_strands: recovered_strands_count,
-            ecc_success,
-            observed_errors,
-        };
+        let decoded = decoded?;
+        let ecc_success = recovery_manifest.ecc_success;
 
         // Persist onto this object's own storage manifest (keyed by its
         // archive_id via the catalog entry, current or historical --
@@ -1816,8 +1941,8 @@ impl NucleOS {
 
         if !ecc_success {
             return Err(format!(
-                "content hash mismatch: data may be corrupted (expected {:?}, got {:?}){failures}{retries}",
-                &dna_file.content_hash, &recovered_hash
+                "content hash mismatch: data may be corrupted (expected {:?}, got {:?}){said}",
+                &dna_file.content_hash, &Sha256::digest(&decoded)[..8]
             ));
         }
 
@@ -1833,30 +1958,11 @@ impl NucleOS {
     /// hash prefix, so a reader holding only the strands can find out how
     /// the rest were written.
     pub fn archive_header(&self) -> nucle_codec::bootstrap::ArchiveHeader {
-        use nucle_codec::bootstrap::{codec_id, ArchiveHeader, FileEntry};
+        use nucle_codec::bootstrap::ArchiveHeader;
         let mut files: Vec<&DnaFile> = self.catalog.list();
         files.retain(|file| crate::pool_name::check_length(&file.filename).is_ok());
         files.sort_by(|a, b| a.filename.cmp(&b.filename));
-        let entries: Vec<FileEntry> = files
-            .iter()
-            .map(|f| {
-                let mut hash_prefix = [0u8; 4];
-                for (slot, b) in hash_prefix.iter_mut().zip(&f.content_hash) {
-                    *slot = *b;
-                }
-                FileEntry {
-                    name: f.filename.clone(),
-                    codec: codec_id(&f.codec),
-                    size: u32::try_from(f.size).unwrap_or(u32::MAX),
-                    version: f.version,
-                    data_strands: u32::try_from(f.data_strand_count).unwrap_or(u32::MAX),
-                    parity_strands: u32::try_from(f.parity_strand_count).unwrap_or(u32::MAX),
-                    hash_prefix,
-                    primer: f.primer_number(),
-                    rs_parity: Some(f.rs_parity_per_stripe.min(u8::MAX as usize) as u8),
-                }
-            })
-            .collect();
+        let entries: Vec<FileEntry> = files.iter().map(|f| file_entry(f)).collect();
         // The default codec is the one most files use.
         let mut counts = [0usize; 5];
         for e in &entries {
@@ -2189,6 +2295,9 @@ impl fmt::Display for PoolStatus {
                 writeln!(f, "Observed Error Rate: {:.4}%", r.observed_error_rate * 100.0)?;
                 writeln!(f, "Consensus Method:    {}", r.consensus_method)?;
                 writeln!(f, "Sequencing Profile:  {}", r.sequencing_profile)?;
+                if let Some(how) = &r.reads_sorted_by {
+                    writeln!(f, "Reads Sorted By:     {how}")?;
+                }
                 writeln!(f, "Recovered Strands:   {}", r.recovered_strands)?;
                 writeln!(f, "ECC Success:         {}", r.ecc_success)?;
                 if r.observed_errors.strands > 0 {

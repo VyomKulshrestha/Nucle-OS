@@ -36,7 +36,7 @@ use nucle_codec::base::{DnaCodec, DnaStrand, Nucleotide, StrandCollection};
 use nucle_codec::bootstrap::{
     codec_name, ArchiveHeader, FileEntry, CODEC_FOUNTAIN, CODEC_HEDGES, CODEC_TERNARY, CODEC_TERNARY_SCREENED, CODEC_YINYANG, CODEC_YINYANG_SCREENED,
 };
-use nucle_codec::fountain::FountainCodec;
+use nucle_codec::fountain::{FountainCodec, FountainConfig};
 use nucle_codec::hedges::HedgesCodec;
 use nucle_codec::screened::{ScreenedTernary, ScreenedYinYang};
 use nucle_codec::ternary::{TernaryCodec, TernaryConfig};
@@ -51,7 +51,7 @@ use nucle_ecc::reed_solomon::{ReedSolomon, RsConfig, MAX_PARITY};
 use nucle_index::locate::{Located, Motif, PrimerSearch};
 use nucle_index::primer::{PrimerLibrary, PrimerPair};
 use sha2::{Digest, Sha256};
-use std::borrow::Cow;
+use std::borrow::{Borrow, Cow};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -533,8 +533,9 @@ struct Sorted {
 }
 
 /// A Fountain strand's seed and consensus, whether a read of it was certain,
-/// and how many there were.
-type Droplet = (u64, DnaStrand, bool, usize);
+/// how many there were, and the share of them that agreed on the base they
+/// agreed on least.
+type Droplet = (u64, DnaStrand, bool, usize, f64);
 
 /// Codec, lengths of the data strands, parity per stripe, and how many data
 /// strands the file can do without.
@@ -569,11 +570,11 @@ impl Sorted {
 
 /// The strands found by each of `pairs`' primers, whose files' strands have
 /// these `lengths`.
-fn reads_by_pair<'a>(reads: &[DnaStrand], pairs: impl IntoIterator<Item = &'a PrimerPair>, lengths: Vec<Vec<usize>>) -> Vec<FileReads> {
+fn reads_by_pair<'a>(reads: &[impl Borrow<DnaStrand> + Sync], pairs: impl IntoIterator<Item = &'a PrimerPair>, lengths: Vec<Vec<usize>>) -> Vec<FileReads> {
     let pairs: Vec<&PrimerPair> = pairs.into_iter().collect();
     let search = PrimerSearch::new(pairs.iter().copied()).of_lengths(lengths);
     let mut groups = vec![FileReads::default(); pairs.len()];
-    let (certain, doubtful): (Vec<Located>, Vec<Located>) = parallel_map(reads, |read| search.locate(read)).into_iter().flatten().partition(|found| found.certain);
+    let (certain, doubtful): (Vec<Located>, Vec<Located>) = parallel_map(reads, |read| search.locate(read.borrow())).into_iter().flatten().partition(|found| found.certain);
     for found in certain {
         groups[found.pair].strands.push(found.strand);
         groups[found.pair].certain += 1;
@@ -990,8 +991,9 @@ impl Looks {
                 (Starts::new(starts.iter().map(Vec::as_slice), slots.start_len), slots.lengths)
             }
             CODEC_FOUNTAIN => {
-                let len = FountainCodec::default_codec().strand_length(entry.size as usize, 0)?;
-                (Starts::Seeds(droplet_seeds(data)), vec![len; strand_count(entry)])
+                let codec = FountainCodec::default_codec();
+                let len = codec.strand_length(entry.size as usize, 0)?;
+                (Starts::Seeds(droplet_seeds(&codec, data)), vec![len; strand_count(entry)])
             }
             _ => return None,
         };
@@ -1013,9 +1015,9 @@ impl Looks {
 /// that are passed over because their strand would be hard to make. A strand
 /// of parity, or one that was read wrong, starts with a number far past the
 /// last.
-fn droplet_seeds(droplets: usize) -> std::ops::Range<u64> {
+fn droplet_seeds(codec: &FountainCodec, droplets: usize) -> std::ops::Range<u64> {
     const SEEDS_PER_DROPLET: u64 = 100_000_000;
-    let first = FountainCodec::default_codec().config().seed;
+    let first = codec.config().seed;
     first..first + SEEDS_PER_DROPLET * (droplets as u64 + 1)
 }
 
@@ -1024,6 +1026,12 @@ fn droplet_seeds(droplets: usize) -> std::ops::Range<u64> {
 /// counts are allocated for. `work` is for decoding it again with other
 /// strands left out ([`RetryLimit`]).
 fn rebuild(reads: &FileReads, tried: &Tried, entry: &FileEntry, header_parity: usize, work: u64) -> Result<Vec<u8>, usize> {
+    rebuild_with(&FountainCodec::default_codec(), reads, tried, entry, header_parity, work)
+}
+
+/// The same, for a Fountain file whose droplets were drawn as `fountain`
+/// draws them.
+fn rebuild_with(fountain: &FountainCodec, reads: &FileReads, tried: &Tried, entry: &FileEntry, header_parity: usize, work: u64) -> Result<Vec<u8>, usize> {
     // The size gives the data strands; a header that kept 16 bits can have
     // cut the count itself by one. Only Fountain's is open.
     let data = match entry.codec {
@@ -1043,7 +1051,7 @@ fn rebuild(reads: &FileReads, tried: &Tried, entry: &FileEntry, header_parity: u
             CODEC_YINYANG => rebuild_numbered((reads, sorted), entry, data, (header_parity, work), &yin_yang, |i| yin_yang.number_bases(i).ok()),
             CODEC_YINYANG_SCREENED => rebuild_screened((reads, sorted), entry, data, (header_parity, work), Screened::YinYang),
             CODEC_TERNARY_SCREENED => rebuild_screened((reads, sorted), entry, data, (header_parity, work), Screened::Ternary),
-            CODEC_FOUNTAIN => rebuild_fountain((reads, sorted), entry, data, header_parity, work),
+            CODEC_FOUNTAIN => rebuild_fountain((reads, sorted), fountain, entry, data, (header_parity, work)),
             _ => Err(0),
         }
     };
@@ -1420,30 +1428,33 @@ fn screened_ternary_slots(size: usize, data: usize, parity_per_stripe: usize) ->
     slots.lengths[data..].iter_mut().for_each(|len| *len = ScreenedTernary::parity_bases(*len));
     Some(slots.of_ternary())
 }
+/// Droplets of a file small enough to leave its thinnest out one at a time.
+/// Solving one of 1,000 takes milliseconds, and one of 20,000 seconds.
+const SMALL_FOUNTAIN: usize = 1_000;
 
 /// A Fountain file, whose droplets start with their seed.
-fn rebuild_fountain((reads, sorted): (&FileReads, &Sorted), entry: &FileEntry, data: usize, header_parity: usize, work: u64) -> Result<Vec<u8>, usize> {
-    let codec = FountainCodec::default_codec();
-    let (size, seeds) = (entry.size as usize, droplet_seeds(data));
+fn rebuild_fountain((reads, sorted): (&FileReads, &Sorted), codec: &FountainCodec, entry: &FileEntry, data: usize, (header_parity, work): (usize, u64)) -> Result<Vec<u8>, usize> {
+    let (size, seeds) = (entry.size as usize, droplet_seeds(codec, data));
     let len = codec.strand_length(size, 0).ok_or(0usize)?;
     let clusters = sorted.clusters(reads);
     let named = sorted.droplets.get_or_init(|| {
         let name = |cluster: &Vec<usize>| {
             let group = reads.voters(cluster);
             let consensus = build_consensus_with_length(&group[..group.len().min(NAMING_READS)], len)?;
-            Some((FountainCodec::seed_of(&consensus.sequence)?, consensus.sequence, cluster.iter().any(|&i| i < reads.certain), group.len()))
+            let agreed = consensus.confidence.iter().copied().fold(1.0, f64::min);
+            Some((FountainCodec::seed_of(&consensus.sequence)?, consensus.sequence, cluster.iter().any(|&i| i < reads.certain), group.len(), agreed))
         };
         parallel_map(clusters, name).into_iter().flatten().collect()
     });
     // How many reads each droplet has, and its consensus: of two clusters
     // that give one seed, the one with reads that are certain, or the first.
     let mut droplets: BTreeMap<u64, usize> = BTreeMap::new();
-    let mut votes: HashMap<u64, (bool, DnaStrand)> = HashMap::new();
-    for (seed, consensus, certain, group) in named.iter().filter(|(seed, ..)| seeds.contains(seed)).cloned() {
+    let mut votes: HashMap<u64, (bool, DnaStrand, f64)> = HashMap::new();
+    for (seed, consensus, certain, group, agreed) in named.iter().filter(|(seed, ..)| seeds.contains(seed)).cloned() {
         *droplets.entry(seed).or_default() += group;
-        let vote = votes.entry(seed).or_insert((certain, consensus.clone()));
+        let vote = votes.entry(seed).or_insert((certain, consensus.clone(), agreed));
         if certain && !vote.0 {
-            *vote = (certain, consensus);
+            *vote = (certain, consensus, agreed);
         }
     }
 
@@ -1454,7 +1465,7 @@ fn rebuild_fountain((reads, sorted): (&FileReads, &Sorted), entry: &FileEntry, d
         let lengths = vec![len; data];
         let restored = parity_per_stripe(entry, data, header_parity)
             .into_iter()
-            .find_map(|p| decode_slots((reads, sorted, clusters), (&numbers, &lengths, p), &codec, entry, work).1);
+            .find_map(|p| decode_slots((reads, sorted, clusters), (&numbers, &lengths, p), codec, entry, work).1);
         if let Some(bytes) = restored {
             return Ok(bytes);
         }
@@ -1466,19 +1477,375 @@ fn rebuild_fountain((reads, sorted): (&FileReads, &Sorted), entry: &FileEntry, d
     const LEFT_OUT: usize = 64;
     let mut by_support: Vec<(&u64, &usize)> = droplets.iter().collect();
     by_support.sort_by_key(|&(_, reads)| std::cmp::Reverse(reads));
-    let mut strands: Vec<DnaStrand> = by_support.iter().map(|(seed, _)| votes[*seed].1.clone()).collect();
-    for left_out in 0..=LEFT_OUT {
-        if strands.len() < codec.segment_count(size) {
-            break;
+    let strands: Vec<DnaStrand> = by_support.iter().map(|(seed, _)| votes[*seed].1.clone()).collect();
+    let most_left_out = strands.len().saturating_sub(codec.segment_count(size));
+    // A large file has hundreds that were read once or twice, dozens of them
+    // wrong: leave out all with one read, all with up to two, and so on.
+    let thinner = |reads: usize| by_support.iter().filter(|(_, &had)| had <= reads).count();
+    let mut left_out: Vec<usize> = (1..=by_support.last().map_or(0, |(_, &fewest)| fewest) + 16).map(thinner).collect();
+    if strands.len() <= SMALL_FOUNTAIN {
+        left_out.extend(1..=LEFT_OUT);
+    }
+    left_out.push(0);
+    left_out.sort_unstable();
+    left_out.dedup();
+    // One that was read wrong can have many reads, but they agree less.
+    let mut by_agreement: Vec<&u64> = droplets.keys().collect();
+    by_agreement.sort_by(|a, b| votes[*b].2.total_cmp(&votes[*a].2));
+    let agreeing: Vec<DnaStrand> = by_agreement.iter().map(|seed| votes[*seed].1.clone()).collect();
+    if strands.len() >= codec.segment_count(size) {
+        for (strands, least) in [(&strands, 0), (&agreeing, 1)] {
+            for &left_out in left_out.iter().filter(|&&left_out| (least..=most_left_out).contains(&left_out)) {
+                if let Some(bytes) = decode_right(codec, strands[..strands.len() - left_out].to_vec(), left_out > 0, entry) {
+                    return Ok(bytes);
+                }
+            }
         }
-        if let Some(bytes) = decode_right(&codec, strands.clone(), left_out > 0, entry) {
-            return Ok(bytes);
-        }
-        strands.pop();
     }
     // The parity strands have no seed to be counted by.
     Err(droplets.len() + entry.parity_strands as usize)
 }
+
+/// A file's reads by the strand they are of, for the pool's own read path to
+/// vote and correct. No parity where its place is not known.
+pub(crate) struct StrandReads {
+    pub data: Vec<Vec<DnaStrand>>,
+    pub parity: Vec<Vec<DnaStrand>>,
+    /// How they were told, if by what they hold.
+    told: Option<Told>,
+}
+
+/// What reads were told by.
+struct Told {
+    /// Bases of a strand that say its number.
+    number: usize,
+    /// Data strands that start as another strand does. A parity strand starts
+    /// with a sum of numbers, which can be one of them. Its reads are then
+    /// with those of the data strand too.
+    shared: Vec<bool>,
+    /// Reads that start as no strand does, if that was all that was looked at.
+    rest: Vec<DnaStrand>,
+}
+
+/// Places further along a strand where reads of it are compared, by 16 bases,
+/// which may lie up to two off.
+const COMPARED: usize = 16;
+
+fn compared_at(number: usize) -> [usize; 3] {
+    [number, number + 2 * COMPARED, number + 4 * COMPARED]
+}
+
+fn off_by_two(from: usize) -> [usize; 5] {
+    [from, from - 1, from + 1, from - 2, from + 2]
+}
+
+impl StrandReads {
+    pub(crate) fn new(data: Vec<Vec<DnaStrand>>, parity: Vec<Vec<DnaStrand>>) -> Self {
+        Self { data, parity, told: None }
+    }
+
+    /// Every read of a data strand with the strand it is of, now that these
+    /// are known, for what is counted of a file's reads. Those that were told
+    /// by what they hold are looked at again. An error in a number makes a
+    /// read start as no strand does, or as another. A read is of the strand
+    /// that has the same bases further on, and where several do, of its own if
+    /// that is one of them. One that is like none is badly read, unless its
+    /// strand's start is shared: then it is of the other, a parity strand.
+    pub(crate) fn placed<'a>(&'a self, strands: &[Option<&DnaStrand>]) -> Vec<(usize, &'a DnaStrand)> {
+        let sorted = self.data.iter().enumerate().flat_map(|(i, group)| group.iter().map(move |read| (i, read)));
+        let Some(told) = &self.told else { return sorted.collect() };
+        let from = compared_at(told.number);
+        // Nothing for bases that several strands have.
+        let mut known: [HashMap<&[Nucleotide], Option<usize>>; 3] = Default::default();
+        for (i, strand) in strands.iter().enumerate() {
+            for (from, known) in from.iter().zip(&mut known) {
+                if let Some(bases) = strand.and_then(|strand| strand.bases().get(*from..from + COMPARED)) {
+                    known.entry(bases).and_modify(|strand| *strand = None).or_insert(Some(i));
+                }
+            }
+        }
+        let is_of = |read: &DnaStrand, strand: &DnaStrand| {
+            from.iter().any(|&from| strand.bases().get(from..from + COMPARED).is_some_and(|bases| off_by_two(from).iter().any(|&at| read.bases().get(at..at + COMPARED) == Some(bases))))
+        };
+        let strand_of = |read: &DnaStrand| {
+            from.iter().zip(&known).find_map(|(&from, known)| off_by_two(from).iter().find_map(|&at| *known.get(read.bases().get(at..at + COMPARED)?)?))
+        };
+        let checked = sorted.filter_map(|(i, read)| match strands.get(i).copied().flatten() {
+            Some(strand) if is_of(read, strand) => Some((i, read)),
+            _ => Some((strand_of(read).or_else(|| (!told.shared[i]).then_some(i))?, read)),
+        });
+        checked.chain(told.rest.iter().filter_map(|read| Some((strand_of(read)?, read)))).collect()
+    }
+}
+
+/// The strands reads are of, from the ones `told` by their start, some of them
+/// wrongly: each goes with the strand that most of the reads are told to be of
+/// that have a stretch in common with it, at the same place or up to two off.
+/// Only those that start as no strand does, unless `all`.
+fn by_their_like(reads: &[DnaStrand], told: Vec<Vec<usize>>, number: usize, all: bool) -> Vec<Vec<usize>> {
+    /// Bases of a stretch, and from one to the next. Two reads with 6 errors in
+    /// 100 bases have one stretch in seven the same.
+    const STRETCH: usize = 16;
+    const STEP: usize = 8;
+    /// Strands kept for one stretch: where more have it, it says little.
+    const MOST: usize = 4;
+    let stretches = |read: &DnaStrand| (number..read.len().saturating_sub(STRETCH + 1)).step_by(STEP);
+    // Of each stretch and place, the strands with it and how many reads told to
+    // be of them have it.
+    type Having = Vec<(usize, u32)>;
+    let mut seen: HashMap<(usize, &[Nucleotide]), Having> = HashMap::new();
+    for (read, of) in reads.iter().zip(&told) {
+        let &[slot] = &of[..] else { continue };
+        for from in stretches(read) {
+            let of = seen.entry((from, &read.bases()[from..from + STRETCH])).or_default();
+            if let Some((_, count)) = of.iter_mut().find(|(other, _)| *other == slot) {
+                *count += 1;
+            } else if of.len() <= MOST {
+                of.push((slot, 1));
+            }
+        }
+    }
+    parallel_map(&(0..reads.len()).collect::<Vec<_>>(), |&i| {
+        let (read, of) = (&reads[i], &told[i]);
+        if !all && !of.is_empty() {
+            return of.clone();
+        }
+        let mut votes: Having = of.iter().map(|&slot| (slot, 1)).collect();
+        for from in stretches(read) {
+            for at in off_by_two(from) {
+                let Some(others) = read.bases().get(at..at + STRETCH).and_then(|bases| seen.get(&(from, bases))).filter(|others| others.len() <= MOST) else { continue };
+                for &(slot, count) in others {
+                    // Not its own vote.
+                    let count = count - u32::from(at == from && of[..] == [slot]);
+                    match votes.iter_mut().find(|(other, _)| *other == slot) {
+                        Some((_, votes)) => *votes += count,
+                        None => votes.push((slot, count)),
+                    }
+                }
+            }
+        }
+        let most = votes.iter().map(|&(_, votes)| votes).max().unwrap_or(0);
+        // Strands with the same contents have the same stretches. So a read
+        // stays with the one it starts as unless that has far less for it, and
+        // one that starts as none goes nowhere if two are about as good.
+        votes.sort_by_key(|&(_, votes)| std::cmp::Reverse(votes));
+        let half = |votes: u32| 2 * votes >= most;
+        match votes.first() {
+            _ if votes.iter().any(|&(slot, votes)| half(votes) && of.contains(&slot)) => of.clone(),
+            Some(&(slot, _)) if !votes.iter().skip(1).any(|&(_, votes)| half(votes)) => vec![slot],
+            _ => of.clone(),
+        }
+    })
+}
+
+/// The strand whose start `read` has with one base wrong, lost or gained, if
+/// there is only one.
+fn one_error_off(starts: &HashMap<Vec<Nucleotide>, Vec<usize>>, len: usize, read: &[Nucleotide]) -> Option<usize> {
+    let bases = read.get(..=len)?;
+    let mut found = None;
+    let mut only = |start: &[Nucleotide]| match (starts.get(start).map(Vec::as_slice), found) {
+        (None, _) => true,
+        (Some([strand]), None) => {
+            found = Some(*strand);
+            true
+        }
+        (Some([strand]), Some(before)) => *strand == before,
+        _ => false,
+    };
+    let mut start = Vec::with_capacity(len);
+    for at in 0..len {
+        for base in Nucleotide::ALL {
+            // As another base, and lost.
+            for after in [&bases[at + 1..len], &bases[at..len - 1]] {
+                start.clear();
+                start.extend(bases[..at].iter().chain([&base]).chain(after));
+                if !only(&start) {
+                    return None;
+                }
+            }
+        }
+        start.clear();
+        start.extend(bases[..at].iter().chain(&bases[at + 1..]));
+        if !only(&start) {
+            return None;
+        }
+    }
+    found
+}
+
+/// One file's reads out of all that a sequencer gave of a tube, to be sorted
+/// by strand as [`restore_from_reads`] sorts them, with a catalog entry in
+/// place of the header.
+pub(crate) struct PoolReads<'a> {
+    reads: FileReads,
+    entry: &'a FileEntry,
+    /// How its droplets are drawn, if it is a Fountain file.
+    fountain: FountainConfig,
+}
+
+impl<'a> PoolReads<'a> {
+    /// The reads that `pair`'s primers pick.
+    pub(crate) fn find(reads: &[impl Borrow<DnaStrand> + Sync], pair: &PrimerPair, entry: &'a FileEntry, fountain: Option<&FountainConfig>) -> Self {
+        let fountain = fountain.cloned().unwrap_or_default();
+        let lengths = match entry.codec {
+            CODEC_FOUNTAIN => FountainCodec::new(fountain.clone()).strand_length(entry.size as usize, 0).into_iter().collect(),
+            _ => strand_lengths(entry),
+        };
+        let found = reads_by_pair(reads, [pair], vec![lengths]).swap_remove(0);
+        Self { reads: found, entry, fountain }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.reads.strands.is_empty()
+    }
+
+    /// The file, as [`restore_from_reads`] rebuilds it, or how many of its reads
+    /// were looked at. Every way that has to find it is tried, which takes the
+    /// longest where none does.
+    pub(crate) fn rebuilt(&self, work: u64) -> Result<Vec<u8>, usize> {
+        let parity = usize::from(self.entry.rs_parity.unwrap_or_default());
+        rebuild_with(&FountainCodec::new(self.fountain.clone()), &self.reads, &Tried::new(strand_count(self.entry)), self.entry, parity, work)
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.reads.strands.len()
+    }
+
+    /// How the file's strands start and how long they are, and whether a start
+    /// that is one base off says as much. HEDGES numbers have a base for each
+    /// bit, so few others are that near. The others' numbers lie close
+    /// together. Nothing for Fountain, whose droplets start with their seeds,
+    /// and for `ternary-screened`, whose parity strands have to be undone first.
+    fn slots(&self) -> Option<(Slots, bool)> {
+        let (size, data) = (self.entry.size as usize, self.entry.data_strands as usize);
+        let numbered = |codec: &dyn DnaCodec, number: &dyn Fn(usize) -> Option<Vec<Nucleotide>>| {
+            let lengths: Vec<usize> = (0..data).map(|i| codec.strand_length(size, i)).collect::<Option<_>>()?;
+            let numbers: Vec<Vec<Nucleotide>> = (0..data).map(number).collect::<Option<_>>()?;
+            Some((Slots::new(&numbers, &lengths, usize::from(self.entry.rs_parity.unwrap_or_default())), false))
+        };
+        match self.entry.codec {
+            CODEC_HEDGES => {
+                let strands = strand_count(self.entry);
+                let codec = hedges_codec_for(data, strands - data);
+                let start_len = 8 * codec.index_bytes();
+                let start = |i: usize| Some(codec.strand_for(u32::try_from(i).ok()?, &[]).bases()[..start_len].to_vec());
+                let by_start = (0..strands).filter_map(|i| Some((start(i)?, vec![i]))).collect();
+                Some((Slots { data, by_start, start_len, lengths: vec![codec.strand_len(); strands], first_copy: strands, without_repeats: false }, true))
+            }
+            CODEC_TERNARY => {
+                let codec = TernaryCodec::new(TernaryConfig::no_overlap());
+                let (slots, one_off) = numbered(&codec, &|i| codec.number_bases(i).ok())?;
+                Some((slots.of_ternary(), one_off))
+            }
+            CODEC_YINYANG_SCREENED => {
+                let strands = strand_count(self.entry).min(ScreenedYinYang::MAX_STRANDS);
+                let by_start = (0..strands).flat_map(|i| ScreenedYinYang::starts(i).map(move |start| (start, vec![i]))).collect();
+                let lengths = vec![ScreenedYinYang::STRAND_BASES; strands];
+                Some((Slots { data, by_start, start_len: ScreenedYinYang::START_BASES, lengths, first_copy: strands, without_repeats: false }, false))
+            }
+            CODEC_YINYANG => {
+                let codec = YinYangCodec::new(YinYangConfig::default());
+                numbered(&codec, &|i| codec.number_bases(i).ok())
+            }
+            _ => None,
+        }
+    }
+
+    /// The reads of each strand, told by their first bases alone, if enough
+    /// start as one of the strands does. That is a look in a table for each
+    /// read. [`Self::rebuilt`] compares the reads with each other, or decodes
+    /// them all, and spends most of its time on the few that are no whole
+    /// strand.
+    pub(crate) fn by_start(&self) -> Option<StrandReads> {
+        let (data, reads) = (self.entry.data_strands as usize, &self.reads.strands);
+        let (slots, one_off) = self.slots()?;
+        let told = parallel_map(reads, |read| {
+            let near = |slot: &usize| slots.lengths[*slot].abs_diff(read.len()) <= read.len() / 10 + 4;
+            match slots.starting_as(read) {
+                Some(alike) => alike.into_iter().filter(near).collect(),
+                None if one_off => one_error_off(&slots.by_start, slots.start_len, read.bases()).into_iter().collect(),
+                None => Vec::new(),
+            }
+        });
+        let fit = told.iter().filter(|of| !of.is_empty()).count();
+        if 5 * fit < 2 * reads.len() {
+            return None;
+        }
+        // Of clean reads, all but a few start right. Of noisy ones many do not,
+        // and some start as another strand, so there each read goes where the
+        // reads that are like it do.
+        let told = if 5 * fit < 4 * reads.len() { by_their_like(reads, told, slots.start_len, !one_off) } else { told };
+        let mut members: Vec<Vec<usize>> = vec![Vec::new(); slots.lengths.len()];
+        for (i, of) in told.iter().enumerate() {
+            of.iter().for_each(|&slot| members[slot].push(i));
+        }
+        let rest: Vec<usize> = (0..reads.len()).filter(|&i| told[i].is_empty()).collect();
+        let shared = slots.shared();
+        // Which of two strands that start alike a read is of, the start does not
+        // say. The parity makes up for a few. But every parity strand of a
+        // Yin-Yang file starts as one of data does.
+        if 4 * shared.iter().filter(|&&shared| shared).count() > shared.len() - data {
+            return None;
+        }
+        let mut groups = parallel_map(&(0..members.len()).collect::<Vec<_>>(), |&slot| {
+            let group = self.reads.voters(&members[slot]);
+            // Of two strands in one group, the reads of each together, as they
+            // are when all reads are sorted by likeness.
+            if !shared[slot] {
+                return group;
+            }
+            cluster_reads(&group, &ClusterConfig::fitted(&group)).into_iter().flatten().map(|i| group[i].clone()).collect()
+        });
+        let parity = groups.split_off(data);
+        let rest = rest.into_iter().map(|i| reads[i].clone()).collect();
+        Some(StrandReads { data: groups, parity, told: Some(Told { number: slots.start_len, shared, rest }) })
+    }
+
+    /// The reads of each of the file's data strands, which are `written`, for
+    /// what is counted of a file's reads once it is there.
+    pub(crate) fn of_written(&self, written: &[DnaStrand]) -> StrandReads {
+        let slots = self.slots().map_or_else(|| self.droplet_slots(written), |(slots, _)| slots);
+        let mut data = vec![Vec::new(); written.len()];
+        let mut rest = Vec::new();
+        for read in &self.reads.strands {
+            let of = read.bases().get(..slots.start_len).and_then(|start| slots.by_start.get(start)).and_then(|of| of.iter().find(|&&slot| slot < written.len()));
+            of.map_or(&mut rest, |&slot| &mut data[slot]).push(read.clone());
+        }
+        StrandReads { data, parity: Vec::new(), told: Some(Told { number: slots.start_len, shared: slots.shared(), rest }) }
+    }
+
+    fn droplet_slots(&self, written: &[DnaStrand]) -> Slots {
+        let seeds: Vec<Vec<Nucleotide>> = written.iter().map(|droplet| droplet.bases()[..SEED_BASES.min(droplet.len())].to_vec()).collect();
+        let lengths: Vec<usize> = written.iter().map(DnaStrand::len).collect();
+        Slots::new(&seeds, &lengths, usize::from(self.entry.rs_parity.unwrap_or_default()))
+    }
+
+    /// The reads of each of the data strands that a trial has `written`, as a
+    /// read of the pool sorts them: by their start, or else by likeness, each
+    /// cluster told by its consensus.
+    pub(crate) fn as_a_read_sorts(&self, written: &[DnaStrand]) -> Vec<Vec<DnaStrand>> {
+        if let Some(sorted) = self.by_start() {
+            return sorted.data;
+        }
+        let found = &self.reads;
+        if self.entry.codec == CODEC_HEDGES {
+            let strands = strand_count(self.entry);
+            let codec = hedges_codec_for(written.len(), strands - written.len());
+            let mut members: Vec<Vec<usize>> = vec![Vec::new(); strands];
+            for named in hedges_named(found, &codec, strands).0 {
+                if let Some(slot) = named.strand.and_then(|(index, _)| members.get_mut(index as usize)) {
+                    slot.extend(named.members);
+                }
+            }
+            return parallel_map(&members[..written.len()], |members| found.voters(members));
+        }
+        let slots = self.slots().map_or_else(|| self.droplet_slots(written), |(slots, _)| slots);
+        slots.sort(found, Sorted::default().clusters(found), PlaceBy::Start).0
+    }
+}
+
+/// Bases of a droplet's seed, which its strand starts with.
+const SEED_BASES: usize = 32;
 
 /// Sorts reads by the strands of a file, given by how they start and how long
 /// they are, votes and corrects these as a pool's own are, and decodes the
@@ -1625,6 +1992,17 @@ impl Slots {
     /// Whether a strand of ternary can have one base twice in a row.
     fn can_repeat(&self, slot: usize) -> bool {
         slot >= self.data && slot < self.first_copy
+    }
+
+    /// Whether another strand of about its length starts as each one does.
+    fn shared(&self) -> Vec<bool> {
+        let mut shared = vec![false; self.lengths.len()];
+        for slots in self.by_start.values().filter(|slots| slots.len() > 1) {
+            for &slot in slots {
+                shared[slot] = slots.iter().any(|&other| other != slot && (!self.without_repeats || self.can_repeat(slot) == self.can_repeat(other)) && self.lengths[slot].abs_diff(self.lengths[other]) <= self.lengths[slot] / 10 + 4);
+            }
+        }
+        shared
     }
 
     /// Clusters taken apart that hold the reads of several strands, if any
@@ -1862,8 +2240,19 @@ mod tests {
 
     /// `copies` reads of every strand through `profile`'s realistic channel.
     fn reads_of(strands: &[DnaStrand], profile: HardwareProfile, copies: u32, seed: u64) -> Vec<DnaStrand> {
+        reads_through(SimulationConfig::realistic(profile, copies, seed), strands)
+    }
+
+    /// Reads through the older channel, in which a strand is read about as often
+    /// as any other of its pool and each read has errors of its own. For tests of
+    /// which reads belong together, and not of how many strands are left wrong.
+    fn evenly_read(strands: &[DnaStrand], profile: HardwareProfile, copies: u32, seed: u64) -> Vec<DnaStrand> {
+        reads_through(SimulationConfig::independent_copies(profile, copies, seed), strands)
+    }
+
+    fn reads_through(channel: SimulationConfig, strands: &[DnaStrand]) -> Vec<DnaStrand> {
         let collection = StrandCollection::from_strands(strands.to_vec(), 0);
-        let result = NoiseEngine::new(SimulationConfig::realistic(profile, copies, seed)).simulate(&collection);
+        let result = NoiseEngine::new(channel).simulate(&collection);
         result.pool.strands.into_iter().filter(|s| s.is_intact).map(|s| s.sequence).collect()
     }
 
@@ -1916,12 +2305,7 @@ mod tests {
             DnaStrand::from_str("TGCATCAGTCAGACTGCATG").unwrap(),
         );
         let ordered: Vec<DnaStrand> = os.strands_with_header().unwrap().iter().map(|s| flank.tag_strand(s)).collect();
-        // The header has no parity, and one strand of it without a read is the
-        // end of it. The older channel leaves none unread, so this tests the
-        // flanks and not that.
-        let result = NoiseEngine::new(SimulationConfig::independent_copies(HardwareProfile::OxfordNanopore, 12, 11))
-            .simulate(&StrandCollection::from_strands(ordered, 0));
-        let reads: Vec<DnaStrand> = result.pool.strands.into_iter().filter(|s| s.is_intact && !s.is_truncated).map(|s| s.sequence).collect();
+        let reads = reads_of(&ordered, HardwareProfile::OxfordNanopore, 12, 11);
         let report = restore_from_reads(&reads, Some(&flank)).unwrap();
         let got: Vec<(&str, Option<&[u8]>)> = report.files.iter().map(|f| (f.name.as_str(), f.bytes.as_deref())).collect();
         assert_eq!(got, vec![("pilot/a.bin", Some(&a[..])), ("pilot/b.bin", Some(&b[..]))], "{:?}", report.files);
@@ -1930,6 +2314,95 @@ mod tests {
         assert!(restore_from_reads(&reads, None).unwrap().files.iter().all(|f| f.bytes.is_some()));
         let other = PrimerPair::new("other", DnaStrand::from_str("GATTGCCAACTGGTACCTTG").unwrap(), DnaStrand::from_str("CCTAGTTGACAGGCAATCGT").unwrap());
         assert!(restore_from_reads(&reads, Some(&other)).unwrap_err().contains("none of the"));
+    }
+
+    /// Reads of a HEDGES file are told by the number they start with, if most
+    /// have it right. Those that do not are the ones with errors, and what is
+    /// counted of the reads has to have them, each with its own strand.
+    #[test]
+    fn reads_whose_number_was_misread_are_placed_once_the_strands_are_known() {
+        let bytes = data(1600, 4);
+        let mut os = NucleOS::new(4);
+        os.dna_write_with_codec("f", &bytes, 0, CodecKind::Hedges).unwrap();
+        let header = os.archive_header();
+        let written: Vec<DnaStrand> = os.pool.get_data_strands(&os.catalog.get_by_name("f").unwrap().file_id).into_iter().cloned().collect();
+        let pair = &library(1).primers[0];
+        let inner: Vec<DnaStrand> = written.iter().map(|strand| pair.untag_strand(strand).unwrap()).collect();
+        let result = NoiseEngine::new(SimulationConfig::realistic(HardwareProfile::ArrayLowFidelity, 12, 9)).simulate(&StrandCollection::from_strands(written, 0));
+        let reads: Vec<DnaStrand> = result.pool.strands.iter().map(|read| read.sequence.clone()).collect();
+
+        let found = PoolReads::find(&reads, pair, &header.files[0], None);
+        let sorted = found.by_start().unwrap();
+        let start = |read: &&DnaStrand| inner.iter().any(|strand| read.bases().starts_with(&strand.bases()[..16]));
+        let wrong = found.reads.strands.iter().filter(|read| !start(read)).count();
+        assert!(10 * wrong > found.reads.strands.len(), "{wrong} of {} reads have an error in the number", found.reads.strands.len());
+        let placed = sorted.placed(&inner.iter().map(Some).collect::<Vec<_>>());
+        assert!(100 * placed.len() > 98 * found.reads.strands.len(), "{} of {} were placed", placed.len(), found.reads.strands.len());
+        // The simulation knows which strand each read is of.
+        let from: HashMap<DnaStrand, usize> =
+            result.pool.strands.iter().flat_map(|read| PoolReads::find(&[&read.sequence], pair, &header.files[0], None).reads.strands.into_iter().map(|strand| (strand, read.source))).collect();
+        let astray = placed.iter().filter(|(strand, read)| from[*read] != *strand).count();
+        assert_eq!(astray, 0, "of {}", placed.len());
+    }
+
+    /// Of a large file, many strands are read once or twice, and dozens of
+    /// those wrong. With a droplet lost the parity is of no use, and 64 were
+    /// left out at most.
+    #[test]
+    fn a_large_fountain_file_comes_back_with_dozens_of_droplets_read_once_and_wrong() {
+        let bytes = data(32_000, 9).iter().zip(0u32..).map(|(byte, i)| byte ^ (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect::<Vec<u8>>();
+        let mut os = NucleOS::new(4);
+        os.dna_write_with_codec("f", &bytes, 0, CodecKind::Fountain).unwrap();
+        let header = os.archive_header();
+        let written = os.pool.get_data_strands(&os.catalog.get_by_name("f").unwrap().file_id);
+        let mut reads: Vec<DnaStrand> = Vec::new();
+        for (i, strand) in written.iter().enumerate() {
+            match i % 30 {
+                // Lost, and read once, with an error past the seed.
+                7 if i < 90 => {}
+                11 => {
+                    let mut wrong = strand.bases().to_vec();
+                    wrong[80] = wrong[80].complement();
+                    reads.push(DnaStrand::new(wrong));
+                }
+                _ => reads.extend([(*strand).clone(), (*strand).clone(), (*strand).clone()]),
+            }
+        }
+        let wrong = written.len() / 30;
+        assert!(wrong > 64, "{wrong}");
+        let found = PoolReads::find(&reads, &library(1).primers[0], &header.files[0], None);
+        assert_eq!(found.rebuilt(RETRY_WORK).as_ref(), Ok(&bytes));
+    }
+
+    #[test]
+    fn a_start_with_one_error_is_told_if_it_is_near_one_strand_only() {
+        let bases = |text: &str| DnaStrand::from_str(text).unwrap().bases().to_vec();
+        let starts: HashMap<Vec<Nucleotide>, Vec<usize>> = [("ACGTACGT", vec![0]), ("ACGTACGA", vec![1]), ("TTGGCCAA", vec![2]), ("GGGGTTTT", vec![3, 4])].map(|(start, of)| (bases(start), of)).into();
+        let told = |read: &str| one_error_off(&starts, 8, &bases(read));
+        // One base read as another, lost, and gained.
+        assert_eq!((told("TTGCCCAAG"), told("TTGGCAAGC"), told("TTGGGCCAAG")), (Some(2), Some(2), Some(2)));
+        // Between two strands, near one of two that start alike, two errors
+        // off, and too short to say.
+        assert_eq!((told("ACGTACGCA"), told("GGGCTTTTA"), told("TTCCCCAAG"), told("TTGGCCA")), (None, None, None, None));
+    }
+
+    /// Reads of HEDGES strands with one payload are the same past the number
+    /// and the few bases it still changes.
+    #[test]
+    fn reads_of_strands_with_the_same_contents_stay_with_their_numbers() {
+        for codec in [CodecKind::Hedges, CodecKind::Ternary] {
+            let mut os = NucleOS::new(4);
+            os.dna_write_with_codec("f", &[42; 1600], 0, codec).unwrap();
+            let header = os.archive_header();
+            let written: Vec<DnaStrand> = os.pool.get_data_strands(&os.catalog.get_by_name("f").unwrap().file_id).into_iter().cloned().collect();
+            let mut had = vec![0; written.len()];
+            let result = NoiseEngine::new(SimulationConfig::realistic(HardwareProfile::OxfordNanopore, 12, 9)).simulate(&StrandCollection::from_strands(written, 0));
+            result.pool.strands.iter().for_each(|read| had[read.source] += 1);
+            let reads: Vec<DnaStrand> = result.pool.strands.iter().map(|read| read.sequence.clone()).collect();
+            let sorted = PoolReads::find(&reads, &library(1).primers[0], &header.files[0], None).by_start().unwrap();
+            let robbed = sorted.data.iter().zip(&had).filter(|(group, &had)| 3 * group.len() < had).count();
+            assert!(10 * robbed < had.len(), "{codec:?}: {robbed} of {} strands have less than a third of their reads", had.len());
+        }
     }
 
     /// A header is whatever the reads say it is. Counts of 4,294,967,295
@@ -2063,7 +2536,7 @@ mod tests {
         };
         let mut os = NucleOS::new(4);
         os.dna_write_with_codec("a", &data(60, 1), 4, CodecKind::Ternary).unwrap();
-        let first = reads_of(&os.strands_with_header().unwrap(), HardwareProfile::OxfordNanopore, 40, 1);
+        let first = evenly_read(&os.strands_with_header().unwrap(), HardwareProfile::OxfordNanopore, 40, 1);
         let restored = |more: Vec<DnaStrand>| {
             let report = restore_from_reads(&[first.clone(), more].concat(), None).unwrap();
             assert!(report.files.len() == 1 && report.files[0].bytes.is_some());
@@ -2085,7 +2558,7 @@ mod tests {
         let second = second.strands_with_header().unwrap();
         let mut without_a_strand = 0;
         for seed in 0..6 {
-            let (others, problems) = restored(reads_of(&second, HardwareProfile::OxfordNanopore, 1, seed));
+            let (others, problems) = restored(evenly_read(&second, HardwareProfile::OxfordNanopore, 1, seed));
             assert!(others.of_header >= 3 || others.of_files >= 4 || !problems.is_empty(), "{seed}: {others:?}");
             if problems.is_empty() {
                 without_a_strand += 1;
@@ -2128,7 +2601,7 @@ mod tests {
             for (archive, &copies) in (0u32..).zip(copies) {
                 let mut os = NucleOS::new(4);
                 os.dna_write_with_codec(&format!("archive {archive}/a file"), &data(60 + 9 * archive, 7 * archive + seed), 4, CodecKind::Ternary).unwrap();
-                reads.extend(reads_of(&os.strands_with_header().unwrap(), HardwareProfile::OxfordNanopore, copies, u64::from(10 * seed + archive)));
+                reads.extend(evenly_read(&os.strands_with_header().unwrap(), HardwareProfile::OxfordNanopore, copies, u64::from(10 * seed + archive)));
             }
             let report = restore_from_reads(&reads, None).unwrap();
             assert!(report.header_problems.is_empty() && report.files.len() == copies.len(), "{seed}: {:?}", report.header_problems);
@@ -2183,7 +2656,7 @@ mod tests {
                     os.dna_write_with_codec(&name, &bytes, 4, codec).unwrap();
                     files.insert(name, bytes);
                 }
-                reads.extend(reads_of(&os.strands_with_header().unwrap(), HardwareProfile::OxfordNanopore, copies, pool));
+                reads.extend(evenly_read(&os.strands_with_header().unwrap(), HardwareProfile::OxfordNanopore, copies, pool));
             }
             let said = RefCell::new(Vec::new());
             let report = restore_and_say(&reads, None, &|what| said.borrow_mut().push(what)).unwrap();
@@ -2342,7 +2815,10 @@ mod tests {
             let bytes: Vec<u8> = (0..1_000).map(|_| rng.gen_u8()).collect();
             let mut os = NucleOS::new(4);
             os.dna_write_with_codec("f", &bytes, 16, CodecKind::Ternary).unwrap();
-            let reads = reads_of(&os.strands_with_header().unwrap(), HardwareProfile::OxfordNanopore, 4, seed);
+            // A channel that loses no strand and reads each molecule once. With
+            // `molecules-1` half the strands are wrong at 4 reads, and no file
+            // comes back however its reads are sorted.
+            let reads = reads_through(SimulationConfig::independent_copies(HardwareProfile::OxfordNanopore, 4, seed), &os.strands_with_header().unwrap());
             // The header is not what this is about.
             let reads = [reads, crate::header::header_strands(&os.archive_header()).unwrap()].concat();
             back += usize::from(restore_from_reads(&reads, None).unwrap().files[0].bytes.as_ref() == Some(&bytes));

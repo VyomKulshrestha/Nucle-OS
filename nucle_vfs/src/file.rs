@@ -20,8 +20,13 @@ pub struct SimulationAssumptions {
     pub coverage_depth: u32,
     /// Molecules of each strand taken from the tube, on average. The
     /// channel of older files has none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub copies: Option<f64>,
+    /// Whether the pool holds the reads as a sequencer gives them. If not,
+    /// each has the number of the strand it is of. A read of the file starts
+    /// with the one or the other and goes by what gives its hash.
+    #[serde(default)]
+    pub as_sequenced: bool,
     pub synthesis_profile: String,
     pub sequencing_profile: String,
 }

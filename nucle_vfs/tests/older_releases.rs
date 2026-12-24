@@ -158,6 +158,56 @@ fn a_pool_in_format_2_opens() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// The simulated files of the same release: one with its reads as a sequencer
+/// gives them, and one with the reads labelled, as the builds before it left
+/// them.
+#[test]
+fn simulated_files_in_format_2_open() {
+    let dir = scratch("format_2_simulated");
+    fs::create_dir_all(&dir).unwrap();
+    let state = dir.join(STATE_FILE_NAME);
+    fs::write(&state, include_bytes!("fixtures/state_format_2_simulated.json")).unwrap();
+    let files = [("sequenced.txt", &b"reads in no order"[..], "molecules-1"), ("labelled.txt", b"reads with numbers", "independent-copies")];
+    for (name, content, channel) in files {
+        let mut os = open(&dir);
+        assert_eq!(os.dna_read(name).unwrap(), content, "{name}");
+        assert_eq!(os.catalog.get_by_name(name).unwrap().manifest.as_ref().unwrap().simulation_assumptions.as_ref().unwrap().channel, channel);
+    }
+    // Builds of format 2 from before any release did not have these fields.
+    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    json.as_object_mut().unwrap().remove("sha256");
+    for file in json["catalog"]["files"].as_object_mut().unwrap().values_mut() {
+        for (of, fields) in [("simulation_assumptions", &["channel", "copies", "as_sequenced"][..]), ("recovery_manifest", &["reads_sorted_by"])] {
+            let Some(of) = file["manifest"][of].as_object_mut() else { continue };
+            assert!(fields.iter().all(|field| of.remove(*field).is_some()), "{fields:?}");
+        }
+    }
+    fs::write(&state, json.to_string()).unwrap();
+    for (name, content, _) in files {
+        assert_eq!(open(&dir).dna_read(name).unwrap(), content, "{name} without the fields");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Writes the pool of the test above.
+#[test]
+#[ignore = "writes a fixture, which only a new format may change"]
+fn write_the_simulated_files_in_format_2() {
+    use nucle_vfs::syscall::CodecKind;
+    use nucle_synth::noise::SimulationConfig;
+    use nucle_synth::profiles::HardwareProfile;
+    let dir = scratch("format_2_writer");
+    let mut os = NucleOS::new(10).with_noise(SimulationConfig::realistic(HardwareProfile::Illumina, 5, 3));
+    os.dna_write_with_codec("sequenced.txt", b"reads in no order", 4, CodecKind::Ternary).unwrap();
+    os.noise_config = SimulationConfig::independent_copies(HardwareProfile::Illumina, 5, 3);
+    os.dna_write_with_codec("labelled.txt", b"reads with numbers", 4, CodecKind::Ternary).unwrap();
+    os.dna_read("sequenced.txt").unwrap();
+    os.dna_read("labelled.txt").unwrap();
+    os.persist(&dir).unwrap();
+    fs::copy(dir.join(STATE_FILE_NAME), concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/state_format_2_simulated.json")).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A release after this one can change the format again. Its pool is an
 /// error, not a reason to open the older copy beside it.
 #[test]

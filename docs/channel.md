@@ -25,6 +25,13 @@ from, and where it still differs from real pools.
    its molecules. `--coverage` is the reads sequenced divided by the strands
    ordered. Each read has an error rate of its own, and some places, set by
    the five bases around them, are misread more often in every read.
+6. **The library** decides what a read holds besides: which way round it is,
+   adapters, a last primer that was cut, two strands in one read. The numbers for
+   Nanopore are from the raw reads of LCRC's high-fidelity pool (SRR33980962):
+   26 to 40 bases of adapter in front and 9 to 15 behind, 41% of reads 7 to 14
+   bases short of the strand's end, 5% with two strands. Illumina's pairs are
+   taken as merged into whole strands. In either, half the reads are turned, and
+   1 in 1,000 begins as one strand and goes on as another.
 
 There is no rate of lost strands. A strand is lost because it had no molecule
 or no read. Errors made in synthesis are in every read of a molecule, so with
@@ -125,6 +132,86 @@ An outside check: Gimpel et al. 2023 find 24% of the sequences of an
 electrochemical pool (spread 1.30) lost at 10 copies after one half-life. This
 channel loses 23%.
 
+## How reads are sorted
+
+A sequencer does not say which strand a read is of, or which file. A simulated
+pool keeps the reads as the sequencer would give them, and `dna_read` works out
+the rest. `nucle_index::locate` finds the file's primers in every read of the
+pool, either way round, and takes the strand between them. Which strand of the
+file that is, it finds out in two ways, and the file's hash says whether it
+worked:
+
+1. **By the number.** Strands of ternary, Yin-Yang, `yin-yang-screened` and
+   HEDGES start with their number, which is a look in a table. If fewer than four reads in five start
+   right, the others go where reads are told to be that have a stretch of 16
+   bases in common with them.
+2. **As `nucle restore` does it**, with the same code: clusters of reads that are
+   alike, each told by its consensus, with strands of the same contents taken
+   apart, and for Fountain with thin and doubtful droplets left out.
+
+Until this channel the pool kept the number of each read's strand and `dna_read`
+sorted by it, which no sequencer lets it do. `NucleOS::with_labelled_reads` still
+does, to see what sorting costs. A file's manifest says which it was, and only as
+a hint: the way it names is tried first, and the others if the hash does not come
+out.
+
+One file of 100 KB, random bytes, at 10 reads per strand on four cores:
+
+| Reads | Codec | Parity | Came back | Took |
+|---|---|---:|---|---:|
+| Illumina | ternary | 16 | yes | 2.3 s |
+| Illumina | Yin-Yang | 16 | yes | 6.2 s |
+| Illumina | HEDGES | 16 | yes | 1.6 s |
+| Illumina | Fountain | 4 | yes | 16 s |
+| Nanopore | HEDGES | 40 | yes | 30 s |
+| Nanopore | ternary | 56, 72 | yes | 15 s, 17 s |
+| Nanopore | ternary | 48, 40 | yes | 205 s, 284 s |
+| Nanopore | ternary | 16 | no | 383 s |
+
+With enough parity the first way does it. For ternary at that depth that was 56
+parity strands a stripe. With less, the second has to compare the reads with each
+other, which takes minutes, and it takes the longest to find that none is
+enough. `nucle parity` plans to be safe, for one loss in 1,000: 124 a stripe for
+that ternary file, and 28 for the same file with HEDGES.
+
+**A Fountain file cannot use its parity once a droplet is lost.** Nothing says
+which one it was, so the places of the others are unknown, and the parity goes by
+their places. It has its spare droplets, 5% of a large file. From 10 Illumina
+reads per strand that is enough: one file each of 50, 100 and 300 KB came back.
+At fewer or noisier reads more droplets are lost or wrong. Of 20 files of each
+size, with 4 parity strands a stripe:
+
+| Reads | Per strand | 1 KB | 2 KB | 5 KB | 10 KB | 20 KB |
+|---|---:|---:|---:|---:|---:|---:|
+| Illumina | 5 | 20 | | 18 | 7 | 1 |
+| Nanopore | 10 | 8 | 2 | 1 | 0 | 0 |
+| Nanopore | 20 | | | | 5 | 0 |
+
+Use another codec for Nanopore reads. The strands of the others carry their
+numbers, so their parity makes up for lost ones.
+
+Files of 1 KB that came back of 60, at 10 reads per strand:
+
+| Reads | Codec | Parity | Labelled, 1,000 copies | Sorted | Labelled, 10 copies | Sorted |
+|---|---|---:|---:|---:|---:|---:|
+| Illumina | ternary, Yin-Yang | 4, 16 | 60 | 60 | 60 | 60 |
+| Nanopore | ternary | 4 | 33 | 17 | 10 | 4 |
+| Nanopore | ternary | 16 | 60 | 60 | 60 | 57 |
+| Nanopore | Yin-Yang | 4 | 10 | 10 | 3 | 3 |
+| Nanopore | Yin-Yang | 16 | 60 | 60 | 60 | 60 |
+| Nanopore, super-accurate | ternary | 4 | 58 | 57 | 48 | 45 |
+| Nanopore, super-accurate | ternary | 16 | 60 | 60 | 60 | 60 |
+| Nanopore, super-accurate | Yin-Yang | 4 | 60 | 60 | 59 | 58 |
+| Nanopore, super-accurate | Yin-Yang | 16 | 60 | 60 | 60 | 60 |
+| `array-lofi` | ternary | 4 | 3 | 2 | 0 | 0 |
+| `array-lofi` | ternary | 16 | 59 | 58 | 45 | 30 |
+| `array-lofi` | Yin-Yang | 4 | 13 | 11 | 0 | 0 |
+| `array-lofi` | Yin-Yang | 16 | 60 | 60 | 60 | 55 |
+
+Sorting costs files where the parity is close to what the channel needs, or
+below it: at 10 copies and 16 parity strands, 3 more ternary files of 60 are lost
+on Nanopore, and 15 ternary and 5 Yin-Yang files on `array-lofi`.
+
 ## Against real pools
 
 `scripts/channel/compare.py` sends each pool's own strands through the channel
@@ -178,9 +265,6 @@ simulation:
 
 ## Not simulated
 
-- Which way a read runs, its adapters, two strands joined in one read, and ends
-  that are cut off. `dna_read` is given each read's strand; a sequencer does not
-  say it. `nucle restore` starts from reads as they come.
 - Amounts that follow from the sequence, such as GC content or a strand that
   copies badly, beyond the spread.
 - Errors that the first cycles of PCR put in many reads of a molecule.

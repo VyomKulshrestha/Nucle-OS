@@ -58,6 +58,12 @@ pub struct RecoveryManifest {
     /// What correction changed. A pool keeps this for every file that was
     /// read, so it is a few numbers and not one for each strand.
     pub observed_errors: ObservedErrors,
+    /// How the strand of each simulated read was told: "primers and
+    /// contents", or "labels" that the simulation left on them and no
+    /// sequencer gives. It is only said, never read by. Nothing for a file
+    /// that was not simulated, or was read before this was noted.
+    #[serde(default)]
+    pub reads_sorted_by: Option<String>,
 }
 
 /// Strands as they were read, compared with what correction made of them.
@@ -85,6 +91,8 @@ struct SavedManifest {
     observed_error_distribution: Vec<(usize, f64)>,
     #[serde(default)]
     observed_errors: Option<ObservedErrors>,
+    #[serde(default)]
+    reads_sorted_by: Option<String>,
 }
 
 impl From<SavedManifest> for RecoveryManifest {
@@ -98,6 +106,7 @@ impl From<SavedManifest> for RecoveryManifest {
             observed_errors: saved
                 .observed_errors
                 .unwrap_or_else(|| ObservedErrors::of(saved.observed_error_distribution.into_iter().map(|(_, rate)| rate))),
+            reads_sorted_by: saved.reads_sorted_by,
         }
     }
 }

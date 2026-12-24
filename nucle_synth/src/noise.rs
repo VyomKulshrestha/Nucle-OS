@@ -11,7 +11,7 @@
 //!   any usual depth none is.
 
 use crate::errors::ErrorModel;
-use crate::molecules::{self, standard_normal, Run, DEFAULT_COPIES};
+use crate::molecules::{self, standard_normal, Run, Sequenced, DEFAULT_COPIES};
 use crate::profiles::HardwareProfile;
 use crate::strand::{SynthStrand, SynthPool};
 use nucle_codec::base::StrandCollection;
@@ -184,6 +184,12 @@ impl SimulationConfig {
         }
     }
 
+    /// Whether [`NoiseEngine::sequence`] gives reads that have to be sorted
+    /// by what is in them.
+    pub fn gives_raw_reads(&self) -> bool {
+        self.channel == Channel::Molecules && self.sequencing_profile != HardwareProfile::Pristine
+    }
+
     /// Age the pool for `years` in `medium` at `celsius` before sequencing,
     /// using that medium's published Arrhenius kinetics.
     pub fn with_storage(mut self, medium: crate::decay::StorageMedium, celsius: f64, years: f64) -> Self {
@@ -342,6 +348,22 @@ impl NoiseEngine {
             Channel::Molecules => self.simulate_molecules(collection),
             Channel::IndependentCopies => self.simulate_independent_copies(collection),
         }
+    }
+
+    /// The same run with its reads as a sequencer gives them, which is not as
+    /// the strands were written
+    /// ([`molecules::Sequenced::as_the_sequencer_gives`]). A pristine run,
+    /// and the older channel, have no such reads: they give what
+    /// [`Self::simulate`] does.
+    pub fn sequence(&self, collection: &StrandCollection) -> SimulationResult {
+        let mut result = self.simulate(collection);
+        if self.config.gives_raw_reads() {
+            let reads = Sequenced { reads: result.pool.strands, broken: 0 };
+            let library = self.config.sequencing_profile.instrument().library;
+            result.pool = SynthPool::from_strands(reads.as_the_sequencer_gives(library, self.config.seed));
+            result.output_strand_count = result.pool.len();
+        }
+        result
     }
 
     fn simulate_molecules(&self, collection: &StrandCollection) -> SimulationResult {

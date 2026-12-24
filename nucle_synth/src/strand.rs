@@ -35,6 +35,11 @@ pub struct SynthStrand {
     #[serde(default)]
     pub source: usize,
 
+    /// The place of a second strand this read goes on with, if two were
+    /// joined.
+    #[serde(default)]
+    pub joined_to: Option<usize>,
+
     /// Whether this strand survived the full pipeline (not dropped).
     pub is_intact: bool,
 
@@ -70,6 +75,7 @@ impl SynthStrand {
             coverage: 1,
             strand_id,
             source: 0,
+            joined_to: None,
             is_intact: true,
             is_truncated: false,
             error_count: ErrorCounts::default(),
@@ -90,6 +96,7 @@ impl SynthStrand {
             coverage: 1,
             strand_id,
             source: 0,
+            joined_to: None,
             is_intact: true,
             is_truncated: false,
             error_count: ErrorCounts::default(),

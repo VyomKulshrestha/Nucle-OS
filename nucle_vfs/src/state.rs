@@ -399,6 +399,10 @@ mod tests {
     fn the_fields_of_format_2_do_not_change() {
         let mut os = pool().with_noise(nucle_synth::noise::SimulationConfig::default());
         os.dna_write_with_codec("dir/noisy", b"with assumptions", 2, CodecKind::Fountain).unwrap();
+        // The one channel counts copies and the other does not.
+        os.noise_config = nucle_synth::noise::SimulationConfig::independent_copies(nucle_synth::profiles::HardwareProfile::Illumina, 10, 1);
+        os.dna_write_with_codec("dir/labelled", b"without copies", 4, CodecKind::Ternary).unwrap();
+        os.dna_read("dir/labelled").unwrap();
         for file in os.catalog.versions_mut() {
             file.tags = vec!["tag".into()];
             let manifest = file.manifest.clone().unwrap();
