@@ -262,8 +262,11 @@ pub fn register_package(manifest: PackageManifest) {
     get_registry().lock().unwrap().insert(manifest.import_source.clone(), manifest);
 }
 
+/// Every package there is, by name.
 pub fn list_packages() -> Vec<PackageManifest> {
-    get_registry().lock().unwrap().values().cloned().collect()
+    let mut packages: Vec<PackageManifest> = get_registry().lock().unwrap().values().cloned().collect();
+    packages.sort_by(|a, b| a.name.cmp(&b.name));
+    packages
 }
 
 pub fn validate_manifest(manifest: &PackageManifest) -> Vec<String> {

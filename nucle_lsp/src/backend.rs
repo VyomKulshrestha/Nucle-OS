@@ -1010,6 +1010,8 @@ fn document_symbols(symbols: &SymbolTable) -> Vec<DocumentSymbol> {
         ));
     }
 
+    // The table has them in no order, and another one each time.
+    result.sort_by(|a, b| (a.range.start, &a.name).cmp(&(b.range.start, &b.name)));
     result
 }
 
@@ -1056,6 +1058,18 @@ mod tests {
     fn returns_none_for_a_line_beyond_the_document() {
         let text = "store plan";
         assert_eq!(word_at_position(text, pos(5, 0)), None);
+    }
+
+    /// The table of symbols has them in no order.
+    #[test]
+    fn the_outline_is_in_the_order_of_the_source() {
+        let source: String = (0..12)
+            .map(|i| format!("fn f{i}() returns Void {{ }}\nenum E{i} {{ A }}\npool p{i}: DnaPool {{ codec: Ternary, redundancy: 3x, profile: Illumina }}\n"))
+            .collect();
+        let (_, symbols) = analysis_for(&source);
+        let names: Vec<String> = document_symbols(&symbols).into_iter().map(|symbol| symbol.name).filter(|name| name.len() < 4).collect();
+        let written: Vec<String> = (0..12).flat_map(|i| [format!("f{i}"), format!("E{i}"), format!("p{i}")]).collect();
+        assert_eq!(names, written);
     }
 
     #[test]

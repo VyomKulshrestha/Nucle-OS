@@ -285,3 +285,24 @@ fn a_block_without_an_end_is_named() {
     let wants = nucle_lang::check_source("fn f() returns Void {\n    let x: Str =\n").diagnostics;
     assert!(wants[0].message.contains("expected expression"), "{wants:?}");
 }
+
+/// Two names equally close to a misspelled one: the suggestion is the first of
+/// them by the alphabet, whatever order a map has them in, which changes from
+/// one map to the next.
+#[test]
+fn the_same_name_is_suggested_every_time() {
+    let start = "pool hot: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }\npool hat: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }\npool hit: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }\nenum Tier { A }\nenum Tied { A }\nenum Ties { A }\nfn take() returns Void { }\nfn tape() returns Void { }\nfn tame() returns Void { }\nlet runs: Pool<Illumina> = simulate hot under Illumina\nlet rugs: Pool<Illumina> = simulate hot under Illumina\nlet rubs: Pool<Illumina> = simulate hot under Illumina\n";
+    for (body, says) in [
+        ("let x: Void = tare()\n", "function 'tare' is undeclared (did you mean 'take'?)"),
+        ("store \"a.txt\" into hut\n", "'hut' is not declared (did you mean 'hat'?)"),
+        ("let x: Tie = Tier::A\n", "(did you mean 'Tied'?)"),
+        ("let v: Pool<Recovered> = consensus_vote(ruts, coverage: 10x)\n", "(did you mean 'rubs'?)"),
+        ("if ruts < 1 { }\n", "(did you mean 'rubs'?)"),
+        ("fn f(p: Pool<Illumina>) returns Void { }\nlet x: Void = f(ruts)\n", "(did you mean 'rubs'?)"),
+        ("fn f(s: Str) returns Void { }\nlet x: Void = f(ruts)\n", "(did you mean 'rubs'?)"),
+    ] {
+        let said: std::collections::BTreeSet<Vec<String>> = (0..30).map(|_| nucle_lang::check_source(&format!("{start}{body}")).diagnostics.into_iter().map(|d| d.message).collect()).collect();
+        assert!(said.len() == 1, "{body}: {} answers, {said:?}", said.len());
+        assert!(said.iter().flatten().any(|message| message.contains(says)), "{body}: {said:?}");
+    }
+}

@@ -4831,13 +4831,15 @@ fn edit_distance(a: &str, b: &str) -> usize {
 
 /// The closest name to `target` among `candidates` within edit distance 2
 /// (typo-sized) -- `None` if nothing is close enough to be worth
-/// suggesting, so a "did you mean X?" never fires on a wild guess.
+/// suggesting, so a "did you mean X?" never fires on a wild guess. Of several
+/// that are equally close it is the first by the alphabet: many candidates come
+/// out of a hash map, which has them in another order each time.
 pub(crate) fn suggest_name(target: &str, candidates: &[String]) -> Option<String> {
     candidates
         .iter()
         .map(|c| (c.clone(), edit_distance(target, c)))
         .filter(|(_, dist)| *dist <= 2 && *dist > 0)
-        .min_by_key(|(_, dist)| *dist)
+        .min_by(|(name, dist), (other, far)| dist.cmp(far).then_with(|| name.cmp(other)))
         .map(|(name, _)| name)
 }
 
