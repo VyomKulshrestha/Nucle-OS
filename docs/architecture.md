@@ -2553,13 +2553,28 @@ header says how many rows it has, so headers that differ in that number are
 told apart. A header for a tube that holds others is written with empty rows
 at its end until no other has as many (`header::header_strands_of`), which
 `nucle hardware order --in-tube` does; on its own it reads the same. Of two
-that do have one size, the one with more reads can often be read, and what is
-left is then the other's. If not, the error says that two are mixed.
+that do have one size, the one with more reads is read, and what is left is then
+the other's. If both were read as often through a noisy channel, the error says
+that two are mixed.
 `restore` and `bootstrap inspect` list the files of all the headers they can
 read, and say when there is one they cannot. One archive can be there with far
 fewer copies than the other, so when a header is complete, the reads that are
-like none of its strands are looked at by themselves. A single read that is a
-strand of another header, base for base, is enough to say that there is one.
+like none of its strands are looked at by themselves. A single read that can be
+decoded as a strand of another header, and is near to that strand, is enough to
+say that there is one. Its files are missing then, and `restore` exits with 1.
+
+If no strand of it can be decoded, reads are left over that the archives listed
+do not account for: at least 3 with the primers of a header and the number of a
+row, or at least 4 under one of the first 256 primer pairs that no listed file
+has. `restore` gives their number on standard error, and exits with 0, since
+what it lists is complete. Chance has fewer: one read in 600 of other DNA
+starts like the number of a row. Of 400 runs of one archive, 300 times through
+Illumina and the two arrays and 60 times through nanopore, none had such a
+note, nor had 300 with random reads or random inserts under the primers of a
+file or a header. A second archive is noticed from one read of each strand on.
+Beside one read 100 times through nanopore, of 24 whose strands were read once,
+1 was listed, 14 were said to be incomplete and 9 left such a note; of 24 read
+twice, 17 were listed and 7 were said to be incomplete.
 
 **Versions 1 and 2** are still read. They follow the two-level layout the DNA
 Data Storage Alliance described in its 2024 specifications, though not its

@@ -28,7 +28,7 @@
 //!   file helps against wrong strands and not against lost ones. Against
 //!   those it has its spare droplets.
 
-use crate::header::{evenly, merged, read_headers};
+use crate::header::{evenly, headers_and_others, merged, primers};
 use crate::screened::Screened;
 use crate::syscall::{MOST_PRIMER_PAIRS, PRIMER_LENGTH, PRIMER_SEED};
 use nucle_codec::base::{DnaCodec, DnaStrand, Nucleotide, StrandCollection};
@@ -116,6 +116,8 @@ pub struct RestoreReport {
     /// Why other headers among the reads could not be read, whose files are
     /// not listed.
     pub header_problems: Vec<String>,
+    /// Reads that no archive listed here accounts for.
+    pub others: OtherReads,
     pub files: Vec<RestoredFile>,
 }
 
@@ -146,7 +148,8 @@ pub fn restore_and_say(reads: &[DnaStrand], flanks: Option<&PrimerPair>, say: &d
     if inner.is_empty() {
         return Err(format!("none of the {} reads carried the primer sites given", reads.len()));
     }
-    let (header, mut header_problems) = merged(read_headers(&inner));
+    let (headers, of_no_header) = headers_and_others(&inner);
+    let (header, mut header_problems) = merged(headers);
     let Some(header) = header else {
         let why = header_problems.swap_remove(0);
         return Err(if flanks.is_some() { format!("{reads_inside_flanks} of {} reads have the primer sites given. In what they hold: {why}", reads.len()) } else { why });
@@ -261,7 +264,55 @@ pub fn restore_and_say(reads: &[DnaStrand], flanks: Option<&PrimerPair>, say: &d
         files[i].problem = Some(format!("none of the first {MOST_PAIRS_TRIED} primer pairs has reads that decode to the header's hash; the header does not say which pair is the file's"));
     }
 
-    Ok(RestoreReport { reads: reads.len(), reads_inside_flanks, header, header_problems, files })
+    let others = OtherReads { of_header: of_no_header, of_files: under_other_primers(&inner, &header) };
+    Ok(RestoreReport { reads: reads.len(), reads_inside_flanks, header, header_problems, others, files })
+}
+
+/// Reads that seem to be of an archive whose header could not be read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OtherReads {
+    /// With the primers of a header, and like no strand of those read.
+    pub of_header: usize,
+    /// With a primer pair that none of the listed files has.
+    pub of_files: usize,
+}
+
+impl OtherReads {
+    /// What to say of them, if there are any.
+    pub fn note(&self) -> Option<String> {
+        let files = (self.of_files > 0).then(|| format!("{} reads carry primers that no listed file has", self.of_files));
+        let header = (self.of_header > 0).then(|| format!("{} reads carry the primers of an archive header and are of none that was read", self.of_header));
+        let what: Vec<String> = files.into_iter().chain(header).collect();
+        (!what.is_empty()).then(|| format!("{}: perhaps another archive, too few of its reads to list it", what.join(", and ")))
+    }
+}
+
+/// Reads with both primers of a pair that none of a header's files has. A
+/// pool's first files have the first pairs, and an order can be told to begin
+/// further on.
+fn under_other_primers(reads: &[DnaStrand], header: &ArchiveHeader) -> usize {
+    /// Pairs looked for, at least.
+    const PAIRS: usize = 256;
+    const MOST_READS: usize = 200_000;
+    /// Reads under one pair that chance does not explain, and the share of all
+    /// reads with primers that errors in those of the listed files do.
+    const LEAST: usize = 4;
+    const BY_ERROR: usize = 2_000;
+    // Older headers do not say which pairs are theirs.
+    let Some(listed) = header.files.iter().map(|file| file.primer.map(|pair| pair as usize)).collect::<Option<HashSet<usize>>>() else { return 0 };
+    let pairs = PAIRS.max(2 * (listed.iter().max().unwrap_or(&0) + 1)).min(MOST_PAIRS_TRIED);
+    let library = library(pairs);
+    let of_header = primers();
+    let search = PrimerSearch::new(library.primers.iter().chain([&of_header]));
+    let count = reads.len().min(MOST_READS);
+    let some: Vec<&DnaStrand> = evenly(reads.len(), count).map(|i| &reads[i]).collect();
+    let mut under = vec![0usize; pairs + 1];
+    for found in parallel_map(&some, |read| search.locate(read)).into_iter().flatten().filter(|found| found.certain) {
+        under[found.pair] += 1;
+    }
+    let least = LEAST.max(under.iter().sum::<usize>() / BY_ERROR);
+    let others: usize = (0..pairs).filter(|pair| !listed.contains(pair)).map(|pair| under[pair]).filter(|&reads| reads >= least).sum();
+    others * reads.len() / count.max(1)
 }
 
 fn library(pairs: usize) -> PrimerLibrary {
@@ -1728,6 +1779,53 @@ mod tests {
         let reads = [others, crate::header::header_strands(&os.archive_header()).unwrap()].concat();
         let problem = restore_from_reads(&reads, None).unwrap().files[0].problem.clone().unwrap();
         assert!(problem.contains("do not decode") && problem.contains(&format!("({LEAST_READS} looked at)")), "{problem}");
+    }
+
+    /// An archive read once by a noisy channel, beside one read many times,
+    /// leaves reads that no listed file accounts for. Other DNA does not, with
+    /// primers or without.
+    #[test]
+    fn reads_of_an_archive_that_is_not_listed_are_noticed() {
+        let mut rng = StableRng::seed_from_u64(51);
+        let mut other = |pair: Option<&PrimerPair>| {
+            let strand = DnaStrand::new((0..152).map(|_| Nucleotide::ALL[rng.gen_range(0..4)]).collect());
+            pair.map_or(strand.clone(), |pair| pair.tag_strand(&strand))
+        };
+        let mut os = NucleOS::new(4);
+        os.dna_write_with_codec("a", &data(60, 1), 4, CodecKind::Ternary).unwrap();
+        let first = reads_of(&os.strands_with_header().unwrap(), HardwareProfile::OxfordNanopore, 40, 1);
+        let restored = |more: Vec<DnaStrand>| {
+            let report = restore_from_reads(&[first.clone(), more].concat(), None).unwrap();
+            assert!(report.files.len() == 1 && report.files[0].bytes.is_some());
+            (report.others, report.header_problems)
+        };
+        assert_eq!(restored(Vec::new()), Default::default());
+        let pairs = [None, Some(library(1).primers[0].clone()), Some(primers())];
+        for pair in &pairs {
+            assert_eq!(restored((0..3_000).map(|_| other(pair.as_ref())).collect()), Default::default(), "{pair:?}");
+        }
+
+        // One of its files has the primers of the first and one has others,
+        // and its header has strands of its own. If one of these can be read,
+        // the header is known to be incomplete.
+        let mut second = NucleOS::new(4);
+        for i in 0..2 {
+            second.dna_write_with_codec(&format!("another archive's file, {i}"), &data(70, 2 + i), 4, CodecKind::Ternary).unwrap();
+        }
+        let second = second.strands_with_header().unwrap();
+        let mut without_a_strand = 0;
+        for seed in 0..6 {
+            let (others, problems) = restored(reads_of(&second, HardwareProfile::OxfordNanopore, 1, seed));
+            assert!(others.of_header >= 3 || others.of_files >= 4 || !problems.is_empty(), "{seed}: {others:?}");
+            if problems.is_empty() {
+                without_a_strand += 1;
+                assert!(others.note().unwrap().contains("perhaps another archive"));
+            }
+        }
+        assert!(without_a_strand > 0);
+        let both = OtherReads { of_header: 6, of_files: 212 }.note().unwrap();
+        assert!(both.starts_with("212 reads carry primers that no listed file has, and 6 reads"), "{both}");
+        assert_eq!(OtherReads::default().note(), None);
     }
 
     /// Reads of two pools in one tube that both began with the first primer

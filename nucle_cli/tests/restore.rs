@@ -99,7 +99,7 @@ fn a_second_archive_read_once_is_restored_or_said_to_be_there() {
     let mut other = NucleOS::new(4);
     // Under the second primer pair, as an order for the same tube has it.
     other.dna_write_with_codec("spare", b"takes the first pair", 2, CodecKind::Ternary).unwrap();
-    other.dna_write_with_codec("a name that takes another row.txt", b"read once", 2, CodecKind::Ternary).unwrap();
+    other.dna_write_with_codec("a name that takes another row.txt", "read once ".repeat(12).as_bytes(), 2, CodecKind::Ternary).unwrap();
     other.dna_delete("spare").unwrap();
     let second = other.strands_with_header().unwrap();
     let header = nucle_vfs::header::header_strands(&other.archive_header()).unwrap();
@@ -109,16 +109,27 @@ fn a_second_archive_read_once_is_restored_or_said_to_be_there() {
         std::fs::write(dir.join("tube.fasta"), fasta).unwrap();
         let out = nucle().arg("--json").arg("restore").arg(dir.join("tube.fasta")).args(["--force", "--out"]).arg(dir.join("out")).output().unwrap();
         let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-        (v, String::from_utf8_lossy(&out.stderr).to_string())
+        (v, String::from_utf8_lossy(&out.stderr).to_string(), out.status.success())
     };
-    let (v, said) = restore(second.iter().map(|strand| strand.to_string()).collect());
+    let (v, said, right) = restore(second.iter().map(|strand| strand.to_string()).collect());
     let restored: Vec<(&str, bool)> = v["files"].as_array().unwrap().iter().map(|f| (f["name"].as_str().unwrap(), f["restored"] == true)).collect();
     assert_eq!(restored, [("first.txt", true), ("a name that takes another row.txt", true)], "{said}");
+    assert!(right && !said.contains("Note"), "{said}");
 
-    let (v, said) = restore(vec![header[0].to_string()]);
+    // Part of its header: its files are missing, and that is a failure.
+    let (v, said, right) = restore(vec![header[0].to_string()]);
+    assert!(!right, "{said}");
     assert_eq!(v["files"].as_array().unwrap().len(), 1);
     assert_eq!(v["header_problems"].as_array().unwrap().len(), 1, "{v}");
     assert!(said.contains("another archive header, whose files are not listed") && said.contains("incomplete: 1 of "), "{said}");
+
+    // None of it: what is left over is mentioned, and all that is listed is
+    // there.
+    let strands: Vec<String> = second.iter().filter(|strand| !header.contains(strand)).map(|strand| strand.to_string()).collect();
+    let count = strands.len();
+    let (v, said, right) = restore(strands);
+    assert!(right && said.contains(&format!("{count} reads carry primers that no listed file has: perhaps another archive")), "{said}");
+    assert!(v["other_reads"].as_str().unwrap().contains("too few of its reads"), "{v}");
 }
 
 /// `restore` used to rebuild HEDGES files only.

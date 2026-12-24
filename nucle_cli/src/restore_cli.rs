@@ -25,6 +25,11 @@ pub fn cmd_restore(reads_path: &str, out: &str, force: bool, flank: Option<&str>
     for why in &report.header_problems {
         eprintln!("Note: the reads hold another archive header, whose files are not listed: {why}");
     }
+    // What is left over when a header is known to be incomplete is its own.
+    let others = report.others.note().filter(|_| report.header_problems.is_empty());
+    if let Some(others) = &others {
+        eprintln!("Note: {others}");
+    }
     // The header can list several versions of one name. The newest is the
     // file; an older one gets its version after the name.
     let versions = &report.header.files;
@@ -68,6 +73,7 @@ pub fn cmd_restore(reads_path: &str, out: &str, force: bool, flank: Option<&str>
                 "reads_skipped": skipped,
                 "reads_inside_flanks": report.reads_inside_flanks,
                 "header_problems": report.header_problems,
+                "other_reads": others,
                 "files": files,
             })
         );
@@ -84,7 +90,9 @@ pub fn cmd_restore(reads_path: &str, out: &str, force: bool, flank: Option<&str>
             }
         }
     }
-    if restored < report.files.len() {
+    // A second archive whose files cannot be listed is missing as much as a
+    // file that does not come back.
+    if restored < report.files.len() || !report.header_problems.is_empty() {
         std::process::exit(1);
     }
 }
