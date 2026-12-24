@@ -11,12 +11,13 @@ running. `interp_means` proves each answer right: ended is an `Eval`, stuck
 is a `Stuck`, and still running is a `Run` that has begun as many statements
 as there was fuel. A failure missing from the list would leave the
 interpreter with a statement it could not answer for, and no proof. That is
-completeness for the core's own rules: an operation there always goes
-through, and its failure is only a value bound later.
+completeness for the core's own rules. What a program is given to handle is
+no failure in this sense: a store that did not work, or a function that
+failed on the way.
 
 A run may take either side of a branch, go round a loop again or leave it,
-and find that a store or delete worked or failed. The interpreter reads
-these choices from a list. `interp_more_fuel` shows that a list of choices
+find that a store or delete worked or not, and fail at any statement. The
+interpreter reads these choices from a list. `interp_more_fuel` shows that a list of choices
 is one run, which more fuel carries further. `interp_ended_iff`,
 `interp_running_iff` and `interp_stuck_iff` show that the choices reach
 every `Eval`, every cut `Run` and every `Stuck`, so what holds of the
@@ -180,37 +181,50 @@ def Outcome.ofCall : Outcome → Outcome
   | .stuck t => .stuck t
   | .running t => .running t
 
+mutual
 /-- Runs a statement on `fuel`, one unit for each statement it begins,
-taking its choices from `ch`: `true` takes the first side of a branch, goes
-round a loop again, and makes a store or delete work. A list that runs out
-reads as `false` from there on. (`min left n` is `left`, what the first part
-left of its fuel; written so, Lean sees that the fuel goes down.) -/
+taking its choices from `ch`. The first one read for a statement is whether
+the function fails there: `true` if it does. A list that runs out reads as
+`false` from there on, so with no choices left nothing fails. -/
 def interp (P : Program) (fuel : Nat) (ch : List Bool) (ρ : Env) (cs : List Ceiling) (s : Stmt) :
     Outcome :=
-  match fuel, s with
-  | 0, _ => .running []
-  | n + 1, .op o =>
-    match o.effect with
-    | some e => .ended [⟨e, o.confirmed, cs⟩] false n ch
-    | none => .ended [] false n ch
-  | n + 1, .stop => .ended [] true n ch
-  | n + 1, .seq s₁ s₂ =>
+  match fuel with
+  | 0 => .running []
+  | n + 1 => if ch.headD false then .ended [] true n ch.tail else proceed P n ch.tail ρ cs s
+termination_by 2 * fuel
+decreasing_by all_goals omega
+
+/-- Goes on with a statement that did not fail, with `n` units of fuel left
+for the ones it runs. The next choice read, by the statements that have one,
+is `true` for an operation that failed before it had an effect, for the
+first side of a branch, for one more pass of a loop, and for a store or
+delete whose value is an `Ok`. (`min left n` is `left`, what the first part
+left of its fuel; written so, Lean sees that the fuel goes down.) -/
+def proceed (P : Program) (n : Nat) (ch : List Bool) (ρ : Env) (cs : List Ceiling) (s : Stmt) :
+    Outcome :=
+  match s with
+  | .op o =>
+    match o.effect, ch.headD false with
+    | some e, false => .ended [⟨e, o.confirmed, cs⟩] false n ch.tail
+    | _, _ => .ended [] false n ch.tail
+  | .stop => .ended [] true n ch
+  | .seq s₁ s₂ =>
     (interp P n ch ρ cs s₁).andThen fun left ch => interp P (min left n) ch ρ cs s₂
-  | n + 1, .choice s₁ s₂ =>
+  | .choice s₁ s₂ =>
     if ch.headD false then interp P n ch.tail ρ cs s₁ else interp P n ch.tail ρ cs s₂
-  | n + 1, .loop body =>
+  | .loop body =>
     if ch.headD false then
       (interp P n ch.tail ρ cs body).andThen fun left ch => interp P (min left n) ch ρ cs (.loop body)
     else .ended [] false n ch.tail
-  | n + 1, .letClosure x k ps body rest =>
+  | .letClosure x k ps body rest =>
     interp P n ch ((x, .closure ps body ρ k.toList) :: ρ) cs rest
-  | n + 1, .letOpaque x k ps body rest =>
+  | .letOpaque x k ps body rest =>
     interp P n ch ((x, .closure ps body ρ k.toList) :: ρ) cs rest
-  | n + 1, .letAlias x y rest =>
+  | .letAlias x y rest =>
     match lookup ρ y with
     | some v => interp P n ch ((x, v) :: ρ) cs rest
     | none => .stuck []
-  | n + 1, .callClosure x args pks =>
+  | .callClosure x args pks =>
     match lookup ρ x with
     | some (.closure ps body ρ' ks) =>
       if ps.map Prod.snd = pks then
@@ -221,7 +235,7 @@ def interp (P : Program) (fuel : Nat) (ch : List Bool) (ρ : Env) (cs : List Cei
         else .stuck []
       else .stuck []
     | _ => .stuck []
-  | n + 1, .callFun f args _ =>
+  | .callFun f args _ =>
     match P f with
     | some d =>
       if argsConformB ρ (wantOf d.params d.ptypes) args then
@@ -230,14 +244,14 @@ def interp (P : Program) (fuel : Nat) (ch : List Bool) (ρ : Env) (cs : List Cei
         | none => .stuck []
       else .stuck []
     | none => .stuck []
-  | n + 1, .letVal x ex rest =>
+  | .letVal x ex rest =>
     interp P n ch.tail ((x, ex.value (ch.headD false)) :: ρ) cs rest
-  | n + 1, .tryOk x ty y rest =>
+  | .tryOk x ty y rest =>
     match lookup ρ y with
     | some (.ok v) => if conformsB ty v then interp P n ch ((x, v) :: ρ) cs rest else .stuck []
     | some (.err _) => .ended [] true n ch
     | _ => .stuck []
-  | n + 1, .matchTag y tag z s₁ s₂ =>
+  | .matchTag y tag z s₁ s₂ =>
     match lookup ρ y with
     | some v =>
       match v.tagOf with
@@ -245,12 +259,20 @@ def interp (P : Program) (fuel : Nat) (ch : List Bool) (ρ : Env) (cs : List Cei
         if tag' = tag then interp P n ch ((z, pv) :: ρ) cs s₁ else interp P n ch ((y, v) :: ρ) cs s₂
       | none => .stuck []
     | none => .stuck []
-  | _ + 1, .noMatch _ => .stuck []
-termination_by fuel
-decreasing_by
-  all_goals first
-    | exact Nat.lt_succ_self _
-    | exact Nat.lt_succ_of_le (Nat.min_le_right _ _)
+  | .noMatch _ => .stuck []
+termination_by 2 * n + 1
+decreasing_by all_goals omega
+end
+
+theorem interp_fails {P n ch ρ cs s} :
+    interp P (n + 1) (true :: ch) ρ cs s = .ended [] true n ch := by
+  rw [interp]
+  rfl
+
+theorem interp_proceeds {P n ch ρ cs s} :
+    interp P (n + 1) (false :: ch) ρ cs s = proceed P n ch ρ cs s := by
+  rw [interp]
+  rfl
 
 /-! ## Every answer is right -/
 
@@ -346,41 +368,46 @@ theorem interp_means (P : Program) : ∀ n ch ρ cs s,
     intro left ch ρ cs s hl
     rw [Nat.min_eq_left hl]
     exact ih left (Nat.lt_succ_of_le hl) ch ρ cs s
+  rw [interp]
+  split
+  · exact ⟨1, Nat.add_comm n 1, .fail⟩
+  generalize ch.tail = ch
   cases s with
   | op o =>
-    rw [interp]
-    cases he : o.effect with
-    | some e => exact ⟨1, Nat.add_comm n 1, .opEffect he⟩
-    | none => exact ⟨1, Nat.add_comm n 1, .opPure he⟩
-  | stop => rw [interp]; exact ⟨1, Nat.add_comm n 1, .stop⟩
+    rw [proceed]
+    split
+    · rename_i he _
+      exact ⟨1, Nat.add_comm n 1, .opEffect he⟩
+    · exact ⟨1, Nat.add_comm n 1, .opNothing⟩
+  | stop => rw [proceed]; exact ⟨1, Nat.add_comm n 1, .stop⟩
   | seq s₁ s₂ =>
-    rw [interp]
+    rw [proceed]
     exact (ihn ch ρ cs s₁).andThen (fun left ch hl => ihl left ch ρ cs s₂ hl) .seq .seqStop
       .seqLeft .seqRight
   | choice s₁ s₂ =>
-    rw [interp]
+    rw [proceed]
     split
     · exact (ihn _ ρ cs s₁).step .choiceLeft .choiceLeft
     · exact (ihn _ ρ cs s₂).step .choiceRight .choiceRight
   | loop body =>
-    rw [interp]
+    rw [proceed]
     split
     · exact (ihn _ ρ cs body).andThen (fun left ch hl => ihl left ch ρ cs (.loop body) hl)
         .loopStep .loopStop .loopBody .loopAgain
     · exact ⟨1, Nat.add_comm n 1, .loopDone⟩
   | letClosure x k ps body rest =>
-    rw [interp]
+    rw [proceed]
     exact (ihn _ _ cs rest).step .letClosure .closureRest
   | letOpaque x k ps body rest =>
-    rw [interp]
+    rw [proceed]
     exact (ihn _ _ cs rest).step .letOpaque .opaqueRest
   | letAlias x y rest =>
-    rw [interp]
+    rw [proceed]
     cases hl : lookup ρ y with
     | some v => exact (ihn _ _ cs rest).step (.letAlias hl) (.aliasRest hl)
     | none => exact .here (.aliasUnbound hl)
   | callClosure x args pks =>
-    rw [interp]
+    rw [proceed]
     cases hl : lookup ρ x with
     | none => exact .here (.callUnbound hl)
     | some v =>
@@ -411,7 +438,7 @@ theorem interp_means (P : Program) : ∀ n ch ρ cs s,
       | err v => exact .here (.callNotClosure hl (fun _ _ _ _ h => by cases h))
       | variant e tag b => exact .here (.callNotClosure hl (fun _ _ _ _ h => by cases h))
   | callFun f args inst =>
-    rw [interp]
+    rw [proceed]
     cases hf : P f with
     | none => exact .here (.funUnknown hf)
     | some d =>
@@ -431,10 +458,10 @@ theorem interp_means (P : Program) : ∀ n ch ρ cs s,
       · rename_i hconf
         exact .here (.funArgType hf fun h => hconf ((argsConformB_iff _ _ _).mpr h))
   | letVal x ex rest =>
-    rw [interp]
+    rw [proceed]
     exact (ihn _ _ cs rest).step (.letVal (ex.value_evalV _)) (.valRest (ex.value_evalV _))
   | tryOk x ty y rest =>
-    rw [interp]
+    rw [proceed]
     cases hl : lookup ρ y with
     | none => exact .here (.tryUnbound hl)
     | some v =>
@@ -454,7 +481,7 @@ theorem interp_means (P : Program) : ∀ n ch ρ cs s,
       | variant e tag b =>
         exact .here (.tryNotResult hl (fun _ h => by cases h) (fun _ h => by cases h))
   | matchTag y tag z s₁ s₂ =>
-    rw [interp]
+    rw [proceed]
     cases hl : lookup ρ y with
     | none => exact .here (.matchUnbound hl)
     | some v =>
@@ -470,7 +497,7 @@ theorem interp_means (P : Program) : ∀ n ch ρ cs s,
           exact (ihn _ _ cs s₁).step (.matchThen hl ht) (.matchThen hl ht)
         · rename_i hne
           exact (ihn _ _ cs s₂).step (.matchElse hl ht hne) (.matchElse hl ht hne)
-  | noMatch y => rw [interp]; exact .here .noMatch
+  | noMatch y => rw [proceed]; exact .here .noMatch
 
 /-! ## The same choices make the same run
 
@@ -564,25 +591,29 @@ theorem interp_more_fuel (P : Program) : ∀ n k ch ρ cs s,
   have same : ∀ t b ch, Outcome.Extends k (.ended t b (n + k) ch) (.ended t b n ch) :=
     fun _ _ _ => rfl
   have fail : ∀ t, Outcome.Extends k (.stuck t) (.stuck t) := fun _ => rfl
+  rw [interp, interp]
+  split
+  · exact same _ _ _
+  generalize ch.tail = ch
   cases s with
-  | op o => rw [interp, interp]; split <;> exact same _ _ _
-  | stop => rw [interp, interp]; exact same _ _ _
-  | seq s₁ s₂ => rw [interp, interp]; exact (ihn _ _ _ _).andThen fun left ch => ihl left ch _ _ _
-  | choice s₁ s₂ => rw [interp, interp]; split <;> exact ihn _ _ _ _
+  | op o => rw [proceed, proceed]; split <;> exact same _ _ _
+  | stop => rw [proceed, proceed]; exact same _ _ _
+  | seq s₁ s₂ => rw [proceed, proceed]; exact (ihn _ _ _ _).andThen fun left ch => ihl left ch _ _ _
+  | choice s₁ s₂ => rw [proceed, proceed]; split <;> exact ihn _ _ _ _
   | loop body =>
-    rw [interp, interp]
+    rw [proceed, proceed]
     split
     · exact (ihn _ _ _ _).andThen fun left ch => ihl left ch _ _ _
     · exact same _ _ _
-  | letClosure x c ps body rest => rw [interp, interp]; exact ihn _ _ _ _
-  | letOpaque x c ps body rest => rw [interp, interp]; exact ihn _ _ _ _
+  | letClosure x c ps body rest => rw [proceed, proceed]; exact ihn _ _ _ _
+  | letOpaque x c ps body rest => rw [proceed, proceed]; exact ihn _ _ _ _
   | letAlias x y rest =>
-    rw [interp, interp]
+    rw [proceed, proceed]
     split
     · exact ihn _ _ _ _
     · exact fail _
   | callClosure x args pks =>
-    rw [interp, interp]
+    rw [proceed, proceed]
     split
     · split
       · split
@@ -593,7 +624,7 @@ theorem interp_more_fuel (P : Program) : ∀ n k ch ρ cs s,
       · exact fail _
     · exact fail _
   | callFun f args inst =>
-    rw [interp, interp]
+    rw [proceed, proceed]
     split
     · split
       · split
@@ -601,9 +632,9 @@ theorem interp_more_fuel (P : Program) : ∀ n k ch ρ cs s,
         · exact fail _
       · exact fail _
     · exact fail _
-  | letVal x ex rest => rw [interp, interp]; exact ihn _ _ _ _
+  | letVal x ex rest => rw [proceed, proceed]; exact ihn _ _ _ _
   | tryOk x ty y rest =>
-    rw [interp, interp]
+    rw [proceed, proceed]
     split
     · split
       · exact ihn _ _ _ _
@@ -611,13 +642,13 @@ theorem interp_more_fuel (P : Program) : ∀ n k ch ρ cs s,
     · exact same _ _ _
     · exact fail _
   | matchTag y tag z s₁ s₂ =>
-    rw [interp, interp]
+    rw [proceed, proceed]
     split
     · split
       · split <;> exact ihn _ _ _ _
       · exact fail _
     · exact fail _
-  | noMatch y => rw [interp, interp]; exact fail _
+  | noMatch y => rw [proceed, proceed]; exact fail _
 
 /-! ## Every run is reached -/
 
@@ -665,107 +696,111 @@ theorem Run.reached {P ρ cs s n t st} (h : Run P ρ cs s n t st) :
     rw [hl rfl, interp]
     rfl
   | opEffect he =>
-    refine ⟨[], fun left ch' _ => ?_⟩
-    rw [fuel1, interp, he]
+    refine ⟨[false, false], fun left ch' _ => ?_⟩
+    rw [fuel1, List.cons_append, interp_proceeds, proceed, he]
     rfl
-  | opPure he =>
-    refine ⟨[], fun left ch' _ => ?_⟩
-    rw [fuel1, interp, he]
+  | @opNothing _ _ o =>
+    refine ⟨[false, true], fun left ch' _ => ?_⟩
+    rw [fuel1, List.cons_append, interp_proceeds, proceed]
+    cases o.effect <;> rfl
+  | fail =>
+    refine ⟨[true], fun left ch' _ => ?_⟩
+    rw [fuel1, List.cons_append, interp_fails]
     rfl
   | stop =>
-    refine ⟨[], fun left ch' _ => ?_⟩
-    rw [fuel1, interp]
+    refine ⟨[false], fun left ch' _ => ?_⟩
+    rw [fuel1, List.cons_append, interp_proceeds, proceed]
     rfl
   | seq _ _ ih₁ ih₂ =>
     obtain ⟨ch₁, h₁⟩ := ih₁
     obtain ⟨ch₂, h₂⟩ := ih₂
-    refine ⟨ch₁ ++ ch₂, fun left ch' hl => ?_⟩
-    rw [fuel2, List.append_assoc, interp, h₁ _ _ (fun h => by cases h), ended, fuelM,
+    refine ⟨false :: (ch₁ ++ ch₂), fun left ch' hl => ?_⟩
+    rw [fuel2, List.cons_append, List.append_assoc, interp_proceeds, proceed, h₁ _ _ (fun h => by cases h), ended, fuelM,
       h₂ _ _ hl, after]
   | seqStop _ hne ih =>
     obtain ⟨ch, h⟩ := ih
-    refine ⟨ch, fun left ch' hl => ?_⟩
-    rw [fuelS, interp, h _ _ hl, stopped hne]
+    refine ⟨false :: ch, fun left ch' hl => ?_⟩
+    rw [fuelS, List.cons_append, interp_proceeds, proceed, h _ _ hl, stopped hne]
   | choiceLeft _ ih =>
     obtain ⟨ch, h⟩ := ih
-    refine ⟨true :: ch, fun left ch' hl => ?_⟩
-    rw [fuelS, interp]
+    refine ⟨false :: true :: ch, fun left ch' hl => ?_⟩
+    rw [fuelS, List.cons_append, interp_proceeds, proceed]
     exact h _ _ hl
   | choiceRight _ ih =>
     obtain ⟨ch, h⟩ := ih
-    refine ⟨false :: ch, fun left ch' hl => ?_⟩
-    rw [fuelS, interp]
+    refine ⟨false :: false :: ch, fun left ch' hl => ?_⟩
+    rw [fuelS, List.cons_append, interp_proceeds, proceed]
     exact h _ _ hl
   | letClosure _ ih =>
     obtain ⟨ch, h⟩ := ih
-    refine ⟨ch, fun left ch' hl => ?_⟩
-    rw [fuelS, interp, h _ _ hl]
+    refine ⟨false :: ch, fun left ch' hl => ?_⟩
+    rw [fuelS, List.cons_append, interp_proceeds, proceed, h _ _ hl]
   | letAlias hy _ ih =>
     obtain ⟨ch, h⟩ := ih
-    refine ⟨ch, fun left ch' hl => ?_⟩
-    rw [fuelS, interp, hy]
+    refine ⟨false :: ch, fun left ch' hl => ?_⟩
+    rw [fuelS, List.cons_append, interp_proceeds, proceed, hy]
     exact h _ _ hl
   | letOpaque _ ih =>
     obtain ⟨ch, h⟩ := ih
-    refine ⟨ch, fun left ch' hl => ?_⟩
-    rw [fuelS, interp, h _ _ hl]
+    refine ⟨false :: ch, fun left ch' hl => ?_⟩
+    rw [fuelS, List.cons_append, interp_proceeds, proceed, h _ _ hl]
   | callClosure hx hpks hconf hbind _ ih =>
     obtain ⟨ch, h⟩ := ih
-    refine ⟨ch, fun left ch' hl => ?_⟩
-    rw [fuelS, interp, hx]
+    refine ⟨false :: ch, fun left ch' hl => ?_⟩
+    rw [fuelS, List.cons_append, interp_proceeds, proceed, hx]
     simp only [hpks, (argsConformB_iff _ _ _).mpr hconf, (bindArgs_iff _ _ _ _).mpr hbind, ite_true]
     rw [h _ _ (callCut hl), call]
   | callFun hf hconf hbind _ ih =>
     obtain ⟨ch, h⟩ := ih
-    refine ⟨ch, fun left ch' hl => ?_⟩
-    rw [fuelS, interp, hf]
+    refine ⟨false :: ch, fun left ch' hl => ?_⟩
+    rw [fuelS, List.cons_append, interp_proceeds, proceed, hf]
     simp only [(argsConformB_iff _ _ _).mpr hconf, (bindArgs_iff _ _ _ _).mpr hbind, ite_true]
     rw [h _ _ (callCut hl), call]
   | loopDone =>
-    refine ⟨[false], fun left ch' _ => ?_⟩
-    rw [fuel1, interp]
+    refine ⟨[false, false], fun left ch' _ => ?_⟩
+    rw [fuel1, List.cons_append, interp_proceeds, proceed]
     rfl
   | loopStep _ _ ih₁ ih₂ =>
     obtain ⟨ch₁, h₁⟩ := ih₁
     obtain ⟨ch₂, h₂⟩ := ih₂
-    refine ⟨true :: (ch₁ ++ ch₂), fun left ch' hl => ?_⟩
-    rw [fuel2, interp]
+    refine ⟨false :: true :: (ch₁ ++ ch₂), fun left ch' hl => ?_⟩
+    rw [fuel2, List.cons_append, interp_proceeds, proceed]
     simp only [List.cons_append, List.headD_cons, List.tail_cons, ite_true]
     rw [List.append_assoc, h₁ _ _ (fun h => by cases h), ended, fuelM,
       h₂ _ _ hl, after]
   | loopStop _ hne ih =>
     obtain ⟨ch, h⟩ := ih
-    refine ⟨true :: ch, fun left ch' hl => ?_⟩
-    rw [fuelS, interp]
+    refine ⟨false :: true :: ch, fun left ch' hl => ?_⟩
+    rw [fuelS, List.cons_append, interp_proceeds, proceed]
     simp only [List.cons_append, List.headD_cons, List.tail_cons, ite_true]
     rw [h _ _ hl, stopped hne]
   | letVal hv _ ih =>
     obtain ⟨ch, h⟩ := ih
     obtain ⟨worked, hw⟩ := hv.value
-    refine ⟨worked :: ch, fun left ch' hl => ?_⟩
-    rw [fuelS, interp]
+    refine ⟨false :: worked :: ch, fun left ch' hl => ?_⟩
+    rw [fuelS, List.cons_append, interp_proceeds, proceed]
     simp only [List.cons_append, List.headD_cons, List.tail_cons, hw]
     exact h _ _ hl
   | tryOk hy hc _ ih =>
     obtain ⟨ch, h⟩ := ih
-    refine ⟨ch, fun left ch' hl => ?_⟩
-    rw [fuelS, interp, hy]
+    refine ⟨false :: ch, fun left ch' hl => ?_⟩
+    rw [fuelS, List.cons_append, interp_proceeds, proceed, hy]
     simp only [(conformsB_iff _ _).mpr hc, ite_true]
     exact h _ _ hl
   | tryErr hy =>
-    refine ⟨[], fun left ch' _ => ?_⟩
-    rw [fuel1, interp, hy]
+    refine ⟨[false], fun left ch' _ => ?_⟩
+    rw [fuel1, List.cons_append, interp_proceeds, proceed, hy]
     rfl
   | matchThen hy ht _ ih =>
     obtain ⟨ch, h⟩ := ih
-    refine ⟨ch, fun left ch' hl => ?_⟩
-    rw [fuelS, interp, hy]
+    refine ⟨false :: ch, fun left ch' hl => ?_⟩
+    rw [fuelS, List.cons_append, interp_proceeds, proceed, hy]
     simp only [ht, ite_true]
     exact h _ _ hl
   | matchElse hy ht hne _ ih =>
     obtain ⟨ch, h⟩ := ih
-    refine ⟨ch, fun left ch' hl => ?_⟩
-    rw [fuelS, interp, hy]
+    refine ⟨false :: ch, fun left ch' hl => ?_⟩
+    rw [fuelS, List.cons_append, interp_proceeds, proceed, hy]
     simp only [ht, hne, ite_false]
     exact h _ _ hl
 
@@ -774,7 +809,8 @@ only the events' record of them does. -/
 theorem Eval.under {P ρ cs s t b} (h : Eval P ρ cs s t b) : ∀ cs', ∃ t', Eval P ρ cs' s t' b := by
   induction h with
   | opEffect he => intro cs'; exact ⟨_, .opEffect he⟩
-  | opPure he => intro cs'; exact ⟨_, .opPure he⟩
+  | opNothing => intro cs'; exact ⟨_, .opNothing⟩
+  | fail => intro cs'; exact ⟨_, .fail⟩
   | stop => intro cs'; exact ⟨_, .stop⟩
   | seq _ _ ih₁ ih₂ =>
     intro cs'
@@ -829,18 +865,18 @@ theorem Stuck.reached {P ρ s} (h : Stuck P ρ s) : ∀ cs, ∃ n ch t, interp P
     rw [show min n₂ (n₁ + n₂) = n₂ by omega, h₂]
     rfl
   induction h with
-  | callUnbound hl => intro cs; refine ⟨1, [], [], ?_⟩; rw [interp, hl]
+  | callUnbound hl => intro cs; refine ⟨1, [false], [], ?_⟩; rw [interp_proceeds, proceed, hl]
   | @callNotClosure _ _ _ _ v hl hnc =>
     intro cs
-    refine ⟨1, [], [], ?_⟩
-    rw [interp, hl]
+    refine ⟨1, [false], [], ?_⟩
+    rw [interp_proceeds, proceed, hl]
     cases v with
     | closure ps body ρ' ks => exact absurd rfl (hnc ps body ρ' ks)
     | _ => rfl
   | @callType ρ x args pks ps body ρ' ks hl hne =>
     intro cs
-    refine ⟨1, [], [], ?_⟩
-    rw [interp, hl]
+    refine ⟨1, [false], [], ?_⟩
+    rw [interp_proceeds, proceed, hl]
     simp only
     split
     · rename_i hpks
@@ -855,8 +891,8 @@ theorem Stuck.reached {P ρ s} (h : Stuck P ρ s) : ∀ cs, ∃ n ch t, interp P
     · rfl
   | @callArgType ρ x args pks ps body ρ' ks hl hnc =>
     intro cs
-    refine ⟨1, [], [], ?_⟩
-    rw [interp, hl]
+    refine ⟨1, [false], [], ?_⟩
+    rw [interp_proceeds, proceed, hl]
     simp only
     split
     · split
@@ -868,18 +904,18 @@ theorem Stuck.reached {P ρ s} (h : Stuck P ρ s) : ∀ cs, ∃ n ch t, interp P
     intro cs
     obtain ⟨n, ch, t, h⟩ := ih (ks ++ cs)
     by_cases hc : argsConformB ρ (List.replicate args.length (.fn [])) args = true
-    · refine ⟨n + 1, ch, t, ?_⟩
-      rw [interp, hl]
+    · refine ⟨n + 1, false :: ch, t, ?_⟩
+      rw [interp_proceeds, proceed, hl]
       simp only [hpks, hc, (bindArgs_iff _ _ _ _).mpr hbind, ite_true, h]
       rfl
-    · refine ⟨1, [], [], ?_⟩
-      rw [interp, hl]
+    · refine ⟨1, [false], [], ?_⟩
+      rw [interp_proceeds, proceed, hl]
       simp only [hpks, hc, ite_true, Bool.false_eq_true, ite_false]
-  | funUnknown hf => intro cs; refine ⟨1, [], [], ?_⟩; rw [interp, hf]
+  | funUnknown hf => intro cs; refine ⟨1, [false], [], ?_⟩; rw [interp_proceeds, proceed, hf]
   | funArgType hf hnc =>
     intro cs
-    refine ⟨1, [], [], ?_⟩
-    rw [interp, hf]
+    refine ⟨1, [false], [], ?_⟩
+    rw [interp_proceeds, proceed, hf]
     simp only
     split
     · rename_i hc
@@ -889,51 +925,51 @@ theorem Stuck.reached {P ρ s} (h : Stuck P ρ s) : ∀ cs, ∃ n ch t, interp P
     intro cs
     obtain ⟨n, ch, t, h⟩ := ih cs
     by_cases hc : argsConformB ρ (wantOf d.params d.ptypes) args = true
-    · refine ⟨n + 1, ch, t, ?_⟩
-      rw [interp, hf]
+    · refine ⟨n + 1, false :: ch, t, ?_⟩
+      rw [interp_proceeds, proceed, hf]
       simp only [hc, (bindArgs_iff _ _ _ _).mpr hbind, ite_true, h]
       rfl
-    · refine ⟨1, [], [], ?_⟩
-      rw [interp, hf]
+    · refine ⟨1, [false], [], ?_⟩
+      rw [interp_proceeds, proceed, hf]
       simp only [hc, Bool.false_eq_true, ite_false]
-  | aliasUnbound hl => intro cs; refine ⟨1, [], [], ?_⟩; rw [interp, hl]
+  | aliasUnbound hl => intro cs; refine ⟨1, [false], [], ?_⟩; rw [interp_proceeds, proceed, hl]
   | aliasRest hl _ ih =>
     intro cs
     obtain ⟨n, ch, t, h⟩ := ih cs
-    refine ⟨n + 1, ch, t, ?_⟩
-    rw [interp, hl]
+    refine ⟨n + 1, false :: ch, t, ?_⟩
+    rw [interp_proceeds, proceed, hl]
     exact h
   | closureRest _ ih =>
     intro cs
     obtain ⟨n, ch, t, h⟩ := ih cs
-    refine ⟨n + 1, ch, t, ?_⟩
-    rw [interp, h]
+    refine ⟨n + 1, false :: ch, t, ?_⟩
+    rw [interp_proceeds, proceed, h]
   | opaqueRest _ ih =>
     intro cs
     obtain ⟨n, ch, t, h⟩ := ih cs
-    refine ⟨n + 1, ch, t, ?_⟩
-    rw [interp, h]
+    refine ⟨n + 1, false :: ch, t, ?_⟩
+    rw [interp_proceeds, proceed, h]
   | valRest hv _ ih =>
     intro cs
     obtain ⟨n, ch, t, h⟩ := ih cs
     obtain ⟨worked, hw⟩ := hv.value
-    refine ⟨n + 1, worked :: ch, t, ?_⟩
-    rw [interp]
+    refine ⟨n + 1, false :: worked :: ch, t, ?_⟩
+    rw [interp_proceeds, proceed]
     simp only [List.headD_cons, List.tail_cons, hw]
     exact h
-  | tryUnbound hl => intro cs; refine ⟨1, [], [], ?_⟩; rw [interp, hl]
+  | tryUnbound hl => intro cs; refine ⟨1, [false], [], ?_⟩; rw [interp_proceeds, proceed, hl]
   | @tryNotResult _ _ _ _ _ v hl hok herr =>
     intro cs
-    refine ⟨1, [], [], ?_⟩
-    rw [interp, hl]
+    refine ⟨1, [false], [], ?_⟩
+    rw [interp_proceeds, proceed, hl]
     cases v with
     | ok w => exact absurd rfl (hok w)
     | err w => exact absurd rfl (herr w)
     | _ => rfl
   | @tryType _ _ ty _ _ v hl hnc =>
     intro cs
-    refine ⟨1, [], [], ?_⟩
-    rw [interp, hl]
+    refine ⟨1, [false], [], ?_⟩
+    rw [interp_proceeds, proceed, hl]
     simp only
     split
     · rename_i hc
@@ -943,70 +979,70 @@ theorem Stuck.reached {P ρ s} (h : Stuck P ρ s) : ∀ cs, ∃ n ch t, interp P
     intro cs
     obtain ⟨n, ch, t, h⟩ := ih cs
     by_cases hc : conformsB ty v = true
-    · refine ⟨n + 1, ch, t, ?_⟩
-      rw [interp, hl]
+    · refine ⟨n + 1, false :: ch, t, ?_⟩
+      rw [interp_proceeds, proceed, hl]
       simp only [hc, ite_true]
       exact h
-    · refine ⟨1, [], [], ?_⟩
-      rw [interp, hl]
+    · refine ⟨1, [false], [], ?_⟩
+      rw [interp_proceeds, proceed, hl]
       simp only [hc, Bool.false_eq_true, ite_false]
-  | matchUnbound hl => intro cs; refine ⟨1, [], [], ?_⟩; rw [interp, hl]
+  | matchUnbound hl => intro cs; refine ⟨1, [false], [], ?_⟩; rw [interp_proceeds, proceed, hl]
   | matchNotTagged hl ht =>
     intro cs
-    refine ⟨1, [], [], ?_⟩
-    rw [interp, hl]
+    refine ⟨1, [false], [], ?_⟩
+    rw [interp_proceeds, proceed, hl]
     simp only [ht]
   | matchThen hl ht _ ih =>
     intro cs
     obtain ⟨n, ch, t, h⟩ := ih cs
-    refine ⟨n + 1, ch, t, ?_⟩
-    rw [interp, hl]
+    refine ⟨n + 1, false :: ch, t, ?_⟩
+    rw [interp_proceeds, proceed, hl]
     simp only [ht, ite_true]
     exact h
   | matchElse hl ht hne _ ih =>
     intro cs
     obtain ⟨n, ch, t, h⟩ := ih cs
-    refine ⟨n + 1, ch, t, ?_⟩
-    rw [interp, hl]
+    refine ⟨n + 1, false :: ch, t, ?_⟩
+    rw [interp_proceeds, proceed, hl]
     simp only [ht, hne, ite_false]
     exact h
-  | noMatch => intro cs; refine ⟨1, [], [], ?_⟩; rw [interp]
+  | noMatch => intro cs; refine ⟨1, [false], [], ?_⟩; rw [interp_proceeds, proceed]
   | seqLeft _ ih =>
     intro cs
     obtain ⟨n, ch, t, h⟩ := ih cs
-    refine ⟨n + 1, ch, t, ?_⟩
-    rw [interp, h]
+    refine ⟨n + 1, false :: ch, t, ?_⟩
+    rw [interp_proceeds, proceed, h]
     rfl
   | seqRight h₁ _ ih =>
     intro cs
     obtain ⟨n, ch, t, h⟩ := next h₁ ih cs
-    refine ⟨n + 1, ch, t, ?_⟩
-    rw [interp]
+    refine ⟨n + 1, false :: ch, t, ?_⟩
+    rw [interp_proceeds, proceed]
     exact h
   | choiceLeft _ ih =>
     intro cs
     obtain ⟨n, ch, t, h⟩ := ih cs
-    refine ⟨n + 1, true :: ch, t, ?_⟩
-    rw [interp]
+    refine ⟨n + 1, false :: true :: ch, t, ?_⟩
+    rw [interp_proceeds, proceed]
     exact h
   | choiceRight _ ih =>
     intro cs
     obtain ⟨n, ch, t, h⟩ := ih cs
-    refine ⟨n + 1, false :: ch, t, ?_⟩
-    rw [interp]
+    refine ⟨n + 1, false :: false :: ch, t, ?_⟩
+    rw [interp_proceeds, proceed]
     exact h
   | loopBody _ ih =>
     intro cs
     obtain ⟨n, ch, t, h⟩ := ih cs
-    refine ⟨n + 1, true :: ch, t, ?_⟩
-    rw [interp]
+    refine ⟨n + 1, false :: true :: ch, t, ?_⟩
+    rw [interp_proceeds, proceed]
     simp only [List.headD_cons, List.tail_cons, ite_true, h]
     rfl
   | loopAgain h₁ _ ih =>
     intro cs
     obtain ⟨n, ch, t, h⟩ := next h₁ ih cs
-    refine ⟨n + 1, true :: ch, t, ?_⟩
-    rw [interp]
+    refine ⟨n + 1, false :: true :: ch, t, ?_⟩
+    rw [interp_proceeds, proceed]
     simp only [List.headD_cons, List.tail_cons, ite_true]
     exact h
 
@@ -1043,22 +1079,9 @@ theorem interp_stuck_iff {P ρ cs s} : (∃ n ch t, interp P n ch ρ cs s = .stu
   rw [h] at hm
   exact hm.1
 
-/-- The same without the interpreter: for every `n`, any statement in any
-environment can end within `n` statements, or fail in a way `Stuck` lists,
-or begin `n` statements and still be running. -/
-theorem ends_or_sticks_or_runs (P : Program) (ρ : Env) (cs : List Ceiling) (s : Stmt) (n : Nat) :
-    (∃ k t b, k ≤ n ∧ Run P ρ cs s k t (.ended b)) ∨ Stuck P ρ s ∨ ∃ t, Run P ρ cs s n t .cut := by
-  have hm := interp_means P n [] ρ cs s
-  cases h : interp P n [] ρ cs s with
-  | ended t b left ch =>
-    rw [h] at hm
-    obtain ⟨k, hk, hr⟩ := hm
-    exact Or.inl ⟨k, t, b, by omega, hr⟩
-  | stuck t => rw [h] at hm; exact Or.inr (Or.inl hm.1)
-  | running t => rw [h] at hm; exact Or.inr (Or.inr ⟨t, hm⟩)
-
-/-- A whole shaped program, run from nothing with any choices, has after any
-number of statements either ended or gone on: it never fails. -/
+/-- A whole shaped program, run from nothing with any choices, whatever fails
+in it, has after any number of statements either ended or gone on: it is
+never stuck. -/
 theorem program_progress {P En s} (hP : ShapeOk P En) (hs : Shaped P En [] s) (n : Nat) (ch : List Bool) :
     (∃ t b left ch', interp P n ch [] [] s = .ended t b left ch' ∧ Eval P [] [] s t b) ∨
     (∃ t, interp P n ch [] [] s = .running t ∧ Run P [] [] s n t .cut) := by

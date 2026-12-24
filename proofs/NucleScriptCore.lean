@@ -300,12 +300,21 @@ inductive BindArgs (ρ : Env) : List (Name × Option Ceiling) → List Name → 
 
 /-- `Eval P ρ cs s t b`: in environment `ρ`, under the ceilings `cs` of the
 closure calls in progress, `s` can run and perform the events `t`; `b` says
-whether it stopped at a `?` (`stop`), so that what follows in the same
-function or closure does not run. A call returns normally either way. -/
+whether it ended early, at a `?` or a failure, so that what follows in the
+same function or closure does not run. A call returns normally either way:
+what it returned is the value a later `letVal` binds, an `Err` included. -/
 inductive Eval (P : Program) : Env → List Ceiling → Stmt → List Event → Bool → Prop
   | opEffect {ρ cs o e} : o.effect = some e →
       Eval P ρ cs (.op o) [⟨e, o.confirmed, cs⟩] false
-  | opPure {ρ cs o} : o.effect = none → Eval P ρ cs (.op o) [] false
+  /-- An operation without an effect, or one that failed before it had any: a
+  file that is not there, a pool that holds none. -/
+  | opNothing {ρ cs o} : Eval P ρ cs (.op o) [] false
+  /-- The function may fail at any statement it comes to, for a reason the
+  rules do not see: a call refused because too many are in progress, a
+  statement whose operation did not work, a failure on its way up from a
+  function called just before. Nothing in the function can catch it. The
+  caller gets it as an `Err`, and may go on or fail in its turn. -/
+  | fail {ρ cs s} : Eval P ρ cs s [] true
   | stop {ρ cs} : Eval P ρ cs .stop [] true
   | seq {ρ cs s₁ s₂ t₁ t₂ b} : Eval P ρ cs s₁ t₁ false → Eval P ρ cs s₂ t₂ b →
       Eval P ρ cs (.seq s₁ s₂) (t₁ ++ t₂) b
@@ -358,15 +367,15 @@ calls itself never ends, so nothing said about its `Eval`s says anything
 about what it deleted. `Run` has the same rules and one more: a run may be
 cut before any statement it comes to. -/
 
-/-- How a run stands: it ended, at a `?` or not as in `Eval`, or it was cut
-with more to do. -/
+/-- How a run stands: it ended, early or not as in `Eval`, or it was cut with
+more to do. -/
 inductive Status where
   | ended (b : Bool)
   | cut
   deriving DecidableEq, Repr
 
 /-- How a call stands, given how the body it runs does: a body that ended
-at a `?` still returns to the caller. -/
+early still returns to the caller. -/
 def Status.ofCall : Status → Status
   | .ended _ => .ended false
   | .cut => .cut
@@ -374,17 +383,18 @@ def Status.ofCall : Status → Status
 /-- `Run P ρ cs s n t st`: in environment `ρ`, under the ceilings `cs` of the
 closure calls in progress, `s` can begin `n` statements, itself and those it
 runs, performing the events `t`, and then stand as `st` says. The count is
-what gives "still running" a meaning: a statement that can neither end nor
-go on has no `Run` past the point where it fails. -/
+what gives "still running" a meaning: a statement that can do nothing has no
+`Run` that begins it and is then cut. -/
 inductive Run (P : Program) : Env → List Ceiling → Stmt → Nat → List Event → Status → Prop
   | cut {ρ cs s} : Run P ρ cs s 0 [] .cut
   | opEffect {ρ cs o e} : o.effect = some e →
       Run P ρ cs (.op o) 1 [⟨e, o.confirmed, cs⟩] (.ended false)
-  | opPure {ρ cs o} : o.effect = none → Run P ρ cs (.op o) 1 [] (.ended false)
+  | opNothing {ρ cs o} : Run P ρ cs (.op o) 1 [] (.ended false)
+  | fail {ρ cs s} : Run P ρ cs s 1 [] (.ended true)
   | stop {ρ cs} : Run P ρ cs .stop 1 [] (.ended true)
   | seq {ρ cs s₁ s₂ n₁ n₂ t₁ t₂ st} : Run P ρ cs s₁ n₁ t₁ (.ended false) → Run P ρ cs s₂ n₂ t₂ st →
       Run P ρ cs (.seq s₁ s₂) (n₁ + n₂ + 1) (t₁ ++ t₂) st
-  /-- The first statement stopped at a `?`, or the run was cut inside it. -/
+  /-- The first statement ended early, or the run was cut inside it. -/
   | seqStop {ρ cs s₁ s₂ n t st} : Run P ρ cs s₁ n t st → st ≠ .ended false →
       Run P ρ cs (.seq s₁ s₂) (n + 1) t st
   | choiceLeft {ρ cs s₁ s₂ n t st} : Run P ρ cs s₁ n t st → Run P ρ cs (.choice s₁ s₂) (n + 1) t st
@@ -427,7 +437,8 @@ of each `Eval`. -/
 theorem Eval.run {P ρ cs s t b} (h : Eval P ρ cs s t b) : ∃ n, Run P ρ cs s n t (.ended b) := by
   induction h with
   | opEffect he => exact ⟨_, .opEffect he⟩
-  | opPure he => exact ⟨_, .opPure he⟩
+  | opNothing => exact ⟨_, .opNothing⟩
+  | fail => exact ⟨_, .fail⟩
   | stop => exact ⟨_, .stop⟩
   | seq _ _ ih₁ ih₂ =>
     obtain ⟨_, h₁⟩ := ih₁
@@ -484,7 +495,8 @@ theorem Run.eval_of {P ρ cs s n t st} (h : Run P ρ cs s n t st) :
   induction h with
   | cut => intro b hb; cases hb
   | opEffect he => intro b hb; cases hb; exact .opEffect he
-  | opPure he => intro b hb; cases hb; exact .opPure he
+  | opNothing => intro b hb; cases hb; exact .opNothing
+  | fail => intro b hb; cases hb; exact .fail
   | stop => intro b hb; cases hb; exact .stop
   | seq _ _ ih₁ ih₂ => intro b hb; exact .seq (ih₁ false rfl) (ih₂ b hb)
   | seqStop _ hne ih =>
@@ -572,7 +584,8 @@ theorem Run.of_prefix {P ρ cs s n t st} (h : Run P ρ cs s n t st) :
   induction h with
   | cut => exact none
   | opEffect he => exact one (.opEffect he)
-  | opPure _ => exact none
+  | opNothing => exact none
+  | fail => exact none
   | stop => exact none
   | seq h₁ _ ih₁ ih₂ => exact two ih₁ ih₂ h₁ .seq .seqStop
   | @seqStop _ _ _ s₂ _ _ _ _ _ ih =>
@@ -1377,7 +1390,10 @@ theorem run_sound {P Φ} (hP : ProgramOk P Φ) :
     rw [List.mem_singleton] at hev
     subst hev
     exact ⟨Or.inl he, fun c hc => Or.inl hc⟩
-  | opPure _ =>
+  | opNothing =>
+    intro _ _ _ _ _ _ ev hev
+    cases hev
+  | fail =>
     intro _ _ _ _ _ _ ev hev
     cases hev
   | seq _ _ ih₁ ih₂ =>
@@ -1752,7 +1768,8 @@ theorem run_confirmed {P} (hP : ProgramConfirmed P) :
     subst hev
     cases hc with
     | op h => exact h
-  | opPure _ => intro _ _ ev hev; cases hev
+  | opNothing => intro _ _ ev hev; cases hev
+  | fail => intro _ _ ev hev; cases hev
   | seq _ _ ih₁ ih₂ =>
     intro hc henv ev hev
     cases hc with
@@ -1963,9 +1980,9 @@ an unknown function; a value that does not conform to the type declared
 for it; a `?` on something other than a `Result`; a `match` on something
 other than an enum or a `Result`, or one no arm of which matches.
 `Interpreter.lean` proves that nothing the core's rules allow is missing here
-(`interp_means`) and that each of these can happen (`interp_stuck_iff`). An
-operation cannot fail in the core: it records its effect, if it has one, and
-its failure is only the `Err` a later `letVal` binds. -/
+(`interp_means`) and that each of these can happen (`interp_stuck_iff`).
+A failure the program is given to handle is not one of these: that is
+`Eval.fail`, or the `Err` a later `letVal` binds. -/
 inductive Stuck (P : Program) : Env → Stmt → Prop
   | callUnbound {ρ x args pks} : lookup ρ x = none → Stuck P ρ (.callClosure x args pks)
   | callNotClosure {ρ x args pks v} : lookup ρ x = some v →

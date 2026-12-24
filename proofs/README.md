@@ -17,7 +17,8 @@ the core holds and what it leaves out.
 The first three are about `Run`, a run so far: ended, or cut at any point.
 They hold of a program that never ends. `Eval` is a run that ended, and
 `eval_iff_run` proves the `Eval`s are exactly the `Run`s that ended, so the
-theorems hold of each `Eval` too.
+theorems hold of each `Eval` too. Any statement of either may fail, which
+ends the function it is in.
 
 `Interpreter.lean` runs a statement on a given amount of fuel, with the
 choices a run may make read from a list, and answers ended, stuck or still
@@ -36,11 +37,11 @@ accepts; `shapedB` does the same for shapes (`accept_shapes_sound`,
 `accept_progress`). These theorems need the list of functions that was
 checked to be complete; `programOf_covers` proves it is for a program built
 from a list, as `nsl-check` builds its own. The file ends with a program
-that deletes for ever: the checker accepts it, it has no `Eval`, and it has
-a `Run` with n deletes for every n (`endless_deletes`). `Main.lean` builds
-the checker into `nsl-check`, which reads programs one per line and prints
-`accept <effect>` or `reject` for each. It accepts a program only if it is
-also shaped.
+that deletes for ever: the checker accepts it, it does not end if nothing
+fails, and it has a `Run` with n deletes for every n (`endless_deletes`).
+`Main.lean` builds the checker into `nsl-check`, which reads programs one per
+line and prints `accept <effect>` or `reject` for each. It accepts a program
+only if it is also shaped.
 
 `nucle_lang/tests/lean_differential.rs` generates programs in the core,
 writes each as NucleScript and for `nsl-check`, and fails if the Rust

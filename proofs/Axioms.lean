@@ -48,7 +48,6 @@ elab "#check_every_declaration" : command => do
 #print axioms NucleScript.interp_ended_iff
 #print axioms NucleScript.interp_running_iff
 #print axioms NucleScript.interp_stuck_iff
-#print axioms NucleScript.ends_or_sticks_or_runs
 #print axioms NucleScript.program_progress
 #print axioms NucleScript.check_sound
 #print axioms NucleScript.programOf_covers

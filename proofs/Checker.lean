@@ -902,9 +902,10 @@ def signature (P : Program) (fs : List Name) : Name → BEffs :=
 
 /-! ## A program that never ends
 
-`fn wipe() { delete ... confirm physical_key; wipe() }`, called once. No
-`Eval` of it exists, so theorems about `Eval` hold of it whatever it does;
-its `Run`s delete as often as you like, and the theorems hold of those. -/
+`fn wipe() { delete ... confirm physical_key; wipe() }`, called once. If
+nothing fails it goes on for ever, so it has no `Eval` but the ones where a
+call fails, and theorems about those alone would say nothing of the rest.
+Its `Run`s delete as often as you like, and the theorems hold of those. -/
 
 def endlessFns : List (Name × FunDecl) :=
   [("wipe", { params := [], body := .seq (.op (.delete true)) (.callFun "wipe" [] []) })]
@@ -923,28 +924,37 @@ theorem endless_accepted :
     check endless (signature endless ["wipe"]) [] endlessMain = some (⟨false, false, true⟩, []) := by
   decide
 
-theorem endless_never_ends {ρ cs t b} : ¬ Eval endless ρ cs endlessMain t b := by
-  have never : ∀ {ρ cs s t b}, Eval endless ρ cs s t b →
-      s = endlessMain ∨ s = .seq (.op (.delete true)) endlessMain → False := by
-    intro ρ cs s t b h
-    induction h with
-    | seq _ _ _ ih₂ =>
-      intro hs
-      rcases hs with hs | hs
-      · cases hs
-      · cases hs; exact ih₂ (Or.inl rfl)
-    | seqStop h _ =>
-      intro hs
-      rcases hs with hs | hs
-      · cases hs
-      · cases hs; cases h
-    | callFun hf _ _ _ ih =>
-      intro hs
-      rcases hs with hs | hs
-      · cases hs; cases hf; exact ih (Or.inr rfl)
-      · cases hs
-    | _ => intro hs; rcases hs with hs | hs <;> cases hs
-  exact fun h => never h (Or.inl rfl)
+/-- If nothing fails, for which the choices are the empty list, it is still
+running however much fuel it is given. -/
+theorem endless_never_ends (n : Nat) :
+    ∃ t, interp endless n [] [] [] endlessMain = .running t := by
+  have go : ∀ {n ρ cs s}, interp endless (n + 1) [] ρ cs s = proceed endless n [] ρ cs s := by
+    intro n ρ cs s
+    rw [interp]
+    rfl
+  induction n using Nat.strongRecOn with
+  | _ n ih =>
+  match n with
+  | 0 => exact ⟨_, by rw [interp]⟩
+  | n + 1 =>
+    have call : interp endless (n + 1) [] [] [] endlessMain =
+        (interp endless n [] [] [] (.seq (.op (.delete true)) endlessMain)).ofCall := by
+      rw [go, endlessMain, proceed]
+      rfl
+    rw [call]
+    match n with
+    | 0 => exact ⟨_, by rw [interp]; rfl⟩
+    | n + 1 =>
+      rw [go, proceed]
+      match n with
+      | 0 => exact ⟨_, by rw [interp]; rfl⟩
+      | n + 1 =>
+        obtain ⟨t, h⟩ := ih n (by omega)
+        refine ⟨⟨.destructive, true, []⟩ :: t, ?_⟩
+        rw [go, proceed]
+        simp only [Op.effect, List.headD_nil, List.tail_nil, Outcome.andThen]
+        rw [Nat.min_eq_left (Nat.le_succ n), h]
+        rfl
 
 /-- For every `n` it has a run that has deleted `n` times and goes on. Each
 delete carried its confirmation and has an effect the checker reported, by

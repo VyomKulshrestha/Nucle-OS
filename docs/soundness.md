@@ -512,23 +512,33 @@ Running a statement gives the list of operations it performed, each with
 its effect, whether it carried its confirmation, and the ceilings of the
 closure calls in progress: what the monitor's trace records.
 
-A run need not end. A function `wipe` that deletes a file and then calls
-itself goes on until something outside the program stops it, so it has no
-finished run to say anything about. The core therefore has two relations.
-`Eval` is a run that ended. `Run` follows the same rules and may also be cut
-before any statement it comes to, inside a call, a loop, a `match` arm or
-the statements after a `?`, and it counts the statements begun.
+A run need not go through. In the implementation a function fails when a
+statement in it does (a `delete` of a file that is not there), when a call is
+refused for being 64 deep, or when a function it called fails and returns no
+`Result` to say so in. Nothing in it can catch that. A function that returns a
+`Result` gives its caller an `Err`, with whatever it had done by then done, and
+the caller goes on. The core does not say when any of this happens. It lets a
+function fail at any statement it comes to (`Eval.fail`), and an operation go
+by without doing anything, so what is proved holds wherever the
+implementation does either.
+
+Nor does a run have to end. A function `wipe` that deletes a file and then
+calls itself goes on for as long as nothing fails. The core therefore has two
+relations. `Eval` is a run that ended. `Run` follows the same rules and may
+also be cut before any statement it comes to, inside a call, a loop, a `match`
+arm or the statements after a `?`, and it counts the statements begun.
 `eval_iff_run` proves that the `Run`s that ended are exactly the `Eval`s.
 `Run.of_prefix` proves that each prefix of the operations a `Run` has
 performed is what some `Run` of the same statement performed, beginning no
 more statements; it does not say whether that one ended or was cut. The
-theorems for the first three promises are about `Run`, so they hold of what
-a program has done at any point, whether it goes on to end, fail or run for
-ever. `wipe` itself is worked through at the end of
+theorems for the first three promises are about `Run`, so they
+hold of what a program has done at any point, whether it goes on to end, fail
+or run for ever. `wipe` itself is worked through at the end of
 `proofs/Checker.lean`: the checker accepts it and reports that it deletes
-(`endless_accepted`), it has no `Eval` (`endless_never_ends`), and for every
-n it has a `Run` that has deleted n times, each delete confirmed and within
-the reported effect (`endless_deletes`).
+(`endless_accepted`), if nothing fails it is still running after any number of
+statements (`endless_never_ends`), and for every n it has a `Run` that has
+deleted n times and goes on, each delete confirmed and within the reported
+effect (`endless_deletes`).
 
 The rules give each statement two things: R, the effects it may have
 itself, and U, the parameters without a ceiling whose closures it may call.
@@ -586,7 +596,8 @@ carries the profiles the checker inferred.
 one misses none that the core's own rules allow. Its `interp` runs a
 statement on a given amount of fuel, one unit for each statement it begins,
 and reads from a list the choices a run may make: which side of a branch it
-takes, whether a loop goes round again, whether a store or delete works.
+takes, whether a loop goes round again, whether a store or delete works, and
+at each statement whether the function it is in fails there.
 Whatever the statement, it has to answer: the run ended, it is stuck, or it
 was still running when the fuel ran out.
 `interp_means` proves the answers right. A run that ended is an `Eval`, one
@@ -603,12 +614,10 @@ goes. The converse holds as well: some choices reach every `Eval`, every cut
 that gives `program_progress`: for any fuel and any choices it ends or is
 still running.
 
-Complete here means measured against the core's own rules. There an
-operation always goes through, and one with an effect always records it;
-that a store or delete failed is only the `Err` a later `let` binds, for `?`
-or `match` to take apart. A failure the core has no rule for, such as a disk
-error partway through a store or a call refused for being 64 deep, is not on
-the list.
+Complete here means measured against the core's own rules, and stuck means
+what no program should come to. A failure the program is given to handle, an
+`Err` or a function that fails on the way, is not on the list: a run goes on
+from it, or ends.
 
 The effect rules see a function's parameter whose type is not a closure's
 as doing nothing. That is sound because a run checks what each call
@@ -810,8 +819,5 @@ that use them, found three more:
   closure may not, and `nsl-check` rejects a program that passes it one.
 - **The proof says what a program has done at any point, and nothing about
   whether it ends.** A `Run` is cut between statements, never inside an
-  operation, so a delete interrupted halfway is outside it. The core also
-  has no limit on call depth. The implementation fails a call made 64 calls
-  deep, and a function returning a `Result` can go on from that error;
-  what a program does after it rests on the monitor, whose generator writes
-  functions that recurse that far.
+  operation, so a delete interrupted halfway is outside it. Nor does it say
+  when a function fails, only that the promises hold wherever one does.
