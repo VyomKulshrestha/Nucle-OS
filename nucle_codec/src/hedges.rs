@@ -126,7 +126,22 @@ impl HedgesConfig {
     /// before this one wrote such a file, so the number of strands is all a
     /// reader needs to know.
     pub fn numbering(self, strands: usize) -> Self {
-        Self { index_bytes: if strands > 1 << 16 { 3 } else { self.index_bytes }, ..self }
+        Self { index_bytes: if strands > most_with_two_bytes() { 3 } else { self.index_bytes }, ..self }
+    }
+}
+
+/// The strands that two bytes number. A debug build takes fewer from
+/// `NUCLE_TEST_TWO_BYTE_STRANDS`, so that a test of wide numbers through the
+/// CLI does not need 65,537 strands. A release build does not look.
+fn most_with_two_bytes() -> usize {
+    #[cfg(debug_assertions)]
+    {
+        static MOST: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        *MOST.get_or_init(|| std::env::var("NUCLE_TEST_TWO_BYTE_STRANDS").ok().and_then(|most| most.parse().ok()).unwrap_or(1 << 16).min(1 << 16))
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        1 << 16
     }
 }
 
