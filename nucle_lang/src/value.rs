@@ -44,8 +44,14 @@ pub enum Value {
     DnaFile { filename: String, pool: String, simulated: bool },
     /// The `Ok(T)` payload of a successful `delete` expression.
     Deleted { filename: String, strands_removed: usize },
-    /// `Void`'s one runtime inhabitant.
+    /// `Void`'s one runtime inhabitant, and what stands for everything that
+    /// exists only while checking.
     Unit,
+    /// An enum value that was to carry something without a value: a name that
+    /// is not declared, a condition, a pool under another type. 1.0 dropped such
+    /// a value and went on. It can be bound to a name or go for a `Void`; any
+    /// other use of it ends the run.
+    Nothing,
     /// A declared pool passed as an argument to a `Pool<...>` parameter;
     /// `store`/`delete`/`retrieve` against the parameter's name resolve to
     /// this pool.
@@ -116,7 +122,7 @@ impl Value {
             (TypeExpr::Enum(name), Value::EnumInstance { of, .. }) => *name == of.name,
             (TypeExpr::Result(..) | TypeExpr::Fn(..) | TypeExpr::Enum(_), _) => false,
             (_, Value::Result(_) | Value::Closure(_) | Value::EnumInstance { .. } | Value::Enum(_)) => false,
-            (TypeExpr::Void, value) => matches!(value, Value::Unit | Value::Deleted { .. }),
+            (TypeExpr::Void, value) => matches!(value, Value::Unit | Value::Nothing | Value::Deleted { .. }),
             (TypeExpr::Str, value) => matches!(value, Value::Str(_)),
             // A file is named by a string until it is stored; `protect`
             // hands its argument back unchanged, so a `DnaFile` can still
@@ -134,7 +140,7 @@ impl Value {
     pub fn kind(&self) -> String {
         match self {
             Value::DnaFile { .. } => "a file".to_string(),
-            Value::Deleted { .. } | Value::Unit => "nothing".to_string(),
+            Value::Deleted { .. } | Value::Unit | Value::Nothing => "nothing".to_string(),
             Value::Str(_) => "a text".to_string(),
             Value::PoolRef(pool) => format!("the pool '{}'", pool.name),
             Value::SimulatedPool => "a simulated pool".to_string(),

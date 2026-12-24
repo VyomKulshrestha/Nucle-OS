@@ -46,7 +46,7 @@ Codes are grouped by which declaration/operation they check, matching
 | `E-ENUM-VARIANT-DUPLICATE` | error | The same variant name appears twice in one `enum`'s body. |
 | `E-ENUM-CONSTRUCT-UNKNOWN-ENUM` | error | `EnumName::Variant(...)` where `EnumName` isn't a declared `enum`. |
 | `E-ENUM-CONSTRUCT-UNKNOWN-VARIANT` | error | `EnumName` is declared, but has no variant named `Variant`. |
-| `E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH` | error | The payload doesn't match the variant's own declaration — a payload given to a unit variant, no payload given to a payload-carrying variant, or a payload whose inferred type doesn't match the variant's declared payload type, a closure given to a variant that carries something else included. A warning if the payload is a name nothing declares, or has no value: NucleScript 1.0 then made nothing of the constructor, and dropped what it was bound to, without a word. |
+| `E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH` | error, or warning | The payload doesn't match the variant's own declaration — a payload given to a unit variant, no payload given to a payload-carrying variant, or a payload whose inferred type doesn't match the variant's declared payload type, a closure given to a variant that carries something else included. A warning if the payload is a name nothing declares, has no value, or is a pool the program declares and the variant takes something else: NucleScript 1.0 then made nothing of the constructor, and dropped what it was bound to, without a word. A run still does. |
 
 **Fix:** rename the duplicate enum/variant, use a different name than `Result`, declare at least one variant, or match the constructor's payload (present/absent, and its type) to the variant's own declaration.
 

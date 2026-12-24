@@ -205,10 +205,14 @@ fn fault(what: String) -> Failure {
 /// one. A declared pool must also have the profile a concrete `Pool<Profile>`
 /// names.
 fn placed(value: Value, ty: &TypeExpr, what: impl FnOnce() -> String) -> Result<Value, Failure> {
-    if has_wrong_profile(&value, ty) || !value.conforms_to(ty) {
+    if !fits(&value, ty) {
         return Err(fault(format!("the run stopped at {}: it is {}, where the program says {}. Nothing was done with it", what(), value.kind(), crate::docgen::render_type(ty))));
     }
     Ok(bound_into(value, ty))
+}
+
+fn fits(value: &Value, ty: &TypeExpr) -> bool {
+    !has_wrong_profile(value, ty) && value.conforms_to(ty)
 }
 
 fn has_wrong_profile(value: &Value, ty: &TypeExpr) -> bool {
@@ -358,6 +362,12 @@ fn eval_expr(
                     let Some(Some(ty)) = payload_type(&of, variant) else {
                         return fault(format!("the run stopped at {enum_name}::{variant}, which carries nothing and was given {}", value.kind())).into();
                     };
+                    // Nothing is made of what has no value, as in 1.0. A pool is
+                    // one only as itself.
+                    let has_none = matches!(value, Value::Unit | Value::Nothing | Value::PoolRef(_) | Value::SimulatedPool);
+                    if has_none && !fits(&value, ty) {
+                        return EvalOutcome::Value(Value::Nothing);
+                    }
                     match placed(value, ty, || format!("what {enum_name}::{variant} carries")) {
                         Ok(value) => Some(Box::new(value)),
                         Err(stop) => return stop.into(),
@@ -1249,6 +1259,7 @@ fn exec_let(
         // nothing, and one for a pool of another profile. It dropped the name,
         // so it stands for nothing here: for no file and no pool.
         Expr::RetrieveExpr(_) => Value::Unit,
+        _ if value == Value::Nothing => Value::Nothing,
         Expr::Variable(_) if has_wrong_profile(&value, &binding.annotation) => Value::SimulatedPool,
         _ => placed(value, &binding.annotation, || format!("'{}'", binding.name))?,
     };

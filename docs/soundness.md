@@ -252,7 +252,11 @@ and a kept pool is left as it was before the run, as after any run that fails.
 A value that can do nothing in the wrong place does not stop a run that 1.0
 finished: what `retrieve` gives or a pool of another profile under a name of any
 type, which then stands for nothing, and a value for a parameter that is a
-`Void`, unless it is a closure.
+`Void`, unless it is a closure. An enum value whose payload has no value, such as
+a name that nothing declares, is not made, and neither is what it was to go
+into. The checker warns of each. `nucle_lang/tests/shapes/warnings.rs` has a
+program for every code that can be a warning, with what v0.1.98 stored and
+deleted in it, and a run has to do the same.
 
 `nucle_lang/tests/held_to_its_promises.rs` runs programs that the checker
 refuses, without the checker, and finds each stopped with its file still there.
@@ -330,12 +334,12 @@ failed test. It runs two sets of programs:
   checker's rejections are exercised too. Some functions take a closure
   without a ceiling and pass it on to one that has a ceiling, by name or
   inside a closure of their own. Of the 350, 178 were accepted; they ran
-  1,043 stores and 160 deletes.
+  1,042 stores and 159 deletes.
 
 A longer run of 5,833 programs (`NSL_SOUNDNESS_PROGRAMS=5000`) on 24
-December 2026 accepted 2,866, ran 18,575 stores and 2,892 deletes, and broke
-no promise. The reports are also close to exact: of the 19,104 top-level
-declarations that ran an operation, 600 were reported with a worse effect
+December 2026 accepted 2,855, ran 18,552 stores and 2,890 deletes, and broke
+no promise. The reports are also close to exact: of the 19,079 top-level
+declarations that ran an operation, 601 were reported with a worse effect
 than they performed. The rules allow that: a closure the analysis cannot
 trace may do anything, every arm counts whether it runs or not, and a run
 that stops early never reaches its later operations.

@@ -2645,10 +2645,14 @@ impl TypeChecker {
                     Some(TypeExpr::Enum(enum_name.to_string()))
                 }
                 Some(ty) => {
-                    self.report.error(span, "E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH", format!(
-                        "'{}::{}' expects a payload of type {}, got {}",
-                        enum_name, variant, crate::docgen::render_type(expected_ty), crate::docgen::render_type(&ty)
-                    ));
+                    let message = format!("'{enum_name}::{variant}' expects a payload of type {}, got {}", crate::docgen::render_type(expected_ty), crate::docgen::render_type(&ty));
+                    // The name of a declared pool was no value to 1.0, and
+                    // nothing was made of one.
+                    if matches!(payload_expr, Expr::Variable(name) if !self.pool_bindings.contains_key(name) && self.pools.contains_key(name)) {
+                        self.report.warning(span, "E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH", format!("{message}; nothing is made of it"));
+                    } else {
+                        self.report.error(span, "E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH", message);
+                    }
                     None
                 }
                 None => {
@@ -2661,6 +2665,9 @@ impl TypeChecker {
                         // Dropped without a word in 1.0, with whatever it was
                         // to be bound to.
                         let what = match payload_expr {
+                            Expr::Variable(name) if self.pools.contains_key(name) => format!("'{name}' is a pool"),
+                            Expr::Variable(name) if self.strands.get(name).is_some() => format!("'{name}' is a strand"),
+                            Expr::Variable(name) if self.sequences.contains_key(name) => format!("'{name}' is a sequence"),
                             Expr::Variable(name) => self.undeclared_name(name),
                             _ => "this has no value".to_string(),
                         };
@@ -2685,7 +2692,9 @@ impl TypeChecker {
         }
         let result = |(ok, err)| TypeExpr::Result(Box::new(ok), Box::new(err));
         match (expr, expected) {
-            // The name of a pool stands for the pool.
+            // The name of a pool stands for the pool. One that is not declared
+            // is for the caller to complain of, as it is under any other type.
+            (Expr::Variable(name), Some(TypeExpr::Pool(_))) if !self.pool_bindings.contains_key(name) && !self.pools.contains_key(name) => self.infer_value_type(expr, span),
             (Expr::Variable(_), Some(TypeExpr::Pool(_))) => self.infer_pool_argument(expr, span).map(|pool| TypeExpr::Pool(pool.as_type())),
             // A closure is of the type that is expected if it takes and gives
             // back the same. What it may do is `effects::check`'s to look at,

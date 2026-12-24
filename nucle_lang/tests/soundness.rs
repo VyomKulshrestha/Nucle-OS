@@ -90,6 +90,11 @@ fn run_monitored(source: &str, base_dir: &Path, spare: &NucleOS) -> Option<Outco
 
     let mut violations = Vec::new();
     violations.extend(unplanned);
+    for warning in plan.type_report.diagnostics.iter().filter(|d| d.level == nucle_lang::DiagnosticLevel::Warning) {
+        if !shapes::warnings::WARNED.iter().any(|warned| warned.code == warning.code) {
+            violations.push(format!("{} is a warning here, and has no program in shapes/warnings.rs: {}", warning.code, warning.message));
+        }
+    }
     let mut worst = vec![None::<Effect>; promised.declarations.len()];
     for seen in &trace.effects {
         if seen.effect == Effect::Destructive && !seen.confirmed {
@@ -1485,8 +1490,36 @@ fn files_of_the_programs(name: &str) -> PathBuf {
     }
     let strands = ["ACGTTGCAAGCTTACGGATCCTAGACTGACCTGATTGCAGTCAAGCTGAT", "TTGACCATGCAAGTCCGATAGCATCGGATTACAGCATTCGAACCTGTTGC"];
     std::fs::write(dir.join("strands.txt"), strands.join("\n")).unwrap();
+    std::fs::write(dir.join("note"), "a note").unwrap();
     std::fs::write(dir.join("reads.txt"), strands.iter().flat_map(|strand| [*strand; 3]).collect::<Vec<_>>().join("\n")).unwrap();
     dir
+}
+
+/// A program with a warning runs to the end it had in 1.0, with nothing made of
+/// what 1.0 dropped, and every code that can be a warning has one.
+#[test]
+fn a_program_with_a_warning_runs_as_it_did_in_1_0() {
+    use shapes::warnings::{codes_of_warnings, PRELUDE, WARNED};
+    let dir = files_of_the_programs("warnings");
+    // NSL_WARNINGS_DIR writes the programs to a folder, to run them with another
+    // release.
+    let write_to = std::env::var_os("NSL_WARNINGS_DIR").map(PathBuf::from);
+    for (i, warned) in WARNED.iter().enumerate() {
+        let source = format!("{PRELUDE}{}", warned.program);
+        if let Some(folder) = &write_to {
+            std::fs::write(folder.join(format!("{i:02}_{}.nsl", warned.code)), &source).unwrap();
+        }
+        let mut plan = compile(&source).unwrap_or_else(|e| panic!("{e}\n{source}"));
+        assert!(plan.type_report.diagnostics.iter().any(|d| d.code == warned.code && d.level == nucle_lang::DiagnosticLevel::Warning), "no {}:\n{:?}\n{source}", warned.code, plan.type_report.diagnostics);
+        let ran = execute_program(&mut NucleOS::new(4), &mut plan, &dir).map(|_| ());
+        let trace = take_run_trace();
+        assert_eq!((ran, trace.faults), (Ok(()), vec![]), "{source}");
+        let did: Vec<&str> = trace.attempts.iter().filter(|(_, worked)| *worked).map(|(op, _)| op.as_str()).collect();
+        assert_eq!(did, [&["store p0/f0.txt"], warned.did].concat(), "{source}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let have: std::collections::BTreeSet<String> = WARNED.iter().map(|warned| warned.code.to_string()).collect();
+    assert_eq!(have, codes_of_warnings(), "every code that can be a warning needs a program in shapes/warnings.rs");
 }
 
 /// Every kind of declaration and expression stands in every place it can in

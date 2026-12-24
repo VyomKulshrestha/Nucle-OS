@@ -7,6 +7,8 @@
 //! writes one that is to have a given cell, and [`cannot_be`] says why there is
 //! none for some.
 
+pub mod warnings;
+
 use nucle_codec::stable_rng::StableRng;
 use nucle_lang::{Declaration, Expr, Operation, Program};
 use std::collections::BTreeSet;
@@ -371,7 +373,12 @@ impl Writer {
                 let ty = self.pick(&["Result<Void, Str>", "Result<Fn() -> Void, Str>", "Result<DnaFile, Str>"]);
                 plain(ty, "Err(\"why\")")
             }
-            Kind::EnumValue => match self.rng.gen_range(0..4) {
+            Kind::EnumValue => match self.rng.gen_range(0..5) {
+                // Nothing is made of these.
+                4 => {
+                    let (ty, value) = self.pick(&[("Task", "Task::Says(nowhere)"), ("Task", "Task::Runs(p0)"), ("Str", "Task::Says(3 > 2)"), ("Task", "Task::Says(retrieve from p0)")]);
+                    plain(ty, value)
+                }
                 0 => plain("Side", "Side::Right"),
                 1 => plain("Task", "Task::Says(\"x\")"),
                 _ => plain("Task", &format!("Task::Runs({closure})")),
@@ -393,6 +400,12 @@ impl Writer {
                 1 => within("Task", format!("Task::Runs({closure})")),
                 _ => within("Result<Fn() -> Void, Str>", format!("Ok({closure})")),
             };
+        }
+        if matches!(kind, Kind::Number | Kind::Comparison | Kind::Chain | Kind::Not) {
+            // No value by itself, and none in an enum, which the checker lets go
+            // with a warning.
+            let condition = if kind == Kind::Number { "7".to_string() } else { self.condition(kind) };
+            return Some((String::new(), "Task".to_string(), format!("match Side::Left {{ Left => Task::Says({condition}), Right => Task::Idle }}")));
         }
         let (needs, ty, value) = self.value(kind)?;
         let (_, other_ty, other) = self.value(kind)?;
@@ -667,7 +680,6 @@ pub fn cannot_be(kind: Kind, place: Place, exported: &BTreeSet<Kind>) -> Option<
     );
     match (kind, place) {
         (_, Place::Arm) if declares => Some("an arm is an expression, and declarations stand in it only in a closure"),
-        (Kind::Number | Kind::Comparison | Kind::Chain | Kind::Not, Place::Arm) => Some("it decides an `if` or an `assert` and is no value"),
         (Kind::Try, Place::TopLevel | Place::Test) => Some("a `?` leaves the function around it, and there is none (E-TRY-OUTSIDE-RESULT-FN)"),
         (_, Place::Import) if !exported.contains(&kind) => Some("nothing that a package exports has one"),
         _ => None,
