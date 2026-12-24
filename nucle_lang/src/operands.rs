@@ -108,6 +108,12 @@ enum Held<'p> {
     UnseenClosure,
     /// Something no store or delete can use as a file, by its type.
     Other(String),
+    /// A parameter that is a `Void`: a call can pass a file for it all the
+    /// same, and that is what it names then.
+    Void,
+    /// What `retrieve` gives, or an enum value, for a name of another type. 1.0
+    /// dropped such a name.
+    Nothing,
     /// A `match` pattern's name, or a value this pass does not follow.
     Unknown,
 }
@@ -310,6 +316,7 @@ impl<'p> Walk<'p> {
                 let kinds: Vec<PoolKind> = held.iter().map(|h| if let Held::Pool(kind) = h { *kind } else { PoolKind::Unknown }).collect();
                 match kinds.first() {
                     Some(first) if kinds.iter().all(|kind| kind.holds_no_files()) => Held::Pool(*first),
+                    _ if !held.is_empty() && held.iter().all(|h| matches!(h, Held::Nothing)) => Held::Nothing,
                     _ => Held::Unknown,
                 }
             }
@@ -321,7 +328,7 @@ impl<'p> Walk<'p> {
                 if let Some(inner) = payload {
                     self.expr(inner, scope, span);
                 }
-                Held::Unknown
+                Held::Nothing
             }
             Expr::Chain { terms, .. } => {
                 terms.iter().for_each(|term| {
@@ -342,7 +349,8 @@ impl<'p> Walk<'p> {
                 self.delete(op, scope);
                 Held::Unknown
             }
-            Expr::RetrieveExpr(_) | Expr::Number(_) => Held::Unknown,
+            Expr::RetrieveExpr(_) => Held::Nothing,
+            Expr::Number(_) => Held::Unknown,
         }
     }
 
@@ -353,7 +361,7 @@ impl<'p> Walk<'p> {
             Some(Held::Closure(literal)) => names::Held::Closure(literal),
             // Perhaps a closure, but not one whose body can be followed.
             Some(Held::UnseenClosure | Held::Unknown) => return Held::Unknown,
-            Some(Held::File | Held::Pool(_) | Held::Other(_)) | None => names::Held::NoClosure,
+            Some(Held::File | Held::Pool(_) | Held::Other(_) | Held::Void | Held::Nothing) | None => names::Held::NoClosure,
         };
         let (key, body, inner, return_type) = match names::callee(name, held, &self.functions) {
             Callee::Closure(literal) | Callee::Either(literal, _) => {
@@ -470,6 +478,11 @@ impl<'p> Walk<'p> {
         let FileArg::Name(name) = file else { return };
         let why = match scope.get(name) {
             Some(Held::File | Held::Unknown) => return,
+            Some(Held::Void) => {
+                let message = format!("'{name}' is a Void, so this means the file that a call passes for it, and the file called \"{name}\" if it passes none; give the parameter the type File");
+                return self.find(Finding::NoSuchFile { span, message });
+            }
+            Some(Held::Nothing) => format!("'{name}' holds nothing"),
             Some(Held::Other(ty)) => format!("'{name}' is a {ty}, not a file"),
             Some(Held::Pool(_)) => format!("'{name}' is a pool, not a file"),
             Some(Held::Closure(_) | Held::UnseenClosure) => format!("'{name}' is a closure, not a file"),
@@ -493,7 +506,7 @@ impl<'p> Walk<'p> {
 
 /// What parameters hold in a body nobody has called: anything of their type.
 fn anything<'p>(params: &[FnParam]) -> Vec<Held<'p>> {
-    params.iter().map(|param| bound(&param.ty, Held::Unknown)).collect()
+    params.iter().map(|param| passed(&param.ty, Held::Unknown)).collect()
 }
 
 /// What parameters hold in a body called with these pools.
@@ -503,12 +516,17 @@ fn passed_as<'p>(params: &[FnParam], kinds: &[Option<PoolKind>]) -> Vec<Held<'p>
         Some(kind) => Held::Pool(*kind),
         None => Held::Unknown,
     };
-    params.iter().zip(kinds).map(|(param, kind)| bound(&param.ty, held(kind))).collect()
+    params.iter().zip(kinds).map(|(param, kind)| passed(&param.ty, held(kind))).collect()
+}
+
+fn passed<'p>(ty: &TypeExpr, value: Held<'p>) -> Held<'p> {
+    if *ty == TypeExpr::Void { Held::Void } else { bound(ty, value) }
 }
 
 /// What a name of type `ty` holds once bound to `value`.
 fn bound<'p>(ty: &TypeExpr, value: Held<'p>) -> Held<'p> {
     match (ty, value) {
+        (TypeExpr::File | TypeExpr::DnaFile | TypeExpr::Str, Held::Nothing) => Held::Nothing,
         (TypeExpr::File | TypeExpr::DnaFile | TypeExpr::Str, _) => Held::File,
         (TypeExpr::Pool(_), Held::Pool(kind)) => Held::Pool(kind),
         (TypeExpr::Pool(_), _) => Held::Pool(PoolKind::Unknown),

@@ -2,7 +2,7 @@
 //! accepted these programs without a word, so each complaint is a warning.
 
 use nucle_lang::typeck::DiagnosticLevel;
-use nucle_lang::{check_source, compile, execute_program, take_run_trace};
+use nucle_lang::{check_source, compile, execute_program, take_run_trace, SimulationStep};
 use nucle_vfs::syscall::NucleOS;
 
 const POOL: &str = "pool a: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }\n";
@@ -95,4 +95,42 @@ fn a_retrieve_can_be_the_arm_of_a_match() {
         let report = nucle_lang::check_source(&format!("{pool}{statement}"));
         assert!(report.ok && report.diagnostics.is_empty(), "{:?}", report.diagnostics);
     }
+}
+
+/// What the warning says of a name without quotes is what a run does with it.
+#[test]
+fn the_warning_for_a_files_name_says_what_a_run_takes_it_for() {
+    let pool = "pool hot: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }\nenum Job { Named(Str) }\nfn quiet() returns Void { }\n";
+    let dir = std::env::temp_dir().join(format!("nucle_file_names_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    ["a.txt", "x"].iter().for_each(|file| std::fs::write(dir.join(file), file).unwrap());
+    let nothing = "'x' holds nothing, so this means the file called \"x\"";
+    let passed = "'x' is a Void, so this means the file that a call passes for it, and the file called \"x\" if it passes none";
+    for (source, says, did) in [
+        ("fn f(x: Void) returns Void { store x into hot }\nlet a: Void = f(\"a.txt\")\nlet b: Void = f(quiet())\n", passed, vec!["store hot/a.txt", "store hot/x"]),
+        ("store \"a.txt\" into hot\nstore \"x\" into hot\nfn f(x: Void) returns Void { delete x from hot confirm physical_key }\nlet a: Void = f(\"a.txt\")\nlet b: Void = f(quiet())\n", passed, vec!["store hot/a.txt", "store hot/x", "delete hot/a.txt", "delete hot/x"]),
+        ("store \"a.txt\" into hot\nlet f: Fn(Void) -> Void = fn(x: Void) -> Void { delete x from hot confirm physical_key }\nlet a: Void = f(\"a.txt\")\n", passed, vec!["store hot/a.txt", "delete hot/a.txt"]),
+        ("let x: Str = retrieve from hot\nstore x into hot\n", nothing, vec!["store hot/x"]),
+        ("let x: Void = retrieve from hot\nstore x into hot\n", "'x' is a Void, not a file, so this means the file called \"x\"", vec!["store hot/x"]),
+        ("store \"x\" into hot\nlet x: File = Job::Named(nowhere)\ndelete x from hot confirm physical_key\n", nothing, vec!["store hot/x", "delete hot/x"]),
+    ] {
+        let source = format!("{pool}{source}");
+        let mut plan = nucle_lang::compile(&source).unwrap_or_else(|e| panic!("{e}\n{source}"));
+        let said: Vec<&str> = plan.type_report.diagnostics.iter().filter(|d| d.code == "E-FILE-NAME-UNDECLARED").map(|d| d.message.as_str()).collect();
+        assert!(matches!(&said[..], [one] if one.contains(says)), "{said:?}\n{source}");
+        execute_program(&mut NucleOS::new(4), &mut plan, &dir).unwrap_or_else(|e| panic!("{e}\n{source}"));
+        let ran: Vec<String> = take_run_trace().attempts.into_iter().map(|(what, _)| what).collect();
+        assert_eq!(ran, did, "{source}");
+        let steps = nucle_lang::compile_for_simulation(&source).unwrap().steps;
+        let planned: Vec<String> = steps
+            .iter()
+            .filter_map(|step| match step.operation() {
+                SimulationStep::Store { file, pool, .. } => Some(format!("store {pool}/{file}")),
+                SimulationStep::Delete { file, pool, .. } => Some(format!("delete {pool}/{file}")),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(planned, did, "{source}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
