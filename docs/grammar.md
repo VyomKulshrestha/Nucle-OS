@@ -601,7 +601,7 @@ for target in [archive] {
   first pass, so deleting or storing in the body does not change which files
   it visits. The body is checked once, and its effects are the loop's,
   whether it runs zero times or many. Names the body binds end with the
-  loop. It works inside a function too, over a pool the function is
+  loop; an `enum` it declares is there after it. It works inside a function too, over a pool the function is
   passed:
 
   ```nsl

@@ -1220,3 +1220,70 @@ fn a_function_in_a_block_cannot_be_reached() {
     let imported = nucle_lang::imports::expand_imports(&parse("import { hidden } from \"nuclescript/std\"\n"));
     assert_eq!(imported.declarations.len(), 1);
 }
+
+/// `check_source`'s errors, the plan's deletes, the deletes a run made, and
+/// what the interpreter did not expect.
+fn all_three(src: &str) -> (Vec<String>, usize, usize, Vec<String>) {
+    let errors = check_source(src).diagnostics.into_iter().filter(|d| d.level == DiagnosticLevel::Error).map(|d| d.code).collect::<Vec<_>>();
+    if !errors.is_empty() {
+        return (errors, 0, 0, Vec::new());
+    }
+    let dir = std::env::temp_dir().join(format!("nucle_all_three_{}_{:?}", std::process::id(), std::thread::current().id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), b"alpha").unwrap();
+    let planned = nucle_lang::compile_for_simulation(src).unwrap().steps.iter().filter(|step| step.to_string().contains("delete ")).count();
+    let run = execute_program(&mut NucleOS::new(1), &mut compile(src).unwrap(), &dir);
+    let trace = take_run_trace();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(run.is_ok(), "{run:?}\n{src}");
+    (errors, planned, trace.effects.iter().filter(|seen| seen.effect == Effect::Destructive).count(), trace.faults)
+}
+
+const HELD: &str = "store \"a.txt\" into archive\nfn g() returns Void { }\nfn quiet() returns Void { }\nfn wipe() returns Void { delete \"a.txt\" from archive confirm physical_key }\nfn held(k: Fn() -> Void confirm hardware) returns Void { let t: Void = k() }\n";
+
+/// An enum declared in a loop over files is the one its name means after the
+/// loop, to the checker of effects and to the run as to the checker of types. A
+/// closure in one was taken for the string of the program's own `L`, and one
+/// that is only declared there ended the run.
+#[test]
+fn an_enum_declared_in_a_loop_over_files_is_there_after_it() {
+    let uses = "let j: L = L::Run(fn() -> Void { delete \"a.txt\" from archive confirm physical_key })\nlet u: Void = CALL\n";
+    let calls = "match j { Run(g) => g() }";
+    for block in ["for x in files of archive { DECL }", "for x in [\"a.txt\"] { DECL }", "if 3 > 2 { DECL }", "for y in files of archive { for x in files of archive { DECL } }", "for y in files of archive { if 3 > 2 { DECL } }"] {
+        let declares = block.replace("DECL", "enum L { Run(Fn() -> Void) }");
+        for (other, call, expected) in [
+            ("enum L { Run(Str) }\n", format!("held(fn() -> Void {{ let t: Void = {calls} }})"), (vec!["E-FN-EFFECT-ARG-MISMATCH".to_string()], 0, 0, vec![])),
+            ("enum L { Run(Str) }\n", calls.to_string(), (vec![], 1, 1, vec![])),
+            ("", calls.to_string(), (vec![], 1, 1, vec![])),
+        ] {
+            let src = format!("{POOL}{HELD}fn f() returns Void {{\n{declares}\n{}}}\n{other}let t: Void = f()\n", uses.replace("CALL", &call));
+            assert_eq!(all_three(&src), expected, "{src}");
+            if expected.0.is_empty() {
+                assert_eq!(effect_of(&src, "t"), Effect::Destructive, "{src}");
+            }
+        }
+        // At the top level, where 1.0 ran it.
+        let src = format!("{POOL}{HELD}{declares}\nlet j: L = L::Run(g)\n", ).replace("L::Run(g)", "L::Run(fn() -> Void { })");
+        assert_eq!(all_three(&src), (vec![], 0, 0, vec![]), "{src}");
+    }
+}
+
+/// A `test` can call a function it declares in a loop over files.
+#[test]
+fn a_test_can_call_a_function_from_a_loop_over_files() {
+    let src = format!("{POOL}{HELD}test \"t\" {{\n    for f in files of archive {{ fn helper() returns Void {{ delete \"a.txt\" from archive confirm physical_key }} }}\n    let y: Void = helper()\n}}\n");
+    let plan = compile(&src).unwrap();
+    let at = plan.program.declarations.iter().position(|decl| matches!(decl, Declaration::Test(_))).unwrap();
+    assert_eq!(effect_of(&src, "t"), Effect::Destructive);
+    let dir = std::env::temp_dir().join(format!("nucle_helper_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), b"alpha").unwrap();
+    let outcome = nucle_lang::execute_test(&mut NucleOS::new(1), &plan.program, at, &dir);
+    let trace = take_run_trace();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(outcome.is_ok() && trace.faults.is_empty(), "{outcome:?} {:?}", trace.faults);
+    assert_eq!(trace.effects.iter().filter(|seen| seen.effect == Effect::Destructive).count(), 1);
+    let under = src.replace("= helper()", "= held(fn() -> Void { let z: Void = helper() })");
+    assert_eq!(all_three(&under).0, ["E-FN-EFFECT-ARG-MISMATCH"]);
+}
+

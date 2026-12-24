@@ -873,9 +873,16 @@ impl Scope {
                 None => names.remove(name),
             };
         }
-        // Of two enums that share a name, it is not known which is meant.
-        let enums = self.enums.iter().filter(|(name, id)| other.enums.get(name) == Some(id)).map(|(name, id)| (name, id.clone()));
-        Scope { names, enums: enums.collect(), next_param: self.next_param.max(other.next_param) }
+        // Of two enums that share a name, or one that only a branch declares,
+        // it is not known which is meant: neither of the two, and not the
+        // program's own either. Nothing is known by this name.
+        let mut enums = self.enums.clone();
+        for name in self.enums.unlike(&other.enums) {
+            if self.enums.get(name) != other.enums.get(name) {
+                enums.insert(name, names::second_name(name, 0));
+            }
+        }
+        Scope { names, enums, next_param: self.next_param.max(other.next_param) }
     }
 }
 
@@ -1684,10 +1691,16 @@ impl Walk<'_> {
             Declaration::For(for_decl) if for_decl.files_of.is_none() && !for_decl.items.is_empty() => self.list_loop(for_decl, scope),
             // A loop over a pool's files runs its body zero times or more;
             // the names it binds end with it. (So does a list with nothing
-            // in it, whose body still counts.)
+            // in it, whose body still counts.) The enums it declares do not:
+            // the checker declares them again after it (`check_files_loop`).
             Declaration::For(for_decl) => {
                 let file = Bound::of_type(&TypeExpr::File);
-                self.block(&for_decl.body, &mut Scope { names: names::in_pass(&scope.names, &for_decl.binding, file), ..scope.clone() })
+                let mut inside = Scope { names: names::in_pass(&scope.names, &for_decl.binding, file), ..scope.clone() };
+                let does = self.block(&for_decl.body, &mut inside);
+                if for_decl.files_of.is_some() {
+                    scope.enums = inside.enums;
+                }
+                does
             }
             Declaration::Test(test) if test.body.iter().any(|decl| matches!(decl, Declaration::Function(_))) => {
                 // Its functions see its enums, wherever in it they are.

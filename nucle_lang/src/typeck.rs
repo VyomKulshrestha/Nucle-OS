@@ -986,19 +986,60 @@ impl TypeChecker {
     }
 
     /// Gives every name the meaning it had at an earlier point.
+    ///
+    /// Every table of the checker is named here, so that a new one does not
+    /// compile until it says whether what a block puts there ends with it.
     fn back_to(&mut self, earlier: InScope) {
-        self.pools = earlier.pools;
-        self.pool_bindings = earlier.pool_bindings;
-        self.bindings = earlier.bindings;
-        self.strands = earlier.strands;
-        self.sequences = earlier.sequences;
-        self.result_bindings = earlier.result_bindings;
-        self.closures = earlier.closures;
-        self.generic_closures = earlier.generic_closures;
-        self.closure_bodies = earlier.closure_bodies;
-        self.guarantees = earlier.guarantees;
-        self.enum_bindings = earlier.enum_bindings;
-        self.loop_vars = earlier.loop_vars;
+        let TypeChecker {
+            pools,
+            pool_bindings,
+            bindings,
+            strands,
+            sequences,
+            result_bindings,
+            closures,
+            generic_closures,
+            closure_bodies,
+            guarantees,
+            enum_bindings,
+            loop_vars,
+            // What is declared is declared after the block too: `check_for` and
+            // `check_if` leave its copies where the block was, and
+            // `check_files_loop` puts it after the loop.
+            enums: _,
+            functions: _,
+            declared_with: _,
+            nested_functions: _,
+            // Of the whole program, or of the body around the block.
+            functions_predeclared: _,
+            program_enums: _,
+            program_pools: _,
+            enclosing_result_return: _,
+            instances: _,
+            rates: _,
+            any_profile: _,
+            type_substitution: _,
+            constants: _,
+            in_callable: _,
+            in_block: _,
+            earlier_copy: _,
+            report: _,
+            // Of the expression at hand.
+            call_gave: _,
+            expected: _,
+        } = self;
+        *pools = earlier.pools;
+        *pool_bindings = earlier.pool_bindings;
+        *bindings = earlier.bindings;
+        *strands = earlier.strands;
+        *sequences = earlier.sequences;
+        *result_bindings = earlier.result_bindings;
+        *closures = earlier.closures;
+        *generic_closures = earlier.generic_closures;
+        *closure_bodies = earlier.closure_bodies;
+        *guarantees = earlier.guarantees;
+        *enum_bindings = earlier.enum_bindings;
+        *loop_vars = earlier.loop_vars;
     }
 
     /// `assert <condition>` -- evaluated with the exact same
@@ -1257,7 +1298,12 @@ impl TypeChecker {
         // body took included.
         self.back_to(outside);
         self.in_block = around;
-        vec![Declaration::For(ForDecl { body, ..for_decl })]
+        // What it declares is declared after it, however often it runs: 1.0
+        // let the rest of the program use its enums. A `test` can call the
+        // functions in it, which are the ones a run looks for there.
+        let (functions, body): (Vec<_>, Vec<_>) = body.into_iter().partition(|decl| matches!(decl, Declaration::Function(_)));
+        let enums: Vec<Declaration> = body.iter().filter(|decl| matches!(decl, Declaration::Enum(_))).cloned().collect();
+        std::iter::once(Declaration::For(ForDecl { body, ..for_decl })).chain(enums).chain(functions).collect()
     }
 
     /// Whether a `let` cannot take `name`: a pool, a `Result` or a closure
