@@ -140,6 +140,10 @@ pub fn compile_simulation(program: Program, type_report: TypeReport) -> Simulati
 /// that may or may not run can multiply the ways through a program.
 const MAX_CALLS_FOLLOWED: usize = 20_000;
 
+/// How many steps a plan has when it stops following calls: a function can have
+/// as many as the loops of a program write out, and be called as often.
+const MAX_STEPS: usize = 250_000;
+
 /// How deep the expressions and bodies around a call can be, one in another,
 /// for a plan to follow it. A run has the stack for all the calls it allows
 /// (`codegen::RUN_STACK`); a plan is made on the caller's, in a browser too.
@@ -829,6 +833,8 @@ impl<'p> Planner<'p> {
             Some(format!("the plan stops at {MAX_CALL_DEPTH} calls in one another, as a run does"))
         } else if self.followed >= MAX_CALLS_FOLLOWED {
             Some(format!("the plan follows no more than {MAX_CALLS_FOLLOWED} calls"))
+        } else if self.steps.len() >= MAX_STEPS {
+            Some(format!("the plan follows no calls after {MAX_STEPS} steps"))
         } else if self.depth > MAX_DEPTH_FOLLOWED {
             Some(format!("the plan follows no calls from more than {MAX_DEPTH_FOLLOWED} expressions deep"))
         } else {

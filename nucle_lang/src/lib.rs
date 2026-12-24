@@ -14,6 +14,7 @@ pub mod imports;
 pub mod lexer;
 pub mod lockfile;
 pub mod middle;
+mod loops;
 mod names;
 mod operands;
 pub mod package;

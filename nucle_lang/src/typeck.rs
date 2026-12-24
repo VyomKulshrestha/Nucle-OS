@@ -34,6 +34,16 @@ impl TypeReport {
         self.diagnostics.push(Diagnostic { level: DiagnosticLevel::Warning, code: code.to_string(), message: message.into(), span });
     }
 
+    /// Leaves out each diagnostic after the first `before` that is there
+    /// already: the copies of a loop's body are all in one place, and most of
+    /// them have the same wrong with them.
+    fn say_once(&mut self, before: usize) {
+        let mut said = HashSet::new();
+        let new: Vec<bool> = self.diagnostics[before..].iter().map(|d| said.insert((&d.code, &d.message, d.span.line, d.span.column, d.span.end_line, d.span.end_column))).collect();
+        let mut new = std::iter::repeat_n(true, before).chain(new);
+        self.diagnostics.retain(|_| new.next().unwrap_or(true));
+    }
+
     /// Whether an error has come to the first `before` diagnostics.
     fn has_errors_since(&self, before: usize) -> bool {
         self.diagnostics[before..].iter().any(|d| d.level == DiagnosticLevel::Error)
@@ -657,7 +667,8 @@ impl TypeChecker {
     /// declarations of its resolved branch/unrolled iterations, so the
     /// result never contains either variant.
     fn check(&mut self, program: &Program) -> Program {
-        let program = crate::imports::expand_imports(program);
+        let mut program = crate::imports::expand_imports(program);
+        crate::loops::shorten(&mut program.declarations, &mut self.report);
         NEXT_NUMBER.with(|n| n.set(0));
         self.program_enums = Rc::new(enum_names(&program.declarations));
         self.program_pools = Rc::new(program.declarations.iter().filter_map(|decl| if let Declaration::Pool(pool) = decl { Some((pool.name.clone(), pool.span.line)) } else { None }).collect());
@@ -680,6 +691,7 @@ impl TypeChecker {
 
         let checked = Program { declarations };
         crate::operands::check(&checked, &mut self.report);
+        self.report.say_once(0);
         for diagnostic in &mut self.report.diagnostics {
             diagnostic.message = names::with_first_names(&diagnostic.message);
         }
@@ -1165,6 +1177,7 @@ impl TypeChecker {
         }
 
         let around = std::mem::replace(&mut self.in_block, true);
+        let said_before = self.report.diagnostics.len();
         let earlier = self.earlier_copy.clone();
         let mut bound: Names<()> = Names::new();
         let count = copies.len();
@@ -1183,6 +1196,7 @@ impl TypeChecker {
             self.earlier_copy.remove(name);
         });
         self.in_block = around;
+        self.report.say_once(said_before);
         out
     }
 

@@ -261,3 +261,12 @@ fn a_note_on_a_repeated_call_goes_by_that_call() {
     assert_eq!(left_out(&source.replace("THEN", "fn() -> Void { }")), [format!("{shown} store")]);
     assert_eq!(left_out(&source.replace("THEN", "fn() -> Void { let x: Void = wipe() }")), [format!("{shown} delete and store")]);
 }
+
+/// A function can have as many steps as loops write out, and be called as often.
+#[test]
+fn a_plan_stops_following_calls_after_so_many_steps() {
+    let list = |n: usize| (0..n).map(|k| format!("\"f{k}\"")).collect::<Vec<_>>().join(", ");
+    let source = format!("fn many() returns Void {{\n    for v in [{}] {{\n        store v into hot\n    }}\n}}\nfor w in [{}] {{\n    let x: Void = many()\n}}\n", list(20_000), list(400));
+    assert_eq!(left_out(&source), ["the plan follows no calls after 250000 steps; what it leaves out may store"]);
+    assert!(plan(&source).len() < 280_000);
+}

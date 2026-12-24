@@ -198,3 +198,48 @@ fn the_untaken_branch_leaves_no_bindings_and_skips_its_asserts() {
     let (report, _) = check_and_desugar(&program);
     assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
 }
+
+/// Loops over lists, each inside the one before, around `body`.
+fn nested(lists: &[usize], body: &str) -> String {
+    let opens: String = lists.iter().enumerate().map(|(i, n)| format!("for v{i} in [{}] {{\n", (0..*n).map(|k| format!("\"f{k}\"")).collect::<Vec<_>>().join(", "))).collect();
+    format!("pool p: DnaPool {{ codec: Ternary, redundancy: 4x, profile: Illumina }}\n{opens}{body}\n{}", "}\n".repeat(lists.len()))
+}
+
+/// A program of 2 KB could ask for millions of statements, and `nucle check`
+/// went on until the memory was full.
+#[test]
+fn loops_that_write_out_too_much_are_refused() {
+    let started = std::time::Instant::now();
+    for (source, says) in [
+        (nested(&[120, 120, 120], "store \"a.txt\" into p"), "the loop over 'v0' has 120 items and comes to 1742520 statements and expressions with the loops in it"),
+        (nested(&[300, 300, 300, 300, 300, 300, 300, 300, 300], "store \"a.txt\" into p"), "the loop over 'v0' has 300 items"),
+        // Expressions count, wherever they are.
+        (nested(&[60, 60], &format!("let r: Void = note({})", "note(".repeat(80) + "x" + &")".repeat(80))), "the loop over 'v0' has 60 items"),
+        (format!("fn act() returns Void {{\n{}}}\n", nested(&[100, 100, 100], "store \"a.txt\" into p").split_once('\n').unwrap().1), "the loop over 'v0' has 100 items"),
+        (format!("let c: Fn() -> Void = fn() -> Void {{\n{}}}\n", nested(&[100, 100, 100], "store \"a.txt\" into p").split_once('\n').unwrap().1), "the loop over 'v0' has 100 items"),
+    ] {
+        let errors: Vec<_> = check_source(&source).diagnostics.into_iter().filter(|d| d.code == "E-FOR-TOO-LONG").collect();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].message.starts_with(says), "{}", errors[0].message);
+        assert_eq!(errors[0].level, nucle_lang::DiagnosticLevel::Error);
+    }
+    // What a program writes out in all counts, and is refused where it is past
+    // the limit.
+    let one = nested(&[300, 300], "store \"a.txt\" into p");
+    let (pool, rest) = one.split_once('\n').unwrap();
+    assert!(check_source(&one).ok);
+    let errors: Vec<_> = check_source(&format!("{pool}\n{}", rest.repeat(4))).diagnostics.into_iter().filter(|d| d.code == "E-FOR-TOO-LONG").collect();
+    assert!(!errors.is_empty() && errors.iter().all(|d| d.span.line > 6 && d.message.contains("in the loops before it")), "{errors:?}");
+    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+}
+
+/// What is wrong with a loop's body was said once per copy, 97,336 times for
+/// one line of this program.
+#[test]
+fn a_loop_says_once_what_is_wrong_with_its_body() {
+    let report = check_source(&nested(&[20, 20], "store \"a.txt\" into p"));
+    assert_eq!(report.diagnostics.iter().filter(|d| d.code == "E-STORE-SYNTHESIS-WITHOUT-SIMULATE").count(), 1);
+    // Once for each item it says something else of.
+    let report = check_source(&nested(&[20, 20], "store v0 into p"));
+    assert_eq!(report.diagnostics.iter().filter(|d| d.code == "E-STORE-SYNTHESIS-WITHOUT-SIMULATE").count(), 20);
+}
