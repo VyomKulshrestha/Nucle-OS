@@ -1268,9 +1268,15 @@ stored, with the limit and a codec that takes it.
 |---|---|---:|---:|
 | Ternary | 12 base-3 digits | 531,441 | 13,286,021 bytes |
 | Yin-Yang | 16 bits | 65,536 | 2,326,524 bytes |
-| HEDGES, no parity | 16 bits | 65,536 | 1,048,576 bytes |
-| HEDGES, `p` parity per stripe | 16 bits, parity included | 256 × (256 − `p`) data | 4,096 × (256 − `p`) bytes: 1,040,384 at the default 2 |
+| HEDGES, no parity | 16 bits, 24 past 65,536 strands | 16,777,216 | 268,435,456 bytes |
+| HEDGES, `p` parity per stripe | the same, parity included | 65,536 × (256 − `p`) data | 1,048,576 × (256 − `p`) bytes: 266,338,304 at the default 2 |
 | Fountain | none (64-bit seeds) | | 4,294,967,295 bytes, its 32-bit length |
+
+HEDGES used to end at 65,536 strands, a megabyte. A file of more, which no
+release before could write, numbers its strands with 24 bits, and its strands
+have 160 bases instead of 152, 5% more. How many strands there are, parity
+included, tells a reader which it is (`hedges_codec_for`), so nothing is
+recorded, and smaller files are what they were.
 
 Fountain's cap is out of reach in practice: every droplet screens
 hundreds of candidates, and one in twenty of those sums half of all segments,

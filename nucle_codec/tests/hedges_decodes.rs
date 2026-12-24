@@ -26,7 +26,7 @@ fn noisy_reads_decode_to_what_they_always_did() {
     for (context_bits, payload_bytes) in [(12, 16), (8, 9)] {
         let codec = HedgesCodec::new(HedgesConfig { context_bits, payload_bytes, max_expansions: 20_000, ..HedgesConfig::default() });
         let mut rng = StableRng::seed_from_u64(u64::from(context_bits));
-        for index in 0..48u16 {
+        for index in 0..48u32 {
             let payload: Vec<u8> = (0..payload_bytes).map(|_| rng.gen_range(0..256) as u8).collect();
             let read = noisy(&codec.strand_for(index, &payload), 0.01 * f64::from(1 + index % 8), &mut rng);
             let confidence: Vec<f64> = (0..read.len()).map(|_| rng.gen_f64()).collect();

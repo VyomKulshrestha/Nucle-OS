@@ -109,7 +109,7 @@ pub fn header_strands_of(header: &ArchiveHeader, data_rows: usize) -> Result<Vec
     let strand = |(number, row): Row| {
         let mut payload = (data as u16).to_le_bytes().to_vec();
         payload.extend_from_slice(&row);
-        pair.tag_strand(&codec.strand_for(number, &payload))
+        pair.tag_strand(&codec.strand_for(u32::from(number), &payload))
     };
     Ok(rows.into_iter().map(strand).collect())
 }
@@ -427,7 +427,9 @@ type Votes = BTreeMap<Row, usize>;
 struct Rows(BTreeMap<usize, Votes>);
 
 impl Rows {
-    fn add(&mut self, (number, payload): (u16, Vec<u8>)) {
+    /// A row as [`codec`] decodes it, whose numbers have two bytes.
+    fn add(&mut self, (number, payload): (u32, Vec<u8>)) {
+        let number = number as u16;
         let data = usize::from(u16::from_le_bytes([payload[0], payload[1]]));
         if (1..=PARITY_FROM).contains(&data) {
             *self.0.entry(data).or_default().entry((number, payload[2..].to_vec())).or_default() += 1;
@@ -857,7 +859,7 @@ mod tests {
 
         // A read of something else says there are 30,000 rows.
         let mut rows = Rows::default();
-        let row = |data: u16, number: u16| (number, [data.to_le_bytes().to_vec(), vec![0; ROW_BYTES]].concat());
+        let row = |data: u16, number: u16| (u32::from(number), [data.to_le_bytes().to_vec(), vec![0; ROW_BYTES]].concat());
         rows.add(row(30_000, 7));
         assert_eq!(rows.strands(), 16);
         (0..250).for_each(|number| rows.add(row(250, number)));

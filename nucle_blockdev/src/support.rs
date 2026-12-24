@@ -22,7 +22,7 @@
 use nucle_codec::base::{DnaCodec, DnaStrand, StrandCollection};
 use nucle_codec::hedges::{HedgesCodec, HedgesConfig};
 use nucle_codec::ternary::TernaryCodec;
-use nucle_ecc::hedges_strands::{hedges_parity_strands, hedges_rebuild_data_strands};
+use nucle_ecc::hedges_strands::{hedges_codec, hedges_codec_for, hedges_parity_strands, hedges_rebuild_data_strands};
 use nucle_ecc::pipeline::{consensus_then_rs_decode, StrandLayout};
 use nucle_ecc::reed_solomon::RsConfig;
 use nucle_synth::noise::{NoiseEngine, SimulationConfig};
@@ -178,7 +178,7 @@ fn checksum(data: &[u8]) -> Vec<u8> {
 /// Encodes `data` as HEDGES strands with `parity_count` parity strands per
 /// Reed-Solomon stripe (none if 0).
 pub fn encode(data: &[u8], parity_count: usize) -> Result<EncodedBlock, String> {
-    let codec = HedgesCodec::new(HedgesConfig::default());
+    let codec = hedges_codec(data.len(), parity_count);
     let data_strands = codec.encode(data).map_err(|e| format!("codec encode failed: {e}"))?.strands;
     let parity_strands = match parity_count {
         0 => Vec::new(),
@@ -255,7 +255,7 @@ pub fn decode(
     let (strands, codec): (Vec<DnaStrand>, Box<dyn DnaCodec>) = match stored.layout() {
         BlockLayout::Hedges => {
             let recovered = hedges_rebuild_data_strands(data_groups, parity_groups, parity_count);
-            (recovered.strands.into_iter().flatten().map(Cow::into_owned).collect(), Box::new(HedgesCodec::new(HedgesConfig::default())))
+            (recovered.strands.into_iter().flatten().map(Cow::into_owned).collect(), Box::new(hedges_codec_for(data_groups.len(), parity_groups.len())))
         }
         BlockLayout::Ternary => {
             let codec = TernaryCodec::default_codec();

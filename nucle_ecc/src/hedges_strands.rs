@@ -11,8 +11,23 @@ use crate::pipeline::{rs_decode_rows, Recovered};
 use crate::reed_solomon::{ReedSolomon, RsConfig, MAX_PARITY};
 use nucle_codec::base::DnaStrand;
 use nucle_codec::hedges::{HedgesCodec, HedgesConfig, RepairStats};
-use nucle_codec::ternary::{TernaryCodec, TernaryConfig};
 use std::borrow::Cow;
+
+/// The codec for a file of `data` strands with `parity` more, which are
+/// numbered after them: how many there are of both decides how wide the
+/// numbers are. More than 255 of parity for each of data is something releases
+/// up to v0.1.97 could write, and no file like that had wide numbers.
+pub fn hedges_codec_for(data: usize, parity: usize) -> HedgesCodec {
+    let parity = if parity > data.saturating_mul(MAX_PARITY) { 0 } else { parity };
+    HedgesCodec::new(HedgesConfig::default().numbering(data + parity))
+}
+
+/// [`hedges_codec_for`] a file of `size` bytes with `redundancy` parity
+/// strands per stripe.
+pub fn hedges_codec(size: usize, redundancy: usize) -> HedgesCodec {
+    let data = HedgesCodec::new(HedgesConfig::default()).strands_for(size);
+    hedges_codec_for(data, ReedSolomon::new(RsConfig::new(redundancy.min(MAX_PARITY))).parity_strands_for(data))
+}
 
 /// Reed-Solomon parity for a HEDGES file, written as HEDGES strands too.
 ///
@@ -23,30 +38,23 @@ use std::borrow::Cow;
 /// indels exactly as data does: the inner HEDGES / outer Reed-Solomon
 /// arrangement of Press et al. 2020.
 pub fn hedges_parity_strands(data: &[u8], data_strand_count: usize, redundancy: usize) -> Result<Vec<DnaStrand>, String> {
-    let hedges = HedgesCodec::new(HedgesConfig::default());
+    let hedges = hedges_codec(data.len(), redundancy);
     let rs = ReedSolomon::new(RsConfig::new(redundancy));
-    let too_many = |parity: usize| {
-        format!(
-            "encoding failed: HEDGES numbers its strands with 16 bits, parity included, so a file takes at most {}; this one \
-             needs {data_strand_count} data and {parity} parity strands. Ask for less parity, or use the ternary codec, which \
-             takes files up to {} bytes",
-            HedgesCodec::MAX_STRANDS,
-            TernaryCodec::new(TernaryConfig::no_overlap()).max_bytes()
-        )
-    };
     let parity = rs.parity_strands_for(data_strand_count);
     if redundancy <= MAX_PARITY && data_strand_count + parity > HedgesCodec::MAX_STRANDS {
-        return Err(too_many(parity));
+        return Err(format!(
+            "encoding failed: HEDGES numbers its strands with at most 24 bits, parity included, so a file takes at most {}; this one \
+             needs {data_strand_count} data and {parity} parity strands. Ask for less parity, or split it into parts",
+            HedgesCodec::MAX_STRANDS,
+        ));
     }
-    rs.encode_block(&hedges_rows(data, data_strand_count))
+    Ok(rs
+        .encode_block(&hedges_rows(data, data_strand_count))
         .map_err(|e| format!("ECC encoding failed: {}", e))?
         .iter()
         .enumerate()
-        .map(|(j, row)| {
-            let index = u16::try_from(data_strand_count + j).map_err(|_| too_many(parity))?;
-            Ok(hedges.strand_for(index, row))
-        })
-        .collect()
+        .map(|(j, row)| hedges.strand_for((data_strand_count + j) as u32, row))
+        .collect())
 }
 
 /// The payload each of a HEDGES file's `data_strand_count` data strands
@@ -96,31 +104,31 @@ pub fn hedges_rebuild_data_strands(
     parity_groups: &[Vec<DnaStrand>],
     parity_per_stripe: usize,
 ) -> Recovered<'static> {
-    let hedges = HedgesCodec::new(HedgesConfig::default());
     let groups: Vec<&[DnaStrand]> = data_groups.iter().chain(parity_groups).map(Vec::as_slice).collect();
-    let mut rows = hedges_decode_rows(&groups);
+    let hedges = hedges_codec_for(data_groups.len(), parity_groups.len());
+    let mut rows = hedges_decode_rows(&hedges, &groups);
     let parity_rows = rows.split_off(data_groups.len());
     let (rows, failed) = if parity_rows.is_empty() {
         (rows, Vec::new())
     } else {
         rs_decode_rows(&rows, &parity_rows, RsConfig::new(parity_per_stripe))
     };
-    let strands = rows.iter().enumerate().map(|(i, row)| Some(Cow::Owned(hedges.strand_for(u16::try_from(i).ok()?, row.as_ref()?)))).collect();
+    let strands = rows.iter().enumerate().map(|(i, row)| Some(Cow::Owned(hedges.strand_for(i as u32, row.as_ref()?)))).collect();
     Recovered { strands, failed }
 }
 
 /// Each HEDGES strand's payload from its reads, where `groups[i]` holds the
-/// reads of strand index `i`; `None` where nothing decodes. See
-/// [`hedges_rebuild_data_strands`] for the order this tries.
-pub fn hedges_decode_rows(groups: &[&[DnaStrand]]) -> Vec<Option<Vec<u8>>> {
-    let hedges = HedgesCodec::new(HedgesConfig::default());
-    let per_read = HedgesCodec::new(HedgesConfig { max_expansions: HEDGES_PER_READ_EXPANSIONS, ..HedgesConfig::default() });
-    let trial_reader = HedgesCodec::new(HedgesConfig { max_expansions: HEDGES_TRIAL_EXPANSIONS, ..HedgesConfig::default() });
+/// reads of strand index `i`; `None` where nothing decodes. `hedges` is the
+/// codec they were written with. See [`hedges_rebuild_data_strands`] for the
+/// order this tries.
+pub fn hedges_decode_rows(hedges: &HedgesCodec, groups: &[&[DnaStrand]]) -> Vec<Option<Vec<u8>>> {
+    let per_read = hedges.with_expansions(HEDGES_PER_READ_EXPANSIONS);
+    let trial_reader = hedges.with_expansions(HEDGES_TRIAL_EXPANSIONS);
     // Each strand: decoded read by read with `reader` (when given), else
     // from its length-aware consensus.
     let payload = |index: usize, reader: Option<&HedgesCodec>, stats: &mut RepairStats| -> Option<Vec<u8>> {
         let group = groups[index];
-        let index = u16::try_from(index).ok()?;
+        let index = index as u32;
         let decoded = match reader.and_then(|r| r.repair_counting(group, index, stats)) {
             Some(strand) => hedges.decode_read(&strand),
             None => {

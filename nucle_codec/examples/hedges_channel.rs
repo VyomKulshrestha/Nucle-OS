@@ -61,7 +61,7 @@ fn main() {
         }
         let read = DnaStrand::new(read);
         if let Some((index, payload)) = codec.decode_read(&read) {
-            if usize::from(index) == k && payload[..] == data[k * 16..(k + 1) * 16] {
+            if index as usize == k && payload[..] == data[k * 16..(k + 1) * 16] {
                 decoded += 1;
             } else {
                 wrong += 1;

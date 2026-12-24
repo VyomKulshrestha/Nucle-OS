@@ -22,10 +22,9 @@ use crate::catalog::Catalog;
 use crate::state::{PersistedState, StateToSave};
 use nucle_codec::base::{DnaCodec, DnaStrand, StrandCollection};
 use nucle_codec::fountain::{FountainCodec, FountainConfig};
-use nucle_codec::hedges::{HedgesCodec, HedgesConfig};
 use nucle_codec::ternary::{TernaryCodec, TernaryConfig};
 use nucle_codec::yinyang::{YinYangCodec, YinYangConfig};
-use nucle_ecc::hedges_strands::{hedges_decode_rows, hedges_parity_strands, hedges_rebuild_data_strands, hedges_rows};
+use nucle_ecc::hedges_strands::{hedges_codec, hedges_decode_rows, hedges_parity_strands, hedges_rebuild_data_strands, hedges_rows};
 use nucle_ecc::reed_solomon::{ReedSolomon, RsConfig};
 use nucle_ecc::parallel::parallel_map;
 use nucle_ecc::pipeline::{
@@ -64,17 +63,16 @@ pub enum CodecKind {
 }
 
 impl CodecKind {
-    fn to_boxed_with_fountain_config(
-        self,
-        fountain_config: Option<FountainConfig>,
-    ) -> Box<dyn DnaCodec> {
+    /// The codec for a file of `size` bytes with `parity` strands of it per
+    /// stripe, which decide how wide HEDGES numbers its strands.
+    fn to_boxed(self, fountain_config: Option<FountainConfig>, size: usize, parity: usize) -> Box<dyn DnaCodec> {
         match self {
             Self::Ternary => Box::new(TernaryCodec::new(TernaryConfig::no_overlap())),
             Self::Fountain => Box::new(FountainCodec::new(
                 fountain_config.unwrap_or_default(),
             )),
             Self::YinYang => Box::new(YinYangCodec::new(YinYangConfig::default())),
-            Self::Hedges => Box::new(HedgesCodec::new(HedgesConfig::default())),
+            Self::Hedges => Box::new(hedges_codec(size, parity)),
         }
     }
 
@@ -97,24 +95,25 @@ impl CodecKind {
 /// ([`FountainCodec::encode_between`]).
 pub const FOUNTAIN_LOSSES_SURVIVED: usize = 2;
 
-/// The data strands a file is written as, before `pair` tags them:
-/// at least `at_least` of them for Fountain, whose droplet count is open.
+/// The data strands `codec` writes a file as, before `pair` tags them: at
+/// least `at_least` of them for Fountain, whose droplet count is open. Only
+/// Fountain has a `fountain_config`.
 ///
 /// Fountain screens droplet cores itself. Pool storage also screens the
 /// final primer-tagged molecule, including both boundaries, because that is
 /// the sequence that would be sent to synthesis.
 fn encode_for_pool(
     data: &[u8],
-    codec_kind: CodecKind,
+    codec: &dyn DnaCodec,
     fountain_config: Option<&FountainConfig>,
     at_least: usize,
     pair: &PrimerPair,
 ) -> Result<StrandCollection, String> {
-    match fountain_config.filter(|_| codec_kind == CodecKind::Fountain) {
+    match fountain_config {
         Some(config) => {
             FountainCodec::new(config.clone()).encode_between(&pair.forward, &pair.reverse.reverse_complement(), data, at_least, FOUNTAIN_LOSSES_SURVIVED)
         }
-        None => codec_kind.to_boxed_with_fountain_config(None).encode(data),
+        None => codec.encode(data),
     }
     .map_err(|e| format!("encoding failed: {}", e))
 }
@@ -903,7 +902,8 @@ impl NucleOS {
         }
         let fountain_config = (codec_kind == CodecKind::Fountain).then(FountainConfig::default);
         let pair = self.primers.assign_next(0).ok_or("the pool has no primer pair to plan with")?;
-        let encoded = encode_for_pool(data, codec_kind, fountain_config.as_ref(), 0, pair)?;
+        let codec = codec_kind.to_boxed(fountain_config.clone(), data.len(), 0);
+        let encoded = encode_for_pool(data, codec.as_ref(), fountain_config.as_ref(), 0, pair)?;
         let strands = &encoded.strands;
         let outcomes = match self.primers.assign_next(0) {
             Some(pair) if self.simulate_noise && !strands.is_empty() => {
@@ -930,7 +930,7 @@ impl NucleOS {
                     let right: Vec<Option<bool>> = match &expected_rows {
                         Some(rows) => {
                             let slices: Vec<&[DnaStrand]> = groups.iter().map(Vec::as_slice).collect();
-                            hedges_decode_rows(&slices).into_iter().zip(rows).map(|(got, want)| got.map(|g| g == *want)).collect()
+                            hedges_decode_rows(&hedges_codec(data.len(), 0), &slices).into_iter().zip(rows).map(|(got, want)| got.map(|g| g == *want)).collect()
                         }
                         None => vote_groups_of_lengths(&groups, &lengths).into_iter().zip(strands).map(|(got, want)| got.map(|c| c.sequence == *want)).collect(),
                     };
@@ -1069,8 +1069,8 @@ impl NucleOS {
             Some((config, at_least)) => (Some(config), at_least),
             None => ((codec_kind == CodecKind::Fountain).then(FountainConfig::default), 0),
         };
-        let codec = codec_kind.to_boxed_with_fountain_config(fountain_config.clone());
-        let encoded = encode_for_pool(data, codec_kind, fountain_config.as_ref(), at_least, &primer_pair)?;
+        let codec = codec_kind.to_boxed(fountain_config.clone(), data.len(), redundancy);
+        let encoded = encode_for_pool(data, codec.as_ref(), fountain_config.as_ref(), at_least, &primer_pair)?;
 
         let data_strand_count = encoded.strands.len();
 
@@ -1506,7 +1506,7 @@ impl NucleOS {
             .manifest
             .as_ref()
             .and_then(|manifest| manifest.fountain_config.clone());
-        let codec = codec_kind.to_boxed_with_fountain_config(fountain_config);
+        let codec = codec_kind.to_boxed(fountain_config, dna_file.size, dna_file.rs_parity_per_stripe);
         // The file, once some strands have given it.
         let mut right = None;
         let is_valid = |strands: &[Slot]| -> bool {
@@ -2003,9 +2003,9 @@ mod tests {
         let pair = os.primers.assign_next(0).unwrap();
         for kind in [CodecKind::Ternary, CodecKind::Fountain, CodecKind::YinYang, CodecKind::Hedges] {
             let config = (kind == CodecKind::Fountain).then(FountainConfig::default);
-            let codec = kind.to_boxed_with_fountain_config(config.clone());
+            let codec = kind.to_boxed(config.clone(), 83, 0);
             let data = b"three strands or more, whichever codec writes them, so that one can go missing here".to_vec();
-            let encoded = encode_for_pool(&data, kind, config.as_ref(), 0, pair).unwrap();
+            let encoded = encode_for_pool(&data, codec.as_ref(), config.as_ref(), 0, pair).unwrap();
             let tagged: Vec<DnaStrand> = encoded.strands.iter().map(|s| pair.tag_strand(s)).collect();
             check_strands_hold(&data, &tagged, pair, codec.as_ref()).unwrap();
             // Fountain survives two losses, so take more than it can spare.
@@ -2047,11 +2047,6 @@ mod tests {
         };
         let err = refused(&mut os, 2_326_525, 2, CodecKind::YinYang);
         assert!(err.contains("up to 2326524 bytes") && err.contains("ternary"), "{err}");
-        let err = refused(&mut os, 1_048_577, 2, CodecKind::Hedges);
-        assert!(err.contains("up to 1048576 bytes") && err.contains("ternary"), "{err}");
-        // Fits without parity, whose strands are numbered after the data.
-        let err = refused(&mut os, 1_040_385, 2, CodecKind::Hedges);
-        assert!(err.contains("65025 data and 514 parity strands") && err.contains("ternary"), "{err}");
         for codec in [CodecKind::Ternary, CodecKind::Hedges] {
             let err = refused(&mut os, 100, 256, codec);
             assert!(err.contains("at most 255 parity strands"), "{err}");

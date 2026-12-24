@@ -214,3 +214,18 @@ fn files_of_random_sizes_come_back() {
     }
     assert_all_round_trip(cases);
 }
+
+/// A HEDGES file of more than 65,536 strands, with its parity, has wider
+/// strand numbers: 152 bases up to there and 160 past it.
+#[test]
+fn a_hedges_file_can_have_more_strands_than_two_bytes_count() {
+    let data: Vec<u8> = (0..1_040_385u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 21) as u8).collect();
+    for (size, strands, bases) in [(1_040_384, 65_536, 152), (1_040_385, 65_539, 160)] {
+        let mut os = NucleOS::new(10);
+        let written = os.dna_write_with_codec("f", &data[..size], 2, CodecKind::Hedges).unwrap();
+        let ids = os.pool.get_file_strand_ids(&written.file_id);
+        assert_eq!((ids.len(), os.pool.get_strand(ids[0]).unwrap().strand.len()), (strands, bases + 40));
+        assert!([12, 13, 65_000].iter().all(|&lost| os.pool.remove_strand(ids[lost])));
+        assert!(os.dna_read("f").unwrap() == data[..size], "{size} bytes");
+    }
+}

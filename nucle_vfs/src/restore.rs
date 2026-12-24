@@ -29,12 +29,12 @@ use crate::syscall::{PRIMER_LENGTH, PRIMER_SEED};
 use nucle_codec::base::{DnaCodec, DnaStrand, Nucleotide, StrandCollection};
 use nucle_codec::bootstrap::{codec_name, ArchiveHeader, FileEntry, CODEC_FOUNTAIN, CODEC_HEDGES, CODEC_TERNARY, CODEC_YINYANG};
 use nucle_codec::fountain::FountainCodec;
-use nucle_codec::hedges::{HedgesCodec, HedgesConfig};
+use nucle_codec::hedges::HedgesCodec;
 use nucle_codec::ternary::{TernaryCodec, TernaryConfig};
 use nucle_codec::yinyang::{YinYangCodec, YinYangConfig};
 use nucle_ecc::cluster::{cluster_reads, ClusterConfig};
 use nucle_ecc::consensus::build_consensus_with_length;
-use nucle_ecc::hedges_strands::{hedges_rebuild_data_strands, HEDGES_PER_READ_EXPANSIONS};
+use nucle_ecc::hedges_strands::{hedges_codec_for, hedges_rebuild_data_strands, HEDGES_PER_READ_EXPANSIONS};
 use nucle_ecc::parallel::{one_of_few, parallel_map};
 use nucle_ecc::pipeline::{pack_bases, retry_decode_within, RetryLimit, StrandLayout, RETRY_WORK};
 use nucle_ecc::realdata::edit_distance;
@@ -245,10 +245,11 @@ fn not_rebuilt(reads: usize, looked_at: usize, entry: &FileEntry) -> String {
 /// whole one by.
 fn strand_lengths(entry: &FileEntry) -> Vec<usize> {
     let size = entry.size as usize;
-    let last = entry.data_strands_needed().unwrap_or(1).saturating_sub(1);
+    let data = entry.data_strands_needed().unwrap_or(1);
+    let last = data.saturating_sub(1);
     let of = |codec: &dyn DnaCodec| [0, last].into_iter().filter_map(|i| codec.strand_length(size, i)).collect();
     match entry.codec {
-        CODEC_HEDGES => vec![HedgesCodec::new(HedgesConfig::default()).strand_len()],
+        CODEC_HEDGES => vec![hedges_codec_for(data, entry.parity_strands as usize).strand_len()],
         CODEC_TERNARY => of(&TernaryCodec::new(TernaryConfig::no_overlap())),
         CODEC_YINYANG => of(&YinYangCodec::new(YinYangConfig::default())),
         CODEC_FOUNTAIN => FountainCodec::default_codec().strand_length(size, 0).into_iter().collect(),
@@ -312,14 +313,18 @@ struct Tried {
 }
 
 type StrandCounts = (usize, usize, usize);
+/// The strands of a file by their numbers, each with the reads that say they
+/// are of it.
+type Numbered = Vec<(u32, Vec<usize>)>;
 
 /// What was found out about some reads.
 #[derive(Default)]
 struct Sorted {
     /// Those of one strand each.
     clusters: OnceCell<Vec<Vec<usize>>>,
-    /// Those that say which strand of a HEDGES file they are of.
-    hedges_indices: OnceCell<Vec<(u16, Vec<usize>)>>,
+    /// Those that say which strand of a HEDGES file they are of, if its
+    /// strands are numbered with two bytes, and if they are with three.
+    hedges_indices: [OnceCell<Numbered>; 2],
     /// The data strands of a HEDGES file, if all came back, by how many there
     /// are of those, of parity strands, and of these for each stripe.
     hedges_strands: RefCell<HashMap<StrandCounts, Option<Vec<DnaStrand>>>>,
@@ -414,7 +419,6 @@ fn can_be(reads: &FileReads, starts: Option<&Starts>) -> bool {
 
 /// How the strands of a file start, in the numbering of its codec.
 fn starts_of(entry: &FileEntry, data: usize, header_parity: usize) -> Option<Starts> {
-    let strands = data + entry.parity_strands as usize;
     let numbered = |codec: &dyn DnaCodec, number_bases: &dyn Fn(usize) -> Option<Vec<Nucleotide>>| {
         let lengths: Vec<usize> = (0..data).map(|i| codec.strand_length(entry.size as usize, i)).collect::<Option<_>>()?;
         let numbers: Vec<Vec<Nucleotide>> = (0..data).map(number_bases).collect::<Option<_>>()?;
@@ -423,9 +427,12 @@ fn starts_of(entry: &FileEntry, data: usize, header_parity: usize) -> Option<Sta
     };
     match entry.codec {
         CODEC_HEDGES => {
-            // The number comes first, at a base for each of its 16 bits.
-            let codec = HedgesCodec::new(HedgesConfig::default());
-            let starts: Vec<DnaStrand> = (0..strands).filter_map(|i| Some(codec.strand_for(u16::try_from(i).ok()?, &[]))).collect();
+            // The number comes first, at a base for each of its bits. Of one
+            // of three bytes, 256 in a row have the first 16 bits in common.
+            let parity = hedges_parity(entry, data);
+            let codec = hedges_codec_for(data, parity);
+            let alike = if codec.index_bytes() > 2 { 256 } else { 1 };
+            let starts: Vec<DnaStrand> = (0..data + parity).step_by(alike).map(|i| codec.strand_for(i as u32, &[])).collect();
             Some(Starts::new(starts.iter().map(DnaStrand::bases), 16))
         }
         CODEC_TERNARY => {
@@ -538,16 +545,27 @@ fn parity_per_stripe(entry: &FileEntry, data: usize, header_parity: usize) -> Ve
     per_stripe
 }
 
+/// The parity strands of a HEDGES file that are of use: none, if there are
+/// more than its stripes have room for.
+fn hedges_parity(entry: &FileEntry, data: usize) -> usize {
+    Some(entry.parity_strands as usize).filter(|&parity| parity <= data.saturating_mul(MAX_PARITY)).unwrap_or(0)
+}
+
 /// A HEDGES file. Every read names its strand's index; reads are sorted by
 /// it, voted as the pool's own read path votes them, and Reed-Solomon fills
 /// the gaps. All but the last step is the same for any file with as many
 /// strands.
 fn rebuild_hedges(reads: &FileReads, (sorted, most_strands): (&Sorted, usize), entry: &FileEntry, data: usize, header_parity: usize) -> Result<Vec<u8>, usize> {
-    let parity = entry.parity_strands as usize;
-    let codec = HedgesCodec::new(HedgesConfig::default());
+    let parity = hedges_parity(entry, data);
+    // As many strands have to be there as there are of data, whichever.
+    if reads.strands.len() < data {
+        return Err(reads.strands.len());
+    }
+    let codec = hedges_codec_for(data, parity);
+    let wide = codec.index_bytes() > 2;
     let mut by_index: Vec<Vec<usize>> = vec![Vec::new(); data + parity];
-    for (index, members) in sorted.hedges_indices.get_or_init(|| hedges_indices(reads, most_strands)) {
-        if let Some(slot) = by_index.get_mut(usize::from(*index)) {
+    for (index, members) in sorted.hedges_indices[usize::from(wide)].get_or_init(|| hedges_indices(reads, &codec, most_strands)) {
+        if let Some(slot) = by_index.get_mut(*index as usize) {
             slot.extend_from_slice(members);
         }
     }
@@ -568,11 +586,10 @@ fn rebuild_hedges(reads: &FileReads, (sorted, most_strands): (&Sorted, usize), e
 }
 
 /// Which reads of a HEDGES file of up to `most_strands` strands are of which
-/// strand.
-fn hedges_indices(reads: &FileReads, most_strands: usize) -> Vec<(u16, Vec<usize>)> {
-    let codec = HedgesCodec::new(HedgesConfig::default());
-    let indexer = HedgesCodec::new(HedgesConfig { max_expansions: HEDGES_PER_READ_EXPANSIONS, ..HedgesConfig::default() });
-    let mut found: Vec<(u16, Vec<usize>)> = Vec::new();
+/// strand, as `codec` numbers them.
+fn hedges_indices(reads: &FileReads, codec: &HedgesCodec, most_strands: usize) -> Numbered {
+    let indexer = codec.with_expansions(HEDGES_PER_READ_EXPANSIONS);
+    let mut found: Numbered = Vec::new();
     // Single reads name their index when the channel is clean enough; a
     // trial of the first few says whether it is, and so do those of each
     // batch. Otherwise, and for any read that does not decode, reads are
@@ -882,11 +899,10 @@ mod tests {
             (300, u32::MAX, u32::MAX),
             (300, 19, u32::MAX),
             (300, 19, 19 * 255 + 1),
-            (300, 19, 19 * 65_536),
+            (300, 19, 19 << 20),
             (300, 20, 4),
             (300, 0, 0),
             (u32::MAX, 268_435_456, 0),
-            (1_048_576, 65_536, 2),
         ] {
             let forged = FileEntry { name: "forged.bin".into(), size, data_strands, parity_strands, ..real.clone() };
             header.files = vec![forged, real.clone()];
@@ -1074,6 +1090,21 @@ mod tests {
         }
         let report = restore_from_reads(&os.strands_with_header().unwrap(), None).unwrap();
         assert_eq!(report.files[0].bytes.as_ref(), Some(&bytes), "{:?}", report.files[0].problem);
+    }
+
+    /// 65,025 strands of data and 514 of parity: more than two bytes number.
+    #[test]
+    fn a_hedges_file_with_wide_strand_numbers_is_restored() {
+        let bytes = data(1_040_400, 6);
+        let mut os = NucleOS::new(100);
+        let written = os.dna_write_with_codec("f", &bytes, 2, CodecKind::Hedges).unwrap();
+        let ids = os.pool.get_file_strand_ids(&written.file_id);
+        assert_eq!(ids.len(), 65_539);
+        for lost in [0, 256, 65_538] {
+            assert!(os.pool.remove_strand(ids[lost]));
+        }
+        let report = restore_from_reads(&os.strands_with_header().unwrap(), None).unwrap();
+        assert!(report.files[0].bytes.as_ref() == Some(&bytes), "{:?}", report.files[0].problem);
     }
 
     /// Every store takes a new primer pair, versions and deleted files

@@ -27,7 +27,8 @@
 //! complete path (list decoding), up to [`HedgesConfig::max_candidates`].
 //!
 //! **Strands.** Each strand carries a 2-byte index, `payload_bytes` of
-//! data and a CRC-8, so a read that decodes to the wrong bits is rejected
+//! data and a CRC-8. In a file of more than 65,536 strands, parity included,
+//! the index has 3 bytes ([`HedgesConfig::numbering`]). So a read that decodes to the wrong bits is rejected
 //! rather than trusted. Lost or rejected strands are erasures for an outer
 //! code such as the Reed-Solomon layer the VFS puts around the other codecs.
 //!
@@ -36,7 +37,6 @@
 //! other rates and a GC-window constraint.
 
 use crate::base::{DnaCodec, DnaError, DnaStrand, Nucleotide, StrandCollection};
-use crate::ternary::{TernaryCodec, TernaryConfig};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
@@ -88,8 +88,11 @@ const MOST_EXPANSIONS: usize = 200_000_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HedgesConfig {
     /// Data bytes per strand, at most 4,092 (strand length is
-    /// `(payload_bytes + 3) * 8`).
+    /// `(index_bytes + payload_bytes + 1) * 8`).
     pub payload_bytes: usize,
+    /// Bytes of the number each strand starts with: 2, or 3 in a file of more
+    /// strands than those count ([`HedgesConfig::numbering`]).
+    pub index_bytes: usize,
     /// How many previous bits feed the hash, at most 30.
     pub context_bits: u32,
     pub salt: u64,
@@ -106,6 +109,7 @@ impl Default for HedgesConfig {
     fn default() -> Self {
         Self {
             payload_bytes: 16,
+            index_bytes: 2,
             context_bits: 12,
             salt: 0x4845_4447_4553,
             max_expansions: 400_000,
@@ -115,22 +119,35 @@ impl Default for HedgesConfig {
     }
 }
 
+impl HedgesConfig {
+    /// This configuration as a file of `strands` strands has it, parity
+    /// included. Up to 65,536 take the 2 bytes there have always been. More
+    /// take 3, and 8 bases more in each: 5% of a strand's 152. No release
+    /// before this one wrote such a file, so the number of strands is all a
+    /// reader needs to know.
+    pub fn numbering(self, strands: usize) -> Self {
+        Self { index_bytes: if strands > 1 << 16 { 3 } else { self.index_bytes }, ..self }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct HedgesCodec {
     config: HedgesConfig,
 }
 
 impl HedgesCodec {
-    /// Strands the 2-byte index can tell apart.
-    pub const MAX_STRANDS: usize = 1 << 16;
+    /// Strands the widest index can tell apart.
+    pub const MAX_STRANDS: usize = 1 << 24;
 
     /// # Panics
     ///
     /// If `config` has more than 30 context bits or more than 4,092 bytes in
-    /// a strand: such strands could be written, but not read back.
+    /// a strand: such strands could be written, but not read back. Or if its
+    /// numbers have neither 2 bytes nor 3.
     pub fn new(config: HedgesConfig) -> Self {
         assert!(config.context_bits <= MOST_CONTEXT_BITS, "HEDGES reads back at most {MOST_CONTEXT_BITS} context bits, not {}", config.context_bits);
         assert!(config.payload_bytes <= MOST_PAYLOAD_BYTES, "HEDGES reads back at most {MOST_PAYLOAD_BYTES} bytes in a strand, not {}", config.payload_bytes);
+        assert!(matches!(config.index_bytes, 2 | 3), "HEDGES numbers strands with 2 bytes or 3, not {}", config.index_bytes);
         Self { config }
     }
 
@@ -146,7 +163,22 @@ impl HedgesCodec {
     }
 
     pub fn strand_len(&self) -> usize {
-        (self.config.payload_bytes + 3) * 8
+        (self.config.index_bytes + self.config.payload_bytes + 1) * 8
+    }
+
+    /// Bytes of the number each strand starts with.
+    pub fn index_bytes(&self) -> usize {
+        self.config.index_bytes
+    }
+
+    /// This codec with another [`HedgesConfig::max_expansions`].
+    pub fn with_expansions(&self, max_expansions: usize) -> Self {
+        Self::new(HedgesConfig { max_expansions, ..self.config })
+    }
+
+    /// This codec for a file of `strands` strands, parity included.
+    pub fn numbering(&self, strands: usize) -> Self {
+        Self::new(self.config.numbering(strands))
     }
 
     fn mask(&self) -> u64 {
@@ -308,7 +340,7 @@ impl HedgesCodec {
 
     /// Decode one read into (strand index, payload), or `None` if it does
     /// not decode or its CRC fails.
-    pub fn decode_read(&self, read: &DnaStrand) -> Option<(u16, Vec<u8>)> {
+    pub fn decode_read(&self, read: &DnaStrand) -> Option<(u32, Vec<u8>)> {
         self.decode_with_costs(read, &vec![self.config.costs; read.len()])
     }
 
@@ -318,7 +350,7 @@ impl HedgesCodec {
     /// insertion, one they split on is cheap, so the search spends its
     /// budget where the reads disagreed (soft-decision decoding). Falls back
     /// to [`Self::decode_read`] when the lengths do not match.
-    pub fn decode_consensus(&self, consensus: &DnaStrand, confidence: &[f64]) -> Option<(u16, Vec<u8>)> {
+    pub fn decode_consensus(&self, consensus: &DnaStrand, confidence: &[f64]) -> Option<(u32, Vec<u8>)> {
         if confidence.len() != consensus.len() {
             return self.decode_read(consensus);
         }
@@ -333,7 +365,7 @@ impl HedgesCodec {
         self.decode_with_costs(consensus, &costs)
     }
 
-    fn decode_with_costs(&self, read: &DnaStrand, costs: &[EditCosts]) -> Option<(u16, Vec<u8>)> {
+    fn decode_with_costs(&self, read: &DnaStrand, costs: &[EditCosts]) -> Option<(u32, Vec<u8>)> {
         let crc_ok = |bits: &[u8]| {
             let bytes = bits_to_bytes(bits);
             let body = bytes.len() - 1;
@@ -341,17 +373,17 @@ impl HedgesCodec {
         };
         let (bits, _) = self.search(read.bases(), costs, self.strand_len(), crc_ok)?;
         let bytes = bits_to_bytes(&bits);
-        let body = bytes.len() - 1;
-        Some((u16::from_be_bytes([bytes[0], bytes[1]]), bytes[2..body].to_vec()))
+        let (index, payload) = bytes[..bytes.len() - 1].split_at(self.config.index_bytes);
+        Some((index.iter().fold(0, |index, &byte| index << 8 | u32::from(byte)), payload.to_vec()))
     }
 
     /// The strand that carries `payload` (padded to `payload_bytes`) at
     /// position `index`.
-    pub fn strand_for(&self, index: u16, payload: &[u8]) -> DnaStrand {
-        let p = self.config.payload_bytes;
-        let mut bytes = index.to_be_bytes().to_vec();
+    pub fn strand_for(&self, index: u32, payload: &[u8]) -> DnaStrand {
+        let (p, index_bytes) = (self.config.payload_bytes, self.config.index_bytes);
+        let mut bytes = index.to_be_bytes()[4 - index_bytes..].to_vec();
         bytes.extend_from_slice(&payload[..payload.len().min(p)]);
-        bytes.resize(2 + p, 0);
+        bytes.resize(index_bytes + p, 0);
         bytes.push(crc8(&bytes));
         DnaStrand::new(self.encode_bits(&bytes_to_bits(&bytes)))
     }
@@ -363,13 +395,13 @@ impl HedgesCodec {
     /// [`MAX_REPAIR_MISSES`] reads in a row fail with nothing decoded yet,
     /// the reads are taken to be too noisy and `None` comes back, so the
     /// caller can fall back to consensus without paying for every read.
-    pub fn repair(&self, reads: &[DnaStrand], index: u16) -> Option<DnaStrand> {
+    pub fn repair(&self, reads: &[DnaStrand], index: u32) -> Option<DnaStrand> {
         self.repair_counting(reads, index, &mut RepairStats::default())
     }
 
     /// [`Self::repair`], adding the reads it tried and decoded to `stats`,
     /// so a caller can tell when per-read decoding stops paying off.
-    pub fn repair_counting(&self, reads: &[DnaStrand], index: u16, stats: &mut RepairStats) -> Option<DnaStrand> {
+    pub fn repair_counting(&self, reads: &[DnaStrand], index: u32, stats: &mut RepairStats) -> Option<DnaStrand> {
         let mut votes: HashMap<Vec<u8>, usize> = HashMap::new();
         let mut misses = 0;
         for read in reads {
@@ -460,18 +492,16 @@ impl DnaCodec for HedgesCodec {
         let chunks = self.strands_for(data.len());
         if chunks > Self::MAX_STRANDS {
             return Err(DnaError::EncodingError(format!(
-                "HEDGES numbers its strands with 16 bits, so it takes files up to {} bytes ({} strands); this one is {}. \
-                 The ternary codec takes files up to {} bytes",
+                "HEDGES numbers its strands with at most 24 bits, so it takes files up to {} bytes ({} strands); this one is {}. \
+                 Split it into parts",
                 self.max_bytes(),
                 Self::MAX_STRANDS,
                 data.len(),
-                TernaryCodec::new(TernaryConfig::no_overlap()).max_bytes()
             )));
         }
-        let strands = (0..=u16::MAX)
-            .take(chunks)
-            .enumerate()
-            .map(|(k, index)| self.strand_for(index, &data[(k * p).min(data.len())..((k + 1) * p).min(data.len())]))
+        let codec = self.numbering(chunks);
+        let strands = (0..chunks)
+            .map(|k| codec.strand_for(k as u32, &data[(k * p).min(data.len())..((k + 1) * p).min(data.len())]))
             .collect();
         Ok(StrandCollection::from_strands(strands, data.len()))
     }
@@ -485,11 +515,21 @@ impl DnaCodec for HedgesCodec {
                 self.max_bytes()
             )));
         }
+        // Before anything is allocated for that many: the size may come from a
+        // header.
+        if needed > strands.strand_count().max(1 << 16) {
+            return Err(DnaError::DecodingError(format!(
+                "a HEDGES file of {} bytes has {needed} strands of data, and {} are there",
+                strands.original_size,
+                strands.strand_count()
+            )));
+        }
+        let codec = self.numbering(needed);
         // A CRC-8 passes about one wrong decode in 256, so when several
         // reads cover a strand the most common payload wins.
         let mut votes: Vec<HashMap<Vec<u8>, usize>> = vec![HashMap::new(); needed];
         for read in &strands.strands {
-            if let Some((index, payload)) = self.decode_read(read) {
+            if let Some((index, payload)) = codec.decode_read(read) {
                 if let Some(slot) = votes.get_mut(index as usize) {
                     *slot.entry(payload).or_insert(0) += 1;
                 }
@@ -507,8 +547,8 @@ impl DnaCodec for HedgesCodec {
         Ok(out)
     }
 
-    fn strand_length(&self, _data_len: usize, _number: usize) -> Option<usize> {
-        Some(self.strand_len())
+    fn strand_length(&self, data_len: usize, _number: usize) -> Option<usize> {
+        Some(self.numbering(self.strands_for(data_len)).strand_len())
     }
 }
 
@@ -612,14 +652,32 @@ mod tests {
     }
 
     #[test]
-    fn the_last_strand_number_is_used_and_the_next_is_refused() {
+    fn the_last_number_of_two_bytes_is_used_and_the_next_takes_three() {
         let codec = HedgesCodec::new(HedgesConfig { payload_bytes: 2, ..HedgesConfig::default() });
-        let data: Vec<u8> = (0..codec.max_bytes()).map(|i| (i / 7 % 251) as u8).collect();
-        assert_eq!(data.len(), 131_072);
-        assert!(codec.decode(&codec.encode(&data).unwrap()).unwrap() == data);
-        let err = codec.encode(&vec![0; data.len() + 1]).unwrap_err().to_string();
-        assert!(err.contains("up to 131072 bytes (65536 strands)") && err.contains("ternary codec"), "{err}");
-        assert_eq!(HedgesCodec::new(HedgesConfig::default()).max_bytes(), 1_048_576);
+        let data: Vec<u8> = (0..131_073).map(|i| (i / 7 % 251) as u8).collect();
+        let narrow = codec.encode(&data[..131_072]).unwrap();
+        assert_eq!((narrow.strand_count(), narrow.strands[65_535].len()), (65_536, 40));
+        assert!(codec.decode(&narrow).unwrap() == data[..131_072]);
+        let wide = codec.encode(&data).unwrap();
+        assert_eq!((wide.strand_count(), wide.strands[0].len()), (65_537, 48));
+        assert!(codec.decode(&wide).unwrap() == data);
+        let read = codec.numbering(65_537).decode_read(&wide.strands[65_536]).unwrap();
+        assert_eq!(read, (65_536, vec![data[131_072], 0]));
+    }
+
+    #[test]
+    fn the_longest_strand_with_a_wide_number_reads_back() {
+        let codec = HedgesCodec::new(HedgesConfig { payload_bytes: MOST_PAYLOAD_BYTES, index_bytes: 3, ..HedgesConfig::default() });
+        let payload: Vec<u8> = (0..MOST_PAYLOAD_BYTES).map(|i| (i * 7 % 251) as u8).collect();
+        assert_eq!(codec.decode_read(&codec.strand_for(70_000, &payload)), Some((70_000, payload)));
+    }
+
+    #[test]
+    fn a_file_past_the_last_strand_number_is_refused() {
+        let codec = HedgesCodec::new(HedgesConfig { payload_bytes: 1, ..HedgesConfig::default() });
+        let err = codec.encode(&vec![0; (1 << 24) + 1]).unwrap_err().to_string();
+        assert!(err.contains("up to 16777216 bytes (16777216 strands)"), "{err}");
+        assert_eq!(HedgesCodec::new(HedgesConfig::default()).max_bytes(), 268_435_456);
     }
 
     /// The size can come from a header, and used to be allocated for.
@@ -627,9 +685,11 @@ mod tests {
     fn a_size_no_file_could_have_is_refused() {
         let codec = HedgesCodec::new(HedgesConfig::default());
         let mut encoded = codec.encode(&[1u8; 40]).unwrap();
-        encoded.original_size = 32_000_000;
-        let err = codec.decode(&encoded).unwrap_err().to_string();
-        assert!(err.contains("at most 1048576"), "{err}");
+        for (size, why) in [(32_000_000, "2000000 strands of data, and 3 are there"), (300_000_000, "at most 268435456")] {
+            encoded.original_size = size;
+            let err = codec.decode(&encoded).unwrap_err().to_string();
+            assert!(err.contains(why), "{err}");
+        }
     }
 
     #[test]
@@ -661,7 +721,7 @@ mod tests {
             let reads: Vec<DnaStrand> =
                 (0..5).map(|r| DnaStrand::new(corrupt(strand.bases(), 0.01, 100 * k as u64 + r))).collect();
             assert!(reads.iter().any(|r| r != strand), "the reads should carry errors");
-            assert_eq!(codec.repair(&reads, k as u16).as_ref(), Some(strand), "strand {k}");
+            assert_eq!(codec.repair(&reads, k as u32).as_ref(), Some(strand), "strand {k}");
         }
         // A strand's reads never repair to another position.
         assert_eq!(codec.repair(&written.strands[..1], 1), None);

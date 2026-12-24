@@ -810,6 +810,7 @@ mod tests {
             (CODEC_HEDGES, 1, 1, 255),
             (CODEC_HEDGES, 1_048_576, 65_536, 0),
             (CODEC_HEDGES, 1_040_384, 65_024, 512),
+            (CODEC_HEDGES, 1_048_576, 65_536, 2),
             // As releases up to v0.1.97 could write them.
             (CODEC_HEDGES, 300, 19, 19 * 256),
             (CODEC_TERNARY, 1_073, 44, 44 * 300),
@@ -829,7 +830,7 @@ mod tests {
             (CODEC_YINYANG, 1_073, u32::MAX, u32::MAX),
             (CODEC_HEDGES, 300, u32::MAX, u32::MAX),
             (CODEC_HEDGES, 300, 19, u32::MAX),
-            (CODEC_HEDGES, 1_048_576, 65_536, 2),
+            (CODEC_HEDGES, 268_435_456, 1 << 24, 2),
             (CODEC_HEDGES, u32::MAX, 268_435_456, 0),
         ];
         for (codec, size, data, parity) in impossible {
