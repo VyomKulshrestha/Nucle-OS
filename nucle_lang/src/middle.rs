@@ -344,7 +344,8 @@ pub(crate) fn redundancy_written(profile: Profile, coverage: usize, asked: usize
 }
 
 /// The least parity a store gets, whatever it asks for. It is not enough for
-/// every channel: `nucle parity` plans what brings a file back.
+/// every channel: `recovery::expected` says how often a file comes back with
+/// it, and `nucle parity` plans what brings it back.
 fn least_redundancy(profile: Profile, coverage: usize) -> usize {
     match profile {
         Profile::Twist => 2,

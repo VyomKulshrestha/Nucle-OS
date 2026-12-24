@@ -6,7 +6,7 @@ Runs each command below, writes what it printed to FOLDER/<name>.txt with the
 places that quote it, and lists the figures that failed. `--data` is where the
 real pools are, for the comparison and the fit in docs/channel.md; without it
 those two are left out. `--bin DIR` takes programs that are built already;
-otherwise cargo builds them. The one measurement that is a test needs cargo in
+otherwise cargo builds them. The two measurements that are tests need cargo in
 either case. Everything is seeded, so a second run gives the same figures. All
 of it takes some hours on four cores. Standard library only (the fit needs
 numpy).
@@ -71,6 +71,8 @@ FIGURES = [
 # has to say.
 TESTS = [
     ("wrong_strands", "architecture.md, Reed-Solomon over strand bases, wrong strands", "nucle_vfs", ["--test", "wrong_strands", "--", "--ignored", "--nocapture", "measure_noisy_reads"], {}),
+    # Writes nucle_lang/src/strand_outcomes.txt.
+    ("strand_table", "E-STORE-UNLIKELY-RECOVERY; nucle_lang/src/strand_outcomes.txt", "nucle_lang", ["--lib", "strand_table"], {"NUCLE_WRITE_STRAND_TABLE": "1"}),
 ]
 # From real pools: scripts that run `channel_check` themselves.
 FROM_POOLS = [

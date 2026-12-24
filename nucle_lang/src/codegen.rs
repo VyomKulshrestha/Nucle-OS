@@ -746,6 +746,9 @@ struct StoreSettings {
     /// The redundancy asked for; `redundancy_written` may raise it.
     redundancy: usize,
     coverage: usize,
+    /// Whether the store says how often it is read: with a `coverage`, or by
+    /// being simulated.
+    read: bool,
     profile: Profile,
     simulate: bool,
     retain: Option<(f64, StorageSpec)>,
@@ -801,17 +804,26 @@ fn store_file_here(source: &Source, pool: &str, settings: &StoreSettings, os: &m
     NAMES_USED.with(|n| n.borrow_mut().insert(path.clone()));
     steps.push(format!("✓ {}store into {}: {}", if settings.simulate { "simulate " } else { "" }, pool, result));
     steps.extend(simulated);
-    if let Some(target) = settings.expect {
+    let at_most = settings.expect.map(|target| {
         let unread = recovery::unread(settings.profile, settings.coverage);
-        let chance = recovery::chance_percent(unread, redundancy, result.data_strand_count);
-        if chance <= target {
-            steps.push(format!(
-                "⚠ {path}: expect recovery > {target}% is not met at {}x coverage, where {:.1}% of the strands get no read: the file comes back {:.1}% of the time at most",
-                settings.coverage,
-                unread * 100.0,
-                chance
-            ));
-        }
+        (target, unread, recovery::chance_percent(unread, redundancy, result.data_strand_count))
+    });
+    let expected = settings.read.then(|| recovery::expected(settings.codec, settings.profile, settings.coverage, redundancy, Some(result.data_strand_count))).flatten();
+    if let Some((target, unread, chance)) = at_most.filter(|&(target, _, chance)| chance <= target) {
+        steps.push(format!(
+            "⚠ {path}: expect recovery > {target}% is not met at {}x coverage, where {:.1}% of the strands get no read: the file comes back {:.1}% of the time at most",
+            settings.coverage,
+            unread * 100.0,
+            chance
+        ));
+    } else if let Some(expected) = expected.filter(|expected| expected.falls_short(settings.expect)) {
+        steps.push(format!(
+            "⚠ {path}: may not come back: at {}x coverage about {:.0}% of the strands are lost or read wrong, and it has {redundancy} parity strands a stripe. It does at least {:.0}% of the time; {}",
+            settings.coverage,
+            expected.missing,
+            expected.percent,
+            expected.advice()
+        ));
     }
     if let Some((years, storage)) = &settings.retain {
         if settings.simulate {
@@ -849,6 +861,7 @@ fn exec_store(op: &StoreOp, env: &Names<Value>, sight: Sight<'_>, os: &mut Nucle
         codec: pool.codec,
         redundancy,
         coverage: op.options.coverage.unwrap_or(redundancy),
+        read: op.simulate || op.options.coverage.is_some(),
         profile: pool.profile,
         simulate: op.simulate,
         retain: op.options.retain_years.zip(pool.storage),
@@ -924,7 +937,7 @@ fn exec_pipeline(pipeline: &PipelineDecl, env: &Names<Value>, sight: Sight<'_>, 
     for op in ops {
         match op {
             MirOp::Store { file, pool, codec, redundancy, coverage, profile, simulate, retain_years, storage, .. } => {
-                let settings = StoreSettings { codec, redundancy, coverage, profile, simulate, retain: retain_years.zip(storage), tags: Vec::new(), expect: None };
+                let settings = StoreSettings { codec, redundancy, coverage, read: simulate, profile, simulate, retain: retain_years.zip(storage), tags: Vec::new(), expect: None };
                 let (path, data) = store_file(&Source::Disk(file), &pool, &settings, os, base_dir, steps)?;
                 stored.insert(path, data);
             }

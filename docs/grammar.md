@@ -505,7 +505,10 @@ delete a real one that an earlier run left.
 `expect recovery` asks how often the file comes back. The checker warns of a
 target that the reads and the parity cannot meet
 (`E-STORE-UNSATISFIABLE-RECOVERY`), and the run says when the file is too large
-for it. Neither stops the store.
+for it. Without a target, or with one that could be met, both say when the file
+comes back less often than that, or than 95% of the time
+(`E-STORE-UNLIKELY-RECOVERY`), and which parity would do. None of this stops the
+store.
 
 ### Decoding real reads (`decode reads`)
 

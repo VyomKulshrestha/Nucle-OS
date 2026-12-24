@@ -340,3 +340,47 @@ program, from the share of strands that real pools lack, gives about 80 files of
 where the simulation gives 56.
 
 `nucle parity` plans the parity for a depth and a number of copies.
+
+### What a program is told
+
+`nucle check` and `nucle run` say when a store may not bring its file back
+(`E-STORE-UNLIKELY-RECOVERY` in [errors.md](errors.md)). They look up how the
+strands of a 1 KB file fare at that depth, in a table that the planner's trial
+fills (`nucle_lang/src/strand_outcomes.txt`), at 1,000 copies. The forecast
+counts one parity strand for each strand that is lost or wrong, which reading a
+file with a known hash can correct. Against files that were counted, 60 for each
+row:
+
+| Reads | Per strand | Codec | Parity | Copies | Forecast | Came back |
+|---|---:|---|---:|---:|---:|---:|
+| Illumina | 4 | ternary | 4 | 1,000 | 53% | 75% |
+| Illumina | 4 | ternary | 8 | 1,000 | 96% | 100% |
+| Illumina | 4 | ternary | 4 | 10 | 31% | 48% |
+| Illumina | 10 | ternary | 0 | 1,000 | 67% | 73% |
+| Illumina | 10 | ternary | 1 | 1,000 | 84% | 95% |
+| Illumina | 10 | ternary | 3 | 1,000 | 99% | 100% |
+| Nanopore | 10 | ternary | 4 | 1,000 | 14% | 37% |
+| Nanopore | 10 | ternary | 6 | 1,000 | 40% | 62% |
+| Nanopore | 10 | ternary | 12 | 1,000 | 96% | 95% |
+| Nanopore | 10 | ternary | 6 | 10 | 10% | 37% |
+| Nanopore | 10 | ternary | 12 | 10 | 72% | 83% |
+| Nanopore | 6 | ternary | 8 | 1,000 | 0% | 2% |
+| Nanopore | 6 | ternary | 16 | 1,000 | 14% | 20% |
+| Nanopore | 10 | Yin-Yang | 4 | 1,000 | 0% | 3% |
+| Nanopore | 10 | Yin-Yang | 6 | 1,000 | 3% | 25% |
+| Nanopore | 10 | Yin-Yang | 12 | 1,000 | 43% | 97% |
+| Illumina | 4 | Yin-Yang | 4 | 1,000 | 84% | 90% |
+| Nanopore | 5 | HEDGES | 8 | 1,000 | 22% | 87% |
+| Nanopore | 5 | HEDGES | 16 | 1,000 | 91% | 100% |
+| Illumina | 4 | HEDGES | 4 | 1,000 | 76% | 73% |
+| `array-lofi` | 10 | ternary | 16 | 10 | 3% | 53% |
+
+It is about the least to expect, and the message says "at least". More files come
+back, mostly by 5 to 25 in 100. A strand with one wrong base is right in all its
+other places, and Reed-Solomon corrects each place by itself; and where the first
+way of sorting the reads fails, `dna_read` has a second. It is far too low where a
+quarter of the strands are wrong, and for HEDGES at 5 Nanopore reads.
+
+Files of which 95 in 100 came back were forecast at 84% and up, but for one row.
+So the warning is given when the forecast is more than 15 points below what the
+store asks for, or below 95% if it asks for nothing.

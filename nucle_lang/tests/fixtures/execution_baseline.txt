@@ -39,7 +39,7 @@ NucleScript diagnostics:
 ║ Encrypted:          no               ║
 ╟──────────────────────────────────────╢
 ║ Files:                               ║
-║   archive/sample_a.txt (ID: archive-904f, 30 B, 2d+4p strands, 3.0×)
+║   archive/sample_a.txt (ID: archive-abcf, 30 B, 2d+4p strands, 3.0×)
 ╚══════════════════════════════════════╝
 
 
@@ -65,7 +65,7 @@ NucleScript diagnostics:
 ║ Encrypted:          no               ║
 ╟──────────────────────────────────────╢
 ║ Files:                               ║
-║   archive/sample_a.txt (ID: archive-904f, 30 B, 2d+4p strands, 3.0×)
+║   archive/sample_a.txt (ID: archive-abcf, 30 B, 2d+4p strands, 3.0×)
 ╚══════════════════════════════════════╝
 
 
@@ -90,7 +90,7 @@ execution failed: file 'archive/old_archive.bin' not found
 ║ Encrypted:          no               ║
 ╟──────────────────────────────────────╢
 ║ Files:                               ║
-║   medical_archive/patient_records_2026.csv (ID: archive-a260, 109 B, 4d+4p strands, 2.0×)
+║   medical_archive/patient_records_2026.csv (ID: archive-8361, 109 B, 4d+4p strands, 2.0×)
 ╚══════════════════════════════════════╝
 
 --- Recovery Manifest: medical_archive/patient_records_2026.csv ---
@@ -124,7 +124,7 @@ NucleScript diagnostics:
 ║ Encrypted:          no               ║
 ╟──────────────────────────────────────╢
 ║ Files:                               ║
-║   archive/sample_a.txt (ID: archive-904f, 30 B, 2d+4p strands, 3.0×)
+║   archive/sample_a.txt (ID: archive-abcf, 30 B, 2d+4p strands, 3.0×)
 ╚══════════════════════════════════════╝
 
 
@@ -151,8 +151,8 @@ NucleScript diagnostics:
 ║ Encrypted:          no               ║
 ╟──────────────────────────────────────╢
 ║ Files:                               ║
-║   archive/sample_a.txt (ID: archive-904f, 30 B, 2d+4p strands, 3.0×)
-║   archive/sample_b.txt (ID: archive-e94c, 30 B, 2d+4p strands, 3.0×)
+║   archive/sample_a.txt (ID: archive-abcf, 30 B, 2d+4p strands, 3.0×)
+║   archive/sample_b.txt (ID: archive-e03d, 30 B, 2d+4p strands, 3.0×)
 ╚══════════════════════════════════════╝
 
 
@@ -201,7 +201,7 @@ Only simulated, and not in the pool: field_pool/sample_a.txt
 ║ Encrypted:          no               ║
 ╟──────────────────────────────────────╢
 ║ Files:                               ║
-║   archive/sample_a.txt (ID: archive-904f, 30 B, 2d+4p strands, 3.0×)
+║   archive/sample_a.txt (ID: archive-abcf, 30 B, 2d+4p strands, 3.0×)
 ╚══════════════════════════════════════╝
 
 --- Recovery Manifest: archive/sample_a.txt ---
@@ -273,7 +273,7 @@ NucleScript diagnostics:
 ║ Encrypted:          no               ║
 ╟──────────────────────────────────────╢
 ║ Files:                               ║
-║   archive/sample_a.txt (ID: archive-904f, 30 B, 2d+4p strands, 3.0×)
+║   archive/sample_a.txt (ID: archive-abcf, 30 B, 2d+4p strands, 3.0×)
 ╚══════════════════════════════════════╝
 
 
@@ -341,7 +341,7 @@ NucleScript diagnostics:
 ║ Encrypted:          no               ║
 ╟──────────────────────────────────────╢
 ║ Files:                               ║
-║   archive/sample_a.txt (ID: archive-904f, 30 B, 2d+4p strands, 3.0×)
+║   archive/sample_a.txt (ID: archive-abcf, 30 B, 2d+4p strands, 3.0×)
 ╚══════════════════════════════════════╝
 
 
@@ -512,7 +512,7 @@ NucleScript diagnostics:
 ║ Encrypted:          no               ║
 ╟──────────────────────────────────────╢
 ║ Files:                               ║
-║   archive/sample_a.txt (ID: archive-968c, 30 B, 1d+3p strands, 4.0×)
+║   archive/sample_a.txt (ID: archive-78be, 30 B, 1d+3p strands, 4.0×)
 ╚══════════════════════════════════════╝
 
 

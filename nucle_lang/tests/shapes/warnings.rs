@@ -39,6 +39,7 @@ pub const WARNED: &[Warned] = &[
     warned("E-STORE-IMPLICIT-COVERAGE", "simulate store \"f1.txt\" into p0\n", F1),
     warned("E-STORE-COVERAGE-HIGH", "simulate store \"f1.txt\" into p0 { coverage: 400x }\n", F1),
     warned("E-STORE-UNSATISFIABLE-RECOVERY", "store \"f1.txt\" into p0 { expect recovery > 100% }\n", F1),
+    warned("E-STORE-UNLIKELY-RECOVERY", "simulate store \"f1.txt\" into p0 { coverage: 3x }\n", F1),
     warned("E-PROTECT-UNMET", "fn archive(data: File) returns Void {\n    let plan: DnaFile = protect data for good\n    store plan into p0 { coverage: 2x }\n}\nlet x: Void = archive(\"f1.txt\")\n", F1),
     warned("E-RETRIEVE-UNINDEXED-FIELD", "retrieve from p0 where { colour = \"red\" }\nstore \"f1.txt\" into p0\n", F1),
     warned("E-RETRIEVE-CONDITION", "retrieve from p0 where { size > \"big\" }\nstore \"f1.txt\" into p0\n", F1),

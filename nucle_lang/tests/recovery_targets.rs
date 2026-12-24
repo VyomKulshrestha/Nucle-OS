@@ -73,6 +73,38 @@ fn a_pool_that_is_passed_is_held_to_what_is_known_of_it() {
     assert!(matches!(&found[..], [one] if one.starts_with("in put<P = Nanopore>, line ")), "{found:?}");
 }
 
+fn unlikely(source: &str) -> Vec<String> {
+    warnings(source, "E-STORE-UNLIKELY-RECOVERY")
+}
+
+/// The least parity a store gets was written whatever the channel lost, and
+/// nothing said that a file stored so often does not come back.
+#[test]
+fn a_store_that_is_not_expected_to_come_back_is_warned_of() {
+    let found = unlikely("simulate store \"a.txt\" into nano { coverage: 10x }\n");
+    assert!(matches!(&found[..], [one] if one.contains("10x coverage") && one.contains("6 parity strands a stripe") && one.contains("at least") && one.contains("`redundancy: ")), "{found:?}");
+    assert_eq!(unlikely("store \"a.txt\" into lit { coverage: 4x }\n").len(), 1);
+    // The parity it names is enough.
+    let parity: String = found[0].split("`redundancy: ").nth(1).unwrap().chars().take_while(char::is_ascii_digit).collect();
+    assert_eq!(unlikely(&format!("simulate store \"a.txt\" into nano {{ coverage: 10x, redundancy: {parity}x }}\n")), Vec::<String>::new());
+    assert_eq!(unlikely("store \"a.txt\" into lit { coverage: 10x }\n"), Vec::<String>::new());
+    // A real store that does not say how often it is read is not judged by it.
+    assert_eq!(unlikely("store \"a.txt\" into nano\n"), Vec::<String>::new());
+    // Fountain's spare droplets are not counted, so nothing is said of it.
+    let fountain = "pool drops: DnaPool { codec: Fountain, redundancy: 2x, profile: Nanopore }\nsimulate store \"a.txt\" into drops { coverage: 4x }\n";
+    assert_eq!(unlikely(fountain), Vec::<String>::new());
+}
+
+/// One warning for a store, not two.
+#[test]
+fn a_target_that_cannot_be_met_is_the_only_thing_said() {
+    let source = "simulate store \"a.txt\" into nano { coverage: 1x, expect recovery > 99.9% }\n";
+    assert_eq!((of_target(source).len(), unlikely(source).len()), (1, 0));
+    // Reads of each strand there are, but not right ones.
+    let source = "simulate store \"a.txt\" into nano { coverage: 10x, expect recovery > 90% }\n";
+    assert_eq!((of_target(source).len(), unlikely(source).len()), (0, 1));
+}
+
 /// The run knows how many strands the file has, and says so there.
 #[test]
 fn a_run_says_when_a_file_is_too_large_for_its_target() {

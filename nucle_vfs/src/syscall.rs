@@ -39,7 +39,7 @@ use nucle_index::primer::{PrimerLibrary, PrimerPair};
 use nucle_index::crispr_sim::{CrisprSimulator, CrisprConfig};
 use nucle_index::search::{SearchEngine, FileMeta, SearchResult};
 use nucle_synth::noise::{Channel, NoiseEngine, SimulationConfig};
-use nucle_synth::planning::{ParityPlan, StrandOutcomes, DEFAULT_LOSS_SAMPLES};
+use nucle_synth::planning::{ParityPlan, StrandOutcomes, StrandTrial, DEFAULT_LOSS_SAMPLES};
 use nucle_synth::strand::SynthStrand;
 use crate::screened::Screened;
 use serde::{Serialize, Deserialize};
@@ -1100,22 +1100,37 @@ impl NucleOS {
 
     /// The Reed-Solomon parity per stripe that `data`, written with
     /// `codec_kind`, needs through this pool's noise channel so that the
-    /// chance of losing it stays at or below `max_failure`.
-    ///
-    /// The file's own strands, tagged with a primer pair and repeated up to
-    /// [`DEFAULT_LOSS_SAMPLES`], go through the configured noise to find the
-    /// share that get no read [`Self::dna_read`] can find a strand in. A few
-    /// whole noisy copies of the file then go through its sorting and through
-    /// the decoder it uses for each strand (HEDGES per read or per consensus,
-    /// the other codecs' consensus vote) to find how often a strand that was
-    /// read still comes back missing or wrong; parity follows from
-    /// [`ParityPlan::new`]. The parity strands of `ternary-screened` are
-    /// written in another way than its data, so some of those take part. Without
-    /// simulated noise nothing is lost and the plan is zero parity.
+    /// chance of losing it stays at or below `max_failure`, from what
+    /// [`Self::try_strands`] finds. Without simulated noise nothing is lost
+    /// and the plan is zero parity.
     pub fn plan_parity(&self, data: &[u8], codec_kind: CodecKind, max_failure: f64) -> Result<ParityPlan, String> {
         if !(max_failure > 0.0 && max_failure < 1.0) {
             return Err(format!("failure target must be between 0 and 1, got {}", max_failure));
         }
+        let trial = self.try_strands(data, codec_kind, PLAN_DECODE_SAMPLES)?;
+        let outcomes = if self.simulate_noise { trial.at_worst() } else { StrandOutcomes::default() };
+        ParityPlan::new(trial.data_strands, outcomes, max_failure).ok_or_else(|| {
+            format!(
+                "no parity a Reed-Solomon stripe can hold keeps the chance of losing this file under {}: {:.1}% of strands come back missing and {:.1}% wrong",
+                max_failure,
+                outcomes.missing() * 100.0,
+                outcomes.wrong * 100.0
+            )
+        })
+    }
+
+    /// How the strands of `data` fare through this pool's noise channel.
+    ///
+    /// The file's own strands, tagged with a primer pair and repeated up to
+    /// [`DEFAULT_LOSS_SAMPLES`], go through the configured noise to find the
+    /// share that get no read [`Self::dna_read`] can find a strand in. Whole
+    /// noisy copies of the file, of `decoded` strands or more in all, then go
+    /// through its sorting and through the decoder it uses for each strand
+    /// (HEDGES per read or per consensus, the other codecs' consensus vote) to
+    /// find how often a strand that was read still comes back missing or
+    /// wrong. The parity strands of `ternary-screened` are written in another
+    /// way than its data, so some of those take part.
+    pub fn try_strands(&self, data: &[u8], codec_kind: CodecKind, decoded: usize) -> Result<StrandTrial, String> {
         let fountain_config = (codec_kind == CodecKind::Fountain).then(FountainConfig::default);
         let pair = self.primers.assign_next(0).ok_or("the pool has no primer pair to plan with")?;
         let codec = codec_kind.to_boxed(fountain_config.clone(), data.len(), 0, pair);
@@ -1135,7 +1150,7 @@ impl NucleOS {
                 None => Some(strand),
             }
         };
-        let outcomes = match self.primers.assign_next(0) {
+        let trial = match self.primers.assign_next(0) {
             Some(pair) if self.simulate_noise && !strands.is_empty() => {
                 let tagged: Vec<DnaStrand> = strands.iter().map(|s| pair.tag_strand(s)).collect();
                 let search = PrimerSearch::new([pair]).of_lengths(vec![strands.iter().map(DnaStrand::len).collect()]);
@@ -1172,7 +1187,7 @@ impl NucleOS {
                 let expected_rows = (codec_kind == CodecKind::Hedges).then(|| hedges_rows(data, strands.len()));
                 let lengths: Vec<usize> = strands.iter().map(DnaStrand::len).collect();
                 let (mut attempts, mut undecoded, mut wrong) = (0, 0, 0);
-                for run in 0..PLAN_DECODE_SAMPLES.div_ceil(strands.len()) {
+                for run in 0..decoded.div_ceil(strands.len()) {
                     let mut config = self.noise_config.clone();
                     config.seed ^= 0xA076_1D64_78BD_642F_u64.wrapping_add(run as u64);
                     let reads = simulated_reads(&config, raw, &tagged);
@@ -1213,18 +1228,11 @@ impl NucleOS {
                         }
                     }
                 }
-                StrandOutcomes::measured(unread, attempts, undecoded, wrong)
+                StrandTrial { data_strands, unread, attempts, undecoded, wrong }
             }
-            _ => StrandOutcomes::default(),
+            _ => StrandTrial { data_strands, ..StrandTrial::default() },
         };
-        ParityPlan::new(data_strands, outcomes, max_failure).ok_or_else(|| {
-            format!(
-                "no parity a Reed-Solomon stripe can hold keeps the chance of losing this file under {}: {:.1}% of strands come back missing and {:.1}% wrong",
-                max_failure,
-                outcomes.missing() * 100.0,
-                outcomes.wrong * 100.0
-            )
-        })
+        Ok(trial)
     }
 
     /// The strands of a file in a screened codec that none of the ways to write

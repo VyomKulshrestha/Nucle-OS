@@ -100,6 +100,34 @@ impl StrandOutcomes {
     }
 }
 
+/// What a trial found of a file's strands, before anything is made of it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct StrandTrial {
+    /// Data strands the file encodes to.
+    pub data_strands: usize,
+    /// Share of strands with no usable read.
+    pub unread: f64,
+    /// Strands that had one and were decoded, and how many of them came back
+    /// with nothing and with the wrong strand.
+    pub attempts: usize,
+    pub undecoded: usize,
+    pub wrong: usize,
+}
+
+impl StrandTrial {
+    /// The shares to plan with: no lower than the trial allows
+    /// ([`StrandOutcomes::measured`]).
+    pub fn at_worst(&self) -> StrandOutcomes {
+        StrandOutcomes::measured(self.unread, self.attempts, self.undecoded, self.wrong)
+    }
+
+    /// The shares as they were found.
+    pub fn as_found(&self) -> StrandOutcomes {
+        let of_all = |count: usize| (1.0 - self.unread) * count as f64 / self.attempts.max(1) as f64;
+        StrandOutcomes { unread: self.unread, undecoded: of_all(self.undecoded), wrong: of_all(self.wrong) }
+    }
+}
+
 /// The upper end of the 95% Wilson score interval for `hits` in `trials`;
 /// zero with no trials, since there is then nothing to bound.
 fn wilson_upper(hits: usize, trials: usize) -> f64 {
@@ -158,6 +186,26 @@ pub fn failure_probability(data_strands: usize, parity: usize, outcomes: &Strand
     (1.0 - survive).max(0.0)
 }
 
+/// About the least chance that a file comes back, for saying so and not for
+/// planning with. Reading a file whose hash is known tries again without the
+/// strands that seem wrong, and corrects up to one wrong strand less than the
+/// parity that lost strands leave. [`failure_probability`] counts only on
+/// half. Of files that were counted more came back, mostly by 5 to 25 in 100
+/// (`docs/channel.md`): a strand with one wrong base is right in all its other
+/// places, and Reed-Solomon corrects each place by itself.
+pub fn recovery_probability(data_strands: usize, parity: usize, outcomes: &StrandOutcomes) -> f64 {
+    let (missing, wrong) = (outcomes.missing(), outcomes.wrong.min(1.0));
+    let missing_given_right = if wrong < 1.0 { (missing / (1.0 - wrong)).min(1.0) } else { 0.0 };
+    let stripe = |n: usize| -> f64 {
+        let with_wrong = |e: usize| {
+            let lost = parity.checked_sub(if e == 0 { 0 } else { (2 * e).min(e + 1) })?;
+            Some(binomial_pmf(n, e, wrong) * binomial_cdf(n - e, lost, missing_given_right))
+        };
+        (0..=n).map_while(with_wrong).sum::<f64>().min(1.0)
+    };
+    stripes(data_strands, parity).map(|k| stripe(k + parity)).product()
+}
+
 /// The smallest parity per stripe that keeps [`failure_probability`] at or
 /// below `max_failure`, or `None` if no parity a stripe can hold does.
 pub fn parity_for(data_strands: usize, outcomes: &StrandOutcomes, max_failure: f64) -> Option<usize> {
@@ -198,6 +246,23 @@ impl ParityPlan {
 mod tests {
     use super::*;
     use crate::profiles::HardwareProfile;
+
+    #[test]
+    fn a_wrong_strand_costs_one_parity_strand_and_the_last_none() {
+        let certain = |missing: f64, wrong: f64| StrandOutcomes { unread: missing, undecoded: 0.0, wrong };
+        // Nothing lost, nothing wrong.
+        assert_eq!(recovery_probability(40, 0, &certain(0.0, 0.0)), 1.0);
+        // Lost strands alone are as `failure_probability` has them.
+        let lost = certain(0.05, 0.0);
+        assert!((recovery_probability(300, 8, &lost) + failure_probability(300, 8, &lost) - 1.0).abs() < 1e-9);
+        // Of 2 strands and 2 parity: right with none or one wrong, not two.
+        let (right, one) = (0.9f64.powi(4), 4.0 * 0.1 * 0.9f64.powi(3));
+        assert!((recovery_probability(2, 2, &certain(0.0, 0.1)) - right - one).abs() < 1e-12);
+        // Of 2 and 4: up to three wrong, where half the parity is two.
+        assert!((recovery_probability(2, 4, &certain(0.0, 0.1)) - (0..4).map(|e| binomial_pmf(6, e, 0.1)).sum::<f64>()).abs() < 1e-12);
+        // One parity strand corrects no wrong one.
+        assert!((recovery_probability(2, 1, &certain(0.0, 0.1)) - 0.9f64.powi(3)).abs() < 1e-12);
+    }
 
     #[test]
     fn measured_low_fidelity_reads_leave_a_fifth_of_strands_unread_at_three_reads() {

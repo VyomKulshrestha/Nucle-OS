@@ -4776,8 +4776,9 @@ impl TypeChecker {
             Some(_) => None,
             None => Some(pool.profile),
         };
-        if let Some(target) = store.options.expect_recovery_gt {
-            self.check_recovery_target(store, target, profile, (!passed).then_some(pool.redundancy));
+        let warned = store.options.expect_recovery_gt.is_some_and(|target| self.check_recovery_target(store, target, profile, (!passed).then_some(pool.redundancy)));
+        if !warned && !passed {
+            self.check_expected_recovery(store, &pool, redundancy);
         }
         self.check_guarantee(store, profile);
         if let Some(asked) = store.options.coverage.filter(|&asked| store.simulate && asked > MOST_READS_SIMULATED) {
@@ -4797,18 +4798,18 @@ impl TypeChecker {
     /// Warns of an `expect recovery` that the reads and the parity of the store
     /// cannot meet: not for any file, or only for a small one. How large the
     /// file is shows when it is stored, and the run compares the two then.
-    /// `redundancy` is the pool's own, if the pool is known.
-    fn check_recovery_target(&mut self, store: &StoreOp, target: f64, profile: Option<Profile>, redundancy: Option<usize>) {
+    /// `redundancy` is the pool's own, if the pool is known. Whether it warned.
+    fn check_recovery_target(&mut self, store: &StoreOp, target: f64, profile: Option<Profile>, redundancy: Option<usize>) -> bool {
         let code = "E-STORE-UNSATISFIABLE-RECOVERY";
         if target >= 100.0 {
             self.report.warning(store.span, code, format!("expect recovery > {target}% can never be met: a file that always comes back is recovered 100% of the time"));
-            return;
+            return true;
         }
         let asked = store.options.redundancy.or(redundancy);
-        let (Some(profile), Some(coverage)) = (profile, store.options.coverage.or(asked)) else { return };
+        let (Some(profile), Some(coverage)) = (profile, store.options.coverage.or(asked)) else { return false };
         let parity = redundancy_written(profile, coverage, asked.unwrap_or(0));
         let unread = recovery::unread(profile, coverage);
-        let Some(most) = recovery::most_data_strands(unread, parity, target) else { return };
+        let Some(most) = recovery::most_data_strands(unread, parity, target) else { return false };
         // Only strands without a read are counted. What errors in the reads
         // cost hangs on the codec and shows when the file is stored.
         let (files, smaller) = if most == 0 {
@@ -4820,6 +4821,24 @@ impl TypeChecker {
         self.report.warning(store.span, code, format!(
             "expect recovery > {target}% cannot be met for {files}: at {coverage}x coverage about {:.1}% of the strands of '{}' ({profile}) get no read, and it has {at_least}{parity} parity strands a stripe to make up for them. Errors in the reads come on top of that{smaller}. Raise `coverage`, or plan the parity with `nucle parity`",
             unread * 100.0, store.pool
+        ));
+        true
+    }
+
+    /// Warns of a store that is not expected to bring its file back: as often
+    /// as it asks for, or 95% of the time. How large the file is shows when it
+    /// is stored, so this is said of one of 1 KB. A store that is not simulated
+    /// says how often it is read only with a `coverage` of its own.
+    fn check_expected_recovery(&mut self, store: &StoreOp, pool: &PoolDecl, redundancy: usize) {
+        let Some(coverage) = store.options.coverage.or(store.simulate.then_some(redundancy)) else { return };
+        let parity = redundancy_written(pool.profile, coverage, redundancy);
+        let Some(expected) = recovery::expected(pool.codec, pool.profile, coverage, parity, None) else { return };
+        if !expected.falls_short(store.options.expect_recovery_gt) {
+            return;
+        }
+        self.report.warning(store.span, "E-STORE-UNLIKELY-RECOVERY", format!(
+            "'{}' may not give this file back: at {coverage}x coverage ({}) about {:.0}% of the strands are lost or read wrong, and it gets {parity} parity strands a stripe. Of files of 1 KB at least {:.0}% come back; {}",
+            store.pool, pool.profile, expected.missing, expected.percent, expected.advice()
         ));
     }
 
