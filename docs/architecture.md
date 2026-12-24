@@ -2556,7 +2556,10 @@ at its end until no other has as many (`header::header_strands_of`), which
 that do have one size, the one with more reads can often be read, and what is
 left is then the other's. If not, the error says that two are mixed.
 `restore` and `bootstrap inspect` list the files of all the headers they can
-read, and say when there is one they cannot.
+read, and say when there is one they cannot. One archive can be there with far
+fewer copies than the other, so when a header is complete, the reads that are
+like none of its strands are looked at by themselves. A single read that is a
+strand of another header, base for base, is enough to say that there is one.
 
 **Versions 1 and 2** are still read. They follow the two-level layout the DNA
 Data Storage Alliance described in its 2024 specifications, though not its

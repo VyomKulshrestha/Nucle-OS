@@ -87,6 +87,40 @@ fn a_search_for_the_primers_of_files_is_announced() {
     assert_eq!(v["files"][0]["restored"], true);
 }
 
+/// Two archives in one tube, the second read once. Its files used to be
+/// missing without a word.
+#[test]
+fn a_second_archive_read_once_is_restored_or_said_to_be_there() {
+    use nucle_vfs::syscall::{CodecKind, NucleOS};
+    let dir = scratch("two_archives");
+    let mut os = NucleOS::new(4);
+    os.dna_write_with_codec("first.txt", b"read three hundred times", 2, CodecKind::Ternary).unwrap();
+    let first = os.strands_with_header().unwrap();
+    let mut other = NucleOS::new(4);
+    // Under the second primer pair, as an order for the same tube has it.
+    other.dna_write_with_codec("spare", b"takes the first pair", 2, CodecKind::Ternary).unwrap();
+    other.dna_write_with_codec("a name that takes another row.txt", b"read once", 2, CodecKind::Ternary).unwrap();
+    other.dna_delete("spare").unwrap();
+    let second = other.strands_with_header().unwrap();
+    let header = nucle_vfs::header::header_strands(&other.archive_header()).unwrap();
+    let restore = |second: Vec<String>| {
+        let reads = (0..300).flat_map(|_| first.iter().map(|strand| strand.to_string())).chain(second);
+        let fasta: String = reads.enumerate().map(|(i, read)| format!(">{i}\n{read}\n")).collect();
+        std::fs::write(dir.join("tube.fasta"), fasta).unwrap();
+        let out = nucle().arg("--json").arg("restore").arg(dir.join("tube.fasta")).args(["--force", "--out"]).arg(dir.join("out")).output().unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        (v, String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    let (v, said) = restore(second.iter().map(|strand| strand.to_string()).collect());
+    let restored: Vec<(&str, bool)> = v["files"].as_array().unwrap().iter().map(|f| (f["name"].as_str().unwrap(), f["restored"] == true)).collect();
+    assert_eq!(restored, [("first.txt", true), ("a name that takes another row.txt", true)], "{said}");
+
+    let (v, said) = restore(vec![header[0].to_string()]);
+    assert_eq!(v["files"].as_array().unwrap().len(), 1);
+    assert_eq!(v["header_problems"].as_array().unwrap().len(), 1, "{v}");
+    assert!(said.contains("another archive header, whose files are not listed") && said.contains("incomplete: 1 of "), "{said}");
+}
+
 /// `restore` used to rebuild HEDGES files only.
 #[test]
 fn a_ternary_file_comes_back_from_reads_that_run_both_ways() {
