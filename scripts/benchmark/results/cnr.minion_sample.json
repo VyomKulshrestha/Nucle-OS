@@ -16,6 +16,41 @@
   "idle_machine": false,
   "pairs": [
     {
+      "a": "acor",
+      "b": "bbs",
+      "cap": null,
+      "only_a": 2,
+      "only_b": 19
+    },
+    {
+      "a": "acor",
+      "b": "cpl",
+      "cap": null,
+      "only_a": 13,
+      "only_b": 17
+    },
+    {
+      "a": "acor",
+      "b": "vote",
+      "cap": null,
+      "only_a": 125,
+      "only_b": 5
+    },
+    {
+      "a": "acor",
+      "b": "vote_and_polish",
+      "cap": null,
+      "only_a": 18,
+      "only_b": 15
+    },
+    {
+      "a": "bbs",
+      "b": "cpl",
+      "cap": null,
+      "only_a": 21,
+      "only_b": 8
+    },
+    {
       "a": "bbs",
       "b": "vote",
       "cap": null,
@@ -28,6 +63,20 @@
       "cap": null,
       "only_a": 28,
       "only_b": 8
+    },
+    {
+      "a": "cpl",
+      "b": "vote",
+      "cap": null,
+      "only_a": 125,
+      "only_b": 1
+    },
+    {
+      "a": "cpl",
+      "b": "vote_and_polish",
+      "cap": null,
+      "only_a": 14,
+      "only_b": 7
     },
     {
       "a": "vote",
@@ -79,6 +128,41 @@
       "only_b": 10
     },
     {
+      "a": "acor",
+      "b": "bbs",
+      "cap": 3,
+      "only_a": 14,
+      "only_b": 67
+    },
+    {
+      "a": "acor",
+      "b": "cpl",
+      "cap": 3,
+      "only_a": 301,
+      "only_b": 5
+    },
+    {
+      "a": "acor",
+      "b": "vote",
+      "cap": 3,
+      "only_a": 269,
+      "only_b": 9
+    },
+    {
+      "a": "acor",
+      "b": "vote_and_polish",
+      "cap": 3,
+      "only_a": 99,
+      "only_b": 113
+    },
+    {
+      "a": "bbs",
+      "b": "cpl",
+      "cap": 3,
+      "only_a": 355,
+      "only_b": 6
+    },
+    {
       "a": "bbs",
       "b": "vote",
       "cap": 3,
@@ -93,11 +177,60 @@
       "only_b": 84
     },
     {
+      "a": "cpl",
+      "b": "vote",
+      "cap": 3,
+      "only_a": 15,
+      "only_b": 51
+    },
+    {
+      "a": "cpl",
+      "b": "vote_and_polish",
+      "cap": 3,
+      "only_a": 7,
+      "only_b": 317
+    },
+    {
       "a": "vote",
       "b": "vote_and_polish",
       "cap": 3,
       "only_a": 0,
       "only_b": 274
+    },
+    {
+      "a": "acor",
+      "b": "bbs",
+      "cap": 5,
+      "only_a": 5,
+      "only_b": 67
+    },
+    {
+      "a": "acor",
+      "b": "cpl",
+      "cap": 5,
+      "only_a": 106,
+      "only_b": 97
+    },
+    {
+      "a": "acor",
+      "b": "vote",
+      "cap": 5,
+      "only_a": 395,
+      "only_b": 33
+    },
+    {
+      "a": "acor",
+      "b": "vote_and_polish",
+      "cap": 5,
+      "only_a": 71,
+      "only_b": 124
+    },
+    {
+      "a": "bbs",
+      "b": "cpl",
+      "cap": 5,
+      "only_a": 132,
+      "only_b": 61
     },
     {
       "a": "bbs",
@@ -114,11 +247,60 @@
       "only_b": 79
     },
     {
+      "a": "cpl",
+      "b": "vote",
+      "cap": 5,
+      "only_a": 390,
+      "only_b": 37
+    },
+    {
+      "a": "cpl",
+      "b": "vote_and_polish",
+      "cap": 5,
+      "only_a": 53,
+      "only_b": 115
+    },
+    {
       "a": "vote",
       "b": "vote_and_polish",
       "cap": 5,
       "only_a": 2,
       "only_b": 417
+    },
+    {
+      "a": "acor",
+      "b": "bbs",
+      "cap": 10,
+      "only_a": 5,
+      "only_b": 26
+    },
+    {
+      "a": "acor",
+      "b": "cpl",
+      "cap": 10,
+      "only_a": 20,
+      "only_b": 41
+    },
+    {
+      "a": "acor",
+      "b": "vote",
+      "cap": 10,
+      "only_a": 237,
+      "only_b": 18
+    },
+    {
+      "a": "acor",
+      "b": "vote_and_polish",
+      "cap": 10,
+      "only_a": 29,
+      "only_b": 38
+    },
+    {
+      "a": "bbs",
+      "b": "cpl",
+      "cap": 10,
+      "only_a": 25,
+      "only_b": 25
     },
     {
       "a": "bbs",
@@ -133,6 +315,20 @@
       "cap": 10,
       "only_a": 33,
       "only_b": 21
+    },
+    {
+      "a": "cpl",
+      "b": "vote",
+      "cap": 10,
+      "only_a": 247,
+      "only_b": 7
+    },
+    {
+      "a": "cpl",
+      "b": "vote_and_polish",
+      "cap": 10,
+      "only_a": 27,
+      "only_b": 15
     },
     {
       "a": "vote",
@@ -168,7 +364,7 @@
     {
       "bases": 110000,
       "cap": null,
-      "decode_seconds": 49.1,
+      "decode_seconds": 53.7,
       "decoder": "acor",
       "edits": 158,
       "exact": 949,
@@ -192,10 +388,10 @@
     {
       "bases": 110000,
       "cap": null,
-      "decode_seconds": 75.8,
+      "decode_seconds": 52.0,
       "decoder": "cpl",
-      "edits": 148,
-      "exact": 950,
+      "edits": 137,
+      "exact": 953,
       "reads": 27690,
       "strands": 1000,
       "strands_with_reads": 1000,
@@ -300,7 +496,7 @@
     {
       "bases": 110000,
       "cap": 3,
-      "decode_seconds": 6.9,
+      "decode_seconds": 6.1,
       "decoder": "acor",
       "edits": 2776,
       "exact": 311,
@@ -324,10 +520,10 @@
     {
       "bases": 110000,
       "cap": 3,
-      "decode_seconds": 3.4,
+      "decode_seconds": 2.1,
       "decoder": "cpl",
-      "edits": 6374,
-      "exact": 10,
+      "edits": 6379,
+      "exact": 15,
       "reads": 2993,
       "strands": 1000,
       "strands_with_reads": 1000,
@@ -372,7 +568,7 @@
     {
       "bases": 110000,
       "cap": 5,
-      "decode_seconds": 7.1,
+      "decode_seconds": 6.4,
       "decoder": "acor",
       "edits": 981,
       "exact": 676,
@@ -396,10 +592,10 @@
     {
       "bases": 110000,
       "cap": 5,
-      "decode_seconds": 5.6,
+      "decode_seconds": 3.8,
       "decoder": "cpl",
-      "edits": 692,
-      "exact": 673,
+      "edits": 708,
+      "exact": 667,
       "reads": 4975,
       "strands": 1000,
       "strands_with_reads": 1000,
@@ -444,7 +640,7 @@
     {
       "bases": 110000,
       "cap": 10,
-      "decode_seconds": 11.0,
+      "decode_seconds": 7.3,
       "decoder": "acor",
       "edits": 248,
       "exact": 907,
@@ -468,10 +664,10 @@
     {
       "bases": 110000,
       "cap": 10,
-      "decode_seconds": 13.8,
+      "decode_seconds": 10.4,
       "decoder": "cpl",
-      "edits": 192,
-      "exact": 923,
+      "edits": 182,
+      "exact": 928,
       "reads": 9709,
       "strands": 1000,
       "strands_with_reads": 1000,

@@ -283,7 +283,7 @@ easiest of the ten.
 | --- | --- | --- | ---: | ---: |
 | Microsoft CNR | BBS | run here | 95.96 | 0.107 |
 | Microsoft CNR | CPL | quoted | 95.01 | 0.138 |
-| Microsoft CNR | CPL | run here | 94.95 | 0.139 |
+| Microsoft CNR | CPL | run here | 94.88 | 0.137 |
 | Microsoft CNR | BBS | quoted | 94.77 | 0.153 |
 | Microsoft CNR | ACOR | run here | 94.33 | 0.170 |
 | Microsoft CNR | ACOR | quoted | 94.33 | 0.170 |
@@ -303,6 +303,7 @@ easiest of the ten.
 | DNAFormer nanopore | VS | quoted | 73.90 | 1.284 |
 | DNAFormer Illumina | **NucleOS, vote** | run here | 99.99 | 0.000 |
 | DNAFormer Illumina | **NucleOS, vote + length-aware polish** | run here | 99.99 | 0.000 |
+| DNAFormer Illumina | BBS | run here | 99.99 | 0.000 |
 | DNAFormer Illumina | MUSCLE | quoted | 99.99 | 0.000 |
 | DNAFormer Illumina | BMALA | quoted | 99.99 | 0.000 |
 | DNAFormer Illumina | VS | quoted | 99.99 | 0.000 |
@@ -316,11 +317,11 @@ Recovered exactly, % of the strands with a read. All run here on the same reads.
 
 | Pool | NucleOS | BBS | CPL | ACOR | Trellis BMA |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 94.60 | 96.60 (+0.81 to +3.18) | 95.00 | 94.90 |  |
-| Clustered Nanopore Reads, MinION | 94.10 | 95.96 (+1.48 to +2.24) | 94.95 | 94.33 |  |
-| ERP173549, high fidelity, 1000 copies per strand | 99.74 | 99.79 (-0.01 to +0.12) | 99.58 | 96.24 |  |
-| ERP173549, low fidelity, 1000 copies per strand | 96.95 | 96.81 (-0.35 to +0.07) | 96.21 | 92.69 |  |
-| ERP173549, low fidelity, 5 copies per strand | 80.25 | 78.81 (-1.82 to -1.05) |  | 76.69 |  |
+| Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 94.60 | **96.60** (+0.81 to +3.18) | 95.30 (-0.22 to +1.62) | 94.90 (-0.84 to +1.44) |  |
+| Clustered Nanopore Reads, MinION | 94.10 | **95.96** (+1.48 to +2.24) | 94.88 (+0.48 to +1.09) | 94.33 (-0.15 to +0.61) |  |
+| ERP173549, high fidelity, 1000 copies per strand | 99.74 | 99.79 (-0.01 to +0.12) | 99.58 (-0.25 to -0.07) | 96.24 (-3.84 to -3.15) |  |
+| ERP173549, low fidelity, 1000 copies per strand | 96.95 | 96.81 | 96.19 | 92.69 |  |
+| ERP173549, low fidelity, 5 copies per strand | 80.25 | 78.81 | 79.85 | 76.69 |  |
 
 ### Head to head, at most 10 reads per strand
 
@@ -328,11 +329,11 @@ Recovered exactly, % of the strands with a read. All run here on the same reads.
 
 | Pool | NucleOS | BBS | CPL | ACOR | Trellis BMA |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 91.60 | 92.80 (-0.25 to +2.65) | 92.30 | 90.70 | 55.90 |
-| Clustered Nanopore Reads, MinION | 90.65 | 92.69 (+1.55 to +2.54) | 91.75 | 89.87 |  |
-| ERP173549, high fidelity, 1000 copies per strand | 99.73 | 99.78 (-0.02 to +0.11) | 99.57 | 95.00 |  |
-| ERP173549, low fidelity, 1000 copies per strand | 96.60 | 96.53 (-0.31 to +0.17) | 95.96 | 92.45 |  |
-| ERP173549, low fidelity, 5 copies per strand | 74.06 | 72.76 (-1.78 to -0.82) |  | 70.15 |  |
+| Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 91.60 | 92.80 (-0.25 to +2.65) | 92.80 (-0.08 to +2.48) | 90.70 (-2.51 to +0.71) | 55.90 |
+| Clustered Nanopore Reads, MinION | 90.65 | **92.69** (+1.55 to +2.54) | 91.92 (+0.88 to +1.66) | 89.87 (-1.30 to -0.25) |  |
+| ERP173549, high fidelity, 1000 copies per strand | 99.73 | 99.78 (-0.02 to +0.11) | 99.57 (-0.25 to -0.07) | 95.00 (-5.12 to -4.33) |  |
+| ERP173549, low fidelity, 1000 copies per strand | 96.60 | 96.53 | 95.96 | 92.45 |  |
+| ERP173549, low fidelity, 5 copies per strand | 74.06 | 72.76 |  | 70.15 |  |
 
 ### Head to head, at most 5 reads per strand
 
@@ -340,11 +341,11 @@ Recovered exactly, % of the strands with a read. All run here on the same reads.
 
 | Pool | NucleOS | BBS | CPL | ACOR | Trellis BMA |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 72.90 | 73.80 (-1.64 to +3.43) | 67.30 | 67.60 | 20.60 |
-| Clustered Nanopore Reads, MinION | 71.43 | 74.13 (+1.86 to +3.53) |  | 68.69 |  |
-| ERP173549, high fidelity, 1000 copies per strand | 99.63 | 99.76 (+0.04 to +0.21) | 99.04 | 94.94 |  |
-| ERP173549, low fidelity, 1000 copies per strand | 95.01 | 94.18 (-1.17 to -0.48) | 88.48 | 90.44 |  |
-| ERP173549, low fidelity, 5 copies per strand | 66.70 | 64.13 (-3.08 to -2.07) |  | 61.00 |  |
+| Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 72.90 | 73.80 (-1.64 to +3.43) | 66.70 (-8.70 to -3.67) | 67.60 (-8.01 to -2.57) | 20.60 |
+| Clustered Nanopore Reads, MinION | 71.43 | **74.13** (+1.86 to +3.53) | 66.73 (-5.51 to -3.90) | 68.69 (-3.62 to -1.87) |  |
+| ERP173549, high fidelity, 1000 copies per strand | 99.63 | **99.76** (+0.04 to +0.21) | 99.05 (-0.75 to -0.41) | 94.94 (-5.09 to -4.30) |  |
+| ERP173549, low fidelity, 1000 copies per strand | 95.01 | 94.18 | 88.48 | 90.44 |  |
+| ERP173549, low fidelity, 5 copies per strand | 66.70 | 64.13 |  | 61.00 |  |
 
 ### Head to head, at most 3 reads per strand
 
@@ -352,13 +353,13 @@ Recovered exactly, % of the strands with a read. All run here on the same reads.
 
 | Pool | NucleOS | BBS | CPL | ACOR | Trellis BMA |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 32.50 | 36.40 (+1.08 to +6.70) | 1.00 | 31.10 | 3.00 |
-| Clustered Nanopore Reads, MinION | 31.93 | 37.52 (+4.69 to +6.49) |  | 32.39 |  |
-| ERP173549, high fidelity, 1000 copies per strand | 99.22 | 99.46 (+0.12 to +0.34) | 85.48 | 94.67 |  |
-| ERP173549, low fidelity, 1000 copies per strand | 86.72 | 83.00 (-4.30 to -3.14) | 11.86 | 77.60 |  |
-| ERP173549, low fidelity, 5 copies per strand | 55.16 | 52.90 (-2.79 to -1.75) |  | 49.42 |  |
+| Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 32.50 | 36.40 (+1.08 to +6.70) | 1.50 (-33.90 to -27.98) | 31.10 (-4.25 to +1.46) | 3.00 |
+| Clustered Nanopore Reads, MinION | 31.93 | **37.52** (+4.69 to +6.49) | 1.44 (-31.40 to -29.57) | 32.39 (-0.46 to +1.38) |  |
+| ERP173549, high fidelity, 1000 copies per strand | 99.22 | **99.46** (+0.12 to +0.34) | 85.49 (-14.38 to -13.08) | 94.67 (-4.94 to -4.16) |  |
+| ERP173549, low fidelity, 1000 copies per strand | 86.72 | 83.00 | 11.86 | 77.60 |  |
+| ERP173549, low fidelity, 5 copies per strand | 55.16 | 52.90 |  | 49.42 |  |
 
-### NucleOS and BBS on all 42 pools
+### NucleOS and BBS on all 43 pools
 
 NucleOS / BBS, in the same form as above.
 
@@ -366,16 +367,17 @@ NucleOS / BBS, in the same form as above.
 | --- | ---: | ---: | ---: | ---: |
 | Clustered Nanopore Reads, MinION | 31.93 / **37.52** (+4.69 to +6.49) | 71.43 / **74.13** (+1.86 to +3.53) | 90.65 / **92.69** (+1.55 to +2.54) | 94.10 / **95.96** (+1.48 to +2.24) |
 | DNAformer, MinION R9.4.1 | 57.70 / **67.51** (+9.56 to +10.06) | 86.14 / **91.35** (+5.04 to +5.39) | 96.84 / **98.06** (+1.14 to +1.30) | 98.23 / **98.90** (+0.60 to +0.72) |
+| DNAformer, Illumina | 99.91 / 99.91 (-0.02 to +0.01) | 99.99 / 99.99 (-0.00 to +0.00) | 99.99 / 99.99 (-0.00 to +0.00) | 99.99 / 99.99 (-0.00 to +0.00) |
 | ERP173549, high fidelity, 1000 copies per strand | 99.22 / **99.46** (+0.12 to +0.34) | 99.63 / **99.76** (+0.04 to +0.21) | 99.73 / 99.78 (-0.02 to +0.11) | 99.74 / 99.79 (-0.01 to +0.12) |
 | ERP173549, high fidelity, 25 copies per strand | 97.62 / **98.13** (+0.35 to +0.67) | 98.73 / **99.04** (+0.19 to +0.43) | 99.29 / **99.46** (+0.07 to +0.27) | 99.43 / **99.53** (+0.04 to +0.18) |
 | ERP173549, high fidelity, 10 copies per strand | 95.17 / **95.90** (+0.55 to +0.91) | 97.33 / **97.73** (+0.26 to +0.54) | 98.19 / **98.58** (+0.25 to +0.54) | 98.71 / **98.98** (+0.15 to +0.38) |
 | ERP173549, high fidelity, 5 copies per strand | 93.75 / **94.14** (+0.25 to +0.54) | 95.53 / **95.82** (+0.17 to +0.39) | 96.75 / 96.78 (-0.13 to +0.18) | 97.34 / **97.55** (+0.10 to +0.31) |
 | ERP173549, high fidelity, 2 copies per strand | 93.21 / **93.73** (+0.37 to +0.67) | 94.35 / **94.69** (+0.21 to +0.46) | 95.29 / **95.58** (+0.12 to +0.45) | 96.12 / **96.27** (+0.04 to +0.27) |
-| ERP173549, low fidelity, 1000 copies per strand | **86.72** / 83.00 (-4.30 to -3.14) | **95.01** / 94.18 (-1.17 to -0.48) | 96.60 / 96.53 (-0.31 to +0.17) | 96.95 / 96.81 (-0.35 to +0.07) |
+| ERP173549, low fidelity, 1000 copies per strand | 86.72 / 83.00 | 95.01 / 94.18 | 96.60 / 96.53 | 96.95 / 96.81 |
 | ERP173549, low fidelity, 50 copies per strand | **72.74** / 68.78 (-4.53 to -3.39) | **84.23** / 82.38 (-2.29 to -1.41) | 88.88 / 88.85 (-0.37 to +0.31) | 90.60 / 90.76 (-0.14 to +0.45) |
 | ERP173549, low fidelity, 25 copies per strand | **71.51** / 68.07 (-4.00 to -2.88) | **83.04** / 81.14 (-2.33 to -1.47) | 87.61 / 87.81 (-0.15 to +0.56) | 89.69 / **90.21** (+0.23 to +0.81) |
 | ERP173549, low fidelity, 10 copies per strand | **58.56** / 56.66 (-2.44 to -1.35) | **71.47** / 69.38 (-2.59 to -1.60) | 77.97 / 77.61 (-0.83 to +0.10) | **83.36** / 82.87 (-0.88 to -0.10) |
-| ERP173549, low fidelity, 5 copies per strand | **55.16** / 52.90 (-2.79 to -1.75) | **66.70** / 64.13 (-3.08 to -2.07) | **74.06** / 72.76 (-1.78 to -0.82) | **80.25** / 78.81 (-1.82 to -1.05) |
+| ERP173549, low fidelity, 5 copies per strand | 55.16 / 52.90 | 66.70 / 64.13 | 74.06 / 72.76 | 80.25 / 78.81 |
 | DNA-MGC+ in vitro, six codecs, Illumina | **97.19** / 96.79 (-0.55 to -0.23) | **98.64** / 98.49 (-0.25 to -0.06) | **98.84** / 98.72 (-0.21 to -0.03) | **98.90** / 98.74 (-0.24 to -0.08) |
 | DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, super-accurate calls | 90.06 / 90.41 (-0.14 to +0.84) | 98.36 / 98.19 (-0.37 to +0.03) | 99.02 / 98.91 (-0.23 to +0.01) | **99.07** / 98.91 (-0.28 to -0.05) |
 | DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, high-accuracy calls | 79.37 / **81.88** (+1.83 to +3.18) | 96.66 / **97.02** (+0.06 to +0.65) | 98.64 / 98.64 (-0.13 to +0.13) | 98.76 / 98.66 (-0.22 to +0.03) |
@@ -406,7 +408,7 @@ NucleOS / BBS, in the same form as above.
 | Ageing series, Twist, GC content 50%, aged 2 days | **96.24** / 95.19 (-1.31 to -0.79) | **98.78** / 98.60 (-0.27 to -0.10) | 98.94 / 98.91 (-0.07 to +0.00) | **99.40** / 99.14 (-0.37 to -0.15) |
 | Ageing series, Twist, GC content 50%, aged 4 days | **96.09** / 94.77 (-1.58 to -1.04) | **98.75** / 98.57 (-0.28 to -0.07) | 98.96 / 98.91 (-0.10 to +0.02) | **99.47** / 99.23 (-0.34 to -0.13) |
 | Ageing series, Twist, GC content 50%, aged 7 days | **95.59** / 94.83 (-1.04 to -0.48) | **98.82** / 98.65 (-0.27 to -0.08) | 99.04 / 99.01 (-0.08 to +0.03) | **99.47** / 99.27 (-0.29 to -0.09) |
-| **Pools ahead beyond chance** | 25 / 13 | 22 / 12 | 13 / 9 | 24 / 11 |
+| **Pools ahead beyond chance** | 23 / 13 | 20 / 12 | 12 / 9 | 23 / 11 |
 
 ### NucleOS by reads per strand
 
