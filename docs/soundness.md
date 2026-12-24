@@ -690,9 +690,10 @@ and fails if the two checkers differ on whether a program is accepted or on its
 worst effect. CI runs 1,000 on every push.
 
 An operation, a call or a value may be written as an argument, under `?` or as
-what a `match` looks at, and a closure as an argument. The core has no such
-form, so for `nsl-check` it is lowered: the operation or call runs first and
-its value gets a name, which the call then takes. What a `match` looks at
+what a `match` looks at; a closure or a `?` as an argument; a closure in an
+`Ok(...)` or a variant; and a `match` as an arm of another. The core has no
+such form, so for `nsl-check` it is lowered: the operation or call runs first
+and its value gets a name, which the call then takes. What a `match` looks at
 always gets one, since in the core the arms after the first know which variant
 it is not, and in the language a closure in one of them may match on the same
 value from the start.
@@ -718,19 +719,22 @@ binding that was meant. It also gives it the program with the names as
 written, and the verdict has to be the same.
 
 A run of 100,000 on 24 December 2026 found no disagreement, with either set of
-names. It accepted 43,555; 83,547 of the programs reuse a name, 65,760 write
-an operation in place and 86,834 have an `if` or a loop over a list. Of the
-first 10,000, 6,743 have a function or closure that returns something, 4,731
-put a closure into an enum or a `Result`, and in 957 a closure calls itself.
+names. It accepted 31,933; 88,362 of the programs reuse a name, 81,309 write
+an operation in place and 91,838 have an `if` or a loop over a list. Some
+forms are much rarer than others. Of the first 10,000, 3,577 write a closure
+in an `Ok(...)`, 1,055 pass on the closure a call gives, 285 have a `?` that
+binds a closure and 75 pass one on from a `?`; the last two are accepted in 52
+and 5. With the ceiling left unchecked where such a value goes into its slot,
+10,000 programs showed the mistake in 390 for an `Ok(...)`, in 115 for a call
+and in 8 for a `?`.
 
-Some programs are left out because the Rust checker refuses them where the
-rules have no reason to: `Err("...")` for a `Result` whose `Ok` would hold a
-closure under a ceiling, a closure in a generic function that returns a
-`Pool<P>`, a call that returns a closure written as an argument, a closure
-taken out by `?` and called by the name it got, a `match` on a name that a
-pattern bound, and a closure's own name, in its body, bound to a slot with a
-ceiling if the closure has a parameter without one. Neither checker is unsound
-there.
+Three kinds of program are left out because the Rust checker refuses them where
+the rules have no reason to: a closure's own name, in its body, bound to a slot
+with a ceiling if the closure has a parameter without one; a closure that
+takes a `Pool<Illumina>` passed for one that takes a `Pool<P>`; and a body that
+returns a `Result` and ends in a plain value that no `?` or `match` gave
+(`E-RETURN-TYPE-NOT-RESULT`), which the core puts into an `Ok`. Neither checker
+is unsound there.
 
 Against the Rust checker as it was at v0.1.85, before the first two closure
 fixes above, the generator as it was then gave 3 disagreements in 20,000,

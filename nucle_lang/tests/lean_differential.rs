@@ -19,9 +19,9 @@
 //!
 //! An operation, or a call that returns a `Result`, may be written as an
 //! argument, under `?` or as what a `match` looks at. The core has no such
-//! form, so for Lean it runs first and its value gets a name. A closure or an
-//! enum's variant written as an argument gets one too, and so does what a
-//! `match` looks at: the core narrows the type of the name it matches on, and
+//! form, so for Lean it runs first and its value gets a name. A closure, an
+//! enum's variant, an `Ok(...)` or a `?` written as an argument gets one too,
+//! and so does what a `match` looks at: the core narrows the type of the name it matches on, and
 //! the language that of nothing.
 //!
 //! The core has no `if` and no loop over a list either: the checker resolves
@@ -153,11 +153,28 @@ fn kept() -> Vec<(&'static str, Option<Slot>)> {
         ("Text", Some((Ty::Base("Str"), Ceil::None))),
         ("Stored", Some((Ty::Base("DnaFile"), Ceil::None))),
         ("Todo", Some((Ty::Job, Ceil::None))),
+        ("Pooled", Some((Ty::Pool(PTy::Prof("Illumina")), Ceil::None))),
+        ("Made", Some((Ty::result("DnaFile"), Ceil::None))),
+        ("Maybe", Some((Ty::Held(Ceil::Synthesis), Ceil::None))),
         ("Nothing", None),
     ]
 }
 
 impl Ty {
+    /// What the `Ok` of a `Result` holds.
+    fn ok(&self) -> Option<Slot> {
+        match self {
+            Ty::Res(ok, _) => Some(((**ok).clone(), Ceil::None)),
+            Ty::Held(k) => Some((nullary(), *k)),
+            _ => None,
+        }
+    }
+
+    /// Whether a `match` takes it.
+    fn comes_apart(&self) -> bool {
+        matches!(self, Ty::Job | Ty::Res(..) | Ty::Kept | Ty::Held(_))
+    }
+
     fn is_fn(&self) -> bool {
         matches!(self, Ty::Fn(..))
     }
@@ -251,10 +268,14 @@ enum Src {
     Op(Op),
     /// A call to a function.
     Call(String, Vec<Src>, Inst),
+    /// A call to a closure, an `St::Call`.
+    Run(Box<St>),
     /// A closure literal, with what it returns.
     Closure(Params, Box<Slot>, Box<St>),
     /// Anything else that has a value.
     Value(Box<Value>),
+    /// `(...)?`, with the type it gives.
+    Try(Box<Src>, Box<Slot>),
 }
 
 /// Parameters, each with its ceiling (a closure's) and its type.
@@ -281,8 +302,8 @@ enum Value {
     Job(&'static str),
     /// `Kept::Tag(...)`.
     Kept(&'static str, Option<Src>),
-    /// `Ok(name)`, for a `Result` of this type.
-    Ok(Name, Ty),
+    /// `Ok(...)`, for a `Result` of this type.
+    Ok(Src, Ty),
     /// `Err("why")`.
     Err(Ty),
 }
@@ -346,7 +367,7 @@ enum St {
     Nested(Block, String, Op, bool),
     Let(Name, Value, Box<St>),
     /// `let x: T = y?`.
-    Try(Name, Ty, Src, Box<St>),
+    Try(Name, Box<Slot>, Src, Box<St>),
     /// A `match` on an enum or a `Result`; a wildcard arm may end it.
     Match(Src, Vec<(&'static str, Name, Arm)>, Option<Box<St>>),
 }
@@ -356,8 +377,9 @@ enum St {
 enum Arm {
     /// Calls a helper function holding the statement.
     Helper(St),
-    /// Makes this call itself, where the pattern's name is in scope.
-    Call(St),
+    /// Makes this call itself, or is this `match`, where the pattern's name is
+    /// in scope.
+    Here(St),
 }
 
 struct Function {
@@ -423,11 +445,13 @@ struct Gen {
     in_block: bool,
     /// Writing the program's own statements, not a body.
     at_top: bool,
+    /// Writing a body that returns a `Result`, where a `?` may stand.
+    may_try: bool,
 }
 
 impl Gen {
     fn new(seed: u64) -> Self {
-        Gen { rng: StableRng::seed_from_u64(seed), next: 0, functions: Vec::new(), in_place: false, in_block: false, at_top: false }
+        Gen { rng: StableRng::seed_from_u64(seed), next: 0, functions: Vec::new(), in_place: false, in_block: false, at_top: false, may_try: false }
     }
 
     fn name(&mut self, prefix: &str) -> String {
@@ -498,11 +522,9 @@ impl Gen {
             2 => (Ty::Kept, Ceil::None),
             3 => (Ty::Job, Ceil::None),
             4 => (nullary(), self.ceiling()),
-            // Something it can see, if that is a value it can give back. (Not
-            // a `Pool<P>`: checked again for a call's profile, the Rust checker
-            // says that the closure does not return one.)
+            // Something it can see, if that is a value it can give back.
             _ => {
-                let seen: Vec<Slot> = visible(scope).into_iter().map(|(_, t, k)| (t, k)).filter(|(t, _)| matches!(t, Ty::Pool(PTy::Prof(_)) | Ty::Held(_) | Ty::Base("DnaFile" | "Str"))).collect();
+                let seen: Vec<Slot> = visible(scope).into_iter().map(|(_, t, k)| (t, k)).filter(|(t, _)| matches!(t, Ty::Pool(_) | Ty::Held(_) | Ty::Base("DnaFile" | "Str"))).collect();
                 if seen.is_empty() { (Ty::Job, Ceil::None) } else { self.pick(&seen) }
             }
         }
@@ -516,9 +538,10 @@ impl Gen {
         let x = self.fresh("last", &[]);
         let done = || Box::new(St::Ret(x.clone(), Box::new(ret.clone())));
         let named: Vec<Name> = visible(scope).into_iter().filter(|(_, t, c)| t == ty && c == k).map(|(y, _, _)| y).collect();
-        if let (Ty::Res(ok, _), true) = (ty, self.chance(0.3)) {
-            let src = if named.is_empty() { self.in_place(scope, ty, depth)? } else { Src::Name(self.pick(&named)) };
-            return Some(St::Try(x.clone(), (**ok).clone(), src, done()));
+        if let (Some(ok), true) = (ty.ok(), self.chance(0.3)) {
+            if let Some(src) = self.a_result(scope, ty, depth) {
+                return Some(St::Try(x.clone(), Box::new(ok), src, done()));
+            }
         }
         if !named.is_empty() && self.chance(0.6) {
             return Some(St::Alias(x.clone(), self.pick(&named), ty.clone(), *k, done()));
@@ -533,18 +556,48 @@ impl Gen {
             Ty::Kept => St::Let(x.clone(), self.keep(scope, depth), done()),
             Ty::Job => St::Let(x.clone(), Value::Job(self.pick(&JOB_TAGS)), done()),
             _ if !named.is_empty() => St::Alias(x.clone(), self.pick(&named), ty.clone(), *k, done()),
-            Ty::Held(held) => {
-                let inside: Vec<Name> = visible(scope).into_iter().filter(|(_, t, c)| *t == nullary() && c == held).map(|(y, _, _)| y).collect();
-                if !inside.is_empty() {
-                    St::Let(x.clone(), Value::Ok(self.pick(&inside), ty.clone()), done())
-                } else if *held == Ceil::None {
-                    St::Let(x.clone(), Value::Err(ty.clone()), done())
-                } else {
-                    return None;
-                }
+            Ty::Held(_) => {
+                let Some(Src::Value(value)) = self.result_of_closure(scope, ty, depth) else { unreachable!("it is written out") };
+                St::Let(x.clone(), *value, done())
             }
             _ => return None,
         })
+    }
+
+    /// `Ok(...)` or `Err(...)`, for a `Result` that holds a closure: any that
+    /// takes nothing, whatever ceiling it has itself.
+    fn result_of_closure(&mut self, scope: &Scope, ty: &Ty, depth: u32) -> Option<Src> {
+        if self.chance(0.2) {
+            return Some(Src::Value(Box::new(Value::Err(ty.clone()))));
+        }
+        let named = self.args(scope, &[nullary()]).map(|mut names| Src::Name(names.remove(0)));
+        let held = match named {
+            Some(name) if self.chance(0.5) => name,
+            _ => self.in_place(scope, &nullary(), depth)?,
+        };
+        Some(Src::Value(Box::new(Value::Ok(held, ty.clone()))))
+    }
+
+    /// The types of the `Result`s a name in scope has or a call gives, all of
+    /// them or those that hold a value of type `held`.
+    fn results(&self, scope: &Scope, held: Option<&Ty>) -> Vec<Ty> {
+        let given = |t: &Ty| if let Ty::Fn(_, ret) | Ty::Itself(_, ret) = t { vec![t.clone(), ret.0.clone()] } else { vec![t.clone()] };
+        let named = visible(scope).into_iter().flat_map(|(_, t, _)| given(&t));
+        let called = self.callable_functions(scope).into_iter().map(|i| self.functions[i].returns.0.clone());
+        named.chain(called).filter(|t| t.ok().is_some_and(|(ok, _)| held.is_none_or(|held| ok == *held))).collect()
+    }
+
+    /// A `Result` of this type to take apart, if there is one. Written out it
+    /// would not say its type.
+    fn a_result(&mut self, scope: &Scope, ty: &Ty, depth: u32) -> Option<Src> {
+        let named = self.args(scope, std::slice::from_ref(ty)).map(|mut names| Src::Name(names.remove(0)));
+        if named.is_some() && self.chance(0.5) {
+            return named;
+        }
+        match self.in_place(scope, ty, depth) {
+            Some(Src::Value(_)) | None => named,
+            made => made,
+        }
     }
 
     /// Names for the parameters of a closure of a type that takes these.
@@ -587,6 +640,13 @@ impl Gen {
     /// arm or a closure returned by a function, all written as functions
     /// of their own.
     fn closed(&mut self, depth: u32) -> St {
+        let may_try = std::mem::replace(&mut self.may_try, false);
+        let closed = self.closed_here(depth);
+        self.may_try = may_try;
+        closed
+    }
+
+    fn closed_here(&mut self, depth: u32) -> St {
         if depth > 0 && self.chance(0.3) {
             return St::Seq(Box::new(self.closed(depth - 1)), Box::new(self.closed(depth - 1)));
         }
@@ -633,16 +693,18 @@ impl Gen {
 
     /// A closure's body, written in `scope`.
     fn body(&mut self, scope: &Scope, own: Option<(&Name, Ceil)>, params: &Params, returns: &Slot, depth: u32) -> St {
-        let at_top = std::mem::replace(&mut self.at_top, false);
+        let (at_top, may_try) = (std::mem::replace(&mut self.at_top, false), self.may_try);
         let body = self.returning(&Self::body_scope(scope, own, params, returns), returns, depth);
-        self.at_top = at_top;
+        (self.at_top, self.may_try) = (at_top, may_try);
         body
     }
 
     /// A body in `scope`, and what it returns. There has to be something of
     /// that type.
     fn returning(&mut self, scope: &Scope, returns: &Slot, depth: u32) -> St {
-        let body = self.stmt(scope, depth, matches!(returns.0, Ty::Res(..) | Ty::Held(_)));
+        let in_result = returns.0.ok().is_some();
+        let body = self.stmt(scope, depth, in_result);
+        self.may_try = in_result;
         if *returns == VOID {
             return body;
         }
@@ -715,10 +777,25 @@ impl Gen {
     fn in_place(&mut self, scope: &Scope, ty: &Ty, depth: u32) -> Option<Src> {
         let confirmed = self.confirmed();
         self.in_place = true;
+        if depth > 0 && self.may_try && self.chance(0.3) {
+            // What a `?` takes out of a `Result` that holds one.
+            let results = self.results(scope, Some(ty));
+            if !results.is_empty() {
+                let result = self.pick(&results);
+                if let (Some(src), Some(ok)) = (self.a_result(scope, &result, depth - 1), result.ok()) {
+                    return Some(Src::Try(Box::new(src), Box::new(ok)));
+                }
+            }
+        }
+        let makers: Vec<Name> = visible(scope).into_iter().filter(|(_, t, _)| matches!(t, Ty::Fn(_, ret) | Ty::Itself(_, ret) if ret.0 == *ty)).map(|(x, _, _)| x).collect();
+        if !makers.is_empty() && self.chance(0.4) {
+            let maker = self.pick(&makers);
+            if let Some(call) = self.call_closure(scope, Some(&maker), false) {
+                return Some(Src::Run(Box::new(call)));
+            }
+        }
         let calls: Vec<usize> = self.callable_functions(scope).into_iter().filter(|&i| self.functions[i].returns.0 == *ty).collect();
-        // (A call that returns a closure has to be a `let`: the Rust checker does
-        // not take one for a closure where it is written as an argument.)
-        if depth > 0 && !ty.is_fn() && !calls.is_empty() && self.chance(0.5) {
+        if depth > 0 && !calls.is_empty() && self.chance(0.5) {
             let f = self.pick(&calls);
             let (name, params) = (self.functions[f].name.clone(), self.functions[f].params.clone());
             if let Some((args, inst)) = self.fn_args(scope, &params, depth - 1) {
@@ -742,6 +819,7 @@ impl Gen {
                 Some(Src::Closure(params, ret.clone(), Box::new(body)))
             }
             Ty::Kept => Some(Src::Value(Box::new(self.keep(scope, depth)))),
+            Ty::Held(_) => self.result_of_closure(scope, ty, depth.saturating_sub(1)),
             Ty::Job => Some(Src::Value(Box::new(Value::Job(self.pick(&JOB_TAGS))))),
             _ => None,
         }
@@ -756,7 +834,7 @@ impl Gen {
             let named = self.args(scope, std::slice::from_ref(&ty)).map(|mut names| Src::Name(names.remove(0)));
             let payload = match named {
                 Some(name) if self.chance(0.5) => Some(name),
-                _ if ty.is_fn() || ty == Ty::Job => self.in_place(scope, &ty, depth),
+                _ if ty.is_fn() || ty.comes_apart() => self.in_place(scope, &ty, depth),
                 named => named,
             };
             if payload.is_some() {
@@ -874,6 +952,42 @@ impl Gen {
         }
     }
 
+    /// A `match` on a value of type `ty`.
+    fn match_on(&mut self, scope: &Scope, src: Src, ty: Ty) -> St {
+        let kept_enum = ty == Ty::Kept;
+        let plain = |ty: Ty| Some((ty, Ceil::None));
+        let carried: Vec<(&'static str, Option<Slot>)> = match ty {
+            Ty::Job => vec![(JOB_TAGS[0], None), (JOB_TAGS[1], plain(Ty::Base("Str")))],
+            Ty::Res(ok, err) => vec![(RESULT_TAGS[0], plain(*ok)), (RESULT_TAGS[1], plain(*err))],
+            Ty::Held(k) => vec![(RESULT_TAGS[0], Some((nullary(), k))), (RESULT_TAGS[1], plain(Ty::Base("Str")))],
+            Ty::Kept => {
+                // Mostly a few of them and a wildcard.
+                let all = kept();
+                if self.chance(0.1) { all } else { all.into_iter().filter(|_| self.chance(0.4)).collect() }
+            }
+            _ => unreachable!(),
+        };
+        let whole = !kept_enum || carried.len() == kept().len();
+        let mut arms: Vec<(&'static str, Name, Arm)> = Vec::new();
+        for (tag, slot) in carried {
+            let (z, arm) = self.arm(scope, slot);
+            arms.push((tag, z, arm));
+        }
+        let mut wildcard = None;
+        if !whole {
+            wildcard = Some(Box::new(self.closed(1)));
+        } else if self.chance(0.25) {
+            // A wildcard arm for the last variant.
+            arms.pop();
+            wildcard = Some(Box::new(self.closed(1)));
+        } else if self.chance(0.05) {
+            // An arm left out, which both checkers must refuse.
+            let i = self.rng.gen_range(0..arms.len());
+            arms.remove(i);
+        }
+        St::Match(src, arms, wildcard)
+    }
+
     /// The arm for a variant carrying a value of this type.
     fn arm(&mut self, scope: &Scope, carried: Option<Slot>) -> (Name, Arm) {
         let mut inner = scope.clone();
@@ -888,13 +1002,19 @@ impl Gen {
         }
         if matches!(carried, Some((Ty::Fn(..), _))) && self.chance(0.6) {
             if let Some(call) = self.call_closure(&inner, Some(&z), true) {
-                return (z, Arm::Call(call));
+                return (z, Arm::Here(call));
+            }
+        }
+        if let Some((ty, _)) = carried.filter(|(ty, _)| ty.comes_apart()) {
+            if self.chance(0.4) {
+                let matched = self.match_on(&inner, Src::Name(z.clone()), ty);
+                return (z, Arm::Here(matched));
             }
         }
         if self.chance(0.5) {
             let call = if self.chance(0.5) { self.call_closure(&inner, None, true) } else { self.call_function(&inner, 1, true) };
             if let Some(call) = call {
-                return (z, Arm::Call(call));
+                return (z, Arm::Here(call));
             }
         }
         (z, Arm::Helper(self.closed(1)))
@@ -960,13 +1080,17 @@ impl Gen {
     /// A statement in a scope holding the names `scope`, each with its
     /// type; `in_result` when a `?` may end the function it is in.
     fn stmt(&mut self, scope: &Scope, depth: u32, in_result: bool) -> St {
+        self.may_try = in_result;
         let with = |x: &Name, ty: Ty, ceil: Ceil| {
             let mut inner = scope.clone();
             inner.push((x.clone(), ty, ceil));
             inner
         };
         loop {
-            match self.rng.gen_range(0..31) {
+            // A `?` can only stand in a body that returns a `Result`, so there it
+            // is written more often.
+            let form = if in_result && depth > 0 && self.chance(0.2) { 13 } else { self.rng.gen_range(0..31) };
+            match form {
                 29 | 30 if depth > 0 => return self.nested_loops(scope),
                 10 if depth > 0 => {
                     let names = self.any_name(scope);
@@ -1040,19 +1164,15 @@ impl Gen {
                 }
                 19 if depth > 0 => {
                     // `Ok` or `Err` written out.
-                    let holds = |t: &Ty, k: Ceil| match t {
-                        _ if *t == nullary() => Some(Ty::Held(k)),
-                        Ty::Base("DnaFile") => Some(Ty::result("DnaFile")),
-                        _ => None,
-                    };
-                    let held: Vec<(Name, Ty)> = visible(scope).into_iter().filter_map(|(x, t, k)| holds(&t, k).map(|ty| (x, ty))).collect();
-                    let value = if held.is_empty() || self.chance(0.2) {
-                        // (Not for a closure with a ceiling: the Rust checker cannot
-                        // tell that there is none in it, and refuses it.)
-                        Value::Err(if self.chance(0.5) { Ty::Held(Ceil::None) } else { Ty::result(self.pick(&["DnaFile", "Void"])) })
-                    } else {
-                        let (y, ty) = self.pick(&held);
-                        Value::Ok(y, ty)
+                    let files = self.args(scope, &[Ty::Base("DnaFile")]);
+                    let value = match files {
+                        Some(mut files) if self.chance(0.5) => Value::Ok(Src::Name(files.remove(0)), Ty::result("DnaFile")),
+                        _ if self.chance(0.2) => Value::Err(Ty::result(self.pick(&["DnaFile", "Void"]))),
+                        _ => {
+                            let ty = Ty::Held(self.ceiling());
+                            let Some(Src::Value(value)) = self.result_of_closure(scope, &ty, depth - 1) else { unreachable!("it is written out") };
+                            *value
+                        }
                     };
                     let x = self.let_name("h", scope);
                     let rest = self.stmt(&with(&x, value.ty(), Ceil::None), depth - 1, in_result);
@@ -1161,30 +1281,37 @@ impl Gen {
                     return St::Let(x, Value::Job(tag), Box::new(rest));
                 }
                 13 | 16 if depth > 0 && in_result => {
-                    let results: Vec<(Name, Ty)> = visible(scope).into_iter().filter(|(_, t, _)| matches!(t, Ty::Res(..))).map(|(x, t, _)| (x, t)).collect();
-                    let (src, ty) = if results.is_empty() || self.chance(0.4) {
-                        let ty = if self.chance(0.5) { Ty::result("DnaFile") } else { Ty::result("Void") };
-                        (self.in_place(scope, &ty, 1).unwrap(), ty)
+                    let results = self.results(scope, None);
+                    let ty = if results.is_empty() || self.chance(0.3) {
+                        if self.chance(0.5) { Ty::result("DnaFile") } else { Ty::result("Void") }
                     } else {
-                        let (y, ty) = self.pick(&results);
-                        (Src::Name(y), ty)
+                        self.pick(&results)
                     };
-                    let Ty::Res(ok, _) = ty else { unreachable!() };
+                    let Some(src) = self.a_result(scope, &ty, 2) else { continue };
+                    let ok = ty.ok().unwrap();
+                    let takes: Vec<usize> = self.callable_functions(scope).into_iter()
+                        .filter(|&i| self.functions[i].returns == VOID && matches!(&self.functions[i].params[..], [(_, _, t)] if *t == ok.0))
+                        .collect();
+                    if !takes.is_empty() && self.chance(0.4) {
+                        // Passed on without a name of its own.
+                        let f = self.pick(&takes);
+                        let taken = Src::Try(Box::new(src), Box::new(ok));
+                        let call = St::CallFn(self.functions[f].name.clone(), vec![taken], Vec::new(), Box::new(VOID), None);
+                        return St::Seq(Box::new(call), Box::new(self.stmt(scope, depth - 1, in_result)));
+                    }
                     // Now and then the declared type is not what `?` gives,
                     // which both checkers must refuse.
-                    let declared = if self.chance(0.03) { Ty::Base(if *ok == Ty::Base("Void") { "DnaFile" } else { "Void" }) } else { *ok };
+                    let declared = if self.chance(0.03) { (Ty::Base(if ok.0 == Ty::Base("Void") { "DnaFile" } else { "Void" }), Ceil::None) } else { ok };
                     let x = self.let_name("u", scope);
-                    let rest = self.stmt(&with(&x, declared.clone(), Ceil::None), depth - 1, in_result);
-                    return St::Try(x, declared, src, Box::new(rest));
+                    let mut rest = self.stmt(&with(&x, declared.0.clone(), declared.1), depth - 1, in_result);
+                    if declared.0 == nullary() && self.chance(0.5) {
+                        // Called before anything can take its name.
+                        rest = St::Seq(Box::new(St::Call(x.clone(), vec![], vec![], Box::new(VOID), None)), Box::new(rest));
+                    }
+                    return St::Try(x, Box::new(declared), src, Box::new(rest));
                 }
                 14 | 15 if depth > 0 => {
-                    let matchable: Vec<(Name, Ty)> = visible(scope)
-                        .into_iter()
-                        // The type rules do not know what a pattern's name
-                        // holds well enough to take it apart again.
-                        .filter(|(x, t, _)| matches!(t, Ty::Job | Ty::Res(..) | Ty::Kept | Ty::Held(_)) && !x.unique.starts_with('z'))
-                        .map(|(x, t, _)| (x, t))
-                        .collect();
+                    let matchable: Vec<(Name, Ty)> = visible(scope).into_iter().filter(|(_, t, _)| t.comes_apart()).map(|(x, t, _)| (x, t)).collect();
                     let (src, ty) = if self.chance(0.3) {
                         let ty = if self.chance(0.5) { Ty::result("DnaFile") } else { Ty::result("Void") };
                         (self.in_place(scope, &ty, 1).unwrap(), ty)
@@ -1194,37 +1321,7 @@ impl Gen {
                         let (y, ty) = self.pick(&matchable);
                         (Src::Name(y), ty)
                     };
-                    let plain = |ty: Ty| Some((ty, Ceil::None));
-                    let carried: Vec<(&'static str, Option<Slot>)> = match ty {
-                        Ty::Job => vec![(JOB_TAGS[0], None), (JOB_TAGS[1], plain(Ty::Base("Str")))],
-                        Ty::Res(ok, err) => vec![(RESULT_TAGS[0], plain(*ok)), (RESULT_TAGS[1], plain(*err))],
-                        Ty::Held(k) => vec![(RESULT_TAGS[0], Some((nullary(), k))), (RESULT_TAGS[1], plain(Ty::Base("Str")))],
-                        Ty::Kept => {
-                            // Mostly a few of them and a wildcard.
-                            let all = kept();
-                            if self.chance(0.1) { all } else { all.into_iter().filter(|_| self.chance(0.4)).collect() }
-                        }
-                        _ => unreachable!(),
-                    };
-                    let whole = carried.len() == if matches!(src, Src::Name(_)) && carried.iter().all(|(tag, _)| kept().iter().any(|(k, _)| k == tag)) { kept().len() } else { 2 };
-                    let mut arms: Vec<(&'static str, Name, Arm)> = Vec::new();
-                    for (tag, slot) in carried {
-                        let (z, arm) = self.arm(scope, slot);
-                        arms.push((tag, z, arm));
-                    }
-                    let mut wildcard = None;
-                    if !whole {
-                        wildcard = Some(Box::new(self.closed(1)));
-                    } else if self.chance(0.25) {
-                        // A wildcard arm for the last variant.
-                        arms.pop();
-                        wildcard = Some(Box::new(self.closed(1)));
-                    } else if self.chance(0.05) {
-                        // An arm left out, which both checkers must refuse.
-                        let i = self.rng.gen_range(0..arms.len());
-                        arms.remove(i);
-                    }
-                    return St::Match(src, arms, wildcard);
+                    return self.match_on(scope, src, ty);
                 }
                 _ => continue,
             }
@@ -1269,6 +1366,15 @@ impl Gen {
             let name = self.name("f");
             let body = St::Call(q.clone(), vec![], vec![], Box::new(VOID), None);
             self.functions.push(Function { name, params: vec![(q, ceiling, nullary())], returns: VOID, body });
+        }
+        // One that makes a closure and one that may, for calls and `?` to give.
+        for held in [false, true] {
+            if self.chance(0.3) {
+                let (name, ceiling) = (self.name("f"), self.ceiling());
+                let returns = if held { (Ty::Held(ceiling), Ceil::None) } else { (nullary(), ceiling) };
+                let body = self.returning(&Vec::new(), &returns, 1);
+                self.functions.push(Function { name, params: Vec::new(), returns, body });
+            }
         }
         for _ in 0..self.rng.gen_range(0..4) {
             let name = self.name("f");
@@ -1358,8 +1464,10 @@ impl Writer {
             Src::Name(x) => x.written.clone(),
             Src::Op(op) => self.op_expr(op),
             Src::Call(f, args, _) => self.call(f, args),
+            Src::Run(call) => self.call_expr(call),
             Src::Closure(params, ret, body) => format!("fn({}) -> {} {{\n{}    }}", param_list(params), ret.0.nsl(ret.1), self.stmt(body, "        ")),
             Src::Value(value) => self.value(value),
+            Src::Try(inner, _) => format!("({})?", self.src(inner)),
         }
     }
 
@@ -1370,7 +1478,7 @@ impl Writer {
             Value::Job(tag) => format!("Job::{tag}"),
             Value::Kept(tag, None) => format!("Kept::{tag}"),
             Value::Kept(tag, Some(payload)) => format!("Kept::{tag}({})", self.src(payload)),
-            Value::Ok(x, _) => format!("Ok({})", x.written),
+            Value::Ok(held, _) => format!("Ok({})", self.src(held)),
             Value::Err(_) => "Err(\"why\")".to_string(),
         }
     }
@@ -1397,12 +1505,22 @@ impl Writer {
         format!("{f}({})", args.join(", "))
     }
 
-    /// A call that is a whole expression: a match arm, or a `let`'s value.
+    /// A call or a `match`, as an expression: an arm, or a `let`'s value.
     fn call_expr(&mut self, st: &St) -> String {
         match st {
             St::Call(x, args, ..) => format!("{}({})", x.written, args.iter().map(|a| a.written.clone()).collect::<Vec<_>>().join(", ")),
             St::CallFn(f, args, ..) => self.call(f, args),
-            _ => unreachable!("not a call"),
+            St::Match(y, arms, wildcard) => {
+                let y = self.src(y);
+                let mut text = Vec::new();
+                for (tag, z, arm) in arms {
+                    let pattern = if ["Keep", "Nothing"].contains(tag) { tag.to_string() } else { format!("{tag}({})", z.written) };
+                    text.push(format!("{pattern} => {}", self.arm(arm)));
+                }
+                text.extend(wildcard.as_ref().map(|body| format!("_ => {}()", self.helper(body))));
+                format!("match ({y}) {{ {} }}", text.join(", "))
+            }
+            _ => unreachable!("not an expression"),
         }
     }
 
@@ -1418,7 +1536,7 @@ impl Writer {
     fn arm(&mut self, arm: &Arm) -> String {
         match arm {
             Arm::Helper(body) => format!("{}()", self.helper(body)),
-            Arm::Call(call) => self.call_expr(call),
+            Arm::Here(call) => self.call_expr(call),
         }
     }
 
@@ -1507,21 +1625,11 @@ impl Writer {
             }
             St::Try(x, ty, y, rest) => {
                 let y = self.src(y);
-                format!("{indent}let {}: {} = ({y})?\n{}", x.written, ty.nsl(Ceil::None), self.stmt(rest, indent))
+                format!("{indent}let {}: {} = ({y})?\n{}", x.written, ty.0.nsl(ty.1), self.stmt(rest, indent))
             }
-            St::Match(y, arms, wildcard) => {
+            St::Match(..) => {
                 let v = self.fresh("done");
-                let y = self.src(y);
-                let mut lines = String::new();
-                for (tag, z, arm) in arms {
-                    let pattern = if ["Keep", "Nothing"].contains(tag) { tag.to_string() } else { format!("{tag}({})", z.written) };
-                    lines.push_str(&format!("{indent}    {pattern} => {},\n", self.arm(arm)));
-                }
-                if let Some(body) = wildcard {
-                    let f = self.helper(body);
-                    lines.push_str(&format!("{indent}    _ => {f}(),\n"));
-                }
-                format!("{indent}let {v}: Void = match ({y}) {{\n{lines}{indent}}}\n")
+                format!("{indent}let {v}: Void = {}\n", self.call_expr(st))
             }
         }
     }
@@ -1584,12 +1692,25 @@ impl LeanWriter {
                 self.call_function(&x, f, &args, inst);
                 x
             }
+            Src::Run(call) => {
+                let x = self.fresh("t");
+                self.call_closure(&x, call);
+                x
+            }
             Src::Closure(params, ret, body) => {
                 let x = self.fresh("t");
                 self.put(["clo", &x, "none"]);
                 self.params(params);
                 ret.0.lean(ret.1, &mut self.out);
                 self.stmt(body);
+                x
+            }
+            Src::Try(inner, ty) => {
+                let inner = self.src(inner);
+                let x = self.fresh("t");
+                self.put(["try", &x]);
+                ty.0.lean(ty.1, &mut self.out);
+                self.put([&inner]);
                 x
             }
             Src::Value(value) => {
@@ -1635,7 +1756,10 @@ impl LeanWriter {
                 let payload = self.src(payload);
                 self.put(["val", x, "vara", "Kept", tag, &payload]);
             }
-            Value::Ok(held, ty) => self.result(x, "ok", ty, &held.lean(self.names)),
+            Value::Ok(held, ty) => {
+                let held = self.src(held);
+                self.result(x, "ok", ty, &held);
+            }
             Value::Err(ty) => {
                 let why = text(self);
                 self.result(x, "err", ty, &why);
@@ -1662,7 +1786,19 @@ impl LeanWriter {
         }
     }
 
-    /// A call, with `x` bound to what it returns in what is written next.
+    /// The call `St::Call` is, with `got` bound to what it returns in what is
+    /// written next.
+    fn call_closure(&mut self, got: &str, call: &St) {
+        let St::Call(x, args, types, ret, _) = call else { unreachable!("not a call to a closure") };
+        let x = x.lean(self.names);
+        self.put(["call", got, &x, &args.len().to_string()]);
+        self.out.extend(args.iter().map(|a| a.lean(self.names)));
+        self.put([&types.len().to_string()]);
+        types.iter().for_each(|(t, c)| t.lean(*c, &mut self.out));
+        ret.0.lean(ret.1, &mut self.out);
+    }
+
+    /// The same for a function.
     fn call_function(&mut self, x: &str, f: &str, args: &[String], inst: &Inst) {
         self.put(["callf", x, f, &args.len().to_string()]);
         self.out.extend(args.iter().cloned());
@@ -1734,14 +1870,9 @@ impl LeanWriter {
                 self.put(["alias", &x, k.lean(), &y]);
                 self.stmt(rest);
             }
-            St::Call(x, args, types, ret, bound) => {
+            St::Call(.., bound) => {
                 let got = self.name_or(bound.as_ref().map(|(v, _)| v), "t");
-                let x = x.lean(self.names);
-                self.put(["call", &got, &x, &args.len().to_string()]);
-                self.out.extend(args.iter().map(|a| a.lean(self.names)));
-                self.put([&types.len().to_string()]);
-                types.iter().for_each(|(t, c)| t.lean(*c, &mut self.out));
-                ret.0.lean(ret.1, &mut self.out);
+                self.call_closure(&got, st);
                 self.stmt(bound.as_ref().map_or(&St::Skip, |(_, rest)| rest));
             }
             St::CallFn(f, args, inst, _, bound) => {
@@ -1763,7 +1894,7 @@ impl LeanWriter {
                 let y = self.src(y);
                 let x = x.lean(self.names);
                 self.put(["try", &x]);
-                ty.lean(Ceil::None, &mut self.out);
+                ty.0.lean(ty.1, &mut self.out);
                 self.put([&y]);
                 self.stmt(rest);
             }
@@ -1775,7 +1906,7 @@ impl LeanWriter {
                     let z = z.lean(self.names);
                     self.put(["mt", &y, tag, &z]);
                     match arm {
-                        Arm::Helper(body) | Arm::Call(body) => self.stmt(body),
+                        Arm::Helper(body) | Arm::Here(body) => self.stmt(body),
                     }
                 }
                 match wildcard {
