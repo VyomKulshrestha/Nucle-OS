@@ -208,6 +208,18 @@ pub struct PrimerLibrary {
     id_map: HashMap<String, usize>,
     /// Primer length.
     pub primer_length: usize,
+    /// Where [`Self::generate`] stopped; none in a library made otherwise.
+    #[serde(skip)]
+    search: Option<PrimerSearch>,
+}
+
+/// A search for primer pairs that can go on from where it stopped.
+#[derive(Debug, Clone)]
+struct PrimerSearch {
+    rng: StableRng,
+    attempts: usize,
+    /// Every primer taken so far, forward and reverse, packed.
+    taken: Vec<u64>,
 }
 
 impl PrimerLibrary {
@@ -217,6 +229,7 @@ impl PrimerLibrary {
             primers: Vec::new(),
             id_map: HashMap::new(),
             primer_length,
+            search: None,
         }
     }
 
@@ -238,7 +251,17 @@ impl PrimerLibrary {
     /// Generate a library of `count` orthogonal primer pairs.
     pub fn generate(count: usize, primer_length: usize, seed: u64) -> Self {
         let mut library = Self::new(primer_length);
-        let mut rng = StableRng::seed_from_u64(seed);
+        library.search = Some(PrimerSearch { rng: StableRng::seed_from_u64(seed), attempts: 0, taken: Vec::new() });
+        library.grow(count);
+        library
+    }
+
+    /// Goes on generating until there are `count` pairs: the ones
+    /// [`Self::generate`] gives for that count, without making those that are
+    /// there again.
+    pub fn grow(&mut self, count: usize) {
+        let Some(search) = &mut self.search else { return };
+        let primer_length = self.primer_length;
         let validator = ConstraintValidator::new(ConstraintConfig {
             gc_min: 0.40,
             gc_max: 0.60,
@@ -248,34 +271,33 @@ impl PrimerLibrary {
             max_strand_length: 1000,
             gc_window_size: primer_length,
         });
-
-        let mut attempts = 0;
+        let min_distance = (primer_length as f64 * 0.3).ceil() as u32;
         let max_attempts = count * 1000;
 
-        while library.len() < count && attempts < max_attempts {
-            attempts += 1;
+        while self.primers.len() < count && search.attempts < max_attempts {
+            search.attempts += 1;
 
             // Generate random forward and reverse primers
-            let forward = Self::random_primer(&mut rng, primer_length);
-            let reverse = Self::random_primer(&mut rng, primer_length);
+            let forward = Self::random_primer(&mut search.rng, primer_length);
+            let reverse = Self::random_primer(&mut search.rng, primer_length);
 
             // Validate biological constraints
             if !validator.is_valid(&forward) || !validator.is_valid(&reverse) {
                 continue;
             }
 
-            // Check orthogonality against existing primers
-            let id = format!("P{:04}", library.len());
-            let pair = PrimerPair::new(&id, forward, reverse);
-
-            if library.is_orthogonal(&pair) {
-                let idx = library.primers.len();
-                library.id_map.insert(pair.id.clone(), idx);
-                library.primers.push(pair);
+            // Orthogonality: the Hamming distance to every primer there is,
+            // forward or reverse, must be at least 30% of the primer length
+            // (no cross-hybridization).
+            let packed = [pack(&forward), pack(&reverse)];
+            if packed.iter().any(|new| nearest(new, &search.taken) < min_distance) {
+                continue;
             }
+            let id = format!("P{:04}", self.primers.len());
+            self.id_map.insert(id.clone(), self.primers.len());
+            self.primers.push(PrimerPair::new(&id, forward, reverse));
+            search.taken.extend(packed.concat());
         }
-
-        library
     }
 
     /// Generate a random primer sequence.
@@ -284,44 +306,6 @@ impl PrimerLibrary {
             .map(|_| Nucleotide::ALL[rng.gen_range(0..4)])
             .collect();
         DnaStrand::new(bases)
-    }
-
-    /// Check if a new primer pair is orthogonal to all existing ones.
-    ///
-    /// Orthogonality: Hamming distance between any two primers must be
-    /// at least 30% of the primer length (no cross-hybridization).
-    fn is_orthogonal(&self, new_pair: &PrimerPair) -> bool {
-        let min_distance = (self.primer_length as f64 * 0.3).ceil() as usize;
-
-        for existing in &self.primers {
-            // Check forward vs forward
-            if Self::hamming_distance(&new_pair.forward, &existing.forward) < min_distance {
-                return false;
-            }
-            // Check reverse vs reverse
-            if Self::hamming_distance(&new_pair.reverse, &existing.reverse) < min_distance {
-                return false;
-            }
-            // Check cross: new forward vs existing reverse
-            if Self::hamming_distance(&new_pair.forward, &existing.reverse) < min_distance {
-                return false;
-            }
-            // Check cross: new reverse vs existing forward
-            if Self::hamming_distance(&new_pair.reverse, &existing.forward) < min_distance {
-                return false;
-            }
-        }
-        true
-    }
-
-    /// Hamming distance between two DNA strands of equal length.
-    fn hamming_distance(a: &DnaStrand, b: &DnaStrand) -> usize {
-        let len = a.len().min(b.len());
-        a.bases()[..len]
-            .iter()
-            .zip(b.bases()[..len].iter())
-            .filter(|(x, y)| x != y)
-            .count()
     }
 
     /// Find which primer pair matches a tagged strand.
@@ -334,6 +318,23 @@ impl PrimerLibrary {
     pub fn assign_next(&self, used_count: usize) -> Option<&PrimerPair> {
         self.primers.get(used_count)
     }
+}
+
+/// A primer at 2 bits a base, 32 bases to a word. Every primer of a library is
+/// compared with every other one.
+fn pack(primer: &DnaStrand) -> Vec<u64> {
+    primer.bases().chunks(32).map(|bases| bases.iter().fold(0, |word, base| word << 2 | u64::from(base.to_bits()))).collect()
+}
+
+/// The Hamming distance from a packed primer to the nearest of those in
+/// `taken`, which are as long as it.
+fn nearest(primer: &[u64], taken: &[u64]) -> u32 {
+    let distance = |a: u64, b: u64| ((a ^ b | (a ^ b) >> 1) & 0x5555_5555_5555_5555).count_ones();
+    match primer {
+        &[word] => taken.iter().map(|&other| distance(word, other)).min(),
+        _ => taken.chunks_exact(primer.len().max(1)).map(|other| primer.iter().zip(other).map(|(&a, &b)| distance(a, b)).sum()).min(),
+    }
+    .unwrap_or(u32::MAX)
 }
 
 impl fmt::Display for PrimerLibrary {
@@ -464,6 +465,55 @@ mod tests {
         assert!(pair.untag_strand(&wrong).is_none());
     }
 
+    fn distance(a: &DnaStrand, b: &DnaStrand) -> usize {
+        a.bases().iter().zip(b.bases()).filter(|(x, y)| x != y).count()
+    }
+
+    /// The pairs as they were found before, each new one compared base by
+    /// base with all that are there.
+    fn compared_base_by_base(count: usize, length: usize, seed: u64) -> Vec<(DnaStrand, DnaStrand)> {
+        let mut rng = StableRng::seed_from_u64(seed);
+        let validator = ConstraintValidator::new(ConstraintConfig {
+            gc_min: 0.40,
+            gc_max: 0.60,
+            max_homopolymer: 3,
+            max_palindrome: 6,
+            min_strand_length: 1,
+            max_strand_length: 1000,
+            gc_window_size: length,
+        });
+        let least = (length as f64 * 0.3).ceil() as usize;
+        let mut pairs: Vec<(DnaStrand, DnaStrand)> = Vec::new();
+        for _ in 0..count * 1000 {
+            if pairs.len() == count {
+                break;
+            }
+            let new = (PrimerLibrary::random_primer(&mut rng, length), PrimerLibrary::random_primer(&mut rng, length));
+            let apart = |(f, r): &(DnaStrand, DnaStrand)| [f, r].iter().all(|old| distance(&new.0, old) >= least && distance(&new.1, old) >= least);
+            if validator.is_valid(&new.0) && validator.is_valid(&new.1) && pairs.iter().all(apart) {
+                pairs.push(new);
+            }
+        }
+        pairs
+    }
+
+    /// Short primers run out: there are few that are far enough apart.
+    #[test]
+    fn a_library_grows_into_the_one_generated_at_once() {
+        for (count, length, seed) in [(600, 20, 42), (200, 7, 7), (40, 33, 1), (40, 70, 1)] {
+            let expected = compared_base_by_base(count, length, seed);
+            let pairs = |library: &PrimerLibrary| library.primers.iter().map(|p| (p.forward.clone(), p.reverse.clone())).collect::<Vec<_>>();
+            assert_eq!(pairs(&PrimerLibrary::generate(count, length, seed)), expected, "{length} bases");
+            let mut library = PrimerLibrary::generate(1, length, seed);
+            for step in [1, 2, count / 3, count / 2, count] {
+                library.grow(step);
+            }
+            assert_eq!(pairs(&library), expected, "{length} bases, grown");
+            assert!((0..library.len()).all(|i| library.get(&format!("P{i:04}")) == library.assign_next(i)));
+        }
+        assert!(PrimerLibrary::generate(200, 7, 7).len() < 200);
+    }
+
     #[test]
     fn test_primer_library_generation() {
         let library = PrimerLibrary::generate(5, 20, 42);
@@ -493,10 +543,7 @@ mod tests {
         let min_dist = (20.0_f64 * 0.3).ceil() as usize;
         for i in 0..library.len() {
             for j in (i + 1)..library.len() {
-                let dist = PrimerLibrary::hamming_distance(
-                    &library.primers[i].forward,
-                    &library.primers[j].forward,
-                );
+                let dist = distance(&library.primers[i].forward, &library.primers[j].forward);
                 assert!(
                     dist >= min_dist,
                     "primers {} and {} too similar (dist {})",

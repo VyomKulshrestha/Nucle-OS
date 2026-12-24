@@ -582,8 +582,9 @@ impl NucleOS {
 
         // A caller may reopen an older pool with a smaller max_files value.
         // Generate enough of the deterministic sequence to resolve every
-        // primer that the persisted catalog can already reference.
-        let primer_capacity = max_files.max(persisted.primers_used).max(MIN_PRIMER_CAPACITY);
+        // primer that the persisted catalog can already reference, and the
+        // next one: most commands that open a pool store one file.
+        let primer_capacity = max_files.max(persisted.primers_used + 1).max(MIN_PRIMER_CAPACITY);
         let primers = PrimerLibrary::generate(primer_capacity, PRIMER_LENGTH, PRIMER_SEED);
         if primers.len() < persisted.primers_used {
             return Err(format!(
@@ -1297,9 +1298,8 @@ impl NucleOS {
     }
 
     /// Expand the deterministic primer sequence without changing any
-    /// previously assigned address. `PrimerLibrary::generate` always starts
-    /// from the same seed, so a larger generation has the old library as an
-    /// exact prefix. The search engine receives the same expanded library so
+    /// previously assigned address: the library goes on from where it
+    /// stopped. The search engine receives the same expanded library so
     /// physical-address resolution remains consistent across both subsystems.
     fn ensure_primer_capacity(&mut self) -> Result<(), String> {
         if self.primers_used < self.primers.len() {
@@ -1312,16 +1312,15 @@ impl NucleOS {
             .saturating_mul(2)
             .max(self.primers_used.saturating_add(1))
             .max(MIN_PRIMER_CAPACITY);
-        let expanded = PrimerLibrary::generate(target, PRIMER_LENGTH, PRIMER_SEED);
-        if expanded.len() <= self.primers_used {
+        self.primers.grow(target);
+        if self.primers.len() <= self.primers_used {
             return Err(format!(
                 "primer address space exhausted after {} assignments",
                 self.primers_used
             ));
         }
 
-        self.primers = expanded.clone();
-        self.search.primers = expanded;
+        self.search.primers = self.primers.clone();
         Ok(())
     }
 
