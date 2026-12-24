@@ -105,13 +105,13 @@ fn the_warning_for_a_files_name_says_what_a_run_takes_it_for() {
     std::fs::create_dir_all(&dir).unwrap();
     ["a.txt", "x"].iter().for_each(|file| std::fs::write(dir.join(file), file).unwrap());
     let nothing = "'x' holds nothing, so this means the file called \"x\"";
-    let passed = "'x' is a Void, so this means the file that a call passes for it, and the file called \"x\" if it passes none";
+    let passed = "'x' is a Void, and this means a different file from call to call: \"a.txt\" and the file called \"x\" where none is passed; give it the type File";
     for (source, says, did) in [
         ("fn f(x: Void) returns Void { store x into hot }\nlet a: Void = f(\"a.txt\")\nlet b: Void = f(quiet())\n", passed, vec!["store hot/a.txt", "store hot/x"]),
         ("store \"a.txt\" into hot\nstore \"x\" into hot\nfn f(x: Void) returns Void { delete x from hot confirm physical_key }\nlet a: Void = f(\"a.txt\")\nlet b: Void = f(quiet())\n", passed, vec!["store hot/a.txt", "store hot/x", "delete hot/a.txt", "delete hot/x"]),
-        ("store \"a.txt\" into hot\nlet f: Fn(Void) -> Void = fn(x: Void) -> Void { delete x from hot confirm physical_key }\nlet a: Void = f(\"a.txt\")\n", passed, vec!["store hot/a.txt", "delete hot/a.txt"]),
+        ("store \"a.txt\" into hot\nlet f: Fn(Void) -> Void = fn(x: Void) -> Void { delete x from hot confirm physical_key }\nlet a: Void = f(\"a.txt\")\n", "'x' is a Void, and this means the file that is passed for it, \"a.txt\"", vec!["store hot/a.txt", "delete hot/a.txt"]),
         ("let x: Str = retrieve from hot\nstore x into hot\n", nothing, vec!["store hot/x"]),
-        ("let x: Void = retrieve from hot\nstore x into hot\n", "'x' is a Void, not a file, so this means the file called \"x\"", vec!["store hot/x"]),
+        ("let x: Void = retrieve from hot\nstore x into hot\n", "'x' is a Void that no file is passed for, so this means the file called \"x\"", vec!["store hot/x"]),
         ("store \"x\" into hot\nlet x: File = Job::Named(nowhere)\ndelete x from hot confirm physical_key\n", nothing, vec!["store hot/x", "delete hot/x"]),
     ] {
         let source = format!("{pool}{source}");

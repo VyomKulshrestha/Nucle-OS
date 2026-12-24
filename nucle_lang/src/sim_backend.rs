@@ -8,6 +8,7 @@ use crate::recovery::MOST_READS_SIMULATED;
 use crate::stored_name::stored_name;
 use crate::tables::Tables;
 use crate::typeck::TypeReport;
+use crate::voids::{Role, Use, What};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
@@ -97,28 +98,9 @@ impl SimulationStep {
 /// wherever in the program it is written.
 pub fn compile_simulation(program: Program, type_report: TypeReport) -> SimulationPlan {
     let mir = lower_program(&program);
-    let mut simulated = mir.ops.into_iter().filter(|op| matches!(op, MirOp::ProbabilisticBind { .. })).peekable();
     let tables = Tables::of(&program);
-    let mut planner = Planner {
-        program: &program,
-        at: 0,
-        explained: OnceCell::new(),
-        effects: OnceCell::new(),
-        bound: HashMap::new(),
-        own_enums: false,
-        left_out: Vec::new(),
-        functions: &tables.functions,
-        pools: tables.pools.iter().map(|(name, pool)| (name.as_str(), &**pool)).collect(),
-        steps: Vec::new(),
-        notes: Vec::new(),
-        calls: Vec::new(),
-        followed: 0,
-        depth: 0,
-        unsure: false,
-        within: Vec::new(),
-        attempts: 0,
-        files: Some(BTreeMap::new()),
-    };
+    let mut planner = Planner::of(&program, &tables);
+    let mut simulated = mir.ops.into_iter().filter(|op| matches!(op, MirOp::ProbabilisticBind { .. })).peekable();
     let mut scope = Names::new();
     for (at, declaration) in program.declarations.iter().enumerate() {
         planner.at = at;
@@ -140,6 +122,28 @@ pub fn compile_simulation(program: Program, type_report: TypeReport) -> Simulati
     // Those about stores are the planner's, which finds them everywhere.
     optimiser_notes.extend(mir.notes.into_iter().filter(|note| !note.starts_with("optimiser raised")));
     SimulationPlan { steps: planner.steps, optimiser_notes, type_report }
+}
+
+/// What every name that a statement of `program` takes for a file or a pool
+/// stands for, in each of the ways that a run can come to it; and how many
+/// declarations, steps and calls that took to follow.
+pub(crate) fn what_names_stand_for(program: &Program) -> (Vec<(Use, What)>, usize) {
+    let tables = Tables::of(program);
+    let mut planner = Planner { named: Some(Vec::new()), ..Planner::of(program, &tables) };
+    let mut scope = Names::new();
+    for (at, declaration) in program.declarations.iter().enumerate() {
+        planner.at = at;
+        planner.declaration(declaration, &mut scope);
+    }
+    let work = program.declarations.len() + planner.steps.len() + planner.followed;
+    let mut named = planner.named.unwrap_or_default();
+    // Where the plan stops following calls, more can come to any of them.
+    if !planner.left_out.is_empty() {
+        let mut all: Vec<Use> = Vec::new();
+        named.iter().for_each(|(of, _)| if !all.contains(of) { all.push(of.clone()) });
+        named.extend(all.into_iter().map(|of| (of, What::Unknown)));
+    }
+    (named, work)
 }
 
 /// How many calls a plan follows. A run makes no more than it can, but arms
@@ -201,6 +205,8 @@ struct Planner<'p> {
     /// The files stored so far, as `(pool, name)`, for loops over them. `None`
     /// once that hangs on something unknown.
     files: Option<BTreeMap<(String, String), InPool>>,
+    /// What each name of a file or a pool stood for, if that is asked for.
+    named: Option<Vec<(Use, What)>>,
 }
 
 /// Whether a file is really in its pool, and whether it is there as a simulated
@@ -256,8 +262,11 @@ enum Held<'p> {
     /// The `Result` of an operation: this if it works.
     Attempt(Cause, Rc<Held<'p>>),
     Either(Rc<Choice<'p>>),
-    /// Nothing a plan goes by, and no closure: what an `Err` says, a pool that
-    /// exists only while checking, or nothing at all.
+    /// A pool that exists only while checking, or one in a body: it holds no
+    /// files.
+    Simulated,
+    /// Nothing a plan goes by, and no closure: what an `Err` says, or nothing at
+    /// all.
     Other,
     /// Something the plan did not keep. If it is a closure, or has one in it,
     /// it is one of these.
@@ -298,7 +307,7 @@ impl<'p> Held<'p> {
             Held::Either(choice) => choice.worked.closures(found, seen) && choice.failed.closures(found, seen),
             Held::Lost(closures) => closures.iter().all(|held| held.closures(found, seen)),
             Held::Unknown => false,
-            Held::Text(_) | Held::Stored(..) | Held::Pool(_) | Held::Variant(_, None) | Held::Enum(_, None) | Held::Other => true,
+            Held::Text(_) | Held::Stored(..) | Held::Pool(_) | Held::Variant(_, None) | Held::Enum(_, None) | Held::Simulated | Held::Other => true,
         }
     }
 
@@ -371,7 +380,7 @@ fn same(one: &Held, other: &Held) -> bool {
                 left.extend(a.iter().zip(b.iter()));
                 a.len() == b.len()
             }
-            (Held::Other, Held::Other) | (Held::Unknown, Held::Unknown) => true,
+            (Held::Other, Held::Other) | (Held::Simulated, Held::Simulated) | (Held::Unknown, Held::Unknown) => true,
             _ => false,
         };
         if !alike {
@@ -427,6 +436,54 @@ impl Literal<'_> {
 }
 
 impl<'p> Planner<'p> {
+    fn of(program: &'p Program, tables: &'p Tables) -> Self {
+        Planner {
+            program,
+            at: 0,
+            explained: OnceCell::new(),
+            effects: OnceCell::new(),
+            bound: HashMap::new(),
+            own_enums: false,
+            left_out: Vec::new(),
+            functions: &tables.functions,
+            pools: tables.pools.iter().map(|(name, pool)| (name.as_str(), &**pool)).collect(),
+            steps: Vec::new(),
+            notes: Vec::new(),
+            calls: Vec::new(),
+            followed: 0,
+            depth: 0,
+            unsure: false,
+            within: Vec::new(),
+            attempts: 0,
+            files: Some(BTreeMap::new()),
+            named: None,
+        }
+    }
+
+    /// Keeps what `name` stands for in the statement at `span`.
+    fn name(&mut self, span: Span, name: &str, role: Role, scope: &Names<Held<'p>>) {
+        let Some(named) = &mut self.named else { return };
+        let what = match (role, scope.get(name)) {
+            (Role::File, Some(Held::Text(path))) => What::Given(format!("\"{path}\"")),
+            (Role::File, Some(Held::Stored(file, _))) => What::Given(format!("'{file}'")),
+            (Role::Pool, Some(Held::Pool(pool))) => What::Given(format!("'{}'", pool.name)),
+            (_, Some(Held::Unknown | Held::Lost(_) | Held::Either(_))) => What::Unknown,
+            _ => What::Own,
+        };
+        let found = (Use { span, name: first_name(name).to_string(), role }, what);
+        if !named.contains(&found) {
+            named.push(found);
+        }
+    }
+
+    /// The same for the names of a store or a delete.
+    fn names(&mut self, span: Span, file: &FileArg, pool: &str, scope: &Names<Held<'p>>) {
+        if let FileArg::Name(name) = file {
+            self.name(span, name, Role::File, scope);
+        }
+        self.name(span, pool, Role::Pool, scope);
+    }
+
     /// Notes that the plan does not follow a call, and what the part it leaves
     /// out may do: what the checker says of `call`, with the closures the names
     /// in it hold here, or of the whole declaration if it is not known what is
@@ -561,6 +618,7 @@ impl<'p> Planner<'p> {
                     Expr::Closure { params, return_type, body, .. } => literal(own, params, return_type, body, scope),
                     expr => self.expr(expr, scope),
                 };
+                let held = bound(&binding.annotation, held);
                 scope.insert(&binding.name, held.clone());
                 return Some(held);
             }
@@ -574,6 +632,7 @@ impl<'p> Planner<'p> {
             Declaration::Pipeline(pipeline) => {
                 let pools: Vec<&str> = pipeline.steps.iter().filter_map(|step| if let PipelineStep::Store { pool } = step { Some(pool.as_str()) } else { None }).collect();
                 self.sides_of(&pools, scope, &mut |planner, scope| {
+                    pools.iter().for_each(|pool| planner.name(pipeline.span, pool, Role::Pool, scope));
                     let ops = lower_pipeline(pipeline, |name| planner.pool(name, scope).cloned());
                     for op in ops {
                         // Reading back what it just stored is no step of its own.
@@ -604,7 +663,7 @@ impl<'p> Planner<'p> {
             // own of its name.
             Declaration::Pool(pool) => {
                 if self.pools.get(pool.name.as_str()).is_none_or(|declared| **declared != *pool) {
-                    scope.insert(&pool.name, Held::Other);
+                    scope.insert(&pool.name, Held::Simulated);
                 }
             }
         }
@@ -613,6 +672,7 @@ impl<'p> Planner<'p> {
 
     /// `for f in files of pool`.
     fn files_loop(&mut self, for_decl: &'p ForDecl, scope: &Names<Held<'p>>) {
+        self.name(for_decl.span, for_decl.files_of.as_deref().unwrap_or_default(), Role::Pool, scope);
         let pool = self.pool(for_decl.files_of.as_deref().unwrap_or_default(), scope).map(|pool| pool.name.clone());
         if let (Some(pool), Some(files)) = (&pool, &self.files) {
             let names: Vec<String> = files.keys().filter(|(of, _)| of == pool).map(|(_, name)| name.clone()).collect();
@@ -760,8 +820,8 @@ impl<'p> Planner<'p> {
                 self.expr(inner, scope);
                 Held::Other
             }
-            // Pools that exist only while checking, and numbers.
-            Expr::SimulatePool { .. } | Expr::SynthesizePool { .. } | Expr::SequencePool { .. } | Expr::Number(_) => Held::Other,
+            Expr::SimulatePool { .. } | Expr::SynthesizePool { .. } | Expr::SequencePool { .. } => Held::Simulated,
+            Expr::Number(_) => Held::Other,
         }
     }
 
@@ -814,7 +874,7 @@ impl<'p> Planner<'p> {
         match BuiltIn::named(name) {
             // What it protects, a file, is what it gives back.
             Some(BuiltIn::Protect) => return passed.into_iter().next().unwrap_or(Held::Unknown),
-            Some(BuiltIn::ConsensusVote) => return Held::Other,
+            Some(BuiltIn::ConsensusVote) => return Held::Simulated,
             None => {}
         }
         self.sides_of(&[name], scope, &mut |planner, scope| planner.call_here(name, &passed, scope))
@@ -838,9 +898,9 @@ impl<'p> Planner<'p> {
         let (of, body, returns, mut inside) = match names::callee(name, held, self.functions) {
             Callee::Closure(closure) | Callee::Either(closure, _) => {
                 let itself = closure.own.map(|own| (own, Held::Closure(closure.clone())));
-                (Body::Closure(closure.clone()), closure.body, closure.return_type, names::in_closure(&closure.scope, itself, closure.params, passed.iter().cloned()))
+                (Body::Closure(closure.clone()), closure.body, closure.return_type, names::in_closure(&closure.scope, itself, closure.params, as_passed(closure.params, passed)))
             }
-            Callee::Function(func) => (Body::Function(name), &func.body[..], &func.return_type, names::in_function(&func.params, passed.iter().cloned())),
+            Callee::Function(func) => (Body::Function(name), &func.body[..], &func.return_type, names::in_function(&func.params, as_passed(&func.params, passed))),
             Callee::BuiltIn(_) => return Held::Other,
             Callee::Nothing => return Held::Unknown,
         };
@@ -900,8 +960,9 @@ impl<'p> Planner<'p> {
         match scope.get(name) {
             Some(Held::Pool(pool)) => Some(pool),
             // Not known, or simulated and holding no files.
-            Some(_) => None,
-            None => self.pools.get(name).copied(),
+            Some(Held::Simulated | Held::Unknown | Held::Lost(_) | Held::Either(_)) => None,
+            // What is no pool does not stand for one, and the name does.
+            _ => self.pools.get(first_name(name)).copied(),
         }
     }
 
@@ -921,6 +982,7 @@ impl<'p> Planner<'p> {
     }
 
     fn store_here(&mut self, op: &'p StoreOp, scope: &Names<Held<'p>>) -> Held<'p> {
+        self.names(op.span, &op.file, &op.pool, scope);
         let file = self.file(&op.file, scope);
         let Some(pool) = self.pool(&op.pool, scope) else {
             // One the plan cannot tell goes by the name it has there.
@@ -972,6 +1034,7 @@ impl<'p> Planner<'p> {
     }
 
     fn delete_here(&mut self, op: &'p DeleteOp, scope: &Names<Held<'p>>) -> usize {
+        self.names(op.span, &op.file, &op.pool, scope);
         let file = self.file(&op.file, scope);
         let pool = self.pool(&op.pool, scope).map_or_else(|| first_name(&op.pool).to_string(), |pool| pool.name.clone());
         let step = self.step(SimulationStep::Delete { file: file_name(&file), pool: pool.clone(), hardware_free: true });
@@ -993,11 +1056,28 @@ impl<'p> Planner<'p> {
 
     fn retrieve(&mut self, op: &'p RetrieveOp, scope: &Names<Held<'p>>) {
         self.sides_of(&[&op.pool], scope, &mut |planner, scope| {
+            planner.name(op.span, &op.pool, Role::Pool, scope);
             let pool = planner.pool(&op.pool, scope).map_or_else(|| first_name(&op.pool).to_string(), |pool| pool.name.clone());
             planner.step(SimulationStep::Retrieve { pool, query: query_to_mir_search(&op.query) });
             Held::Unknown
         });
     }
+}
+
+/// `held` under a name or a parameter of type `ty`, as `codegen::bound_into` has
+/// it for a run.
+fn bound<'p>(ty: &TypeExpr, held: Held<'p>) -> Held<'p> {
+    match (ty, held) {
+        (TypeExpr::Void | TypeExpr::Pool(_), Held::Either(choice)) => Held::either(choice.cause.clone(), bound(ty, choice.worked.clone()), bound(ty, choice.failed.clone())),
+        (TypeExpr::Void, held @ (Held::Text(_) | Held::Stored(..) | Held::Pool(_) | Held::Lost(_) | Held::Unknown)) => held,
+        (TypeExpr::Void, _) => Held::Other,
+        (TypeExpr::Pool(_), Held::Other) => Held::Simulated,
+        (_, held) => held,
+    }
+}
+
+fn as_passed<'p>(params: &[FnParam], passed: &[Held<'p>]) -> Vec<Held<'p>> {
+    params.iter().zip(passed).map(|(param, held)| bound(&param.ty, held.clone())).collect()
 }
 
 fn cannot_tell(name: &str) -> String {

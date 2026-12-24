@@ -1,0 +1,445 @@
+# The programs of tests/void_names.rs that the v0.1.98 release ran to the end: a
+# value, how it is used, what a run did after the stores of the prelude, and the
+# places where a `Void` that was given the value did that.
+called | delete_both | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+called | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+called | delete_file | delete hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
+called | delete_pool | delete cold/b.txt: bound_at_top
+called | delete_pool | delete hot/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+called | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: bound_at_top
+called | files_copied | store hot/a.txt, store hot/b.txt, store hot/cold, store hot/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+called | files_deleted | delete cold/b.txt: bound_at_top
+called | files_deleted | delete hot/a.txt, delete hot/b.txt, delete hot/cold, delete hot/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+called | let_delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+called | let_delete_file | delete hot/note: second_name_note let_note returned_note returned_ok_note arm_note
+called | let_delete_pool | delete cold/b.txt: bound_at_top
+called | let_delete_pool | delete hot/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+called | let_retrieve | retrieve cold: bound_at_top
+called | let_retrieve | retrieve hot: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+called | let_store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+called | let_store_file | store hot/note: second_name_note let_note returned_note returned_ok_note arm_note
+called | let_store_pool | store cold/c.txt: bound_at_top
+called | let_store_pool | store hot/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+called | nothing | nothing: parameter closure_parameter second_name_note let_note passed_on to_a_closure captured payload ok tried_note renamed bound bound_at_top returned_note returned_ok_note arm_note
+called | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+called | retrieve | retrieve cold: bound_at_top
+called | retrieve | retrieve hot: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+called | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+called | simulate_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
+called | simulate_pool | store cold/c.txt: bound_at_top
+called | simulate_pool | store hot/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+called | store_both | store cold/cold: bound_at_top
+called | store_both | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+called | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+called | store_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
+called | store_pool | store cold/c.txt: bound_at_top
+called | store_pool | store hot/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+closure | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+closure | delete_file | delete hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
+closure | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+closure | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+closure | files_deleted | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+closure | let_delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+closure | let_delete_file | delete hot/note: second_name_note returned_note returned_ok_note arm_note
+closure | let_delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+closure | let_retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+closure | let_store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+closure | let_store_file | store hot/note: second_name_note returned_note returned_ok_note arm_note
+closure | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+closure | nothing | nothing: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_note returned_ok_note arm_note
+closure | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+closure | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+closure | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+closure | simulate_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
+closure | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+closure | store_both | store cold/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+closure | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+closure | store_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
+closure | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+condition | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+condition | delete_file | delete hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
+condition | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+condition | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+condition | files_deleted | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+condition | let_delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+condition | let_delete_file | delete hot/note: second_name_note returned_note returned_ok_note arm_note
+condition | let_delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+condition | let_retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+condition | let_store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+condition | let_store_file | store hot/note: second_name_note returned_note returned_ok_note arm_note
+condition | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+condition | nothing | nothing: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_note returned_ok_note arm_note
+condition | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+condition | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+condition | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+condition | simulate_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
+condition | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+condition | store_both | store cold/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+condition | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+condition | store_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
+condition | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+enum | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+enum | delete_file | delete hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
+enum | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+enum | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+enum | files_deleted | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+enum | let_delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+enum | let_delete_file | delete hot/note: second_name_note returned_note returned_ok_note arm_note
+enum | let_delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+enum | let_retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+enum | let_store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+enum | let_store_file | store hot/note: second_name_note returned_note returned_ok_note arm_note
+enum | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+enum | nothing | nothing: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_note returned_ok_note arm_note
+enum | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+enum | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+enum | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+enum | simulate_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
+enum | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+enum | store_both | store cold/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+enum | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+enum | store_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
+enum | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+file | delete_both | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+file | delete_file | delete hot/b.txt: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_ok_note arm_note
+file | delete_file | delete hot/note: returned_note
+file | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+file | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+file | files_deleted | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+file | let_delete_file | delete hot/b.txt: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok renamed returned_ok_note arm_note
+file | let_delete_file | delete hot/note: returned_note
+file | let_delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+file | let_retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+file | let_store_file | store hot/b.txt: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok renamed returned_ok_note arm_note
+file | let_store_file | store hot/note: returned_note
+file | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+file | nothing | nothing: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_note returned_ok_note arm_note
+file | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+file | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+file | simulate_file | store hot/b.txt: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_ok_note arm_note
+file | simulate_file | store hot/note: returned_note
+file | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+file | store_both | store cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+file | store_file | store hot/b.txt: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_ok_note arm_note
+file | store_file | store hot/note: returned_note
+file | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+nothing | delete_both | nothing: ok_made
+nothing | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
+nothing | delete_file | delete hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
+nothing | delete_file | nothing: ok_made
+nothing | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
+nothing | delete_pool | nothing: ok_made
+nothing | files_copied | nothing: ok_made
+nothing | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
+nothing | files_deleted | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
+nothing | files_deleted | nothing: ok_made
+nothing | let_delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
+nothing | let_delete_file | delete hot/note: second_name_note let_note returned_note returned_ok_note arm_note
+nothing | let_delete_file | nothing: ok_made
+nothing | let_delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
+nothing | let_delete_pool | nothing: ok_made
+nothing | let_retrieve | nothing: ok_made
+nothing | let_retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
+nothing | let_store_file | nothing: ok_made
+nothing | let_store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
+nothing | let_store_file | store hot/note: second_name_note let_note returned_note returned_ok_note arm_note
+nothing | let_store_pool | nothing: ok_made
+nothing | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
+nothing | nothing | nothing: parameter closure_parameter second_name_note let_note passed_on to_a_closure captured payload payload_made ok ok_made tried_note renamed bound bound_at_top returned_note returned_ok_note arm_note
+nothing | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok ok_made renamed bound bound_at_top
+nothing | retrieve | nothing: ok_made
+nothing | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
+nothing | simulate_file | nothing: ok_made
+nothing | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
+nothing | simulate_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
+nothing | simulate_pool | nothing: ok_made
+nothing | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
+nothing | store_both | nothing: ok_made
+nothing | store_both | store cold/cold: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
+nothing | store_file | nothing: ok_made
+nothing | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
+nothing | store_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
+nothing | store_pool | nothing: ok_made
+nothing | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
+number | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+number | delete_file | delete hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
+number | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+number | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+number | files_deleted | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+number | let_delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+number | let_delete_file | delete hot/note: second_name_note returned_note returned_ok_note arm_note
+number | let_delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+number | let_retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+number | let_store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+number | let_store_file | store hot/note: second_name_note returned_note returned_ok_note arm_note
+number | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+number | nothing | nothing: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_note returned_ok_note arm_note
+number | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+number | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+number | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+number | simulate_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
+number | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+number | store_both | store cold/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+number | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+number | store_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
+number | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+ok | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+ok | delete_file | delete hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
+ok | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+ok | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+ok | files_deleted | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+ok | let_delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+ok | let_delete_file | delete hot/note: second_name_note returned_note returned_ok_note arm_note
+ok | let_delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+ok | let_retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+ok | let_store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+ok | let_store_file | store hot/note: second_name_note returned_note returned_ok_note arm_note
+ok | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+ok | nothing | nothing: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_note returned_ok_note arm_note
+ok | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+ok | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+ok | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+ok | simulate_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
+ok | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+ok | store_both | store cold/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+ok | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+ok | store_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
+ok | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+own | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+own | delete_file | delete hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
+own | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+own | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+own | files_deleted | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+own | let_delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+own | let_delete_file | delete hot/note: second_name_note let_note returned_note returned_ok_note arm_note
+own | let_delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+own | let_retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+own | let_store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+own | let_store_file | store hot/note: second_name_note let_note returned_note returned_ok_note arm_note
+own | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+own | nothing | nothing: parameter closure_parameter second_name_note let_note passed_on to_a_closure captured payload ok tried_note renamed bound bound_at_top returned_note returned_ok_note arm_note
+own | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+own | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+own | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+own | simulate_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
+own | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+own | store_both | store cold/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+own | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+own | store_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
+own | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+pool | delete_both | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+pool | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+pool | delete_file | delete hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
+pool | delete_pool | delete hot/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+pool | files_copied | store hot/a.txt, store hot/b.txt, store hot/cold, store hot/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+pool | files_deleted | delete hot/a.txt, delete hot/b.txt, delete hot/cold, delete hot/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+pool | let_delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+pool | let_delete_file | delete hot/note: second_name_note let_note returned_note returned_ok_note arm_note
+pool | let_delete_pool | delete hot/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+pool | let_retrieve | retrieve hot: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+pool | let_store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+pool | let_store_file | store hot/note: second_name_note let_note returned_note returned_ok_note arm_note
+pool | let_store_pool | store hot/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+pool | nothing | nothing: parameter closure_parameter second_name_note let_note passed_on to_a_closure captured payload ok tried_note renamed bound bound_at_top returned_note returned_ok_note arm_note
+pool | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+pool | retrieve | retrieve hot: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+pool | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+pool | simulate_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
+pool | simulate_pool | store hot/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+pool | store_both | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+pool | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+pool | store_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
+pool | store_pool | store hot/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+result | delete_file | store hot/a.txt, delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+result | delete_file | store hot/a.txt, delete hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
+result | delete_pool | store hot/a.txt, delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+result | files_copied | store hot/a.txt, store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+result | files_deleted | store hot/a.txt, delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+result | let_delete_file | store hot/a.txt, delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+result | let_delete_file | store hot/a.txt, delete hot/note: second_name_note returned_note returned_ok_note arm_note
+result | let_delete_pool | store hot/a.txt, delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+result | let_retrieve | store hot/a.txt, retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+result | let_store_file | store hot/a.txt, store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+result | let_store_file | store hot/a.txt, store hot/note: second_name_note returned_note returned_ok_note arm_note
+result | let_store_pool | store hot/a.txt, store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+result | nothing | store hot/a.txt: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_note returned_ok_note arm_note
+result | pipeline | store hot/a.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+result | retrieve | store hot/a.txt, retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+result | simulate_file | store hot/a.txt, store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+result | simulate_file | store hot/a.txt, store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
+result | simulate_pool | store hot/a.txt, store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+result | store_both | store hot/a.txt, store cold/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+result | store_file | store hot/a.txt, store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+result | store_file | store hot/a.txt, store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
+result | store_pool | store hot/a.txt, store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+retrieved | delete_file | delete hot/cold: bound_at_top
+retrieved | delete_file | retrieve hot, delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+retrieved | delete_file | retrieve hot, delete hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
+retrieved | delete_pool | delete cold/b.txt: bound_at_top
+retrieved | delete_pool | retrieve hot, delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+retrieved | files_copied | retrieve hot, store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+retrieved | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: bound_at_top
+retrieved | files_deleted | delete cold/b.txt: bound_at_top
+retrieved | files_deleted | retrieve hot, delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+retrieved | let_delete_file | delete hot/cold: bound_at_top
+retrieved | let_delete_file | retrieve hot, delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+retrieved | let_delete_file | retrieve hot, delete hot/note: second_name_note let_note returned_note returned_ok_note arm_note
+retrieved | let_delete_pool | delete cold/b.txt: bound_at_top
+retrieved | let_delete_pool | retrieve hot, delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+retrieved | let_retrieve | retrieve cold: bound_at_top
+retrieved | let_retrieve | retrieve hot, retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+retrieved | let_store_file | retrieve hot, store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+retrieved | let_store_file | retrieve hot, store hot/note: second_name_note let_note returned_note returned_ok_note arm_note
+retrieved | let_store_file | store hot/cold: bound_at_top
+retrieved | let_store_pool | retrieve hot, store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+retrieved | let_store_pool | store cold/c.txt: bound_at_top
+retrieved | nothing | nothing: bound_at_top
+retrieved | nothing | retrieve hot: parameter closure_parameter second_name_note let_note passed_on to_a_closure captured payload ok tried_note renamed bound returned_note returned_ok_note arm_note
+retrieved | pipeline | nothing: bound_at_top
+retrieved | pipeline | retrieve hot: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+retrieved | retrieve | retrieve cold: bound_at_top
+retrieved | retrieve | retrieve hot, retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+retrieved | simulate_file | retrieve hot, store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+retrieved | simulate_file | retrieve hot, store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
+retrieved | simulate_file | store hot/cold: bound_at_top
+retrieved | simulate_pool | retrieve hot, store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+retrieved | simulate_pool | store cold/c.txt: bound_at_top
+retrieved | store_both | retrieve hot, store cold/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+retrieved | store_both | store cold/cold: bound_at_top
+retrieved | store_file | retrieve hot, store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+retrieved | store_file | retrieve hot, store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
+retrieved | store_file | store hot/cold: bound_at_top
+retrieved | store_pool | retrieve hot, store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+retrieved | store_pool | store cold/c.txt: bound_at_top
+simulated | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+simulated | delete_file | delete hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
+simulated | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+simulated | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+simulated | files_deleted | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+simulated | let_delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+simulated | let_delete_file | delete hot/note: second_name_note let_note returned_note returned_ok_note arm_note
+simulated | let_delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+simulated | let_retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+simulated | let_store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+simulated | let_store_file | store hot/note: second_name_note let_note returned_note returned_ok_note arm_note
+simulated | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+simulated | nothing | nothing: parameter closure_parameter second_name_note let_note passed_on to_a_closure captured payload ok tried_note renamed bound returned_note returned_ok_note arm_note
+simulated | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+simulated | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+simulated | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+simulated | simulate_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
+simulated | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+simulated | store_both | store cold/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+simulated | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+simulated | store_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
+simulated | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+simulating | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+simulating | delete_file | delete hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
+simulating | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+simulating | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+simulating | files_deleted | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+simulating | let_delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+simulating | let_delete_file | delete hot/note: second_name_note let_note returned_note returned_ok_note arm_note
+simulating | let_delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+simulating | let_retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+simulating | let_store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+simulating | let_store_file | store hot/note: second_name_note let_note returned_note returned_ok_note arm_note
+simulating | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+simulating | nothing | nothing: parameter closure_parameter second_name_note let_note passed_on to_a_closure captured payload ok tried_note renamed bound bound_at_top returned_note returned_ok_note arm_note
+simulating | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+simulating | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+simulating | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+simulating | simulate_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
+simulating | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+simulating | store_both | store cold/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+simulating | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+simulating | store_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
+simulating | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+strand | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+strand | delete_file | delete hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
+strand | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+strand | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+strand | files_deleted | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+strand | let_delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+strand | let_delete_file | delete hot/note: second_name_note let_note returned_note returned_ok_note arm_note
+strand | let_delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+strand | let_retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+strand | let_store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+strand | let_store_file | store hot/note: second_name_note let_note returned_note returned_ok_note arm_note
+strand | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+strand | nothing | nothing: parameter closure_parameter second_name_note let_note passed_on to_a_closure captured payload ok tried_note renamed bound bound_at_top returned_note returned_ok_note arm_note
+strand | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+strand | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+strand | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+strand | simulate_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
+strand | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+strand | store_both | store cold/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+strand | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+strand | store_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
+strand | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+undeclared | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+undeclared | delete_file | delete hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
+undeclared | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+undeclared | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+undeclared | files_deleted | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+undeclared | let_delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+undeclared | let_delete_file | delete hot/note: second_name_note returned_note returned_ok_note arm_note
+undeclared | let_delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+undeclared | let_retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+undeclared | let_store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+undeclared | let_store_file | store hot/note: second_name_note returned_note returned_ok_note arm_note
+undeclared | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+undeclared | nothing | nothing: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_note returned_ok_note arm_note
+undeclared | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+undeclared | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+undeclared | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+undeclared | simulate_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
+undeclared | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+undeclared | store_both | store cold/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+undeclared | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+undeclared | store_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
+undeclared | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+variant | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+variant | delete_file | delete hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
+variant | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+variant | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+variant | files_deleted | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+variant | let_delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+variant | let_delete_file | delete hot/note: second_name_note returned_note returned_ok_note arm_note
+variant | let_delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+variant | let_retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+variant | let_store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+variant | let_store_file | store hot/note: second_name_note returned_note returned_ok_note arm_note
+variant | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+variant | nothing | nothing: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_note returned_ok_note arm_note
+variant | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+variant | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+variant | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+variant | simulate_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
+variant | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+variant | store_both | store cold/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+variant | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+variant | store_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
+variant | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+voted | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+voted | delete_file | delete hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
+voted | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+voted | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+voted | files_deleted | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+voted | let_delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+voted | let_delete_file | delete hot/note: second_name_note let_note returned_note returned_ok_note arm_note
+voted | let_delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+voted | let_retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+voted | let_store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+voted | let_store_file | store hot/note: second_name_note let_note returned_note returned_ok_note arm_note
+voted | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+voted | nothing | nothing: parameter closure_parameter second_name_note let_note passed_on to_a_closure captured payload ok tried_note renamed bound bound_at_top returned_note returned_ok_note arm_note
+voted | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+voted | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+voted | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+voted | simulate_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
+voted | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+voted | store_both | store cold/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+voted | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+voted | store_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
+voted | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top

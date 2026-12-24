@@ -7,6 +7,7 @@ use crate::middle::redundancy_written;
 use crate::package::{package_exists, resolve_import};
 use crate::probabilistic::{consensus_error_rate_percent, profile_error_rate_percent, ProbPoolType, RATE_TOLERANCE_PERCENT};
 use crate::recovery::{self, MOST_READS_SIMULATED};
+use crate::voids::{Role, Use};
 use nucle_codec::base::DnaStrand;
 use nucle_codec::constraints::{ConstraintConfig, ConstraintValidator};
 use std::cell::{Cell, RefCell};
@@ -321,6 +322,9 @@ struct TypeChecker {
     /// The error rates worked out so far of what calls give back, shared by
     /// the checker of every body; see `rate_given_back`.
     rates: Rc<RefCell<Rates>>,
+    /// Where a name of type `Void` stands for a file or a pool, shared by all
+    /// that check a part of the program that runs.
+    void_uses: Rc<RefCell<Vec<Use>>>,
     /// In a generic body as it is declared, where the rate of a pool may not
     /// be known because its profile is not. Every call checks the body again
     /// with the profiles it has (`check_instantiation`), and complains then.
@@ -702,6 +706,7 @@ impl TypeChecker {
 
         let checked = Program { declarations };
         crate::operands::check(&checked, &mut self.report);
+        crate::voids::check(&checked, &self.void_uses.take(), &mut self.report);
         self.report.say_once(0);
         for diagnostic in &mut self.report.diagnostics {
             diagnostic.message = names::with_first_names(&diagnostic.message);
@@ -788,9 +793,18 @@ impl TypeChecker {
                     self.check_closures(&mut binding.expr, binding.span);
                 }
             }
-            Declaration::Operation(Operation::Store(store)) => self.check_store(store),
-            Declaration::Operation(Operation::Retrieve(retrieve)) => self.check_retrieve(retrieve),
-            Declaration::Operation(Operation::Delete(delete)) => self.check_delete(delete),
+            Declaration::Operation(Operation::Store(store)) => {
+                self.note_voids(&store.file, &store.pool, store.span);
+                self.check_store(store);
+            }
+            Declaration::Operation(Operation::Retrieve(retrieve)) => {
+                self.note_void(&retrieve.pool, Role::Pool, retrieve.span);
+                self.check_retrieve(retrieve);
+            }
+            Declaration::Operation(Operation::Delete(delete)) => {
+                self.note_voids(&delete.file, &delete.pool, delete.span);
+                self.check_delete(delete);
+            }
             Declaration::Operation(Operation::Assert(assert)) => {
                 self.check_closures(&mut assert.condition, assert.span);
                 self.check_assert(assert);
@@ -1039,6 +1053,7 @@ impl TypeChecker {
             enclosing_result_return: _,
             instances: _,
             rates: _,
+            void_uses: _,
             any_profile: _,
             type_substitution: _,
             constants: _,
@@ -1187,7 +1202,7 @@ impl TypeChecker {
     /// looked at later, so it stays in the program until then.
     #[inline(never)]
     fn check_untaken_branch(&mut self, branch: Vec<Declaration>) -> Vec<Declaration> {
-        let mut shadow = TypeChecker { report: TypeReport::default(), ..self.clone() };
+        let mut shadow = TypeChecker { report: TypeReport::default(), void_uses: Rc::default(), ..self.clone() };
         shadow.instances.untaken += 1;
         let branch = shadow.check_block(branch);
         self.report.diagnostics.extend(shadow.report.diagnostics.into_iter().filter_map(in_untaken_branch));
@@ -1306,6 +1321,7 @@ impl TypeChecker {
     #[inline(never)]
     fn check_files_loop(&mut self, for_decl: ForDecl) -> Vec<Declaration> {
         let pool = for_decl.files_of.as_deref().unwrap_or_default();
+        self.note_void(pool, Role::Pool, for_decl.span);
         if !self.pools.contains_key(pool) && !self.pool_bindings.contains_key(pool) {
             self.report.error(for_decl.span, "E-FOR-POOL-UNDECLARED", format!(
                 "'for {} in files of {}': {}",
@@ -1588,6 +1604,7 @@ impl TypeChecker {
 
         self.check_type_names(&binding.annotation, binding.span);
         self.check_operations(&binding.expr);
+        self.note_voids_in(&binding.expr);
         let before = self.report.diagnostics.len();
         self.check_binding_type(binding);
         // A run binds the name to whatever there is. Where 1.0 let a value pass
@@ -1648,9 +1665,42 @@ impl TypeChecker {
         }
     }
 
+    /// `let x: Void = hot`: 1.0 took a pool, a strand or a sequence for a `Void`
+    /// without a word, as it took any value for a parameter that is one. `false`
+    /// for anything else.
+    fn bind_as_void(&mut self, binding: &LetDecl) -> bool {
+        let complaints = self.report.diagnostics.len();
+        let declared = |checker: &Self, expr: &Expr| match expr {
+            Expr::Variable(name) => checker.pools.get(name).map(|pool| TypeExpr::Pool(PoolType { state: PoolState::Profile(pool.profile), error_rate_percent: None })),
+            _ => None,
+        };
+        let of_checking = match &binding.expr {
+            Expr::SimulatePool { .. } | Expr::SynthesizePool { .. } | Expr::SequencePool { .. } => true,
+            Expr::FunctionCall { name, .. } => BuiltIn::named(name) == Some(BuiltIn::ConsensusVote),
+            _ => false,
+        };
+        let ty = if of_checking {
+            self.infer_expr(&binding.expr, binding.span).map(|pool| TypeExpr::Pool(PoolType { state: pool.state, error_rate_percent: None }))
+        } else {
+            self.argument_type(&binding.expr, binding.span).or_else(|| declared(self, &binding.expr))
+        };
+        let Some(ty) = ty.filter(|ty| matches!(ty, TypeExpr::Pool(_) | TypeExpr::Strand | TypeExpr::Sequence)) else {
+            self.report.diagnostics.truncate(complaints);
+            return false;
+        };
+        self.report.warning(binding.span, "E-BINDING-TYPE-MISMATCH", format!(
+            "binding '{}' is annotated as Void, which carries nothing, but the expression produces {}; give it that type", binding.name, crate::docgen::render_type(&ty)
+        ));
+        self.bind_value(binding, None, &TypeExpr::Void);
+        true
+    }
+
     /// Checks `binding`'s expression against its annotation, and adds the
     /// name to the tables its type belongs to.
     fn check_binding_type(&mut self, binding: &LetDecl) {
+        if binding.annotation == TypeExpr::Void && self.bind_as_void(binding) {
+            return;
+        }
         // `let x: T = <fallible>?` -- the unwrap form. Checked before
         // anything else since `?`'s own validity (is the inner expression
         // really Result-shaped? is there an enclosing Result-returning
@@ -3816,6 +3866,7 @@ impl TypeChecker {
             enums: self.enums.clone(),
             instances: self.instances.clone(),
             rates: self.rates.clone(),
+            void_uses: self.void_uses.clone(),
             program_enums: self.program_enums.clone(),
             program_pools: self.program_pools.clone(),
             in_callable: true,
@@ -3846,6 +3897,7 @@ impl TypeChecker {
             enum_bindings: self.enum_bindings.clone(),
             instances: self.instances.clone(),
             rates: self.rates.clone(),
+            void_uses: self.void_uses.clone(),
             program_enums: self.program_enums.clone(),
             program_pools: self.program_pools.clone(),
             any_profile: self.any_profile,
@@ -4253,6 +4305,59 @@ impl TypeChecker {
         }
     }
 
+    /// Keeps that the statement at `span` takes `name` for a file or a pool, if
+    /// it is a `Void`.
+    fn note_void(&self, name: &str, role: Role, span: Span) {
+        if self.bindings.get(name).is_some_and(|binding| binding.annotation == TypeExpr::Void) {
+            self.void_uses.borrow_mut().push(Use { span, name: names::first_name(name).to_string(), role });
+        }
+    }
+
+    fn note_voids(&self, file: &FileArg, pool: &str, span: Span) {
+        if let FileArg::Name(name) = file {
+            self.note_void(name, Role::File, span);
+        }
+        self.note_void(pool, Role::Pool, span);
+    }
+
+    /// The same for the operations in `expr`, under the names that the arms
+    /// around them bind.
+    fn note_voids_in(&mut self, expr: &Expr) {
+        if !has_operation(expr) {
+            return;
+        }
+        match expr {
+            Expr::StoreExpr(op) => self.note_voids(&op.file, &op.pool, op.span),
+            Expr::DeleteExpr(op) => self.note_voids(&op.file, &op.pool, op.span),
+            Expr::RetrieveExpr(op) => self.note_void(&op.pool, Role::Pool, op.span),
+            Expr::FunctionCall { args, .. } => args.iter().for_each(|arg| self.note_voids_in(arg)),
+            Expr::Chain { terms, .. } => terms.iter().for_each(|term| self.note_voids_in(term)),
+            Expr::BinaryOp { left, right, .. } => {
+                self.note_voids_in(left);
+                self.note_voids_in(right);
+            }
+            Expr::Not(inner) | Expr::Try(inner) | Expr::Ok(inner) | Expr::Err(inner) => self.note_voids_in(inner),
+            Expr::EnumConstruct { payload, .. } => payload.iter().for_each(|inner| self.note_voids_in(inner)),
+            Expr::Match { scrutinee, arms } => {
+                self.note_voids_in(scrutinee);
+                let variants = if arms.iter().any(|arm| arm.binding.is_some()) { self.variants_of(scrutinee, Span::default()) } else { Vec::new() };
+                for arm in arms {
+                    let around = self.in_scope();
+                    self.bind_arm(arm, &variants);
+                    self.note_voids_in(&arm.body);
+                    self.back_to(around);
+                }
+            }
+            Expr::SimulatePool { .. }
+            | Expr::SynthesizePool { .. }
+            | Expr::SequencePool { .. }
+            | Expr::Variable(_)
+            | Expr::StringLiteral(_)
+            | Expr::Number(_)
+            | Expr::Closure { .. } => {}
+        }
+    }
+
     fn check_store(&mut self, store: &StoreOp) {
         self.check_given_twice(&store.options.given_twice);
         let effect = operation_effect(&Operation::Store(store.clone()));
@@ -4427,6 +4532,7 @@ impl TypeChecker {
                 }
                 PipelineStep::Store { pool } => {
                     saw_store = true;
+                    self.note_void(pool, Role::Pool, pipeline.span);
                     if !self.pools.contains_key(pool) && !self.pool_bindings.contains_key(pool) {
                         self.report.error(pipeline.span, "E-PIPELINE-POOL-UNDECLARED", format!("pipeline '{}' stores into an undeclared pool: {}", pipeline.name, self.undeclared_pool(pool)));
                     }
@@ -4499,6 +4605,26 @@ fn write_out_file(file: &mut FileArg, vars: &[LoopVar]) {
         if let Some(var) = loop_var(name, vars) {
             *file = if var.quoted { FileArg::Quoted(var.item.clone()) } else { FileArg::Name(var.item.clone()) };
         }
+    }
+}
+
+/// Whether an operation is written in `expr`, outside closures.
+fn has_operation(expr: &Expr) -> bool {
+    match expr {
+        Expr::StoreExpr(_) | Expr::RetrieveExpr(_) | Expr::DeleteExpr(_) => true,
+        Expr::FunctionCall { args, .. } => args.iter().any(has_operation),
+        Expr::BinaryOp { left, right, .. } => has_operation(left) || has_operation(right),
+        Expr::Chain { terms, .. } => terms.iter().any(has_operation),
+        Expr::Not(inner) | Expr::Try(inner) | Expr::Ok(inner) | Expr::Err(inner) => has_operation(inner),
+        Expr::EnumConstruct { payload, .. } => payload.as_deref().is_some_and(has_operation),
+        Expr::Match { scrutinee, arms } => has_operation(scrutinee) || arms.iter().any(|arm| has_operation(&arm.body)),
+        Expr::SimulatePool { .. }
+        | Expr::SynthesizePool { .. }
+        | Expr::SequencePool { .. }
+        | Expr::Variable(_)
+        | Expr::StringLiteral(_)
+        | Expr::Number(_)
+        | Expr::Closure { .. } => false,
     }
 }
 

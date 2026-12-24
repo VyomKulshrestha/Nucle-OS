@@ -188,7 +188,8 @@ fn observe(effect: Effect, confirmed: bool, target: String) -> Result<(), Failur
 /// `value` as bound into a slot of type `ty`: a closure entering a
 /// `Fn(...) -> T confirm ...` slot takes on that ceiling, in an `Ok` too, and
 /// nothing at all in a `Pool<...>` slot is a pool that exists only while
-/// checking.
+/// checking. A `Void` carries nothing, but the name of a file or a pool that was
+/// passed for one goes on naming it, as in 1.0.
 fn bound_into(value: Value, ty: &TypeExpr) -> Value {
     match (value, ty) {
         (Value::Closure(mut closure), TypeExpr::Fn(_, _, Some(ceiling))) => {
@@ -196,6 +197,8 @@ fn bound_into(value: Value, ty: &TypeExpr) -> Value {
             Value::Closure(closure)
         }
         (Value::Unit, TypeExpr::Pool(_)) => Value::SimulatedPool,
+        (value @ (Value::Str(_) | Value::DnaFile { .. } | Value::PoolRef(_)), TypeExpr::Void) => value,
+        (_, TypeExpr::Void) => Value::Unit,
         (Value::Result(Ok(inner)), TypeExpr::Result(ok, _)) => Value::Result(Ok(Box::new(bound_into(*inner, ok)))),
         (value, _) => value,
     }
@@ -1063,18 +1066,7 @@ fn call_user_function(
 
 /// The arguments of a call of `callee` as its parameters take them.
 fn passed_to(params: &[FnParam], args: Vec<Value>, callee: impl Fn() -> String) -> Result<Vec<Value>, Failure> {
-    let pass = |(param, arg): (&FnParam, Value)| {
-        // 1.0 took any value but a closure for a parameter that is a `Void`,
-        // which carries nothing. What names a file or a pool still does.
-        if param.ty == TypeExpr::Void {
-            match arg {
-                Value::Closure(_) => {}
-                Value::Result(_) | Value::EnumInstance { .. } | Value::Enum(_) => return Ok(Value::Unit),
-                arg => return Ok(arg),
-            }
-        }
-        placed(arg, &param.ty, || format!("argument '{}' of {}", param.name, callee()))
-    };
+    let pass = |(param, arg): (&FnParam, Value)| placed(arg, &param.ty, || format!("argument '{}' of {}", param.name, callee()));
     params.iter().zip(args).map(pass).collect()
 }
 

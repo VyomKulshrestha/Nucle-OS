@@ -108,8 +108,7 @@ enum Held<'p> {
     UnseenClosure,
     /// Something no store or delete can use as a file, by its type.
     Other(String),
-    /// A parameter that is a `Void`: a call can pass a file for it all the
-    /// same, and that is what it names then.
+    /// A `Void`, which can still name a file or a pool: see `voids`.
     Void,
     /// What `retrieve` gives, or an enum value, for a name of another type. 1.0
     /// dropped such a name.
@@ -477,11 +476,7 @@ impl<'p> Walk<'p> {
     fn file(&mut self, file: &FileArg, span: Span, scope: &Scope<'p>) {
         let FileArg::Name(name) = file else { return };
         let why = match scope.get(name) {
-            Some(Held::File | Held::Unknown) => return,
-            Some(Held::Void) => {
-                let message = format!("'{name}' is a Void, so this means the file that a call passes for it, and the file called \"{name}\" if it passes none; give the parameter the type File");
-                return self.find(Finding::NoSuchFile { span, message });
-            }
+            Some(Held::File | Held::Unknown | Held::Void) => return,
             Some(Held::Nothing) => format!("'{name}' holds nothing"),
             Some(Held::Other(ty)) => format!("'{name}' is a {ty}, not a file"),
             Some(Held::Pool(_)) => format!("'{name}' is a pool, not a file"),
@@ -506,7 +501,7 @@ impl<'p> Walk<'p> {
 
 /// What parameters hold in a body nobody has called: anything of their type.
 fn anything<'p>(params: &[FnParam]) -> Vec<Held<'p>> {
-    params.iter().map(|param| passed(&param.ty, Held::Unknown)).collect()
+    params.iter().map(|param| bound(&param.ty, Held::Unknown)).collect()
 }
 
 /// What parameters hold in a body called with these pools.
@@ -516,11 +511,7 @@ fn passed_as<'p>(params: &[FnParam], kinds: &[Option<PoolKind>]) -> Vec<Held<'p>
         Some(kind) => Held::Pool(*kind),
         None => Held::Unknown,
     };
-    params.iter().zip(kinds).map(|(param, kind)| passed(&param.ty, held(kind))).collect()
-}
-
-fn passed<'p>(ty: &TypeExpr, value: Held<'p>) -> Held<'p> {
-    if *ty == TypeExpr::Void { Held::Void } else { bound(ty, value) }
+    params.iter().zip(kinds).map(|(param, kind)| bound(&param.ty, held(kind))).collect()
 }
 
 /// What a name of type `ty` holds once bound to `value`.
@@ -532,6 +523,7 @@ fn bound<'p>(ty: &TypeExpr, value: Held<'p>) -> Held<'p> {
         (TypeExpr::Pool(_), _) => Held::Pool(PoolKind::Unknown),
         (TypeExpr::Fn(..), closure @ Held::Closure(_)) => closure,
         (TypeExpr::Fn(..), _) => Held::UnseenClosure,
+        (TypeExpr::Void, _) => Held::Void,
         (ty, _) => Held::Other(crate::docgen::render_type(ty)),
     }
 }

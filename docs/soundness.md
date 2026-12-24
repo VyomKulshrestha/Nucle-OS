@@ -251,8 +251,11 @@ and a kept pool is left as it was before the run, as after any run that fails.
 
 A value that can do nothing in the wrong place does not stop a run that 1.0
 finished: what `retrieve` gives or a pool of another profile under a name of any
-type, which then stands for nothing, and a value for a parameter that is a
-`Void`, unless it is a closure. An enum value whose payload has no value, such as
+type, which then stands for nothing, and any value but a closure for a `Void`. A
+`Void` that was given a file or a pool goes on naming it, so `store x into y`
+means that one, as it did in 1.0; the checker says which. `tests/void_names.rs`
+holds every place a `Void` can stand, everything it can be given and every use
+of it to what v0.1.98 did. An enum value whose payload has no value, such as
 a name that nothing declares, is not made, and neither is what it was to go
 into. The checker warns of each. `nucle_lang/tests/shapes/warnings.rs` has a
 program for every code that can be a warning, with what v0.1.98 stored and
@@ -337,8 +340,8 @@ failed test. It runs two sets of programs:
   1,042 stores and 159 deletes.
 
 A longer run of 5,833 programs (`NSL_SOUNDNESS_PROGRAMS=5000`) on 24
-December 2026 accepted 2,855, ran 18,552 stores and 2,890 deletes, and broke
-no promise. The reports are also close to exact: of the 19,079 top-level
+December 2026 accepted 2,857, ran 18,556 stores and 2,890 deletes, and broke
+no promise. The reports are also close to exact: of the 19,083 top-level
 declarations that ran an operation, 601 were reported with a worse effect
 than they performed. The rules allow that: a closure the analysis cannot
 trace may do anything, every arm counts whether it runs or not, and a run

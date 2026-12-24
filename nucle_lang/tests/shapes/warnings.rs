@@ -49,6 +49,7 @@ pub const WARNED: &[Warned] = &[
     warned("E-FILE-NAME-UNDECLARED", "let note: Str = retrieve from p0\nstore note into p0\n", NOTE),
     warned("E-FILE-NAME-UNDECLARED", "let note: Str = Job::Named(nowhere)\nstore note into p0\ndelete note from p0 confirm physical_key\n", &["store p0/note", "delete p0/note"]),
     warned("E-FILE-NAME-UNDECLARED", "fn f(note: Void) returns Void { store note into p0 }\nlet x: Void = f(\"f1.txt\")\nlet y: Void = f(quiet())\n", &["store p0/f1.txt", "store p0/note"]),
+    warned("E-POOL-NAME-VOID", "fn f(tw: Void) returns Void { store \"f1.txt\" into tw }\nlet x: Void = f(p0)\nlet y: Void = f(quiet())\n", &["store p0/f1.txt", "store tw/f1.txt"]),
     // Values that are dropped, and what they were bound to.
     warned("E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH", "let j: Job = Job::Named(nowhere)\nlet p: Job = Job::Pooled(p0)\nstore \"f1.txt\" into p0\n", F1),
     warned("E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH", "let j: Job = Job::Pooled(nowhere)\nlet k: Job = Job::Pooled(tw)\nlet l: Job = Job::Named(p0)\nstore \"f1.txt\" into p0\n", F1),

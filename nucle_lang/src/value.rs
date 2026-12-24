@@ -121,8 +121,11 @@ impl Value {
             (TypeExpr::Fn(params, _, _), Value::Closure(closure)) => params.len() == closure.params.len(),
             (TypeExpr::Enum(name), Value::EnumInstance { of, .. }) => *name == of.name,
             (TypeExpr::Result(..) | TypeExpr::Fn(..) | TypeExpr::Enum(_), _) => false,
+            // 1.0 took anything for a `Void`. A closure is something to call,
+            // and refused; the rest can do nothing there, and what it names, if
+            // it is a file or a pool, still counts (`voids`).
+            (TypeExpr::Void, value) => !matches!(value, Value::Closure(_)),
             (_, Value::Result(_) | Value::Closure(_) | Value::EnumInstance { .. } | Value::Enum(_)) => false,
-            (TypeExpr::Void, value) => matches!(value, Value::Unit | Value::Nothing | Value::Deleted { .. }),
             (TypeExpr::Str, value) => matches!(value, Value::Str(_)),
             // A file is named by a string until it is stored; `protect`
             // hands its argument back unchanged, so a `DnaFile` can still
