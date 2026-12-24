@@ -2726,10 +2726,12 @@ strand without reads that they start most nearly like, with up to two errors, if
 there is one such. Files past about 1,800 strands have too many to compare and go
 by the starts alone.
 
-A pool's own read knows which strand each read is of. Of 200 ternary files of
-1,000 bytes with 8 parity strands, from 10 nanopore reads of 10 copies per
-strand, it gives back 152 and `restore` 156. For Yin-Yang it stays a few ahead,
-since a number of 8 bases that was read wrong cannot always be put right.
+A pool's own read knows which strand each read is of, and `restore` now does as
+well from the same reads. Of 200 files of 1,000 random bytes with 8 parity
+strands, from 10 nanopore reads of 10 copies per strand, the pool gives back 152
+in ternary and 110 in Yin-Yang, and `restore` 156 and 112. Only plain Yin-Yang
+files that repeat one block stay behind, such as zeros: 84 of 100 of 100 bytes
+and 32 of 100 of 1,000 bytes, where the pool gives 100 and 40.
 
 A file of 500 bytes with 8 parity strands per stripe came back this often in 100
 simulated runs, from reads as the strands were written, from reads in both
