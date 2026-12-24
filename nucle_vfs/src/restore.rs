@@ -42,6 +42,7 @@ use nucle_ecc::reed_solomon::{ReedSolomon, RsConfig, MAX_PARITY};
 use nucle_index::locate::{Located, PrimerSearch};
 use nucle_index::primer::{PrimerLibrary, PrimerPair};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
 /// Reads tried one by one before deciding whether single reads decode.
@@ -91,12 +92,12 @@ pub struct RestoreReport {
 /// of the sites, it is all that lies behind it: the files' own primers are
 /// still to be found there. Reads with neither are dropped. With no pair,
 /// the reads as they are.
-pub fn inside_flanks(reads: &[DnaStrand], flanks: Option<&PrimerPair>) -> (Vec<DnaStrand>, usize) {
-    let Some(pair) = flanks else { return (reads.to_vec(), reads.len()) };
+pub fn inside_flanks<'a>(reads: &'a [DnaStrand], flanks: Option<&PrimerPair>) -> (Cow<'a, [DnaStrand]>, usize) {
+    let Some(pair) = flanks else { return (Cow::Borrowed(reads), reads.len()) };
     let search = PrimerSearch::new([pair]).of_any_length();
     let found = parallel_map(reads, |read| search.locate(read));
     let with_site = found.iter().filter(|strands| !strands.is_empty()).count();
-    (found.into_iter().flatten().map(|found| found.strand).collect(), with_site)
+    (Cow::Owned(found.into_iter().flatten().map(|found| found.strand).collect()), with_site)
 }
 
 /// Rebuilds every file the reads' header strands list. `flanks`, when the
@@ -108,7 +109,11 @@ pub fn restore_from_reads(reads: &[DnaStrand], flanks: Option<&PrimerPair>) -> R
         return Err(format!("none of the {} reads carried the primer sites given", reads.len()));
     }
     let (header, mut header_problems) = merged(read_headers(&inner));
-    let Some(header) = header else { return Err(header_problems.swap_remove(0)) };
+    let Some(header) = header else {
+        let why = header_problems.swap_remove(0);
+        return Err(if flanks.is_some() { format!("{reads_inside_flanks} of {} reads have the primer sites given. In what they hold: {why}", reads.len()) } else { why });
+    };
+
 
     let mut files: Vec<RestoredFile> = header
         .files

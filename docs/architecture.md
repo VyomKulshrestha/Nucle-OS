@@ -2333,9 +2333,10 @@ content hash (`nucle_codec::bootstrap`).
 The header used to be the weakest part of a pool. Its strands had no parity,
 no code that corrects an error and no primers, so one that was not read, or
 not read right, lost the list of files, and with it every file. A header for
-one file is 6 strands of 192 nt now, of which any 3 can be lost, where it was
-3 strands of 60 and 162 nt that all had to be read. Simulated runs of 200 in
-which the header of one file could be read, before and now, by reads per
+one file is 5 strands of 192 nt now if its name has up to 8 letters, 6 if it
+has up to 22 and more for a longer one, and any 3 of them can be lost. It was
+2 to 4 strands of 60 and 162 nt that all had to be read. Simulated runs of 200
+in which the header of one file could be read, before and now, by reads per
 strand:
 
 | Channel | 3 | 5 | 10 | 30 |
@@ -2345,9 +2346,17 @@ strand:
 | Illumina | 195, 200 | 200, 200 | 200, 200 | |
 | nanopore | 6, 198 | 131, 200 | 199, 200 | |
 
-The runs now are the same with the reads turned round and adapters on. A
-header costs more DNA than it did: 1,152 nt against 384 for one file of 250
-bytes, whose own strands take 3,840, and 5,184 against 2,814 for ten files.
+The runs now are the same with the reads turned round and adapters on.
+
+A header costs more DNA than it did, and for many small files more than the
+files. Names take most of it:
+
+| Files | Letters in a name | Header now | Header before | The files' own strands |
+|---:|---:|---:|---:|---:|
+| 1, of 250 bytes | 17 | 6 strands, 1,152 nt | 3 strands, 384 nt | 20 strands, 3,840 nt |
+| 10, of 20 bytes | 12 | 23 strands, 4,416 nt | 16 strands, 2,490 nt | 40 strands, 7,680 nt |
+| 120, of 20 bytes | 12 | 260 strands, 49,920 nt | 170 strands, 27,438 nt | 480 strands, 92,160 nt |
+| 120, of 20 bytes | 60 | 773 strands, 148,416 nt | too many files for it | 480 strands, 92,160 nt |
 
 A tube filled by several orders holds a header for each. Every strand of a
 header says how many rows it has, so headers that differ in that number are
@@ -2415,7 +2424,7 @@ reverse complement, allowing 4 edits in 20 bases, and what lies between them
 is the strand. A read that holds two molecules joined together gives both.
 Myers' bit-vector algorithm makes the search a few instructions per base and
 primer. The work per read has a limit: 4,000 bases of it are looked at, and at
-most 64 primer pairs, picked by the runs of 8 bases they share with it.
+most 64 primer pairs, those that share the most runs of 8 bases with it.
 `restore`, `bootstrap inspect` and `decode reads` all find strands this way.
 They used to need a read to start within 4 bases of its primer and to run the
 way the strand was written.
@@ -2442,9 +2451,37 @@ One primer can be another file's by chance, so such a read does not count for
 as much. Where a strand has reads with both primers, one with a single primer
 is used only if it is like one of those (30% edits at most; two strands differ
 by more), and a file that does not decode with these reads is tried without
-them. Among 4,096 primer pairs, of 22,767 reads of the first run, 5 of the
-6,945 strands found by one primer went to another file, and 15 of the 14,745
-found by both.
+them. Among 4,096 primer pairs, in a fifth of the reads of the three runs, 19
+of the 42,428 strands found by one primer went to another file, and 54 of the
+74,323 found by both.
+
+**Which reads.** A run has millions of reads, and few of them are the header's,
+so only reads that can be are looked at closely. Those of a format 3 header
+have its primers. The strands of an older header have none, but the first 12
+bases of each are one of two sequences. A read is a candidate if it holds one
+of the two with at most one error and as many bases after it as the strand
+has, which 1 random read in 1,000 does, and 4 in 5 nanopore reads of the
+header. Of these, 2,048 at most are compared with each other for a consensus,
+those with the exact 12 bases first: 8 reads of each of the 256 strands that
+the largest older header has. When there is no header, the error says how many
+reads there were, how many were candidates and how many were compared. Every
+read used to be compared with the others when no header was found, so that
+200,000 random reads took over 150 seconds.
+
+Four cores, functions built with optimization, reads of 150 random bases beside
+30 of each strand of a pool with one 500-byte HEDGES file:
+
+| Reads | 200,000 | 2,000,000 |
+|---|---:|---:|
+| No header among them | 0.4 s, 91 MB | 4.5 s, 859 MB |
+| `--flank` with another pair | 0.2 s | 2.1 s |
+| Restored under an old header, Illumina | 1.6 s | 14.7 s |
+| Restored under an old header, nanopore | 6.9 s | 27.2 s |
+| Restored under a format 3 header, nanopore | 8.8 s | 14.3 s |
+
+Reading the reads' file takes 0.5 and 5 seconds more. The memory is the reads',
+about 430 bytes for each while the file is being read; decoding nanopore reads
+of a HEDGES file took up to 1.4 GB.
 
 **Which file.** The primer library is generated from a fixed seed, so a fresh
 one holds the pairs the writing pool gave its files, and the header says which

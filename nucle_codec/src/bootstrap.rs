@@ -346,6 +346,13 @@ impl ArchiveHeader {
         Self::find_strands(strands).into_keys().collect()
     }
 
+    /// The bases each kind of header strand starts with, sector zero's and
+    /// then sector one's, and how long it is.
+    pub fn strand_starts() -> [(DnaStrand, usize); 2] {
+        // Six bases to a byte (see `encode_bytes`).
+        [(SECTOR_ZERO_TAG, SECTOR_ZERO_BYTES), (SECTOR_ONE_TAG, SECTOR_ONE_BYTES)].map(|(tag, bytes)| (encode_bytes(&tag), 6 * bytes))
+    }
+
     /// The intact header strands among `strands`, by how many sector-one
     /// strands their header has.
     fn find_strands(strands: &[DnaStrand]) -> BTreeMap<usize, HeaderStrands> {

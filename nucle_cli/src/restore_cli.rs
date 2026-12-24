@@ -17,6 +17,8 @@ pub fn cmd_restore(reads_path: &str, out: &str, force: bool, flank: Option<&str>
     };
     let text = std::fs::read_to_string(reads_path).unwrap_or_else(|e| fail(format!("Error reading '{reads_path}': {e}")));
     let (reads, skipped) = parse_sequences(&text, true).unwrap_or_else(|e| fail(format!("Error parsing '{reads_path}': {e}")));
+    // A run's reads are as large again.
+    drop(text);
     let flanks = flank.map(|text| flank_pair(text).unwrap_or_else(|e| fail(e)));
     let report = restore_from_reads(&reads, flanks.as_ref()).unwrap_or_else(|e| fail(e));
 

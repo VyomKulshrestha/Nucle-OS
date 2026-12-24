@@ -26,9 +26,17 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// would take as long as it is.
 pub const MAX_READ_BASES: usize = 4_000;
 
-/// Up to this many pairs are all searched for in a read whose primers have
-/// no [`SEED`] bases intact.
-const SEARCH_EVERY_PAIR: usize = 64;
+/// Pairs a read is searched for at most: those it has most [`SEED`]s of.
+const MOST_PAIRS: usize = 64;
+
+/// Seeds a pair has to share with a read when there are more pairs than
+/// that. A primer with an error in the middle still has 3 or more; bases at
+/// random share one with many pairs, and seldom more with any.
+const SEEDS_OF_MANY: usize = 3;
+
+/// Looking up the seeds of a read takes longer than searching it for this
+/// many pairs.
+const FEW_PAIRS: usize = 4;
 
 /// Exact bases that single out the pairs worth searching for.
 const SEED: usize = 8;
@@ -58,12 +66,18 @@ struct Pattern {
 
 impl Pattern {
     fn new(bases: impl Iterator<Item = Nucleotide>) -> Self {
+        Self::within(bases, None)
+    }
+
+    /// To be found with up to `errors` edits, or as many as a primer may
+    /// have.
+    fn within(bases: impl Iterator<Item = Nucleotide>, errors: Option<usize>) -> Self {
         let (mut places, mut len) = ([0u64; 4], 0);
         for base in bases.take(MAX_PRIMER_BASES) {
             places[usize::from(base.to_bits())] |= 1 << len;
             len += 1;
         }
-        Self { places, len, max_errors: (len as f64 * MAX_PRIMER_ERROR_FRACTION).ceil() as usize }
+        Self { places, len, max_errors: errors.unwrap_or((len as f64 * MAX_PRIMER_ERROR_FRACTION).ceil() as usize) }
     }
 
     /// Where each occurrence in `text` ends and how many edits it is away.
@@ -105,6 +119,23 @@ impl Pattern {
             found.truncate(MAX_STRANDS);
         }
         found
+    }
+}
+
+/// Bases that strands of a kind start with, to look for in reads.
+#[derive(Debug, Clone)]
+pub struct Motif(Pattern);
+
+impl Motif {
+    /// Of up to 64 bases, with `errors` edits at most.
+    pub fn new(bases: &DnaStrand, errors: usize) -> Self {
+        Self(Pattern::within(bases.bases().iter().copied(), Some(errors)))
+    }
+
+    /// Where it starts in `bases`, give or take the edits it has there, and
+    /// how many those are, for each place it is found.
+    pub fn starts(&self, bases: &[Nucleotide]) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.0.find(bases[..bases.len().min(MAX_READ_BASES)].iter().copied()).into_iter().map(|(end, errors)| (end.saturating_sub(self.0.len), errors))
     }
 }
 
@@ -258,23 +289,8 @@ impl PrimerSearch {
         let forward = &read.bases()[..read.len().min(MAX_READ_BASES)];
         let backward: Vec<Nucleotide> = forward.iter().rev().map(|b| b.complement()).collect();
         let directions = [forward, &backward[..]];
-
-        // Seeds each pair shares with the read, per direction.
-        let mut shared: BTreeMap<(usize, u32), usize> = BTreeMap::new();
-        for (direction, bases) in directions.iter().enumerate() {
-            for pair in seeds_of(bases).filter_map(|seed| self.seeds.get(&seed)).flatten() {
-                *shared.entry((direction, *pair)).or_default() += 1;
-            }
-        }
-        let mut hinted: Vec<((usize, u32), usize)> = shared.into_iter().collect();
-        hinted.sort_by_key(|&(_, seeds)| std::cmp::Reverse(seeds));
-        hinted.truncate(SEARCH_EVERY_PAIR);
-        let hinted: Vec<(usize, usize)> = hinted.into_iter().map(|((direction, pair), _)| (direction, pair as usize)).collect();
-        let mut found = self.strands(&directions, &hinted);
-        if found.is_empty() && self.sites.len() <= SEARCH_EVERY_PAIR {
-            let every: Vec<(usize, usize)> = (0..self.sites.len()).flat_map(|pair| [(0, pair), (1, pair)]).collect();
-            found = self.strands(&directions, &every);
-        }
+        let every = || -> Vec<(usize, usize)> { (0..self.sites.len()).flat_map(|pair| [(0, pair), (1, pair)]).collect() };
+        let mut found = if self.sites.len() <= FEW_PAIRS { self.strands(&directions, &every()) } else { self.by_seeds(&directions) };
         found.sort_by_key(|strand| strand.from);
         let n = forward.len();
         found
@@ -285,6 +301,23 @@ impl PrimerSearch {
                 Located { pair: c.pair, strand, certain: c.certain, turned: c.turned, around: (from, n - to) }
             })
             .collect()
+    }
+
+    /// [`Self::strands`] of the pairs with most bases in common with a read.
+    fn by_seeds(&self, directions: &[&[Nucleotide]; 2]) -> Vec<Candidate> {
+        // Seeds each pair shares with the read, per direction.
+        let mut shared: BTreeMap<(usize, u32), usize> = BTreeMap::new();
+        for (direction, bases) in directions.iter().enumerate() {
+            for pair in seeds_of(bases).filter_map(|seed| self.seeds.get(&seed)).flatten() {
+                *shared.entry((direction, *pair)).or_default() += 1;
+            }
+        }
+        let least = if self.sites.len() > MOST_PAIRS { SEEDS_OF_MANY } else { 1 };
+        let mut hinted: Vec<((usize, u32), usize)> = shared.into_iter().filter(|&(_, seeds)| seeds >= least).collect();
+        hinted.sort_by_key(|&(_, seeds)| std::cmp::Reverse(seeds));
+        hinted.truncate(MOST_PAIRS);
+        let hinted: Vec<(usize, usize)> = hinted.into_iter().map(|((direction, pair), _)| (direction, pair as usize)).collect();
+        self.strands(directions, &hinted)
     }
 
     /// The strands these pairs have in a read, given in both directions,
@@ -340,7 +373,10 @@ impl PrimerSearch {
                     if *direction == 1 { (n - to, n - from) } else { (from, to) }
                 })
                 .collect();
-            let good = |places: &[Place]| -> Vec<Place> { places.iter().copied().filter(|&(_, errors)| errors <= LONE_PRIMER_ERRORS).collect() };
+            let good = |places: &[Place]| -> Vec<Place> {
+                let own = |at: usize| taken.iter().any(|&(from, to)| from < at && at < to);
+                places.iter().copied().filter(|&(at, errors)| errors <= LONE_PRIMER_ERRORS && !own(at)).collect()
+            };
             let lengths = |rest: &[Nucleotide], site: &[Nucleotide]| -> Vec<usize> {
                 match &self.lengths {
                     Lengths::OfPairs(lengths) => lengths[*pair].iter().filter_map(|&len| strand_before(site, rest, len)).collect(),

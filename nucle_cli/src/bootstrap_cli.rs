@@ -65,6 +65,8 @@ pub fn cmd_inspect(file: &str, flank: Option<&str>, json: bool) {
     };
     // Lines with anything but A, C, G and T are left out.
     let (reads, _) = parse_sequences(&text, true).unwrap_or_else(|e| fail(format!("Error parsing '{file}': {e}")));
+    // A run's reads are as large again.
+    drop(text);
     let flanks = flank.map(|text| crate::restore_cli::flank_pair(text).unwrap_or_else(|e| fail(e)));
     let (strands, _) = inside_flanks(&reads, flanks.as_ref());
     if strands.is_empty() {

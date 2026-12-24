@@ -347,36 +347,42 @@ pub fn evaluate_blind_fitted(clusters: &[ReadCluster]) -> (crate::cluster::Clust
 /// `N` call, say) fails the parse, or with `skip_invalid` is counted and
 /// left out: the second value is how many were.
 pub fn parse_sequences(text: &str, skip_invalid: bool) -> Result<(Vec<DnaStrand>, usize), RealDataError> {
-    let lines: Vec<(usize, &str)> = text.lines().map(str::trim).enumerate().filter(|(_, l)| !l.is_empty()).map(|(i, l)| (i + 1, l)).collect();
-    let mut raw: Vec<(usize, String)> = Vec::new();
-    match lines.first().map(|(_, l)| l.chars().next()) {
+    let lines = || text.lines().map(str::trim).enumerate().filter(|(_, l)| !l.is_empty()).map(|(i, l)| (i + 1, l));
+    // A sequence at a time: a run's reads take as much memory as its file.
+    let (mut sequences, mut skipped) = (Vec::new(), 0);
+    let mut add = |line: usize, sequence: &str| {
+        match DnaStrand::from_str(sequence) {
+            Ok(strand) => sequences.push(strand),
+            Err(_) if skip_invalid => skipped += 1,
+            Err(e) => return Err(RealDataError::BadBase { line, source: e }),
+        }
+        Ok(())
+    };
+    match lines().next().map(|(_, l)| l.chars().next()) {
         // Record by record, since a quality line may itself start with '@'.
-        Some(Some('@')) => raw.extend(lines.chunks(4).filter_map(|record| record.get(1)).map(|&(n, l)| (n, l.to_string()))),
+        Some(Some('@')) => lines().skip(1).step_by(4).try_for_each(|(n, l)| add(n, l))?,
         Some(Some('>')) => {
-            for &(n, line) in &lines {
+            let mut record: Option<(usize, String)> = None;
+            for (n, line) in lines() {
                 if line.starts_with('>') {
-                    raw.push((n + 1, String::new()));
-                } else if let Some((_, sequence)) = raw.last_mut() {
+                    if let Some((n, sequence)) = record.replace((n + 1, String::new())) {
+                        add(n, &sequence)?;
+                    }
+                } else if let Some((_, sequence)) = &mut record {
                     sequence.push_str(line);
                 }
+            }
+            if let Some((n, sequence)) = record {
+                add(n, &sequence)?;
             }
         }
         _ => {
             let column = |line: &str, i: usize| line.split(',').nth(i).unwrap_or_default().trim().trim_matches('"').to_string();
-            let titles = lines.first().map(|&(_, l)| l.to_ascii_lowercase()).unwrap_or_default();
+            let titles = lines().next().map(|(_, l)| l.to_ascii_lowercase()).unwrap_or_default();
             match titles.split(',').position(|title| title.trim().trim_matches('"') == "sequence") {
-                Some(i) => raw.extend(lines[1..].iter().map(|&(n, l)| (n, column(l, i)))),
-                None => raw.extend(lines.iter().map(|&(n, l)| (n, l.to_string()))),
+                Some(i) => lines().skip(1).try_for_each(|(n, l)| add(n, &column(l, i)))?,
+                None => lines().try_for_each(|(n, l)| add(n, l))?,
             }
-        }
-    }
-    let mut sequences = Vec::with_capacity(raw.len());
-    let mut skipped = 0;
-    for (line, sequence) in raw {
-        match DnaStrand::from_str(&sequence) {
-            Ok(strand) => sequences.push(strand),
-            Err(_) if skip_invalid => skipped += 1,
-            Err(e) => return Err(RealDataError::BadBase { line, source: e }),
         }
     }
     Ok((sequences, skipped))
