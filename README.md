@@ -1075,15 +1075,15 @@ have the ceiling another enum of that name gives. The generators write such
 programs now, and all twenty-one are fixed. A proof in
 [proofs/NucleScriptCore.lean](proofs/NucleScriptCore.lean), checked by Lean
 in CI, shows that the rules keep all four promises for a core of the
-language that includes loops over a pool's files, early returns through
-`?`, closures that take closures as arguments with or without ceilings,
-pools passed to functions generic over their profile, and `Result` and
-enum values taken apart by `?` and `match`: a program in it whose values
-have the types it declares never reaches a call it cannot make, or a `?`
-or `match` that meets a value it cannot take. The proof covers runs that
-never end: at any point, every operation performed so far was confirmed,
-reported and within its ceilings. An interpreter written in Lean shows
-that the list of ways a run of the core can fail is complete. Writing the
+language: functions and closures that take and return the types the
+core has, closures that call themselves, pools of a profile or generic over
+it, `Result`s and enums that may hold closures under a ceiling, `?`, `match`,
+and loops over a pool's files. Generic closures and a second enum of one name
+are outside it. The proof covers runs that never end and functions that fail
+on the way: at any point, every operation performed so far was confirmed,
+reported and within its ceilings, and what a function returns is of the type
+it is declared to return. An interpreter written in Lean shows that the list
+of ways a run of the core can fail is complete. Writing the
 rules found that a closure handed to a
 parameter was dropped from the effect report, so a delete passed that way
 was called Pure and ran under `confirm hardware`. A checker Lean can run,
@@ -1516,7 +1516,7 @@ nucle agent "pool status"
 | **Total** | **1,411 discovered tests (1,408 runnable, 3 ignored; includes 3 doctests)** | **All 1,408 runnable tests passed with `cargo test --no-fail-fast` over these crates on 24 December 2026.** |
 
 CI also checks the Lean proofs in `proofs/`: the effect theorems for a run
-cut at any point, the value-shape theorem, an interpreter proved to miss
+cut at any point, the value-shape theorems, returned values included, an interpreter proved to miss
 no way the core can fail, and a checker proved to follow the rules. It
 fails on any step left unproved and on any axiom beyond Lean's own
 `propext` and `Quot.sound`,
