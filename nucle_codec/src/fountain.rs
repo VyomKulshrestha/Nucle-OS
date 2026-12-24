@@ -368,6 +368,12 @@ impl FountainCodec {
         &self.config
     }
 
+    /// The seed a droplet's strand starts with: which droplet it is.
+    pub fn seed_of(strand: &DnaStrand) -> Option<u64> {
+        let bytes = Self::nucleotides_to_bytes(strand.bases().get(..SEED_BASES)?).ok()?;
+        Some(Self::unpermute_seed(u64::from_be_bytes(bytes.try_into().ok()?)))
+    }
+
     fn feistel_round(value: u32, round: u32) -> u32 {
         value
             .wrapping_add(0x9E37_79B9u32.wrapping_mul(round + 1))

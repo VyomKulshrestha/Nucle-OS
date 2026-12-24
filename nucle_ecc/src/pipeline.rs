@@ -120,7 +120,7 @@ impl<'a> StrandLayout<'a> {
     }
 
     /// The length of every parity strand, at 4 bases to a symbol.
-    fn parity_lengths(&self) -> Option<Vec<usize>> {
+    pub fn parity_lengths(&self) -> Option<Vec<usize>> {
         Some(self.stripe_symbols()?.into_iter().flat_map(|symbols| std::iter::repeat_n(4 * symbols, self.rs_config.parity_count)).collect())
     }
 }

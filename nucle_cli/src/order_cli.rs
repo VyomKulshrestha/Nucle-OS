@@ -11,6 +11,7 @@ use nucle_index::primer::PrimerPair;
 use nucle_lang::{Declaration, Effect};
 use nucle_vfs::catalog::Catalog;
 use nucle_vfs::file::DnaFile;
+use nucle_vfs::header;
 use nucle_vfs::restore::restore_from_reads;
 use nucle_vfs::syscall::{CodecKind, NucleOS};
 use std::collections::{HashMap, HashSet};
@@ -549,22 +550,22 @@ fn not_rebuilt(made: &Made, tube: &Tube) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// Empty strands a header may be written with to get one that suits.
-const SPARE_HEADER_STRANDS: usize = 8;
+/// Empty rows a header may be written with to get one that suits.
+const SPARE_HEADER_ROWS: usize = 8;
 
-/// The archive header for `os`, with a number of strands no header in the
+/// The archive header for `os`, with a number of data rows no header in the
 /// tube has, since that is what tells headers apart in a mixture. The number
 /// is in every strand and changes all bases after it, so when one of them
 /// comes out hard to make, the next number is tried.
 fn header_strands(os: &NucleOS, tube: &Tube, fine: &dyn Fn(&DnaStrand) -> bool) -> Result<Vec<DnaStrand>, String> {
-    let header = os.archive_header();
-    let needed = header.to_strands().map_err(|e| e.to_string())?.len() - 1;
+    let archive_header = os.archive_header();
+    let needed = header::data_rows(&archive_header)?;
     let mut first = None;
-    for size in (needed..).filter(|&n| !tube.has_header_of(n)).take(1 + SPARE_HEADER_STRANDS) {
-        let strands = match header.to_strands_of(size) {
+    for size in (needed..).filter(|&n| !tube.has_header_of(n)).take(1 + SPARE_HEADER_ROWS) {
+        let strands = match header::header_strands_of(&archive_header, size) {
             Ok(strands) => strands,
             Err(_) if first.is_some() => break,
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(e),
         };
         if strands.iter().all(fine) {
             return Ok(strands);
@@ -577,7 +578,6 @@ fn header_strands(os: &NucleOS, tube: &Tube, fine: &dyn Fn(&DnaStrand) -> bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nucle_codec::bootstrap::ArchiveHeader;
 
     fn file(name: &str, pair: usize) -> OrderedFile {
         let primers = NucleOS::new(4).primers.primers[pair].clone();
@@ -599,19 +599,36 @@ mod tests {
         assert!(past(&["cold_a.txt_p4", "header_1"]).contains("Hedges") && past(&["cold_a.txt_p4", "header_1"]).contains("file name"));
     }
 
+    /// What `nucle restore` cannot rebuild from reads is said before the
+    /// money is spent.
+    #[test]
+    fn a_file_no_reads_can_rebuild_is_named() {
+        let stored = |name: &str| StoredFile { name: name.into(), profile: "Twist".into(), bytes: name.repeat(20).into_bytes(), codec: CodecKind::Ternary, parity: 2 };
+        let mut made = strands_of(&[stored("cold/a.txt"), stored("cold/b.txt")], 0, &Tube::default(), &|_: &DnaStrand| true).unwrap();
+        assert_eq!(not_rebuilt(&made, &Tube::default()).unwrap(), Vec::<String>::new());
+        // Three of the second file's strands left out, one more than its
+        // parity makes up for.
+        let its_own: Vec<usize> = made.strands.iter().enumerate().filter(|(_, (pair, _))| *pair == Some(1)).map(|(i, _)| i).collect();
+        for &i in its_own[..3].iter().rev() {
+            made.strands.remove(i);
+        }
+        let named = not_rebuilt(&made, &Tube::default()).unwrap();
+        assert!(named.len() == 1 && named[0].contains("cannot rebuild cold/b.txt"), "{named:?}");
+    }
+
     /// The header is written in the first size that suits the vendor and no
     /// other header in the tube has.
     #[test]
     fn a_header_strand_that_is_hard_to_make_is_written_otherwise() {
         let mut os = NucleOS::new(4);
         os.dna_write_with_codec("cold/a.txt", b"hello", 2, CodecKind::Hedges).unwrap();
-        let plain = os.archive_header().to_strands().unwrap();
+        let plain = header::header_strands(&os.archive_header()).unwrap();
         let any = |_: &DnaStrand| true;
         assert_eq!(header_strands(&os, &Tube::default(), &any).unwrap(), plain);
         let other = |strand: &DnaStrand| !plain.contains(strand);
         let written = header_strands(&os, &Tube::default(), &other).unwrap();
         assert!(written.iter().all(other));
-        assert_eq!(ArchiveHeader::from_strands(&written).unwrap(), os.archive_header());
+        assert_eq!(header::read_header(&written).unwrap(), os.archive_header());
         // One the vendor can make in no size is left for the check to name.
         assert_eq!(header_strands(&os, &Tube::default(), &|_: &DnaStrand| false).unwrap(), plain);
     }

@@ -131,7 +131,7 @@ fn a_batch_file_holds_the_strands_to_make() {
     let strands = |r: &serde_json::Value| r["detail"]["Synthesis"]["strands"].as_array().unwrap().len();
     let summary: Vec<_> = requests.as_array().unwrap().iter().map(|r| (r["target"].as_str().unwrap(), r["profile"].as_str().unwrap(), strands(r))).collect();
     // Two vendors, two tubes, a header for each and no two alike.
-    assert_eq!(summary, [("cold/a.txt", "Twist", 4), ("spare/b.txt", "IDT", 4), ("archive header", "Twist", 3), ("archive header", "IDT", 4)]);
+    assert_eq!(summary, [("cold/a.txt", "Twist", 4), ("spare/b.txt", "IDT", 4), ("archive header", "Twist", 6), ("archive header", "IDT", 7)]);
     let mut sequences = std::collections::HashSet::new();
     let all = requests.as_array().unwrap().iter().flat_map(|r| r["detail"]["Synthesis"]["strands"].as_array().unwrap());
     assert!(all.clone().all(|s| sequences.insert(s["sequence"].as_str().unwrap())));

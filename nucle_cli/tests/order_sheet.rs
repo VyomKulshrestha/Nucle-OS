@@ -146,9 +146,9 @@ fn the_pilot_kit_sheet_matches_its_readme() {
     let pair = "ACGTCAGTGCATGACTGACT,TGCATCAGTCAGACTGCATG";
     let sheet = dir.join("order.fasta");
     let v = json(nucle().arg("--json").args(["hardware", "order"]).arg(dir.join("pilot.nsl")).args(["--vendor", "twist", "--flank", pair, "--out"]).arg(&sheet));
-    assert_eq!((v["oligos"].as_u64(), v["shortest"].as_u64(), v["longest"].as_u64()), (Some(23), Some(100), Some(232)));
+    assert_eq!((v["oligos"].as_u64(), v["shortest"].as_u64(), v["longest"].as_u64()), (Some(26), Some(232), Some(232)));
     let total: usize = std::fs::read_to_string(&sheet).unwrap().lines().filter(|l| !l.starts_with('>')).map(str::len).sum();
-    assert_eq!(total, 5_144);
+    assert_eq!(total, 6_032);
 
     let header = json(nucle().arg("--json").args(["bootstrap", "inspect"]).arg(&sheet).args(["--flank", pair]));
     let file = &header["files"][0];

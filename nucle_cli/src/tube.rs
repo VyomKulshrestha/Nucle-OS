@@ -9,6 +9,7 @@ use nucle_codec::bootstrap::ArchiveHeader;
 use nucle_ecc::realdata::parse_sequences;
 use nucle_index::primer::DEFAULT_PRIMER_LENGTH;
 use nucle_vfs::export::{export, ExportedFile};
+use nucle_vfs::header::{is_header_strand, read_headers, row_counts};
 use nucle_vfs::syscall::{NucleOS, STATE_FILE_NAME};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -31,7 +32,8 @@ pub struct Part {
     pub pairs: BTreeSet<usize>,
     /// Names of the files its archive header lists.
     pub files: Vec<String>,
-    /// How many sector-one strands each of its archive headers has.
+    /// How many data rows each of its archive headers has. Those of earlier
+    /// releases have none and are told from the others by their code.
     pub header_sizes: Vec<usize>,
     /// Whether it is a sheet, whose header lists a file for every pair. A
     /// pool directory also counts the pairs of what it no longer lists.
@@ -73,7 +75,7 @@ impl Tube {
             label: label.to_string(),
             pairs: order.files.iter().map(|file| file.pair).collect(),
             files: order.files.iter().map(|file| file.name.clone()).collect(),
-            header_sizes: ArchiveHeader::sector_one_counts(&strands),
+            header_sizes: row_counts(&strands),
             is_sheet: true,
             unread_header: None,
             strands: order.strands.clone(),
@@ -94,8 +96,8 @@ impl Tube {
         self.parts.iter().find(|part| part.files.iter().any(|f| f == name)).map(|part| part.label.as_str())
     }
 
-    pub fn has_header_of(&self, sector_one: usize) -> bool {
-        self.parts.iter().any(|part| part.header_sizes.contains(&sector_one))
+    pub fn has_header_of(&self, data_rows: usize) -> bool {
+        self.parts.iter().any(|part| part.header_sizes.contains(&data_rows))
     }
 
     /// Pairs two parts share: their files cannot be told apart any more,
@@ -127,7 +129,7 @@ fn read_pool(path: &str, passphrase: Option<&str>) -> Result<Part, String> {
         label: path.to_string(),
         pairs: (0..os.primers_used()).collect(),
         files: current.files.iter().map(|f| f.name.clone()).collect(),
-        header_sizes: ArchiveHeader::sector_one_counts(&headers),
+        header_sizes: row_counts(&headers),
         is_sheet: false,
         unread_header: None,
         strands: current.header_strands.iter().map(|s| (None, s.clone())).chain(of_files).collect(),
@@ -141,18 +143,21 @@ fn read_sheet(path: &str) -> Result<Part, String> {
     if strands.is_empty() {
         return Err(format!("'{path}' holds no strands"));
     }
-    let is_header = |strand: &DnaStrand| !ArchiveHeader::sector_one_counts(std::slice::from_ref(strand)).is_empty();
+    let is_header = |strand: &DnaStrand| is_header_strand(strand) || !ArchiveHeader::sector_one_counts(std::slice::from_ref(strand)).is_empty();
     let mut found = Sites::of_first(PAIRS_USUAL).find_all(&strands);
     if strands.iter().zip(&found).any(|(strand, at)| at.is_none() && !is_header(strand)) {
         found = Sites::of_first(PAIRS_KNOWN).find_all(&strands);
     }
     let pairs: BTreeSet<usize> = found.iter().flatten().map(|(pair, _)| *pair).collect();
-    let header_sizes = ArchiveHeader::sector_one_counts(&strands);
-    let headers = ArchiveHeader::every_from_strands(&strands);
+    let header_sizes = row_counts(&strands);
+    let headers = read_headers(&strands);
+    let older = ArchiveHeader::sector_one_counts(&strands).len();
     let unread_header = match headers.iter().find_map(|h| h.as_ref().err()) {
-        Some(why) => Some(why.to_string()),
-        // Sector-one strands whose sector zero is missing, or none at all.
-        None if headers.len() < header_sizes.len() || (headers.is_empty() && !pairs.is_empty()) => Some("no intact sector-zero strand".to_string()),
+        // A sheet of other strands altogether has none to read.
+        Some(_) if pairs.is_empty() && older == 0 && header_sizes.is_empty() => None,
+        Some(why) => Some(why.clone()),
+        // Sector-one strands whose sector zero is missing.
+        None if older > ArchiveHeader::every_from_strands(&strands).len() => Some("no intact sector-zero strand".to_string()),
         None => None,
     };
     Ok(Part {

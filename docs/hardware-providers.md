@@ -237,7 +237,7 @@ for Fountain):
 HEDGES numbers and encodes its parity strands like its data; the other
 codecs write parity bytes straight to bases, and Yin-Yang writes the data's
 own patterns too. Order a pool with `codec: Hedges` unless there is a reason
-not to: it is also the one `nucle restore` rebuilds from reads.
+not to. The header's strands are HEDGES strands as well.
 
 `--flank FORWARD,REVERSE` adds one primer pair to every oligo, header
 strands included: the forward primer in front, the reverse primer's
@@ -248,11 +248,12 @@ primer is outside 18-30 nt or 40-60% GC, has a run of four identical
 bases, melts more than 5 °C from the other (64.9 + 41(GC - 16.4)/N), or
 has its last 12 bases anywhere in the payload on either strand. These are
 rules of thumb; the sequencing lab's own pair is the one to use. `nucle
-bootstrap inspect order.fasta --flank FORWARD,REVERSE` strips the sites
-before reading the header, and `nucle restore reads.fastq --flank
-FORWARD,REVERSE --out restored` rebuilds the files from the sequencer's
-reads with no pool directory (HEDGES pools). It leaves files that are already
-in `restored` alone, names them and exits with 1; `--force` replaces them.
+bootstrap inspect order.fasta --flank FORWARD,REVERSE` keeps what lies
+between the sites before reading the header, and `nucle restore reads.fastq
+--flank FORWARD,REVERSE --out restored` rebuilds the files from the
+sequencer's reads with no pool directory, whichever way the reads run and
+with adapters on. It leaves files that are already in `restored` alone, names
+them and exits with 1; `--force` replaces them.
 [`scripts/pilot`](../scripts/pilot/README.md)
 builds a whole pilot run on this: order sheets, a dry run on measured
 channels, and the program that scores the sequencer's reads.
@@ -274,8 +275,8 @@ in the tube). The new files get the pairs after the ones in use, and the
 new archive header gets a number of strands no other header in the tube
 has, which is how `nucle bootstrap inspect` and `nucle restore` tell the
 headers of a mixture apart and list the files of all of them. A file name
-the tube already holds is refused, and so is a sheet whose header strands
-are missing, since the new header could then be written like the one in the
+the tube already holds is refused, and so is a sheet with too few of its
+header strands to read it, since the new header could then be written like the one in the
 tube and neither be read. `--first-primer NUMBER` picks the first
 pair by hand, for a tube no sheet or directory describes; a pair that
 `--in-tube` shows to be taken is an error. The command also names strands,

@@ -11,9 +11,9 @@ sequencing lab lined up.
 ## What the pilot tests
 
 `pilot.nsl` stores `pilot.txt` (250 bytes) in a Twist pool with the HEDGES
-codec and 4 Reed-Solomon parity strands: 23 oligos, 3 header strands that
-describe the archive and 20 file strands (16 data, 4 parity). With a
-primer site on each end they run 100 to 232 nt, 5,144 nt in all.
+codec and 4 Reed-Solomon parity strands: 26 oligos, 6 header strands that
+describe the archive (3 of data, 3 of parity) and 20 file strands (16 data,
+4 parity). With a primer site on each end each is 232 nt, 6,032 nt in all.
 
 The pilot passes if `nucle restore` rebuilds `pilot.txt` byte for byte from
 the sequencer's reads alone, with no pool directory. `check.nsl` also scores
@@ -44,7 +44,7 @@ nucle bootstrap inspect order.fasta --flank ACGTCAGTGCATGACTGACT,TGCATCAGTCAGACT
 ```
 
 Twist takes the FASTA as it is. For IDT, paste the CSV's Name and Sequence
-columns into the template on the oPools page; 23 oligos fit its 50 pmol and
+columns into the template on the oPools page; 26 oligos fit its 50 pmol and
 10 pmol scales. The last command reads the file table back from the sheet
 alone (`pilot/pilot.txt v1 250 B hedges 16d+4p strands`), which is what
 the reads must do later.
@@ -61,27 +61,26 @@ nucle run check.nsl
 nucle restore reads.fastq --flank ACGTCAGTGCATGACTGACT,TGCATCAGTCAGACTGCATG --out restored
 ```
 
-On 26 November 2026 (seed 2026), oligos recovered exactly with no labels,
+On 24 December 2026 (seed 2026), oligos recovered exactly with no labels,
 and whether `restore` gave back `pilot.txt` byte for byte:
 
 | Channel | 10 copies per oligo | 30 | 100 |
 |---|---|---|---|
-| `array-hifi` (measured, ERR15127739) | 20 of 23, file rebuilt | 23, rebuilt | 23, rebuilt |
-| `array-lofi` (measured, ERR15127744) | 17 of 23, header lost | 23, rebuilt | 22, rebuilt |
-| `twist-illumina` | 23, rebuilt | 23, rebuilt | 23, rebuilt |
-| `twist-nanopore` | 23, rebuilt | 23, rebuilt | 23, rebuilt |
+| `array-hifi` (measured, ERR15127739) | 26 of 26, file rebuilt | 26, rebuilt | 26, rebuilt |
+| `array-lofi` (measured, ERR15127744) | 20 of 26, rebuilt | 26, rebuilt | 25, rebuilt |
+| `twist-illumina` | 26, rebuilt | 26, rebuilt | 26, rebuilt |
+| `twist-nanopore` | 26, rebuilt | 26, rebuilt | 26, rebuilt |
 
 The file comes back with oligos missing because Reed-Solomon parity covers
-the file strands. The three header strands have no parity: the measured
-array channels drop many copies outright (their log-normal coverage
-spread), so at 10 copies the low-fidelity channel can leave a header
-strand with no reads at all, and then nothing says what the pool holds. Any sequencing
-run returns far more than 30 reads for each of 23 oligos; ask for the
+the file strands and the header strands. The measured array channels drop
+many copies outright (their log-normal coverage spread), so at 10 copies the
+low-fidelity channel leaves some oligos with no reads at all. Any sequencing
+run returns far more than 30 reads for each of 26 oligos; ask for the
 pool's share of a run, not a whole run.
 
 ## 4. What to ask for
 
-- **Synthesis:** a Twist oligo pool or IDT oPools pool of the 23 oligos on
+- **Synthesis:** a Twist oligo pool or IDT oPools pool of the 26 oligos on
   the sheet, up to 232 nt. Ask for a quote. `nucle cost pilot.txt --codec
   hedges -r 4` puts the payload at $0.58 at an assumed $0.00015 per
   nucleotide; a pool this small is billed at the vendor's minimum, which is
@@ -101,18 +100,17 @@ nucle restore reads.fastq --flank ACGTCAGTGCATGACTGACT,TGCATCAGTCAGACTGCATG --ou
 nucle run check.nsl
 ```
 
-`restore` cuts the outer primer sites off each read, finds the archive
-header among the reads (or in their clusters' consensus), picks each file's
-reads out by its own primer pair, sorts them by the strand index HEDGES
-puts in every strand, and writes the file only if it hashes to what the
-header recorded. `check.nsl` reports the clusters found, the merge
+`restore` finds the outer primer sites in each read, whichever strand of the
+molecule it is from and whatever adapters are left on it, and keeps what
+lies between them. It finds the archive header by the header's own primers,
+picks each file's reads out by the file's primer pair, sorts them by the
+strand index HEDGES puts in every strand, and writes the file only if it
+hashes to what the header recorded. `check.nsl` reports the clusters found, the merge
 threshold fitted to the reads' own noise, and how many ordered oligos came
 back exactly. Compare both with the dry run's row for the same number of
 reads per oligo.
 
 ## Not done yet
 
-- `restore` rebuilds HEDGES files only: the other codecs need the strand
-  order the pool directory keeps.
 - The order itself, and choosing the sequencing lab and its primer pair.
   Both need someone with a budget and a lab.

@@ -150,10 +150,10 @@ fn a_sheet_says_which_primers_it_uses() {
     assert!(text(&out.stdout).contains(forward), "{}", text(&out.stdout));
 }
 
-/// What `nucle restore` cannot rebuild from reads is said before the money
-/// is spent.
+/// `nucle restore` rebuilt HEDGES files only, and the command said so of the
+/// others. What it still says is what a lost strand would cost.
 #[test]
-fn a_file_no_reads_can_rebuild_is_named() {
+fn a_yin_yang_file_is_rebuilt_from_its_sheet() {
     let dir = scratch("codec");
     std::fs::write(dir.join("a.txt"), "ordered by the pool directory").unwrap();
     std::fs::write(dir.join("b.txt"), "ordered by itself").unwrap();
@@ -166,7 +166,9 @@ fn a_file_no_reads_can_rebuild_is_named() {
     .unwrap();
     let out = nucle().args(["hardware", "order", "p.nsl", "--vendor", "twist", "--out", "order.fasta"]).current_dir(&dir).output().unwrap();
     assert!(out.status.success(), "{}", text(&out.stderr));
-    assert!(text(&out.stderr).contains("cannot rebuild y/a.txt") && !text(&out.stderr).contains("h/b.txt"), "{}", text(&out.stderr));
+    assert!(!text(&out.stderr).contains("cannot rebuild"), "{}", text(&out.stderr));
+    json(&nucle().args(["--json", "restore", "order.fasta", "--out", "restored"]).current_dir(&dir).output().unwrap());
+    assert_eq!(read(dir.join("restored/y/a.txt")), "ordered by the pool directory");
     // The file fits in one strand, whose Yin-Yang parity is copies of it.
     assert!(text(&out.stderr).contains("y_a.txt_p1, y_a.txt_p2, y_a.txt_p3 have the same sequence"), "{}", text(&out.stderr));
 }
@@ -226,12 +228,16 @@ fn without(sheet: &str, leave_out: impl Fn(&str) -> bool) -> String {
 
 /// A sheet whose header rows were cut says which primers are taken and not
 /// how its header is written, so the next header could not be kept apart.
+/// The header has 8 strands and can lose 3.
 #[test]
 fn a_sheet_without_its_header_is_refused_as_what_a_tube_holds() {
     let dir = scratch("headerless");
     json(&order(&dir, &["run1.csv", "run2.csv"], "monday.fasta", &[]));
     let monday = read(dir.join("monday.fasta"));
-    for (cut, names) in [("all.fasta", vec!["header_"]), ("one.fasta", vec!["header_1"])] {
+    std::fs::write(dir.join("three.fasta"), without(&monday, |name| ["header_1", "header_4", "header_6"].contains(&name))).unwrap();
+    json(&order(&dir, &["run3.csv"], "tuesday.fasta", &["--in-tube", "three.fasta"]));
+    std::fs::remove_file(dir.join("tuesday.fasta")).unwrap();
+    for (cut, names) in [("all.fasta", vec!["header_"]), ("four.fasta", vec!["header_0", "header_1", "header_4", "header_6"])] {
         std::fs::write(dir.join(cut), without(&monday, |name| names.iter().any(|n| name.starts_with(n)))).unwrap();
         let out = order(&dir, &["run3.csv"], "tuesday.fasta", &["--in-tube", cut]);
         assert!(!out.status.success(), "{cut}");

@@ -150,6 +150,18 @@ impl TernaryCodec {
         STRAND_INDEX_TRITS + self.config.strand_length
     }
 
+    /// The bases strand `number` of any file starts with, which spell the
+    /// number.
+    pub fn number_bases(&self, number: usize) -> Result<Vec<Nucleotide>, DnaError> {
+        let mut trits = [0u8; STRAND_INDEX_TRITS];
+        let mut left = number;
+        for trit in trits.iter_mut().rev() {
+            *trit = (left % 3) as u8;
+            left /= 3;
+        }
+        Self::trits_to_nucleotides(&trits, self.config.seed_base)
+    }
+
     /// Strands a file of `len` bytes takes.
     pub fn strands_for(&self, len: usize) -> usize {
         let trits = len.saturating_add(4).saturating_mul(TRITS_PER_BYTE);
@@ -453,15 +465,7 @@ impl DnaCodec for TernaryCodec {
 
             // Prepend a fixed-width strand index header for ordering during decode
             let mut strand_data = Vec::new();
-            let mut idx_trits = [0u8; STRAND_INDEX_TRITS];
-            let mut v = idx;
-            for i in (0..STRAND_INDEX_TRITS).rev() {
-                idx_trits[i] = (v % 3) as u8;
-                v /= 3;
-            }
-            let idx_nucs =
-                Self::trits_to_nucleotides(&idx_trits, self.config.seed_base)?;
-            strand_data.extend(idx_nucs);
+            strand_data.extend(self.number_bases(idx)?);
             strand_data.extend(nucleotides);
 
             collection.push(DnaStrand::new(strand_data));

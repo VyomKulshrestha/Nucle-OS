@@ -2315,28 +2315,69 @@ This broke four shipped `docs/examples/*.nsl` programs and their execution tests
 ### Self-describing archive header
 
 A pool's persisted catalog lives in `state.json`, beside the DNA. A tube of
-strands read decades later arrives without it. `nucle_codec::bootstrap`
-writes the catalog into the pool as DNA, following the two-level layout the
-DNA Data Storage Alliance described in its 2024 specifications: a small
-sector zero in a code simple enough to re-implement from its description,
-pointing to a sector one that holds the file table. NucleOS follows that
-idea but not the Alliance's byte layout, so it is not a conforming
-implementation.
+strands read decades later arrives without it, so the pool holds a header
+that lists its files: name, codec, size, version, data and parity strand
+counts, parity per stripe, primer pair and the first four bytes of the
+content hash (`nucle_codec::bootstrap`).
+
+**Format version 3** (`nucle_vfs::header`), which is what is written now:
+
+| | |
+|---|---|
+| Table | the bytes of `ArchiveHeader::to_table`: 6 bytes, then for each file its name and 12 to 32 bytes, then a CRC-16 |
+| Rows | 14 table bytes each |
+| Parity | Reed-Solomon over stripes of up to 100 rows, one parity row for every four, at least 3 |
+| Strand | one HEDGES strand to a row, with its number and the count of rows, 152 nt |
+| Primers | one fixed pair of 20 nt each, which no file is given |
+
+The header used to be the weakest part of a pool. Its strands had no parity,
+no code that corrects an error and no primers, so one that was not read, or
+not read right, lost the list of files, and with it every file. A header for
+one file is 6 strands of 192 nt now, of which any 3 can be lost, where it was
+3 strands of 60 and 162 nt that all had to be read. Simulated runs of 200 in
+which the header of one file could be read, before and now, by reads per
+strand:
+
+| Channel | 3 | 5 | 10 | 30 |
+|---|---:|---:|---:|---:|
+| low-fidelity array, measured | 11, 194 | 41, 200 | 87, 200 | 167, 200 |
+| high-fidelity array, measured | 127, 200 | 160, 200 | 186, 200 | |
+| Illumina | 195, 200 | 200, 200 | 200, 200 | |
+| nanopore | 6, 198 | 131, 200 | 199, 200 | |
+
+The runs now are the same with the reads turned round and adapters on. A
+header costs more DNA than it did: 1,152 nt against 384 for one file of 250
+bytes, whose own strands take 3,840, and 5,184 against 2,814 for ten files.
+
+A tube filled by several orders holds a header for each. Every strand of a
+header says how many rows it has, so headers that differ in that number are
+told apart. A header for a tube that holds others is written with empty rows
+at its end until no other has as many (`header::header_strands_of`), which
+`nucle hardware order --in-tube` does; on its own it reads the same. Of two
+that do have one size, the first that can be read says what all its strands
+are, and what is left is the other's. `restore` and `bootstrap inspect` list
+the files of all the headers they can read, and say when there is one they
+cannot.
+
+**Versions 1 and 2** are still read. They follow the two-level layout the DNA
+Data Storage Alliance described in its 2024 specifications, though not its
+byte layout: a sector zero in a code simple enough to re-implement from its
+description, pointing to a sector one that holds the file table.
 
 | Strand | Bytes | Length | Contents |
 |---|---:|---:|---|
-| Sector zero | 10 | 60 nt | tag `NU`, format version (1, or 2 below), default codec, data strand length, Reed-Solomon parity per stripe, sector-one strand count, CRC-16 |
+| Sector zero | 10 | 60 nt | tag `NU`, format version (1 or 2), default codec, data strand length, Reed-Solomon parity per stripe, sector-one strand count, CRC-16 |
 | Sector one, each | 27 | 162 nt | tag `N1`, index, count, used length, 20 bytes of the file table, CRC-16 |
 
-The file table lists every current file: name, codec, size, version, data
-and parity strand counts and the first four bytes of its content hash.
-Version and strand counts take 16 bits each. A table with one that does not
-fit, such as the 96,001 strands of a 2.4 MB ternary file, is written in
-format version 2, where they take 32; the header used to say 65,535 instead.
-A version it does not know is refused rather than misread. Releases up to
-v0.1.97 do not look at the version: they read a version 2 table as version 1,
-list wrong counts (such as `0d+65535p`) and garble the files after the first,
-so the strands of a pool that needs version 2 need a newer `nucle` to read.
+Both sectors use one code: bytes are XORed with a 32-bit linear congruential
+stream (keeping GC near 50%), split into six base-3 digits each, and every
+digit picks one of the three bases that differ from the previous base. The
+module doc spells out the constants. Version and strand counts take 16 bits
+each in version 1 and 32 in version 2. A version that is not known is refused
+rather than misread. Headers of several orders in one tube are told apart by
+their number of sector-one strands (`ArchiveHeader::every_from_strands`).
+Releases up to v0.1.99 look for a sector zero, so they find no header in an
+export or an order sheet written with version 3.
 
 A header is whatever the reads say it is, so its numbers are checked before
 anything is allocated for them (`FileEntry::impossible`): the data strands
@@ -2348,24 +2389,7 @@ v0.1.97 did (`FileEntry::unusual`): 256 or more parity strands per stripe,
 which no version can decode with, so the file is restored from its data
 strands alone; and more Yin-Yang strands than its numbers go to, which only
 the pool directory can put in order. `bootstrap inspect` says so beside the
-entry. Both
-sectors use one code: bytes are XORed with a 32-bit linear congruential
-stream (keeping GC near 50%), split into six base-3 digits each, and every
-digit picks one of the three bases that differ from the previous base, so no
-header strand contains a homopolymer. The module doc spells out the
-constants. `ArchiveHeader::from_strands` scans every offset of every strand
-it is given, so header strands can be found among data strands, behind a
-primer, in any order and with damaged duplicates (the CRC rejects those).
-
-A tube filled by several orders holds a header for each. Every header strand
-says how many sector-one strands its header has, so headers that differ in
-that number can be told apart. A header for a tube that holds others is
-written with empty sector-one strands at its end until no other has as many
-(`ArchiveHeader::to_strands_of`), which `nucle hardware order --in-tube`
-does; on its own it reads the same in every release. `from_strands` lists
-the files of all the headers it can read. Two headers of the same size are
-an error: their strands used to be put together as they came, so the file
-table was a mixture of both.
+entry.
 
 `NucleOS::archive_header()` builds the header from the catalog (default codec
 = the one most files use). `nucle bootstrap export <out.fasta>` writes a
@@ -2376,23 +2400,77 @@ gives the same file, and the command names the older versions it left out.
 Before, an export also held the strands of older versions, which its header
 did not list, in an order that changed each time; such exports read as they
 did. `nucle restore` writes an older version as `<name>.v<version>`.
-`nucle bootstrap inspect <reads>` recovers the file table from FASTA, an
-order sheet's CSV or one sequence per line, with no pool or `state.json`.
+`nucle bootstrap inspect <reads>` recovers the file table from FASTA, FASTQ,
+an order sheet's CSV or one sequence per line, with no pool or `state.json`.
+
+### Files from reads alone
 
 `nucle restore <reads> --out <dir>` goes on to the files themselves
-(`nucle_vfs::restore`). It reads the header from the reads, or from the
-consensus of each cluster of reads, polished to the header's fixed strand
-lengths. The primer library is generated from a fixed seed, so a fresh one
-holds the pairs the writing pool gave its files, and each pair picks its
-file's reads out of the rest. HEDGES puts each strand's index in the
-strand, so a file's reads sort themselves: one by one when single reads
-decode (a trial of eight decides), otherwise by clustering and decoding
-each cluster's consensus. They are then voted and Reed-Solomon decoded as
-`dna_read` does, and a file is written only if it hashes to the header's
-record. Ternary, Yin-Yang and Fountain strands are listed but not rebuilt,
-since their order lives in the pool directory. `--flank` cuts the outer
-primer sites of a flanked order sheet off first. A file whose name in the
-header would leave the output directory is not written, since the name came
+(`nucle_vfs::restore`), from what a sequencer returns and nothing else.
+
+**Finding strands in reads** (`nucle_index::locate`). A read may come from
+either of a molecule's two strands and has sequencing adapters outside the
+primers. So both primers are searched for along the whole read and along its
+reverse complement, allowing 4 edits in 20 bases, and what lies between them
+is the strand. A read that holds two molecules joined together gives both.
+Myers' bit-vector algorithm makes the search a few instructions per base and
+primer. The work per read has a limit: 4,000 bases of it are looked at, and at
+most 64 primer pairs, picked by the runs of 8 bases they share with it.
+`restore`, `bootstrap inspect` and `decode reads` all find strands this way.
+They used to need a read to start within 4 bases of its primer and to run the
+way the strand was written.
+
+Many nanopore reads end inside the last primer. In the three MinION runs of the
+LCRC set one primer or the other cannot be found in 37% to 49% of the reads,
+and 88% to 98% of those still hold their whole strand. So one primer with at
+most 2 edits is enough where the length agrees: the strand ends where its
+written length says, within one base in 16, at the place where what is left of
+the read fits the other primer best. The table compares a search that needs
+both primers and takes one strand from a read (first number) with this one
+(second) on the raw reads of those runs: the reads it finds a strand in, and
+how many of the 11,745 strands the consensus then gives exactly, at the depth
+where the first search has 3 or 5 reads of each. Reads were given to strands by
+their content:
+
+| LCRC run | Reads with a strand | Reads with two or more | Exact at 3 reads | at 5 |
+|---|---:|---:|---:|---:|
+| SRR33980961, fast calls, real time | 62.8%, 91.9% | 3.6% | 561, 2,356 | 1,667, 3,449 |
+| SRR33980962, fast calls | 51.4%, 93.8% | 3.6% | 1,620, 6,041 | 5,013, 8,180 |
+| SRR33980959, super-accurate calls | 58.8%, 91.6% | 29.2% | 9,825, 11,684 | 11,405, 11,717 |
+
+One primer can be another file's by chance, so such a read does not count for
+as much. Where a strand has reads with both primers, one with a single primer
+is used only if it is like one of those (30% edits at most; two strands differ
+by more), and a file that does not decode with these reads is tried without
+them. Among 4,096 primer pairs, of 22,767 reads of the first run, 5 of the
+6,945 strands found by one primer went to another file, and 15 of the 14,745
+found by both.
+
+**Which file.** The primer library is generated from a fixed seed, so a fresh
+one holds the pairs the writing pool gave its files, and the header says which
+pair is whose. Older headers do not. A pool takes a new pair for every store,
+new versions and deleted files included, so for those the first 4,096 pairs
+are tried, against the first 10 before, and the hash tells which file a pair's
+reads are.
+
+**Which strand.** That depends on the codec:
+
+- HEDGES puts a strand's number in the strand, parity included. Reads sort
+  themselves one by one where single reads decode (a trial of eight decides),
+  otherwise by the consensus of their clusters.
+- Ternary and Yin-Yang data strands start with their number. Parity strands
+  were said to have none, and these codecs were not restored for that reason,
+  but it does not hold: a parity strand is a weighted sum of its stripe's data
+  strands, symbol by symbol, so its first bases are the same sum of their
+  numbers, whatever the file holds. That names it.
+- A Fountain droplet starts with its seed. Its place among the droplets, which
+  is what the parity is over, follows only when all of them were read. So the
+  parity of a Fountain file corrects wrong droplets here and cannot replace
+  lost ones. The file's spare droplets do that.
+
+The reads are then voted, corrected and decoded as `dna_read` does it, and a
+file is written only if it hashes to the header's record. A file whose name in
+the header would leave the output directory is not written, since the name came
 from DNA, and neither is one that is already there, unless `--force` is given.
 Such a file is listed with the reason, the others are written, and the command
 exits with 1.

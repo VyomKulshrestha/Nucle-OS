@@ -56,20 +56,45 @@ fn a_hedges_file_comes_back_from_reads_of_its_order_sheet() {
     assert_eq!(v["files"][0]["restored"], true);
     assert_eq!(std::fs::read_to_string(dir.join("restored").join("lab").join("notes.txt")).unwrap(), payload);
 
-    // Without the flanks, the reads do not start with what the pool wrote.
+    // Without the flanks named, every strand's own primers are found inside
+    // them.
     let bare = nucle().arg("restore").arg(dir.join("reads.fastq")).args(["--out"]).arg(dir.join("bare")).output().unwrap();
-    assert!(!bare.status.success());
+    assert!(bare.status.success(), "{}{}", String::from_utf8_lossy(&bare.stdout), String::from_utf8_lossy(&bare.stderr));
+    // With the wrong ones named, no read has them.
+    let wrong = "GATTGCCAACTGGTACCTTG,CCTAGTTGACAGGCAATCGT";
+    let out = nucle().arg("restore").arg(dir.join("reads.fastq")).args(["--flank", wrong, "--out"]).arg(dir.join("wrong")).output().unwrap();
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("carried the primer sites given"));
 }
 
+/// `restore` used to rebuild HEDGES files only.
 #[test]
-fn a_file_in_another_codec_is_named_but_not_written() {
+fn a_ternary_file_comes_back_from_reads_that_run_both_ways() {
     let dir = scratch("ternary");
-    std::fs::write(dir.join("reads.fastq"), reads(&sheet(&dir, "Ternary", "kept in order by the pool directory"))).unwrap();
-    let out = nucle().arg("restore").arg(dir.join("reads.fastq")).args(["--flank", PAIR, "--out"]).arg(dir.join("restored")).output().unwrap();
-    assert!(!out.status.success());
-    let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("lab/notes.txt") && text.contains("only HEDGES files are rebuilt"), "{text}");
-    assert!(!dir.join("restored").join("lab").join("notes.txt").exists());
+    let payload = "told apart by the numbers its strands start with";
+    let fastq = reads(&sheet(&dir, "Ternary", payload));
+    // Every other read from the opposite strand, all with adapters on.
+    let turned: Vec<String> = fastq
+        .lines()
+        .enumerate()
+        .map(|(i, line)| match (i % 4, i % 8) {
+            (1, 1) => format!("AATGATACGGCGACC{line}ATCTCGTATGCCG"),
+            (1, _) => {
+                let other: String = line.chars().rev().map(|c| match c { 'A' => 'T', 'T' => 'A', 'C' => 'G', _ => 'C' }).collect();
+                format!("AATGATACGGCGACC{other}ATCTCGTATGCCG")
+            }
+            (3, _) => format!("{line}{}", "I".repeat(28)),
+            _ => line.to_string(),
+        })
+        .collect();
+    std::fs::write(dir.join("reads.fastq"), turned.join("\n")).unwrap();
+    for flank in [&["--flank", PAIR][..], &[]] {
+        let to = dir.join(format!("restored{}", flank.len()));
+        let out = nucle().arg("restore").arg(dir.join("reads.fastq")).args(flank).arg("--out").arg(&to).output().unwrap();
+        assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_eq!(std::fs::read_to_string(to.join("lab").join("notes.txt")).unwrap(), payload);
+        let out = nucle().args(["bootstrap", "inspect"]).arg(dir.join("reads.fastq")).args(flank).output().unwrap();
+        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("lab/notes.txt"), "{}", String::from_utf8_lossy(&out.stderr));
+    }
 }
 
 /// The strands of a pool that holds each of `names`, stored from the

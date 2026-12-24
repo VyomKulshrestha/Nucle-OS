@@ -1649,6 +1649,8 @@ impl NucleOS {
                     data_strands: u32::try_from(f.data_strand_count).unwrap_or(u32::MAX),
                     parity_strands: u32::try_from(f.parity_strand_count).unwrap_or(u32::MAX),
                     hash_prefix,
+                    primer: f.primer_number(),
+                    rs_parity: Some(f.rs_parity_per_stripe.min(u8::MAX as usize) as u8),
                 }
             })
             .collect();
@@ -1668,7 +1670,7 @@ impl NucleOS {
 
     /// Every stored strand, header strands first, for export.
     pub fn strands_with_header(&self) -> Result<Vec<DnaStrand>, String> {
-        let mut out = self.archive_header().to_strands().map_err(|e| e.to_string())?;
+        let mut out = crate::header::header_strands(&self.archive_header())?;
         out.extend(self.pool.all_strands().into_iter().cloned());
         Ok(out)
     }
@@ -2991,7 +2993,7 @@ mod tests {
 
     #[test]
     fn archive_header_describes_the_current_catalog_and_survives_export() {
-        use nucle_codec::bootstrap::{ArchiveHeader, CODEC_FOUNTAIN, CODEC_TERNARY, CODEC_YINYANG};
+        use nucle_codec::bootstrap::{CODEC_FOUNTAIN, CODEC_TERNARY, CODEC_YINYANG};
         let mut os = NucleOS::new(8);
         let photo: Vec<u8> = (0..300u32).map(|i| (i * 7 % 251) as u8).collect();
         os.dna_write_with_codec("b-photo.raw", &photo, 2, CodecKind::Fountain).unwrap();
@@ -3012,13 +3014,15 @@ mod tests {
         assert_eq!(notes.hash_prefix[..], current.content_hash[..4]);
         assert_eq!(notes.data_strands as usize, current.data_strand_count);
         assert!(header.rs_parity >= 2);
+        assert_eq!(format!("P{:04}", notes.primer.unwrap()), current.primer_id);
+        assert_eq!(notes.rs_parity, Some(1));
         assert!(header.strand_len > 0);
 
         // Header strands lead the export; a reader that sees them in any
         // order, mixed with the data strands, recovers the same header.
         let mut exported = os.strands_with_header().unwrap();
-        assert_eq!(exported.len(), header.to_strands().unwrap().len() + os.pool.total_strands());
+        assert_eq!(exported.len(), crate::header::header_strands(&header).unwrap().len() + os.pool.total_strands());
         exported.reverse();
-        assert_eq!(ArchiveHeader::from_strands(&exported).unwrap(), header);
+        assert_eq!(crate::header::read_header(&exported).unwrap(), header);
     }
 }

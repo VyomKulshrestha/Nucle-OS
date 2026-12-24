@@ -271,6 +271,15 @@ impl YinYangCodec {
         MAX_STRANDS * self.payload_bases() / 4 - 4
     }
 
+    /// The bases strand `number` of any file starts with, which spell the
+    /// number: 2 bytes as 8 bases.
+    pub fn number_bases(&self, number: usize) -> Result<Vec<Nucleotide>, DnaError> {
+        let bytes = u16::try_from(number)
+            .map_err(|_| DnaError::EncodingError(format!("strand {number} is past the 16-bit strand number")))?
+            .to_be_bytes();
+        Self::encode_bits(&bytes, VIRTUAL_BASE)
+    }
+
     /// Strands a file of `len` bytes takes.
     pub fn strands_for(&self, len: usize) -> usize {
         len.saturating_add(4).saturating_mul(4).div_ceil(self.payload_bases())
@@ -330,11 +339,7 @@ impl DnaCodec for YinYangCodec {
         let mut collection = StrandCollection::new(data.len());
 
         for (idx, chunk) in all_nucs.chunks(strand_payload_len).enumerate() {
-            // Encode strand index as 2 bytes → 8 nucleotides using direct encoding
-            let idx_bytes = u16::try_from(idx)
-                .map_err(|_| DnaError::EncodingError(format!("strand {idx} is past the 16-bit strand number")))?
-                .to_be_bytes();
-            let idx_nucs = Self::encode_bits(&idx_bytes, VIRTUAL_BASE)?;
+            let idx_nucs = self.number_bases(idx)?;
 
             // Assemble strand: [index nt][payload nt]
             let mut strand_nucs = Vec::with_capacity(8 + chunk.len());

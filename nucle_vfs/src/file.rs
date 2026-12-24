@@ -104,6 +104,11 @@ fn one_base_per_symbol() -> usize {
 }
 
 impl DnaFile {
+    /// Which pair of the primer library the file is under, from 0.
+    pub fn primer_number(&self) -> Option<u32> {
+        self.primer_id.strip_prefix('P')?.parse().ok()
+    }
+
     /// Total strands (data + parity).
     pub fn total_strands(&self) -> usize {
         self.data_strand_count + self.parity_strand_count

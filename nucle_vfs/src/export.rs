@@ -71,7 +71,7 @@ pub fn export(os: &NucleOS, all_versions: bool) -> Result<PoolExport, String> {
     let (strands, bases) = files.iter().flat_map(ExportedFile::strands).fold((0usize, 0usize), |(n, bases), s| (n + 1, bases + s.len()));
     let average = (bases + strands / 2).checked_div(strands).unwrap_or(0);
     header.strand_len = u16::try_from(average).unwrap_or(u16::MAX);
-    let header_strands = header.to_strands().map_err(|e| e.to_string())?;
+    let header_strands = crate::header::header_strands(&header)?;
     Ok(PoolExport { header, header_strands, files, left_out })
 }
 
@@ -98,6 +98,8 @@ fn entry(file: &DnaFile) -> FileEntry {
         data_strands: count(file.data_strand_count),
         parity_strands: count(file.parity_strand_count),
         hash_prefix,
+        primer: file.primer_number(),
+        rs_parity: Some(file.rs_parity_per_stripe.min(u8::MAX as usize) as u8),
     }
 }
 
@@ -120,7 +122,7 @@ mod tests {
         let os = pool();
         for (all, expected) in [(false, vec![("a.txt", 1), ("b.txt", 2)]), (true, vec![("a.txt", 1), ("b.txt", 1), ("b.txt", 2)])] {
             let export = export(&os, all).unwrap();
-            let read = ArchiveHeader::from_strands(&export.strands().cloned().collect::<Vec<_>>()).unwrap();
+            let read = crate::header::read_header(&export.strands().cloned().collect::<Vec<_>>()).unwrap();
             assert_eq!(read, export.header);
             assert_eq!(read.files.iter().map(|f| (f.name.as_str(), f.version)).collect::<Vec<_>>(), expected);
             for (file, listed) in export.files.iter().zip(&read.files) {

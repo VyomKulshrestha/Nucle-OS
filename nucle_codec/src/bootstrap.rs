@@ -105,6 +105,13 @@ pub struct FileEntry {
     pub parity_strands: u32,
     /// First four bytes of the file's content hash.
     pub hash_prefix: [u8; 4],
+    /// Which primer pair of the library the file's strands carry, from 0.
+    /// Headers before format version 3 do not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primer: Option<u32>,
+    /// Reed-Solomon parity strands per stripe of this file, likewise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rs_parity: Option<u8>,
 }
 
 impl FileEntry {
@@ -255,8 +262,9 @@ impl HeaderStrands {
 }
 
 impl ArchiveHeader {
-    /// The header as DNA: one sector-zero strand followed by the
-    /// sector-one strands.
+    /// The header as DNA in format version 1 or 2: one sector-zero strand
+    /// followed by the sector-one strands. Pools are written with version 3
+    /// now (`nucle_vfs::header`), which these cannot say everything of.
     pub fn to_strands(&self) -> Result<Vec<DnaStrand>, BootstrapError> {
         self.to_strands_of(1)
     }
@@ -406,9 +414,91 @@ fn parse_file_table(table: &[u8], format: u8) -> Result<Vec<FileEntry>, Bootstra
             data_strands: r.number(format).ok_or_else(|| bad("truncated data count"))?,
             parity_strands: r.number(format).ok_or_else(|| bad("truncated parity count"))?,
             hash_prefix: r.take::<4>().ok_or_else(|| bad("truncated hash"))?,
+            primer: None,
+            rs_parity: None,
         });
     }
     Ok(files)
+}
+
+/// The format version [`ArchiveHeader::to_table`] writes.
+pub const TABLE_VERSION: u8 = 3;
+
+impl ArchiveHeader {
+    /// The whole header as bytes, in format version 3:
+    ///
+    /// - version (3), default codec, strand length (2 bytes, low first) and
+    ///   largest parity per stripe;
+    /// - the number of files, then for each a length byte and its name in
+    ///   UTF-8, its codec, size, version, data strands, parity strands,
+    ///   parity strands per stripe, primer pair and four hash bytes;
+    /// - a CRC-16/CCITT of all of that, low byte first.
+    ///
+    /// Codec, parity per stripe and hash bytes are one byte each. The other
+    /// numbers take 7 bits to a byte, the lowest first, with the top bit set
+    /// on all but the last. A file whose primer pair or parity per stripe is
+    /// not known cannot be written.
+    pub fn to_table(&self) -> Result<Vec<u8>, BootstrapError> {
+        let mut out = vec![TABLE_VERSION, self.codec];
+        out.extend_from_slice(&self.strand_len.to_le_bytes());
+        out.push(self.rs_parity);
+        push_number(&mut out, self.files.len() as u64);
+        for f in &self.files {
+            let name = f.name.as_bytes();
+            let len = u8::try_from(name.len()).map_err(|_| BootstrapError::TooLarge(format!("file name '{}' exceeds 255 bytes", f.name)))?;
+            let (Some(primer), Some(per_stripe)) = (f.primer, f.rs_parity) else {
+                return Err(BootstrapError::BadFileTable(format!("the primer pair or the parity per stripe of '{}' is not known", f.name)));
+            };
+            out.push(len);
+            out.extend_from_slice(name);
+            out.push(f.codec);
+            for number in [f.size, f.version, f.data_strands, f.parity_strands] {
+                push_number(&mut out, u64::from(number));
+            }
+            out.push(per_stripe);
+            push_number(&mut out, u64::from(primer));
+            out.extend_from_slice(&f.hash_prefix);
+        }
+        push_crc(&mut out);
+        Ok(out)
+    }
+
+    /// [`Self::to_table`] undone; bytes after the table are ignored.
+    pub fn from_table(table: &[u8]) -> Result<Self, BootstrapError> {
+        let bad = |what: &str| BootstrapError::BadFileTable(what.to_string());
+        let mut r = Reader { bytes: table, pos: 0 };
+        let [version, codec, low, high, rs_parity] = r.take::<5>().ok_or_else(|| bad("it is cut short"))?;
+        if version != TABLE_VERSION {
+            return Err(BootstrapError::UnknownFormat(version));
+        }
+        let count = r.short_number().ok_or_else(|| bad("missing file count"))?;
+        let mut files = Vec::new();
+        for _ in 0..count {
+            let mut file = || {
+                let len = usize::from(r.take::<1>()?[0]);
+                let name = String::from_utf8(r.slice(len)?.to_vec()).ok()?;
+                let codec = r.take::<1>()?[0];
+                let [size, version, data_strands, parity_strands] = [r.short_number()?, r.short_number()?, r.short_number()?, r.short_number()?];
+                let rs_parity = Some(r.take::<1>()?[0]);
+                let primer = Some(r.short_number()?);
+                Some(FileEntry { name, codec, size, version, data_strands, parity_strands, hash_prefix: r.take::<4>()?, primer, rs_parity })
+            };
+            files.push(file().ok_or_else(|| bad("a file's entry is cut short or not UTF-8"))?);
+        }
+        let end = r.pos;
+        if r.take::<2>() != Some(crc16(&table[..end]).to_le_bytes()) {
+            return Err(bad("its checksum does not match"));
+        }
+        Ok(Self { codec, strand_len: u16::from_le_bytes([low, high]), rs_parity, files })
+    }
+}
+
+fn push_number(out: &mut Vec<u8>, mut number: u64) {
+    while number >= 0x80 {
+        out.push(number as u8 | 0x80);
+        number >>= 7;
+    }
+    out.push(number as u8);
 }
 
 struct Reader<'a> {
@@ -424,6 +514,18 @@ impl Reader<'_> {
     }
     fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
         self.slice(N).and_then(|s| s.try_into().ok())
+    }
+    /// A number as [`push_number`] writes it, if 32 bits hold it.
+    fn short_number(&mut self) -> Option<u32> {
+        let mut number = 0u64;
+        for shift in [0, 7, 14, 21, 28] {
+            let byte = self.take::<1>()?[0];
+            number |= u64::from(byte & 0x7F) << shift;
+            if byte & 0x80 == 0 {
+                return u32::try_from(number).ok();
+            }
+        }
+        None
     }
     /// A version or strand count, in the width `format` gives them.
     fn number(&mut self, format: u8) -> Option<u32> {
@@ -550,8 +652,8 @@ mod tests {
             strand_len: 150,
             rs_parity: 4,
             files: vec![
-                FileEntry { name: "vault/patient_records_2026.csv".into(), codec: 1, size: 109, version: 1, data_strands: 4, parity_strands: 4, hash_prefix: [0xde, 0xad, 0xbe, 0xef] },
-                FileEntry { name: "vault/genome.fasta".into(), codec: 2, size: 1_048_576, version: 3, data_strands: 36_000, parity_strands: 4_000, hash_prefix: [1, 2, 3, 4] },
+                FileEntry { name: "vault/patient_records_2026.csv".into(), codec: 1, size: 109, version: 1, data_strands: 4, parity_strands: 4, hash_prefix: [0xde, 0xad, 0xbe, 0xef], primer: None, rs_parity: None },
+                FileEntry { name: "vault/genome.fasta".into(), codec: 2, size: 1_048_576, version: 3, data_strands: 36_000, parity_strands: 4_000, hash_prefix: [1, 2, 3, 4], primer: None, rs_parity: None },
             ],
         }
     }
@@ -678,6 +780,8 @@ mod tests {
             data_strands,
             parity_strands,
             hash_prefix: [0; 4],
+            primer: None,
+            rs_parity: None,
         };
         let possible = [
             (CODEC_TERNARY, 1_073, 44, 2),
@@ -734,6 +838,33 @@ mod tests {
         push_crc(&mut zero);
         strands[0] = encode_bytes(&zero);
         assert_eq!(ArchiveHeader::from_strands(&strands), Err(BootstrapError::UnknownFormat(3)));
+    }
+
+    #[test]
+    fn tables_round_trip_and_damage_is_noticed() {
+        let mut h = header();
+        assert!(h.to_table().is_err());
+        for (i, f) in h.files.iter_mut().enumerate() {
+            (f.primer, f.rs_parity) = (Some(200 * i as u32), Some(4));
+        }
+        h.files[1].version = 70_000;
+        h.files[1].size = u32::MAX;
+        let mut table = h.to_table().unwrap();
+        // One file takes 12 bytes and its name, if its numbers are small.
+        let one = ArchiveHeader { files: vec![FileEntry { name: "vault/data.bin".into(), ..h.files[0].clone() }], ..h.clone() };
+        assert_eq!(one.to_table().unwrap().len(), 6 + (12 + 14) + 2);
+        table.extend_from_slice(&[0; 9]);
+        assert_eq!(ArchiveHeader::from_table(&table).unwrap(), h);
+        for at in 0..table.len() - 9 {
+            let mut damaged = table.clone();
+            damaged[at] ^= 0x10;
+            assert!(ArchiveHeader::from_table(&damaged).is_err(), "byte {at}");
+        }
+        assert!(ArchiveHeader::from_table(&table[..20]).is_err());
+        table[0] = 4;
+        assert_eq!(ArchiveHeader::from_table(&table), Err(BootstrapError::UnknownFormat(4)));
+        let empty = ArchiveHeader { files: vec![], ..h };
+        assert_eq!(ArchiveHeader::from_table(&empty.to_table().unwrap()).unwrap(), empty);
     }
 
     #[test]

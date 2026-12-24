@@ -2,10 +2,11 @@
 //! self-describing header, and recover the header from any strand dump.
 
 use crate::output_file::OutputFile;
-use nucle_codec::base::DnaStrand;
-use nucle_codec::bootstrap::{codec_name, ArchiveHeader};
+use nucle_codec::bootstrap::codec_name;
 use nucle_ecc::realdata::parse_sequences;
 use nucle_vfs::export::export;
+use nucle_vfs::header::{merged, read_headers};
+use nucle_vfs::restore::inside_flanks;
 
 pub fn cmd_export(out: &str, force: bool, all_versions: bool, pool_dir: &std::path::Path, passphrase: Option<&str>, json: bool) {
     let to = OutputFile::new(out, force);
@@ -58,27 +59,28 @@ pub fn cmd_inspect(file: &str, flank: Option<&str>, json: bool) {
         eprintln!("Error reading '{file}': {e}");
         std::process::exit(1);
     });
-    // Lines with anything but A, C, G and T are left out.
-    let (mut strands, _) = parse_sequences(&text, true).unwrap_or_else(|e| {
-        eprintln!("Error parsing '{file}': {e}");
+    let fail = |message: String| -> ! {
+        eprintln!("{message}");
         std::process::exit(1);
-    });
-    if let Some(flank) = flank {
-        let flanks = nucle_hardware::order_sheet::Flanks::parse(flank).unwrap_or_else(|e| {
-            eprintln!("{e}");
-            std::process::exit(1);
-        });
-        strands = strands.iter().filter_map(|s| DnaStrand::from_str(flanks.strip(&s.to_string())).ok()).collect();
+    };
+    // Lines with anything but A, C, G and T are left out.
+    let (reads, _) = parse_sequences(&text, true).unwrap_or_else(|e| fail(format!("Error parsing '{file}': {e}")));
+    let flanks = flank.map(|text| crate::restore_cli::flank_pair(text).unwrap_or_else(|e| fail(e)));
+    let (strands, _) = inside_flanks(&reads, flanks.as_ref());
+    if strands.is_empty() {
+        fail(format!("none of the {} strands carried the primer sites given", reads.len()));
     }
-    let header = match ArchiveHeader::from_strands(&strands) {
+    let headers = read_headers(&strands);
+    let count = headers.len();
+    let (header, problems) = merged(headers);
+    let header = match header.ok_or_else(|| problems.first().cloned().unwrap_or_default()) {
         Ok(h) => h,
         Err(e) => {
             eprintln!("No usable archive header in {} strands: {e}", strands.len());
             std::process::exit(1);
         }
     };
-    let headers = ArchiveHeader::every_from_strands(&strands);
-    for why in headers.iter().filter_map(|h| h.as_ref().err()) {
+    for why in &problems {
         eprintln!("Note: another archive header among the strands cannot be read: {why}");
     }
     if json {
@@ -86,8 +88,8 @@ pub fn cmd_inspect(file: &str, flank: Option<&str>, json: bool) {
         return;
     }
     println!("Archive header recovered from {} strands", strands.len());
-    if headers.len() > 1 {
-        println!("  {} headers, one for each order in the tube; the files below are of all that can be read", headers.len());
+    if count > 1 {
+        println!("  {count} headers, one for each order in the tube; the files below are of all that can be read");
     }
     println!("  default codec:  {}", codec_name(header.codec));
     println!("  strand length:  {} nt", header.strand_len);
@@ -105,6 +107,9 @@ pub fn cmd_inspect(file: &str, flank: Option<&str>, json: bool) {
             f.parity_strands,
             hash
         );
+        if let Some(pair) = f.primer {
+            println!("      primer pair {pair} of the library");
+        }
         if let Some(why) = f.impossible() {
             println!("      these counts cannot be right: {why}");
         } else if let Some(note) = f.unusual() {

@@ -16,6 +16,7 @@ pub mod file;
 pub mod catalog;
 pub mod syscall;
 pub mod restore;
+pub mod header;
 pub mod export;
 pub mod migrate;
 pub mod audit;
