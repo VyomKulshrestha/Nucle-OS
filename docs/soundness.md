@@ -256,6 +256,9 @@ reported effect, and no fault was recorded. It runs two sets of programs:
   - values bound from a `match`, a `?` or another name and then put to use by
     their type: an enum matched again, a `Result` unwrapped again, a closure
     called, a pool stored into or deleted from;
+  - a store and a delete in the arms of a `match` whose pool is a parameter,
+    called with a declared pool, a simulated one, or one declared in the body
+    of a function, where only the run finds that it holds no files;
   - `test` blocks that call things, run the way `nucle test` runs them, with
     the same names bound again further down;
   - names used again: a closure bound by `let`, a parameter, a pattern or

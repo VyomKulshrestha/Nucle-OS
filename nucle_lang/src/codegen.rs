@@ -574,7 +574,7 @@ fn resolve_pool<'a>(pool: &'a str, env: &'a Names<Value>) -> Option<&'a str> {
 /// Why nothing can be stored in or deleted from a pool `resolve_pool` found
 /// nothing for.
 fn holds_no_files(pool: &str) -> String {
-    format!("'{pool}' is a simulated, synthesized, sequenced or recovered pool, which holds no files; name a declared pool")
+    format!("'{pool}' is a simulated, synthesized, sequenced or recovered pool, or one declared inside a function, and holds no files; name a pool the program declares")
 }
 
 /// The declaration of the pool called `name`. Only the program's own pools

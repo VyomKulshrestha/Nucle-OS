@@ -933,10 +933,11 @@ impl Gen {
 
     /// A `let` whose value comes out of a `match`, a `?` or another name, and
     /// then what its type allows done with it: an enum matched again, a
-    /// `Result` unwrapped again, a closure called, a pool stored into.
+    /// `Result` unwrapped again, a closure called, a pool stored into, which
+    /// may be one that holds no files.
     fn bound_from(&mut self, indent: &str, in_result_fn: bool) -> String {
         let (file, v) = (self.file(), self.name("done"));
-        match self.rng.gen_range(0..4) {
+        match self.rng.gen_range(0..5) {
             0 => {
                 let (first, second) = (self.name("job"), self.name("job"));
                 let (f, g) = (self.quiet_call(), self.quiet_call());
@@ -953,7 +954,21 @@ impl Gen {
                 let op = if self.chance(0.5) { format!("delete {file} from {again}{confirm}") } else { format!("store {file} into {again}") };
                 format!("{indent}let {again}: Pool<{profile}> = {pool}\n{indent}{op}\n")
             }
-            2 if in_result_fn => {
+            // A pool of the program, or one that holds no files, which only a
+            // run finds where the store and the delete are in an arm.
+            2 => {
+                let (inner, kept, gone) = (self.name("inner"), self.name("kept"), self.name("gone"));
+                let (declared, pool) = match self.rng.gen_range(0..4) {
+                    0 | 1 => (String::new(), "p0"),
+                    2 => (String::new(), "noisy"),
+                    _ => (format!("{indent}pool {inner}: DnaPool {{ codec: Ternary, redundancy: 3x, profile: Illumina }}\n"), inner.as_str()),
+                };
+                format!(
+                    "{declared}{indent}let {kept}: Result<DnaFile, Str> = puts(store {file} into p0, {pool})\n\
+                     {indent}let {gone}: Result<Void, Str> = wipes({kept}, {pool})\n"
+                )
+            }
+            3 if in_result_fn => {
                 let (once, twice) = (self.name("once"), self.name("twice"));
                 format!("{indent}let {once}: Result<DnaFile, Str> = deeper()?\n{indent}let {twice}: DnaFile = {once}?\n")
             }
@@ -1103,6 +1118,8 @@ impl Gen {
              fn wipe() returns Void {\n    delete \"f0.txt\" from p0 confirm physical_key\n}\n\
              fn deeper() returns Result<Result<DnaFile, Str>, Str> {\n    let kept: Result<DnaFile, Str> = store \"f1.txt\" into p0\n    let both: Result<Result<DnaFile, Str>, Str> = Ok(kept)\n}\n\
              fn note(r: Void) returns Void { }\n\
+             fn puts(r: Result<DnaFile, Str>, t: Pool<Illumina>) returns Result<DnaFile, Str> {\n    let kept: Result<DnaFile, Str> = match r {\n        Ok(f) => store f into t,\n        Err(why) => store \"f3.txt\" into t,\n    }\n}\n\
+             fn wipes(r: Result<DnaFile, Str>, t: Pool<Illumina>) returns Result<Void, Str> {\n    let gone: Result<Void, Str> = match r {\n        Ok(f) => delete f from t confirm physical_key,\n        Err(why) => delete \"f3.txt\" from t confirm physical_key,\n    }\n}\n\
              fn pick_file() returns File {\n    let g: File = \"f0.txt\"\n}\n\
              fn drop_result(r: Result<Void, Str>) returns Void { }\n\
              fn file_result(r: Result<DnaFile, Str>) returns Void { }\n\
