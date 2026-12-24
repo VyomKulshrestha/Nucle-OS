@@ -90,8 +90,9 @@ pub struct RunTrace {
     /// Every `synthesise` and `sequence` the run came to, in order. It does
     /// nothing for one, so what a lab is asked for has to be read from here.
     pub asked: Vec<Asked>,
-    /// The files a pipeline's `verify roundtrip` read back, by `<pool>/<name>`.
-    pub checked: Vec<String>,
+    /// The files a pipeline's `verify roundtrip` read back, by `<pool>/<name>`,
+    /// each with how many of `effects` came before that.
+    pub checked: Vec<(usize, String)>,
     /// The statement that failed, if the run did: the one furthest in, in the
     /// function or closure it is in.
     pub failed_at: Option<Span>,
@@ -927,7 +928,11 @@ fn exec_pipeline(pipeline: &PipelineDecl, env: &Names<Value>, sight: Sight<'_>, 
                     return Err(Failure::Err(format!("roundtrip verification failed for '{path}'")));
                 }
                 steps.push(format!("✓ verify roundtrip: '{path}' recovered exactly"));
-                RUN_TRACE.with(|t| t.borrow_mut().checked.push(path));
+                RUN_TRACE.with(|t| {
+                    let mut trace = t.borrow_mut();
+                    let before = trace.effects.len();
+                    trace.checked.push((before, path));
+                });
             }
             MirOp::PoolSchema { .. } | MirOp::ProbabilisticBind { .. } | MirOp::Retrieve { .. } | MirOp::Delete { .. } => {
                 unreachable!("a pipeline only stores and verifies")

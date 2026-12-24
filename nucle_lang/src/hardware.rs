@@ -74,7 +74,8 @@ pub fn collect_hardware_requests(program: &Program) -> Vec<HardwareRequest> {
     let ops = lower_program(program).ops;
     let steps: Vec<Option<Step>> = ops.iter().map(Step::of).collect();
     let needed = to_carry_out(&steps);
-    ops.into_iter()
+    let requests = ops
+        .into_iter()
         .zip(needed)
         .filter(|(_, needed)| *needed)
         .flat_map(|(op, _)| -> Vec<HardwareRequest> {
@@ -145,7 +146,23 @@ pub fn collect_hardware_requests(program: &Program) -> Vec<HardwareRequest> {
                 _ => Vec::new(),
             }
         })
-        .collect()
+        .collect();
+    one_check_each(requests)
+}
+
+/// A pipeline that runs twice has its file made once, and looked at once:
+/// leaves out each check of a file that nothing has asked for since the last.
+fn one_check_each(mut requests: Vec<HardwareRequest>) -> Vec<HardwareRequest> {
+    let mut unchecked: HashSet<String> = HashSet::new();
+    requests.retain(|request| match &request.detail {
+        RequestType::Synthesis { file_name, .. } => {
+            unchecked.insert(file_name.clone());
+            true
+        }
+        RequestType::Qc { file_name, .. } => unchecked.remove(file_name),
+        RequestType::Sequencing { .. } | RequestType::Destructive { .. } | RequestType::Recovery { .. } => true,
+    });
+    requests
 }
 
 /// `file` is the file's name in its pool, `<pool>/<file>`, here and in
@@ -295,7 +312,6 @@ pub fn requests_of_program(plan: &mut crate::codegen::CompiledPlan, base_dir: &s
     let bindings = Program { declarations: plan.program.declarations.iter().filter(|d| !written(d)).cloned().collect() };
     let trace = crate::codegen::take_run_trace();
     let mut requests = collect_hardware_requests(&bindings);
-    requests.extend(trace.checked.into_iter().map(check_of));
     let done = trace.effects;
     let steps: Vec<Option<Step>> = done
         .iter()
@@ -305,7 +321,11 @@ pub fn requests_of_program(plan: &mut crate::codegen::CompiledPlan, base_dir: &s
         })
         .collect();
     batch.notes.extend(made_for_nothing(&steps));
-    for (step, needed) in steps.iter().zip(to_carry_out(&steps)) {
+    let mut checked = trace.checked.into_iter().peekable();
+    for (at, (step, needed)) in steps.iter().zip(to_carry_out(&steps)).enumerate() {
+        while let Some((_, file)) = checked.next_if(|(before, _)| *before <= at) {
+            requests.push(check_of(file));
+        }
         let Some(Step { deletes, file }) = step.as_ref().filter(|_| needed) else { continue };
         if *deletes {
             requests.push(destruction_of(file.clone()));
@@ -323,6 +343,8 @@ pub fn requests_of_program(plan: &mut crate::codegen::CompiledPlan, base_dir: &s
         let profile = profile.ok_or_else(|| format!("'{file}' was stored into a pool the program does not declare"))?;
         requests.push(synthesis_of(file.clone(), profile));
     }
+    requests.extend(checked.map(|(_, file)| check_of(file)));
+    let requests = one_check_each(requests);
     // A `synthesise` asks for what its pool holds, so the requests for the
     // pool's files cover it. Of any other, only the value of a `let` at the top
     // level has a request of its own.

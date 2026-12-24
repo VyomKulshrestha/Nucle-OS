@@ -206,6 +206,30 @@ fn a_test_and_a_check_in_a_function_are_not_left_out_silently() {
     assert_eq!(batch(&dir), ["Pure cold/a.txt", "Synthesis cold/a.txt"]);
 }
 
+/// The file is made once however often the pipeline runs, and one check of it
+/// is enough. A copy made after a delete is another.
+#[test]
+fn a_file_is_checked_once_for_each_time_it_is_made() {
+    let dir = scratch("checks");
+    let pipeline = "pipeline NAME { encode \"a.txt\" using Hedges, store into cold, verify roundtrip }\n";
+    let (one, two) = (pipeline.replace("NAME", "one"), pipeline.replace("NAME", "two"));
+    let delete = "delete \"a.txt\" from cold confirm physical_key\n";
+    let f = format!("fn f() returns Void {{\n{one}}}\n");
+    for (program, expected) in [
+        (format!("{f}let x: Void = f()\nlet y: Void = f()\n"), vec!["Synthesis cold/a.txt", "Pure cold/a.txt"]),
+        (format!("{one}{two}"), vec!["Synthesis cold/a.txt", "Pure cold/a.txt"]),
+        (format!("{f}let x: Void = f()\n{delete}let y: Void = f()\n"), vec!["Destructive cold/a.txt", "Synthesis cold/a.txt", "Pure cold/a.txt"]),
+        (format!("{one}{delete}{two}"), vec!["Destructive cold/a.txt", "Synthesis cold/a.txt", "Pure cold/a.txt"]),
+    ] {
+        let out = export(&dir, &["a.txt"], &program);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let requests: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("batch.json")).unwrap()).unwrap();
+        // In the order of the batch: a file is made before it is looked at.
+        let asked: Vec<String> = requests.as_array().unwrap().iter().filter(|r| r["target"] != "archive header").map(|r| format!("{} {}", r["effect"].as_str().unwrap(), r["target"].as_str().unwrap())).collect();
+        assert_eq!(asked, expected, "{program}");
+    }
+}
+
 /// The batch asks for no copy to be made that is to be destroyed.
 #[test]
 fn a_file_that_is_deleted_again_is_named() {
