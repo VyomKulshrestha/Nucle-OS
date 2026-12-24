@@ -3763,7 +3763,10 @@ impl TypeChecker {
             let found_before = waiting.borrow().len();
             let as_declared = Rc::new(noted.take());
             let mut body = callee.body.clone();
-            with_profiles(&mut body, &substitution, &mut HashMap::new());
+            // Those it can name from around it, unless a parameter hides them.
+            let mut generic_around: HashMap<String, Vec<String>> = scope.generic_closures.iter().map(|(name, closure)| (name.to_string(), closure.decl.type_params.clone())).collect();
+            callee.params.iter().for_each(|param| drop(generic_around.remove(&param.name)));
+            with_profiles(&mut body, &substitution, &mut generic_around);
             let mut found = raised(check(&params(substitute), &HashMap::new(), body, Instances { as_declared: as_declared.clone(), waiting: Some(waiting.clone()), ..Default::default() }));
             // 1.0 left the types of closures as they are written, so a pool of
             // another profile went into one unseen. What it took is warned of.

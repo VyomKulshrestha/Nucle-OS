@@ -407,6 +407,7 @@ fn closures_in_a_generic_body_take_the_profile_of_the_call() {
         ("one in another", "let c: Fn() -> Fn() -> Pool<P> = fn() -> Fn() -> Pool<P> { let d: Fn() -> Pool<P> = fn() -> Pool<P> { let r: Pool<P> = q } }\n    let d: Fn() -> Pool<P> = c()\n    let out: Pool<P> = d()"),
         ("a second name", "let c: Fn() -> Pool<P> = fn() -> Pool<P> { let r: Pool<P> = q }\n    let d: Fn() -> Pool<P> = c\n    let out: Pool<P> = d()"),
         ("a generic one", "let c: Fn(Pool<P>) -> Pool<P> = fn<P>(s: Pool<P>) -> Pool<P> { let r: Pool<P> = s }\n    let d: Fn(Pool<P>) -> Pool<P> = c\n    let out: Pool<P> = c(q)"),
+        ("a second name for a generic one around it", "let c: Fn(Pool<P>) -> Pool<P> = fn<P>(s: Pool<P>) -> Pool<P> { let r: Pool<P> = s }\n    let h: Fn(Pool<P>) -> Pool<P> = fn<P>(s: Pool<P>) -> Pool<P> {\n        let d: Fn(Pool<P>) -> Pool<P> = c\n        let r: Pool<P> = d(s)\n    }\n    let out: Pool<P> = h(q)"),
         ("one that is passed on", "let c: Fn() -> Pool<P> = fn() -> Pool<P> { let r: Pool<P> = q }\n    let out: Pool<P> = apply(q, c)"),
         ("one that is passed on first", "let out: Pool<P> = apply_first(fn() -> Pool<P> { let r: Pool<P> = q }, q)"),
         ("one that a function makes", "let c: Fn() -> Pool<P> = making(q)\n    let out: Pool<P> = c()"),
