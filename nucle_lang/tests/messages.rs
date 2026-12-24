@@ -41,8 +41,8 @@ fn every_statement_that_does_not_parse_is_reported() {
         ("let x: Str\nstore \"a\" into a\nlet y: = \"b\"\n", vec![1, 3]),
         // A bracket that is not closed ends with the statement, or the file.
         ("pool a: DnaPool { codec: Ternary, redundancy: 4x\npool b: DnaPool { codec: Ternary, redundancy: 4x, profile: Ilumina }\nstore \"a\" into a\n", vec![2, 2]),
-        ("fn f() returns Void {\n    store \"a\" into a\nfn g() returns Void {\n    stroe \"b\" into a\n}\n", vec![4, 6]),
-        ("fn f() returns Void {\n    if 1 < 2 {\n", vec![3]),
+        ("fn f() returns Void {\n    store \"a\" into a\nfn g() returns Void {\n    stroe \"b\" into a\n}\n", vec![4, 5]),
+        ("fn f() returns Void {\n    if 1 < 2 {\n", vec![2]),
         // One too many is one mistake.
         ("store \"a\" into a\n}\nstore \"b\" into a\nstroe \"c\" into a\n", vec![2, 4]),
         // Without indentation.
@@ -232,4 +232,29 @@ fn what_is_missing_at_the_end_of_a_line_is_missing_there() {
     ] {
         assert!(nucle_lang::check_source(program).ok, "{:?}", nucle_lang::check_source(program).diagnostics);
     }
+}
+
+/// The end of the file was told "expected declaration", with a list of all there
+/// are, and the block that has no end was not named.
+#[test]
+fn a_block_without_an_end_is_named() {
+    let ends = |line: usize, more: &str| format!("a '}}' is missing: the file ends inside the block that opens on line {line}{more}");
+    let one_more = ", and 1 more around it";
+    for (source, line, message) in [
+        ("fn f() returns Void {\n    let x: Str = \"a\"\n    if 1 < 2 {\n        let y: Str = \"b\"\n\n", 4, ends(3, one_more)),
+        ("fn f() returns Void {\n    let x: Str = \"a\"\nfn g() returns Void {\n}\n", 4, ends(1, "")),
+        ("let c: Fn() -> Void = fn() -> Void {\n", 1, ends(1, "")),
+        ("test \"t\" {\n    for x in [\"a\"] {\n    }\n", 3, ends(1, "")),
+        ("pool a: DnaPool {\n    codec: Ternary,\n", 2, ends(1, "")),
+        ("enum E {\n    A,\n    B\n", 3, ends(1, "")),
+        ("import { clear", 1, ends(1, "")),
+        ("enum E { A, B }\nlet s: Str = match E::A {\n    A => \"a\",\n", 3, ends(2, "")),
+        ("pipeline p {\n    encode \"a\" using Ternary,\n", 2, ends(1, "")),
+    ] {
+        let found: Vec<(usize, String)> = nucle_lang::check_source(source).diagnostics.into_iter().map(|d| (d.span.line, d.message)).collect();
+        assert!(matches!(&found[..], [(at, said)] if *at == line && said.contains(&message)), "{found:?}\n{source}");
+    }
+    // What a statement still wants comes first.
+    let wants = nucle_lang::check_source("fn f() returns Void {\n    let x: Str =\n").diagnostics;
+    assert!(wants[0].message.contains("expected expression"), "{wants:?}");
 }

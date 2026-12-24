@@ -353,7 +353,7 @@ impl Parser {
     /// same way `parse_program`/`parse_function_decl` already do.
     fn parse_declaration_block(&mut self) -> Result<Vec<Declaration>, ParseError> {
         let mut declarations = Vec::new();
-        while !self.check(TokenKind::RBrace) {
+        while !self.closes() {
             if self.consume_comma() {
                 continue;
             }
@@ -466,7 +466,7 @@ impl Parser {
 
         self.expect(TokenKind::LBrace, "'{' to start function body")?;
         let mut body = Vec::new();
-        while !self.check(TokenKind::RBrace) {
+        while !self.closes() {
             if self.consume_comma() {
                 continue;
             }
@@ -491,7 +491,7 @@ impl Parser {
         self.expect_ident_text("import")?;
         self.expect(TokenKind::LBrace, "'{' after import")?;
         let mut items = Vec::new();
-        while !self.check(TokenKind::RBrace) {
+        while !self.closes() {
             let name = self.expect_ident_any("import item")?;
             let alias = if self.check_ident("as") {
                 self.advance();
@@ -500,7 +500,7 @@ impl Parser {
                 None
             };
             items.push(ImportItem { name, alias });
-            if !self.consume_comma() && !self.check(TokenKind::RBrace) {
+            if !self.consume_comma() && !self.closes() {
                 return Err(self.missing_at(self.index, "expected ',' or '}' in import list"));
             }
         }
@@ -525,7 +525,7 @@ impl Parser {
         let mut storage = None;
         let mut given = Given::default();
 
-        while !self.check(TokenKind::RBrace) {
+        while !self.closes() {
             let at = self.index;
             let key = self.expect_ident_any("pool property")?;
             self.expect(TokenKind::Colon, "':' after pool property")?;
@@ -591,7 +591,7 @@ impl Parser {
         let name = self.expect_ident_any("enum name")?;
         self.expect(TokenKind::LBrace, "'{' after enum name")?;
         let mut variants = Vec::new();
-        while !self.check(TokenKind::RBrace) {
+        while !self.closes() {
             let variant_start = self.start_span();
             let variant_name = self.expect_ident_any("variant name")?;
             let payload = if self.check(TokenKind::LParen) {
@@ -603,7 +603,7 @@ impl Parser {
                 None
             };
             variants.push(EnumVariant { name: variant_name, payload, span: self.span_since(variant_start) });
-            if !self.consume_comma() && !self.check(TokenKind::RBrace) {
+            if !self.consume_comma() && !self.closes() {
                 return Err(self.missing_at(self.index, "expected ',' or '}' in enum variant list"));
             }
         }
@@ -1147,9 +1147,9 @@ impl Parser {
         let scrutinee = self.parse_expr()?;
         self.expect(TokenKind::LBrace, "'{' to open match arms")?;
         let mut arms = Vec::new();
-        while !self.check(TokenKind::RBrace) {
+        while !self.closes() {
             arms.push(self.parse_match_arm()?);
-            if !self.consume_comma() && !self.check(TokenKind::RBrace) {
+            if !self.consume_comma() && !self.closes() {
                 return Err(self.missing_at(self.index, "expected ',' or '}' between match arms"));
             }
         }
@@ -1249,7 +1249,7 @@ impl Parser {
         let return_type = self.parse_type_expr()?;
         self.expect(TokenKind::LBrace, "'{' to start closure body")?;
         let mut body = Vec::new();
-        while !self.check(TokenKind::RBrace) {
+        while !self.closes() {
             if self.consume_comma() {
                 continue;
             }
@@ -1320,7 +1320,7 @@ impl Parser {
         self.expect(TokenKind::LBrace, "'{' to start store options")?;
         let mut options = StoreOptions::default();
         let mut given = Given::default();
-        while !self.check(TokenKind::RBrace) {
+        while !self.closes() {
             let at = self.index;
             if self.check_ident("expect") {
                 self.advance();
@@ -1384,7 +1384,7 @@ impl Parser {
         let mut given = Given::default();
         if self.check(TokenKind::LBrace) {
             self.advance();
-            while !self.check(TokenKind::RBrace) {
+            while !self.closes() {
                 let at = self.index;
                 if self.check_ident("expect") {
                     self.advance();
@@ -1425,7 +1425,7 @@ impl Parser {
         if self.check_ident("where") {
             self.advance();
             self.expect(TokenKind::LBrace, "'{' to start query")?;
-            while !self.check(TokenKind::RBrace) {
+            while !self.closes() {
                 query.push(self.parse_query_predicate()?);
                 self.consume_comma();
             }
@@ -1496,7 +1496,7 @@ impl Parser {
         let name = self.expect_ident_any("pipeline name")?;
         self.expect(TokenKind::LBrace, "'{' to start pipeline")?;
         let mut steps = Vec::new();
-        while !self.check(TokenKind::RBrace) {
+        while !self.closes() {
             if self.check_ident("encode") {
                 self.advance();
                 let path = self.expect_string("path to encode")?;
@@ -1622,12 +1622,36 @@ impl Parser {
             self.advance();
             Ok(())
         } else {
-            Err(self.missing_at(self.index, format!("expected {}", what)))
+            Err(if self.is_eof() && kind == TokenKind::RBrace { self.unclosed() } else { self.missing_at(self.index, format!("expected {}", what)) })
         }
     }
 
     fn check(&self, kind: TokenKind) -> bool {
         std::mem::discriminant(&self.peek().kind) == std::mem::discriminant(&kind)
+    }
+
+    /// Whether what a `{` opened ends here, or the file does. The `}` is asked
+    /// for after that.
+    fn closes(&self) -> bool {
+        self.is_eof() || self.check(TokenKind::RBrace)
+    }
+
+    /// The file ends where a `}` is wanted.
+    #[cold]
+    #[inline(never)]
+    fn unclosed(&self) -> ParseError {
+        // The innermost one that is still open is what the parser is in.
+        let mut open: Vec<usize> = Vec::new();
+        for (at, token) in self.tokens.iter().enumerate() {
+            match token.kind {
+                TokenKind::LBrace => open.push(at),
+                TokenKind::RBrace => drop(open.pop()),
+                _ => {}
+            }
+        }
+        let opened = open.last().map_or(0, |&at| self.tokens[at].line);
+        let more = if open.len() > 1 { format!(", and {} more around it", open.len() - 1) } else { String::new() };
+        self.missing_at(self.index, format!("a '}}' is missing: the file ends inside the block that opens on line {opened}{more}"))
     }
 
     fn check_ident(&self, expected: &str) -> bool {
