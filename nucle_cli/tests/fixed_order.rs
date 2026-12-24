@@ -52,9 +52,21 @@ fn a_program_logs_the_same_run_twice() {
     }
     program.push_str("retrieve from p where { type = \"txt\" }\n");
     std::fs::write(dir.join("p.nsl"), program).unwrap();
-    // The ids of archives hold the time they were made.
-    let first = nucle(&dir, &["run", "p.nsl"]);
+    // The ids of archives hold the second they were made in, so they are left
+    // out, and the runs are more than a second apart to show that they are.
+    let log = || {
+        let log = nucle(&dir, &["run", "p.nsl"]);
+        let mut parts = log.split("ID: archive-");
+        let mut kept = parts.next().unwrap().to_string();
+        for part in parts {
+            kept.push_str(part.trim_start_matches(|c: char| c.is_ascii_hexdigit()));
+        }
+        kept
+    };
+    let first = log();
+    assert!(first.contains("(, "), "no archive id was left out: {first}");
     for _ in 0..3 {
-        assert!(nucle(&dir, &["run", "p.nsl"]) == first, "two runs logged differently");
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        assert_eq!(log(), first, "two runs logged differently");
     }
 }
