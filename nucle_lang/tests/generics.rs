@@ -394,3 +394,52 @@ let also: Void = keep(nanopore_archive)
     );
     assert!(diagnostic_codes(&src).is_empty(), "{:?}", diagnostics(&src));
 }
+
+/// The closures of a generic body kept `Pool<P>` in their types where the rest
+/// of it had the call's profile, so every call was refused.
+#[test]
+fn closures_in_a_generic_body_take_the_profile_of_the_call() {
+    let reads = "let one: Pool<Illumina, 0.35%> = simulate illumina_archive under Illumina\nlet other: Pool<Nanopore, 5%> = simulate nanopore_archive under Nanopore\n";
+    let called = |name: &str| format!("let x: Pool<Illumina> = {name}(one)\nlet y: Pool<Nanopore> = {name}(other)\nassert x < 0.4 && y > 4.9\n");
+    for (what, body) in [
+        ("one that gives back what it captures", "let c: Fn() -> Pool<P> = fn() -> Pool<P> { let r: Pool<P> = q }\n    let out: Pool<P> = c()"),
+        ("one that takes a pool", "let c: Fn(Pool<P>) -> Pool<P> = fn(s: Pool<P>) -> Pool<P> { let r: Pool<P> = s }\n    let out: Pool<P> = c(q)"),
+        ("one in another", "let c: Fn() -> Fn() -> Pool<P> = fn() -> Fn() -> Pool<P> { let d: Fn() -> Pool<P> = fn() -> Pool<P> { let r: Pool<P> = q } }\n    let d: Fn() -> Pool<P> = c()\n    let out: Pool<P> = d()"),
+        ("a second name", "let c: Fn() -> Pool<P> = fn() -> Pool<P> { let r: Pool<P> = q }\n    let d: Fn() -> Pool<P> = c\n    let out: Pool<P> = d()"),
+        ("a generic one", "let c: Fn(Pool<P>) -> Pool<P> = fn<P>(s: Pool<P>) -> Pool<P> { let r: Pool<P> = s }\n    let d: Fn(Pool<P>) -> Pool<P> = c\n    let out: Pool<P> = c(q)"),
+        ("one that is passed on", "let c: Fn() -> Pool<P> = fn() -> Pool<P> { let r: Pool<P> = q }\n    let out: Pool<P> = apply(q, c)"),
+        ("one that is passed on first", "let out: Pool<P> = apply_first(fn() -> Pool<P> { let r: Pool<P> = q }, q)"),
+        ("one that a function makes", "let c: Fn() -> Pool<P> = making(q)\n    let out: Pool<P> = c()"),
+        ("one in a `Result`", "let r: Result<Fn() -> Pool<P>, Str> = Ok(making(q))\n    let out: Pool<P> = match r { Ok(c) => c(), Err(why) => same(q) }"),
+    ] {
+        let source = format!(
+            "{POOLS}fn same<P>(q: Pool<P>) returns Pool<P> {{\n    let r: Pool<P> = q\n}}\n\
+             fn apply<Q>(q: Pool<Q>, k: Fn() -> Pool<Q>) returns Pool<Q> {{\n    let r: Pool<Q> = k()\n}}\n\
+             fn apply_first<Q>(k: Fn() -> Pool<Q>, q: Pool<Q>) returns Pool<Q> {{\n    let r: Pool<Q> = k()\n}}\n\
+             fn making<Q>(q: Pool<Q>) returns Fn() -> Pool<Q> {{\n    let c: Fn() -> Pool<Q> = fn() -> Pool<Q> {{ let r: Pool<Q> = q }}\n}}\n\
+             fn keep<P>(q: Pool<P>) returns Pool<P> {{\n    {body}\n}}\n{reads}{}",
+            called("keep")
+        );
+        let found = diagnostics(&source);
+        assert!(found.iter().all(|d| d.code == "E-RATE-UNKNOWN"), "{what}: {found:?}\n{source}");
+        let dir = std::env::temp_dir();
+        nucle_lang::execute_program(&mut nucle_vfs::syscall::NucleOS::new(1), &mut nucle_lang::compile(&source).unwrap(), &dir).unwrap();
+        assert!(nucle_lang::take_run_trace().faults.is_empty(), "{what}");
+    }
+}
+
+/// 1.0 took a closure of a generic body for one that takes a pool of any
+/// profile. Where a call passes it one of another, that is a warning, since the
+/// program ran.
+#[test]
+fn a_pool_of_another_profile_for_a_closure_of_a_generic_body_is_warned_of() {
+    let source = format!(
+        "{POOLS}let clean: Pool<Illumina, 0.35%> = simulate illumina_archive under Illumina\nlet reads: Pool<Nanopore, 5%> = simulate nanopore_archive under Nanopore\n\
+         fn act<P>(q: Pool<P>) returns Void {{\n    let c: Fn(Pool<P>) -> Void = fn(s: Pool<P>) -> Void {{ }}\n    let x: Void = c(clean)\n}}\nlet fine: Void = act(clean)\nlet x: Void = act(reads)\n"
+    );
+    let found = diagnostics(&source);
+    assert!(
+        matches!(&found[..], [one] if one.level == nucle_lang::DiagnosticLevel::Warning && one.code == "E-ARG-TYPE-MISMATCH" && one.message.starts_with("in act<P = Nanopore>, line ")),
+        "{found:?}"
+    );
+}

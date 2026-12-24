@@ -1917,8 +1917,7 @@ impl TypeChecker {
                     let return_type = function.return_type.clone();
                     // Reuse the existing call validator for arity,
                     // Pool/Fn arguments, generics, and suggestions.
-                    let _ = self.infer_expr(&binding.expr, binding.span);
-                    return_type
+                    self.type_given(&binding.expr, return_type, binding.span)
                 } else {
                     // Produces the established E-FUNCTION-UNDECLARED path.
                     let _ = self.infer_expr(&binding.expr, binding.span);
@@ -2484,7 +2483,7 @@ impl TypeChecker {
             // that reports, the value is still of this enum, so a later
             // `match` on it is not reported a second time.
             (Some(TypeExpr::Fn(params, ret, _)), Some(payload_expr)) => {
-                self.check_fn_typed_arg(params, ret, payload_expr, &format!("{enum_name}::{variant}"), span);
+                self.check_fn_typed_arg(params, ret, payload_expr, &format!("{enum_name}::{variant}"), &HashMap::new(), span);
                 Some(TypeExpr::Enum(enum_name.to_string()))
             }
             (Some(expected_ty), Some(payload_expr)) => match self.infer_payload_type(payload_expr, Some(expected_ty), span) {
@@ -2554,6 +2553,14 @@ impl TypeChecker {
         }
     }
 
+    /// The type of what `call` gives, a call of a function declared to return
+    /// `declared`: that, for this call's profiles.
+    fn type_given(&mut self, call: &Expr, declared: TypeExpr, span: Span) -> TypeExpr {
+        self.call_gave = None;
+        let _ = self.infer_expr(call, span);
+        self.call_gave.take().unwrap_or(declared)
+    }
+
     /// The type of `expr` where a closure is expected: a literal, a name for
     /// one, or what a call, a `?` or a `match` gives.
     fn closure_or_value_type(&mut self, expr: &Expr, span: Span) -> Option<TypeExpr> {
@@ -2611,7 +2618,9 @@ impl TypeChecker {
                 return self.check_closure_call_args(name, &type_params, &params, &return_type, args, span);
             }
             let return_type = self.lookup_function(name).map(|function| function.return_type.clone());
+            self.call_gave = None;
             let inferred_pool = self.infer_expr(expr, span);
+            let return_type = self.call_gave.take().or(return_type);
             // `consensus_vote`'s table entry carries a placeholder return
             // type (see `stdlib::consensus_vote_decl`); its real result is
             // the recovered pool `infer_expr` just computed.
@@ -2785,6 +2794,7 @@ impl TypeChecker {
         let mut substitution: HashMap<String, PoolState> = HashMap::new();
         // The pools among the arguments, by position.
         let mut passed: Vec<Option<ProbPoolType>> = Vec::new();
+        let mut closures = Vec::new();
         for (expected, arg) in param_types.iter().zip(args.iter()) {
             match expected {
                 TypeExpr::Pool(expected_pool) => {
@@ -2823,12 +2833,16 @@ impl TypeChecker {
                     continue;
                 }
                 TypeExpr::Fn(expected_params, expected_return, _) => {
-                    self.check_fn_typed_arg(expected_params, expected_return, arg, name, span);
+                    closures.push((expected_params, expected_return, arg));
                 }
                 TypeExpr::Void => self.check_void_argument(arg, name, false, span),
                 _ => self.check_value_argument(expected, arg, name, span),
             }
             passed.push(None);
+        }
+        // Now that the pools among them have said what each type parameter is.
+        for (expected_params, expected_return, arg) in closures {
+            self.check_fn_typed_arg(expected_params, expected_return, arg, name, &substitution, span);
         }
         for t in type_params {
             if !substitution.contains_key(t) {
@@ -2846,7 +2860,7 @@ impl TypeChecker {
                 self.check_instantiation(scope, &format!("closure {}", closure.number), &closure.decl, &substitution, span);
             }
         }
-        let returns = substitute_annotation(return_type, &substitution);
+        let returns = substitute(return_type, &substitution);
         if given_pool(&returns).is_none() {
             return Some(returns);
         }
@@ -3064,8 +3078,7 @@ impl TypeChecker {
                     // Scalar-returning calls still route through the
                     // shared call checker so nested calls cannot evade
                     // arity, generic, Pool, or argument validation.
-                    let _ = self.infer_expr(arg, span);
-                    Some(return_type)
+                    Some(self.type_given(arg, return_type, span))
                 } else {
                     let _ = self.infer_expr(arg, span);
                     None
@@ -3110,11 +3123,17 @@ impl TypeChecker {
     /// signature" and "not a closure at all" -- the same code an ordinary
     /// mismatched argument already reports. A ceiling on the parameter is
     /// `effects::check`'s to enforce.
-    fn check_fn_typed_arg(&mut self, expected_params: &[TypeExpr], expected_return: &TypeExpr, arg: &Expr, param_name: &str, span: Span) {
+    ///
+    /// `types` is what the call's type parameters stand for as far as that is
+    /// known. A closure of the type as it is written fits too: a generic one
+    /// has type parameters of its own, which are the same if their names are.
+    fn check_fn_typed_arg(&mut self, expected_params: &[TypeExpr], expected_return: &TypeExpr, arg: &Expr, param_name: &str, types: &HashMap<String, PoolState>, span: Span) {
         let before = self.report.diagnostics.len();
         match self.closure_or_value_type(arg, span) {
             Some(TypeExpr::Fn(actual_params, actual_return, _)) => {
-                if actual_params != expected_params || *actual_return != *expected_return {
+                let as_written = actual_params == expected_params && *actual_return == *expected_return;
+                let for_this_call = || actual_params.iter().eq(expected_params.iter().map(|ty| substitute(ty, types)).collect::<Vec<_>>().iter()) && *actual_return == substitute(expected_return, types);
+                if !as_written && !for_this_call() {
                     self.report.error(span, "E-ARG-TYPE-MISMATCH", format!(
                         "argument for parameter '{}' expects Fn({}) -> {}, but got Fn({}) -> {}",
                         param_name,
@@ -3214,6 +3233,7 @@ impl TypeChecker {
                 // completely untouched.
                 let mut substitution: HashMap<String, PoolState> = HashMap::new();
                 let mut passed: HashMap<String, ProbPoolType> = HashMap::new();
+                let mut closures = Vec::new();
                 // `name::<Illumina, Nanopore>(...)` -- explicit type
                 // arguments, seeded *before* the per-argument inference
                 // loop below so an explicit argument counts exactly like
@@ -3272,12 +3292,17 @@ impl TypeChecker {
                         self.check_argument_rate(expected_pool, inferred_arg.error_rate_percent, &format!("argument for parameter '{}' of '{}'", param.name, name), span);
                         passed.insert(param.name.clone(), inferred_arg);
                     } else if let TypeExpr::Fn(expected_params, expected_return, _) = &param.ty {
-                        self.check_fn_typed_arg(expected_params, expected_return, arg, &param.name, span);
+                        closures.push((expected_params, expected_return, arg, &param.name));
                     } else if param.ty != TypeExpr::Void {
                         self.check_value_argument(&param.ty, arg, &param.name, span);
                     } else {
                         self.check_void_argument(arg, &param.name, func.body.is_empty() && !self.functions.contains_key(name), span);
                     }
+                }
+                // Now that the pools among them have said what each type
+                // parameter is.
+                for (expected_params, expected_return, arg, param) in closures {
+                    self.check_fn_typed_arg(expected_params, expected_return, arg, param, &substitution, span);
                 }
 
                 // `consensus_vote`'s result genuinely depends on its
@@ -3314,7 +3339,7 @@ impl TypeChecker {
                     self.check_instantiation(scope, "function", &func, &substitution, span);
                 }
 
-                let returns = substitute_annotation(&func.return_type, &substitution);
+                let returns = substitute(&func.return_type, &substitution);
                 let in_1_0 = given_pool(&returns).and_then(|pool| pool.error_rate_percent).unwrap_or(0.0);
                 let returns = self.returned_type(&self.function_body(&func), returns, passed, span);
                 self.call_gave = Some(returns.clone());
@@ -3713,10 +3738,10 @@ impl TypeChecker {
             }
             checked.insert(key, untaken);
 
-            let check = |params: &[FnParam], types: &HashMap<String, PoolState>, instances: Instances| -> Vec<Diagnostic> {
+            let check = |params: &[FnParam], types: &HashMap<String, PoolState>, body: Vec<Declaration>, instances: Instances| -> Vec<Diagnostic> {
                 let mut checker = scope.clone();
                 checker.instances = instances;
-                checker.any_profile = types.is_empty();
+                checker.any_profile = std::ptr::eq(params, &callee.params[..]);
                 checker.type_substitution = types.clone();
                 if let TypeExpr::Result(ok, err) = &callee.return_type {
                     checker.enclosing_result_return = Some(((**ok).clone(), (**err).clone()));
@@ -3724,18 +3749,31 @@ impl TypeChecker {
                 for param in params {
                     checker.bind_param(param, callee.span);
                 }
-                checker.check_block(callee.body.clone());
+                checker.check_block(body);
                 checker.report.diagnostics
             };
             let noted = Rc::new(RefCell::new(HashSet::new()));
-            let generic = check(&callee.params, &HashMap::new(), Instances { noting: Some(noted.clone()), ..Default::default() });
-            let concrete_params: Vec<FnParam> = callee.params.iter().map(|p| FnParam { name: p.name.clone(), ty: substitute_pool_state(&p.ty, &substitution) }).collect();
+            let generic = check(&callee.params, &HashMap::new(), callee.body.clone(), Instances { noting: Some(noted.clone()), ..Default::default() });
+            let raised = |found: Vec<Diagnostic>| -> Vec<Diagnostic> {
+                found.into_iter().filter(|diagnostic| !generic.iter().any(|g| g.code == diagnostic.code && g.span == diagnostic.span)).collect()
+            };
+            let params = |with: fn(&TypeExpr, &HashMap<String, PoolState>) -> TypeExpr| -> Vec<FnParam> {
+                callee.params.iter().map(|p| FnParam { name: p.name.clone(), ty: with(&p.ty, &substitution) }).collect()
+            };
             let found_before = waiting.borrow().len();
-            let instances = Instances { as_declared: Rc::new(noted.take()), waiting: Some(waiting.clone()), ..Default::default() };
-            for diagnostic in check(&concrete_params, &substitution, instances) {
-                if generic.iter().any(|g| g.code == diagnostic.code && g.span == diagnostic.span) {
-                    continue;
+            let as_declared = Rc::new(noted.take());
+            let mut body = callee.body.clone();
+            with_profiles(&mut body, &substitution, &mut HashMap::new());
+            let mut found = raised(check(&params(substitute), &HashMap::new(), body, Instances { as_declared: as_declared.clone(), waiting: Some(waiting.clone()), ..Default::default() }));
+            // 1.0 left the types of closures as they are written, so a pool of
+            // another profile went into one unseen. What it took is warned of.
+            if found.iter().any(|d| d.level == DiagnosticLevel::Error) {
+                let in_1_0 = check(&params(substitute_pool_state), &substitution, callee.body.clone(), Instances { as_declared, waiting: Some(Rc::default()), ..Default::default() });
+                if !raised(in_1_0).iter().any(|d| d.level == DiagnosticLevel::Error) {
+                    found.iter_mut().for_each(|d| d.level = DiagnosticLevel::Warning);
                 }
+            }
+            for diagnostic in found {
                 let arrived = path.iter().try_fold(diagnostic, |diagnostic, step| match step {
                     Step::Call { instance, call } => Some(Diagnostic {
                         message: format!("in {}, line {}: {}", instance, diagnostic.span.line, diagnostic.message),
@@ -4331,8 +4369,8 @@ fn takes_name(body: &[Declaration], name: &str) -> bool {
 }
 
 /// A `let` annotation with its type parameters replaced by the profiles
-/// they stand for: a `Pool<P>`, also inside a `Result`. A `Fn(...)` type is
-/// left alone, since a generic closure's literal keeps its own `P`.
+/// they stand for, as NucleScript 1.0 did it: a `Pool<P>`, also inside a
+/// `Result`. It left a `Fn(...)` type alone (see `with_profiles`).
 fn substitute_annotation(ty: &TypeExpr, substitution: &HashMap<String, PoolState>) -> TypeExpr {
     match ty {
         TypeExpr::Result(ok, err) => {
@@ -4340,6 +4378,105 @@ fn substitute_annotation(ty: &TypeExpr, substitution: &HashMap<String, PoolState
         }
         _ => substitute_pool_state(ty, substitution),
     }
+}
+
+/// `ty` with its type parameters replaced by the profiles they stand for,
+/// wherever in it they are.
+fn substitute(ty: &TypeExpr, types: &HashMap<String, PoolState>) -> TypeExpr {
+    match ty {
+        TypeExpr::Result(ok, err) => TypeExpr::Result(Box::new(substitute(ok, types)), Box::new(substitute(err, types))),
+        TypeExpr::Fn(params, returns, ceiling) => TypeExpr::Fn(params.iter().map(|param| substitute(param, types)).collect(), Box::new(substitute(returns, types)), *ceiling),
+        _ => substitute_pool_state(ty, types),
+    }
+}
+
+/// Writes the body of a generic function or closure out for one call, with the
+/// profile that each type parameter stands for in its place, in the closures
+/// there too. A closure or function that declares a type parameter of its own
+/// keeps that, and so does the annotation of a name for one: `generic` has the
+/// names for such closures so far, and what they declare.
+fn with_profiles(body: &mut [Declaration], types: &HashMap<String, PoolState>, generic: &mut HashMap<String, Vec<String>>) {
+    for decl in body {
+        match decl {
+            Declaration::Let(binding) => {
+                let own = match &binding.expr {
+                    Expr::Closure { type_params, .. } => type_params.clone(),
+                    Expr::Variable(name) => generic.get(name).cloned().unwrap_or_default(),
+                    _ => Vec::new(),
+                };
+                binding.annotation = substitute(&binding.annotation, &without(types, &own));
+                closures_with_profiles(&mut binding.expr, types, generic);
+                if own.is_empty() {
+                    generic.remove(&binding.name);
+                } else {
+                    generic.insert(binding.name.clone(), own);
+                }
+            }
+            Declaration::Operation(Operation::Assert(assert)) => closures_with_profiles(&mut assert.condition, types, generic),
+            Declaration::If(d) => {
+                with_profiles(&mut d.then_branch, types, generic);
+                with_profiles(d.else_branch.as_deref_mut().unwrap_or_default(), types, generic);
+            }
+            Declaration::For(d) => with_profiles(&mut d.body, types, generic),
+            Declaration::Test(d) => with_profiles(&mut d.body, types, &mut generic.clone()),
+            Declaration::Function(d) => {
+                let types = without(types, &d.type_params);
+                d.params.iter_mut().for_each(|param| param.ty = substitute(&param.ty, &types));
+                d.return_type = substitute(&d.return_type, &types);
+                with_profiles(&mut d.body, &types, &mut HashMap::new());
+            }
+            Declaration::Operation(_)
+            | Declaration::Pipeline(_)
+            | Declaration::Import(_)
+            | Declaration::Pool(_)
+            | Declaration::Strand(_)
+            | Declaration::Sequence(_)
+            | Declaration::Enum(_) => {}
+        }
+    }
+}
+
+/// The same for the closures in an expression.
+fn closures_with_profiles(expr: &mut Expr, types: &HashMap<String, PoolState>, generic: &HashMap<String, Vec<String>>) {
+    let within = |inner: &mut Expr| closures_with_profiles(inner, types, generic);
+    match expr {
+        Expr::Closure { type_params, params, return_type, body, span: _ } => {
+            let types = without(types, type_params);
+            let mut generic = generic.clone();
+            for param in params {
+                param.ty = substitute(&param.ty, &types);
+                generic.remove(&param.name);
+            }
+            *return_type = substitute(return_type, &types);
+            with_profiles(body, &types, &mut generic);
+        }
+        Expr::FunctionCall { name: _, args, explicit_type_args: _ } => args.iter_mut().for_each(within),
+        Expr::Chain { op: _, terms } => terms.iter_mut().for_each(within),
+        Expr::BinaryOp { op: _, left, right } => {
+            within(left);
+            within(right);
+        }
+        Expr::Not(inner) | Expr::Try(inner) | Expr::Ok(inner) | Expr::Err(inner) => within(inner),
+        Expr::EnumConstruct { enum_name: _, variant: _, payload } => payload.iter_mut().for_each(|inner| within(inner)),
+        Expr::Match { scrutinee, arms } => {
+            within(scrutinee);
+            arms.iter_mut().for_each(|arm| within(&mut arm.body));
+        }
+        Expr::SimulatePool { .. }
+        | Expr::SynthesizePool { .. }
+        | Expr::SequencePool { .. }
+        | Expr::Variable(_)
+        | Expr::StringLiteral(_)
+        | Expr::Number(_)
+        | Expr::StoreExpr(_)
+        | Expr::RetrieveExpr(_)
+        | Expr::DeleteExpr(_) => {}
+    }
+}
+
+/// `types` for a scope that declares the type parameters `own` itself.
+fn without(types: &HashMap<String, PoolState>, own: &[String]) -> HashMap<String, PoolState> {
+    types.iter().filter(|(name, _)| !own.contains(name)).map(|(name, state)| (name.clone(), state.clone())).collect()
 }
 
 /// Resolves a generic function's return type for one specific call, by
