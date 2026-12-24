@@ -248,7 +248,7 @@ fn programs() -> Vec<Program> {
 
 /// `check` of each program, in order, a few at a time.
 fn each<T: Send>(programs: &[Program], check: impl Fn(&Program) -> T + Sync) -> Vec<T> {
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4)).min(std::env::var("RUST_TEST_THREADS").ok().and_then(|n| n.parse().ok()).unwrap_or(4));
     let check = &check;
     std::thread::scope(|scope| {
         let parts: Vec<_> = programs.chunks(programs.len().div_ceil(threads)).map(|part| scope.spawn(move || part.iter().map(check).collect::<Vec<T>>())).collect();
