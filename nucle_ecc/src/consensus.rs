@@ -46,6 +46,7 @@
 //! primary pass gives a reason to doubt itself.
 
 use nucle_codec::base::{DnaStrand, Nucleotide};
+use std::collections::HashMap;
 
 /// Result of consensus calling for a single strand.
 #[derive(Debug, Clone)]
@@ -76,16 +77,12 @@ const FIRST_BUDGET: u32 = 8;
 /// A partial-order alignment graph: a DAG of nucleotide nodes built up
 /// incrementally as reads are folded in.
 ///
-/// Edges (not nodes) carry the vote weight -- how many reads' realized
-/// path took that specific transition. That distinction matters for
-/// insertions: an inserted base is a real node like any other, but if only
-/// a minority of reads have it, the *direct* edge bypassing it (taken by
-/// the majority that don't) must be able to outscore the two weak edges
-/// of the detour through it. A "maximize total node count visited"
-/// objective can never express that (every extra node visited only adds
-/// to the total, so the algorithm would always prefer to detour through
-/// even a single-read insertion); maximizing total edge weight naturally
-/// prefers whichever route more reads actually took.
+/// Each node carries the number of reads that have its base at its place,
+/// and a place is a column: together they say, for every base the consensus
+/// could take, how many reads agree, how many have another base there and
+/// how many have none (see `likeliest_path`). Edges carry the number of
+/// reads that took each step. They say which bases can follow each other,
+/// and settle a choice the votes leave even.
 struct PoaGraph {
     bases: Vec<Nucleotide>,
     /// Predecessor node indices for each node. An empty list means the
@@ -97,17 +94,8 @@ struct PoaGraph {
     /// Weight of the implicit "start -> node" edge: how many reads' path
     /// began directly at this node with nothing skipped before it.
     start_weight: Vec<usize>,
-    /// How many reads' own alignment *ended* at this node -- the mirror
-    /// of `start_weight` at the other end. Needed for the same reason:
-    /// a trailing insertion that only one read has still gives that
-    /// insertion node a positive edge weight, and "maximize total edge
-    /// weight along the path" would always prefer including any node
-    /// with a positive edge over stopping one node earlier, the same
-    /// flaw `start_weight` existed to fix for the beginning of the
-    /// sequence. Picking the final node by which one most reads actually
-    /// ended on (not by graph-theoretic sink-ness, since a stray trailing
-    /// insertion gives the true final node a successor too) is what lets
-    /// a majority "stop here" outvote a minority "keep going".
+    /// How many reads' own alignment *ended* at this node, the mirror of
+    /// `start_weight` at the other end.
     terminal_weight: Vec<usize>,
     /// A stable reference-column identity, assigned once at node creation
     /// and never revised: `(backbone_position, insertion_depth)`.
@@ -129,6 +117,10 @@ struct PoaGraph {
     /// predecessor sets after enough reads. Column identity can't drift
     /// like that, since it's fixed at birth.
     column: Vec<(usize, usize)>,
+    /// How many reads have this node's base at this place.
+    votes: Vec<usize>,
+    /// Reads folded in, the seed included if it votes.
+    reads: usize,
 }
 
 /// One node's worth of a read's realized path through the graph, produced
@@ -167,7 +159,7 @@ impl PoaGraph {
         let start_weight = (0..n).map(|i| if i == 0 { weight } else { 0 }).collect();
         let terminal_weight = (0..n).map(|i| if i + 1 == n { weight } else { 0 }).collect();
         let column = (0..n).map(|i| (i + 1, 0)).collect();
-        PoaGraph { bases: read.to_vec(), preds, pred_weights, start_weight, terminal_weight, column }
+        PoaGraph { bases: read.to_vec(), preds, pred_weights, start_weight, terminal_weight, column, votes: vec![weight; n], reads: weight }
     }
 
     fn len(&self) -> usize {
@@ -335,6 +327,7 @@ impl PoaGraph {
     /// edge as cycle-forming, in which case this one read's vote for this
     /// specific transition is dropped rather than corrupting the graph.
     fn record_transition(&mut self, from: Option<usize>, to: usize) {
+        self.votes[to] += 1;
         match from {
             None => self.start_weight[to] += 1,
             Some(p) => {
@@ -372,7 +365,7 @@ impl PoaGraph {
     /// `align_and_merge` does whenever a later read's path rejoins the
     /// graph after a mismatch or insertion -- can make a higher-indexed
     /// node a predecessor of a lower-indexed one. Both the per-read
-    /// alignment DP and the final heaviest-path extraction need every
+    /// alignment DP and the choice of the consensus path need every
     /// node's predecessors processed before the node itself, so both
     /// compute this fresh rather than assuming index order.
     fn topological_order(&self) -> Vec<usize> {
@@ -593,6 +586,7 @@ impl PoaGraph {
             return;
         }
         let steps = self.canonicalize_homopolymer_runs(&self.align(read, budget));
+        self.reads += 1;
 
         let mut prev_node: Option<usize> = None;
         for step in steps {
@@ -615,6 +609,7 @@ impl PoaGraph {
                             self.start_weight.push(0);
                             self.terminal_weight.push(0);
                             self.column.push(column);
+                            self.votes.push(0);
                             for succ in successors {
                                 self.add_pred_if_missing(succ, new_id);
                             }
@@ -649,6 +644,7 @@ impl PoaGraph {
                         self.start_weight.push(0);
                         self.terminal_weight.push(0);
                         self.column.push(column);
+                        self.votes.push(0);
                         new_id
                     };
                     self.record_transition(prev_node, actual);
@@ -659,65 +655,148 @@ impl PoaGraph {
         self.terminal_weight[prev_node.expect("a non-empty read always consumes at least one base via Use or Insert")] += 1;
     }
 
-    /// The highest-total-edge-weight path through the graph, start to
-    /// sink -- the consensus sequence. Returns each node on that path
-    /// alongside the weight of the specific edge used to reach it (how
-    /// many reads' realized path took that transition), which doubles as
-    /// that position's vote count for confidence.
-    fn heaviest_path(&self) -> Vec<(usize, usize)> {
-        let n = self.len();
-        if n == 0 {
-            return Vec::new();
+    /// The most likely sequence behind the reads folded in: the consensus.
+    /// Returns each node on its path with the number of reads that have it.
+    ///
+    /// Nodes in one column are the bases the reads have there. To take base
+    /// `v` in a column is to say that the reads with another base there
+    /// misread it and the reads with none lost it. To pass the column by is
+    /// to say that every read with a base there gained one. Which is likelier
+    /// depends on how often the channel does each of these, and the reads
+    /// show that themselves: [`Self::rates_along`] counts the errors the path
+    /// chosen so far implies, and the path is chosen again with those rates
+    /// until it stands still.
+    ///
+    /// This replaced the path with the most votes on its edges. That counted
+    /// a base twice, on the way in and on the way out, and the edge around it
+    /// once, so a base that 4 of 10 reads had gained won by 8 to 6 whatever
+    /// the channel.
+    fn likeliest_path(&self) -> Vec<(usize, usize)> {
+        const MAX_ROUNDS: usize = 4;
+        let mut covered: HashMap<(usize, usize), usize> = HashMap::new();
+        for (&column, &votes) in self.column.iter().zip(&self.votes) {
+            *covered.entry(column).or_default() += votes;
         }
-        let topo = self.topological_order();
+        // Reads with a base in each node's column.
+        let covered: Vec<usize> = self.column.iter().map(|column| covered[column]).collect();
+        let order = self.topological_order();
+        // Reads that split over a base can stand still either way: with it,
+        // the channel looks as if it loses bases, and without it, as if it
+        // gains them. So both kinds of channel are tried, and the likelier
+        // outcome is kept.
+        let mut likeliest: Option<(f64, Vec<usize>)> = None;
+        for start in Rates::STARTS {
+            let (mut path, _) = self.best_path(&order, &covered, start);
+            let mut likelihood = f64::NEG_INFINITY;
+            for _ in 0..MAX_ROUNDS {
+                let (next, l) = self.best_path(&order, &covered, self.rates_along(&path, &covered));
+                likelihood = l;
+                if next == path {
+                    break;
+                }
+                path = next;
+            }
+            if likeliest.as_ref().is_none_or(|(most, _)| likelihood > *most) {
+                likeliest = Some((likelihood, path));
+            }
+        }
+        likeliest.map_or(Vec::new(), |(_, path)| path.into_iter().map(|node| (node, self.votes[node])).collect())
+    }
 
-        let mut best_score = vec![0i64; n];
-        let mut best_pred: Vec<Option<usize>> = vec![None; n];
-        for &j in &topo {
-            // `None` candidates use the implicit start; `Some(p)` candidates
-            // are real predecessors. Both are always in play together --
-            // see `reachable_from_start`'s doc comment for why treating
-            // them as mutually exclusive was the bug.
-            let mut best: Option<(i64, Option<usize>)> = self.reachable_from_start(j)
-                .then(|| (self.start_weight[j] as i64, None));
-            for (&p, &w) in self.preds[j].iter().zip(self.pred_weights[j].iter()) {
-                let score = best_score[p] + w as i64;
-                if best.is_none_or(|(b, _)| score > b) {
-                    best = Some((score, Some(p)));
+    /// Errors per base in the reads if `path` is what they were read from,
+    /// as if one more of each kind had been seen in another
+    /// [`Rates::PRIOR_BASES`]: a few clean reads do not show that errors
+    /// never happen.
+    fn rates_along(&self, path: &[usize], covered: &[usize]) -> Rates {
+        // Per column of the path: reads that agree with it, and reads there.
+        let mut columns: HashMap<(usize, usize), (usize, usize)> = HashMap::new();
+        for &node in path {
+            let (agree, here) = columns.entry(self.column[node]).or_default();
+            *agree += self.votes[node];
+            *here = covered[node];
+        }
+        let agree: usize = columns.values().map(|&(agree, _)| agree).sum();
+        let here: usize = columns.values().map(|&(_, here)| here).sum();
+        let lost: usize = columns.values().map(|&(_, here)| self.reads.saturating_sub(here)).sum();
+        let gained = self.votes.iter().sum::<usize>() - here;
+        let bases = (self.reads * columns.len()) as f64 + Rates::PRIOR_BASES;
+        let rate = |errors: usize| (errors as f64 + 1.0) / bases;
+        Rates { misread: rate(here - agree), gained: rate(gained), lost: rate(lost) }
+    }
+
+    /// The path with the highest likelihood at these error rates. Each node
+    /// is scored against passing its column by. Of paths that are equally
+    /// likely, the one whose steps more reads took wins.
+    fn best_path(&self, order: &[usize], covered: &[usize], rates: Rates) -> (Vec<usize>, f64) {
+        /// No error is so common that its absence says more than itself.
+        const MOST: f64 = 0.4;
+        let gained = (rates.gained.min(MOST) / 4.0).ln();
+        let not_gained = (1.0 - rates.gained.min(MOST)).ln();
+        let misread = (rates.misread.min(MOST) / 3.0).ln();
+        let right = (1.0 - rates.misread.min(MOST) - rates.lost.min(MOST)).ln();
+
+        let mut best = vec![(0.0f64, 0usize); self.len()];
+        let mut came_from: Vec<Option<usize>> = vec![None; self.len()];
+        // Equal bases in a row up to and including each node.
+        let mut run = vec![1usize; self.len()];
+        for &node in order {
+            let mut on_the_way = (0.0, self.start_weight[node]);
+            for (&p, &w) in self.preds[node].iter().zip(&self.pred_weights[node]) {
+                let through = (best[p].0, best[p].1 + w);
+                if through > on_the_way {
+                    on_the_way = through;
+                    came_from[node] = Some(p);
+                    run[node] = if self.bases[p] == self.bases[node] { run[p] + 1 } else { 1 };
                 }
             }
-            let (score, pred) = best.expect("every node is reachable from start or has a real predecessor");
-            best_score[j] = score;
-            best_pred[j] = pred;
+            // Which base of a run a read lost cannot be told, and
+            // `canonicalize_homopolymer_runs` puts the loss on the last, so
+            // the k-th base in a row had k chances to go missing. Gains are
+            // not scaled: sequencers shorten runs far more often than they
+            // lengthen them. In the MinION sample of the tests a run of 5 is
+            // missing a base in 46% of reads and has one too many in 5%.
+            let lost = (run[node] as f64 * rates.lost).min(MOST);
+            let (votes, here) = (self.votes[node], covered[node]);
+            let score = votes as f64 * (right - gained)
+                + (here - votes) as f64 * (misread - gained)
+                + self.reads.saturating_sub(here) as f64 * (lost.ln() - not_gained);
+            best[node] = (on_the_way.0 + score, on_the_way.1);
         }
 
-        // The end is picked by which node most reads' own alignment
-        // actually finished on (`terminal_weight`), not by graph-theoretic
-        // sink-ness: a single stray trailing insertion gives the true
-        // final node a successor too, and "maximize total edge weight"
-        // would always prefer detouring through any node with a positive
-        // edge over stopping short of it -- see `terminal_weight`'s doc
-        // comment.
-        let end = (0..n)
-            .max_by_key(|&j| best_score[j] + self.terminal_weight[j] as i64)
-            .unwrap();
-
-        let mut path = Vec::new();
-        let mut cur = Some(end);
-        while let Some(node) = cur {
-            let weight = match best_pred[node] {
-                None => self.start_weight[node],
-                Some(pred) => {
-                    let idx = self.preds[node].iter().position(|&x| x == pred).unwrap();
-                    self.pred_weights[node][idx]
-                }
-            };
-            path.push((node, weight));
-            cur = best_pred[node];
+        let score = |node: usize| (best[node].0, best[node].1 + self.terminal_weight[node]);
+        let mut end: Option<usize> = None;
+        for node in 0..self.len() {
+            if end.is_none_or(|e| score(node) >= score(e)) {
+                end = Some(node);
+            }
         }
+        let mut path: Vec<usize> = std::iter::successors(end, |&node| came_from[node]).collect();
         path.reverse();
-        path
+
+        // Passing every column by: all the bases the reads have were gained.
+        let bases: usize = self.votes.iter().sum();
+        let mut columns: Vec<(usize, usize)> = self.column.clone();
+        columns.sort_unstable();
+        columns.dedup();
+        let nothing = bases as f64 * gained + (self.reads * columns.len()).saturating_sub(bases) as f64 * not_gained;
+        (path, nothing + end.map_or(0.0, |node| best[node].0))
     }
+}
+
+/// Errors a channel makes per base: bases read as another, bases read that
+/// were not there, and bases not read.
+#[derive(Clone, Copy)]
+struct Rates {
+    misread: f64,
+    gained: f64,
+    lost: f64,
+}
+
+impl Rates {
+    /// Where counting starts: a channel that loses bases more often than it
+    /// gains them, as every measured one here does, and one that gains them.
+    const STARTS: [Self; 2] = [Self { misread: 0.02, gained: 0.01, lost: 0.02 }, Self { misread: 0.02, gained: 0.05, lost: 0.01 }];
+    const PRIOR_BASES: f64 = 100.0;
 }
 
 /// Build a consensus sequence from multiple noisy copies of the same strand.
@@ -731,10 +810,10 @@ impl PoaGraph {
 ///    and creating new nodes for indels or true mismatches (reusing an
 ///    existing alternate node if a previous read already introduced the
 ///    same one, so independent reads converge instead of fragmenting).
-/// 3. The consensus is the highest-total-support path through the
-///    resulting graph, start to end.
-/// 4. Confidence per consensus position is that node's support divided
-///    by the group's total read count.
+/// 3. The consensus is the likeliest path through the resulting graph, with
+///    error rates taken from the reads themselves.
+/// 4. Confidence per consensus position is the share of the group's reads
+///    that have its base there.
 pub fn build_consensus(reads: &[DnaStrand]) -> Option<ConsensusResult> {
     // A read with no bases says nothing, and enough of them made the vote
     // itself empty.
@@ -824,8 +903,7 @@ pub fn build_consensus(reads: &[DnaStrand]) -> Option<ConsensusResult> {
 /// One ordering's full first-pass-plus-polishing POA pipeline: fold
 /// `reads`, in the order given, into a graph seeded from one of them, then
 /// polish to a fixed point. Returns the consensus sequence and its
-/// per-position confidence (that position's winning edge weight divided
-/// by `reads.len()`).
+/// per-position confidence (the share of `reads` that have its base there).
 fn run_poa_pipeline(reads: &[&[Nucleotide]]) -> (Vec<Nucleotide>, Vec<f64>) {
     let mut lengths: Vec<usize> = reads.iter().map(|r| r.len()).collect();
     lengths.sort_unstable();
@@ -848,7 +926,7 @@ fn run_poa_pipeline(reads: &[&[Nucleotide]]) -> (Vec<Nucleotide>, Vec<f64>) {
         }
         graph.align_and_merge(read, budget);
     }
-    let mut current: Vec<Nucleotide> = graph.heaviest_path().iter().map(|&(n, _)| graph.bases[n]).collect();
+    let mut current: Vec<Nucleotide> = graph.likeliest_path().iter().map(|&(n, _)| graph.bases[n]).collect();
 
     // Polishing passes: rebuild from scratch seeded on the previous pass's
     // own result (unweighted -- it's not itself a vote) and fold in
@@ -872,7 +950,7 @@ fn run_poa_pipeline(reads: &[&[Nucleotide]]) -> (Vec<Nucleotide>, Vec<f64>) {
         for (read, budget) in reads.iter().zip(&mut budgets) {
             graph.align_and_merge(read, budget);
         }
-        let path = graph.heaviest_path();
+        let path = graph.likeliest_path();
         let next: Vec<Nucleotide> = path.iter().map(|&(n, _)| graph.bases[n]).collect();
         confidence = path.iter().map(|&(_, w)| w as f64 / reads.len() as f64).collect();
         let converged = next == current;
@@ -907,8 +985,31 @@ pub fn build_consensus_with_length(reads: &[DnaStrand], expected_len: usize) -> 
 }
 
 /// `voted`, the consensus of `reads`, polished to `expected_len` bases.
+///
+/// Some reads miss a whole stretch of their strand, where synthesis stopped
+/// early or a molecule broke, and where most of a group's do, the vote does
+/// too, or has part of it. Polishing cannot make up a stretch base by base.
+/// The reads of about the right length have it, so then the vote of those
+/// alone is tried as well, and the one that fits the reads better is kept.
 pub(crate) fn fit_to_length(voted: ConsensusResult, reads: &[DnaStrand], expected_len: usize) -> ConsensusResult {
-    let sequence = crate::polish::polish(&voted.sequence, reads, Some(expected_len));
+    let far = |len: usize| len.abs_diff(expected_len) > (expected_len / 20).max(4);
+    let mut sequence = crate::polish::polish(&voted.sequence, reads, Some(expected_len));
+    let whole: Vec<DnaStrand> = reads.iter().filter(|r| !far(r.len())).cloned().collect();
+    if far(voted.sequence.len()) || 2 * whole.len() < reads.len() {
+        if let Some(theirs) = build_consensus(&whole) {
+            let evidence = if whole.len() > 1 { &whole } else { reads };
+            let theirs = crate::polish::polish(&theirs.sequence, evidence, Some(expected_len));
+            // The bases a read is short of it is short of whatever the
+            // strand is, so only edits beyond those count.
+            let misfit = |strand: &DnaStrand| {
+                let beyond = |r: &DnaStrand| crate::realdata::edit_distance(strand.bases(), r.bases()) - strand.len().abs_diff(r.len());
+                (strand.len().abs_diff(expected_len), reads.iter().map(beyond).sum::<usize>())
+            };
+            if misfit(&theirs) < misfit(&sequence) {
+                sequence = theirs;
+            }
+        }
+    }
     if sequence == voted.sequence {
         return voted;
     }
@@ -1101,6 +1202,112 @@ mod tests {
             }
         }
         assert!(compared > 900, "{compared}");
+    }
+
+    /// The path with the most votes on its edges counted an inserted base
+    /// twice and the edge around it once, so one that 4 of 10 reads shared
+    /// beat 6 reads that were exact, and a longer one needed only 3.
+    #[test]
+    fn a_minority_that_shares_an_insertion_does_not_outvote_exact_reads() {
+        let clean = DnaStrand::from_str("ATCGATCGTACGATCGGATCCATGACTGATCGTACGGATCAGT").unwrap();
+        for inserted in ["C", "A", "CA", "CAC", "CACT"] {
+            for at in [0, 1, 20, 42, 43] {
+                let mut longer = clean.to_string();
+                longer.insert_str(at, inserted);
+                let longer = DnaStrand::from_str(&longer).unwrap();
+                for minority in 1..=4 {
+                    let mut reads = vec![clean.clone(); 10 - minority];
+                    reads.extend(vec![longer.clone(); minority]);
+                    let result = build_consensus(&reads).unwrap();
+                    assert_eq!(result.sequence, clean, "{minority} of 10 with {inserted} at {at}");
+                    // The other way round, the insertion is the strand.
+                    let mut reads = vec![longer.clone(); 10 - minority];
+                    reads.extend(vec![clean.clone(); minority]);
+                    assert_eq!(build_consensus(&reads).unwrap().sequence, longer, "{minority} of 10 without {inserted} at {at}");
+                }
+            }
+        }
+    }
+
+    /// Of 7 reads, 3 have a base and 4 do not. Some reads lost it if the
+    /// reads lose bases elsewhere, and some gained it if they gain them.
+    #[test]
+    fn a_split_vote_follows_the_errors_the_reads_make() {
+        let mut rng = StableRng::seed_from_u64(31);
+        for case in 0..40 {
+            // No base like either neighbour, so each edit has one place.
+            let mut with: Vec<Nucleotide> = Vec::new();
+            while with.len() < 100 {
+                let next = Nucleotide::ALL[rng.gen_range(0..4)];
+                if !with.iter().rev().take(2).any(|&b| b == next) {
+                    with.push(next);
+                }
+            }
+            let mut without = with.clone();
+            without.remove(94);
+            for losing in [true, false] {
+                let reads: Vec<DnaStrand> = (0..7)
+                    .map(|k| {
+                        let mut read = if k < 3 { with.clone() } else { without.clone() };
+                        for j in (0..4).rev() {
+                            let place = 3 + 3 * (k + 7 * j);
+                            if losing {
+                                read.remove(place);
+                            } else {
+                                let apart = |b: &Nucleotide| *b != read[place - 1] && *b != read[place];
+                                let gained = Nucleotide::ALL.into_iter().find(apart).unwrap();
+                                read.insert(place, gained);
+                            }
+                        }
+                        DnaStrand::new(read)
+                    })
+                    .collect();
+                let expected = if losing { &with } else { &without };
+                assert_eq!(build_consensus(&reads).unwrap().sequence.bases(), &expected[..], "case {case}, losing: {losing}");
+            }
+        }
+    }
+
+    /// Reads cut short are the majority here, and only the written length
+    /// says that they are not the strand.
+    #[test]
+    fn reads_that_miss_a_stretch_do_not_shorten_a_strand_of_known_length() {
+        let mut rng = StableRng::seed_from_u64(44);
+        let mut bases = |len: usize| -> Vec<Nucleotide> { (0..len).map(|_| Nucleotide::ALL[rng.gen_range(0..4)]).collect() };
+        for case in 0..20 {
+            let strand = bases(129);
+            let missing = |from: usize, to: usize| DnaStrand::new([&strand[..from], &strand[to..]].concat());
+            // One end gone, or a stretch from the middle, in 2 reads of 3 and 3 of 5.
+            for short in [missing(90, 129), missing(0, 30), missing(40, 75)] {
+                let whole = DnaStrand::new(strand.clone());
+                for reads in [vec![short.clone(), whole.clone(), short.clone()], vec![short.clone(), whole.clone(), short.clone(), whole.clone(), short.clone()]] {
+                    let result = build_consensus_with_length(&reads, 129).unwrap();
+                    assert_eq!(result.sequence, whole, "case {case}");
+                    assert_eq!(result.coverage, reads.len());
+                    assert!(result.confidence.iter().any(|&c| c < 0.5), "only some reads have the stretch");
+                }
+            }
+        }
+    }
+
+    /// Two reads of four say one base and two another. Nothing says which is
+    /// right, so it must not be the one that breaks up a run every time.
+    #[test]
+    fn an_even_split_over_a_base_is_not_settled_by_the_run_it_is_in() {
+        let mut kept = 0;
+        let (before, after) = (DnaStrand::from_str("GATCAGTCATGC").unwrap(), DnaStrand::from_str("CATGACTGATAG").unwrap());
+        let bases = Nucleotide::ALL;
+        for (run, other) in bases.iter().flat_map(|&run| bases.iter().map(move |&other| (run, other))).filter(|(run, other)| run != other) {
+            let clean = [before.bases(), &[run; 4], after.bases()].concat();
+            let mut broken = clean.clone();
+            broken[13] = other;
+            let (clean, broken) = (DnaStrand::new(clean), DnaStrand::new(broken));
+            for reads in [[&clean, &clean, &broken, &broken], [&broken, &broken, &clean, &clean], [&clean, &broken, &clean, &broken], [&broken, &clean, &broken, &clean]] {
+                let reads: Vec<DnaStrand> = reads.into_iter().cloned().collect();
+                kept += usize::from(build_consensus(&reads).unwrap().sequence == clean);
+            }
+        }
+        assert!((12..=36).contains(&kept), "the run was kept {kept} times of 48");
     }
 
     #[test]

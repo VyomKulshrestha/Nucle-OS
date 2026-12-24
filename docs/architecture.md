@@ -1750,7 +1750,31 @@ Nanopore's full end-to-end recovery still failed at realistic settings even with
 
 With the correct pairing, consensus + Reed-Solomon **does** converge reliably at realistic coverage/redundancy, verified directly rather than assumed: 15x coverage / 6 parity strands recovers exactly on 5/5 seeds (`nucle_vfs::tests::test_roundtrip_survives_nanopore_noise_via_consensus`, always-run), and the *exact* original 50x/12 scale this "wall" was first diagnosed at also recovers exactly on 5/5 seeds under the fix (`test_nanopore_recovery_is_reliable_at_the_original_diagnostic_scale_thorough`, `#[ignore]`d for cost, not because the answer is in doubt). `nucle_cli::realistic_synth_seq_pair` now pairs `Illumina`/`OxfordNanopore` (sequencing-only technologies in this project's catalog) with `TwistBioscience` synthesis everywhere the CLI simulates noise, rather than the same profile for both stages — `nucle benchmark -p nanopore -r 4`/`-r 12` now report ~7% error rate per file (matching the documented rate) and **PASS** for every standard fixture at `-r 12`, a complete reversal from the FAIL this section used to describe. `Twist`/`Pristine` are left paired with themselves in that helper: Twist's own error rate is low enough that doubling it is immaterial, and Pristine doubled is still zero. The pairing now lives in one place, `nucle_synth::noise::realistic_stage_pair` (with `SimulationConfig::realistic` built on it). NucleScript's `simulate store` and the playground's shared demo core had kept applying a sequencer pool's profile to both stages, so `simulate store` into a Nanopore pool ran at the doubled rate the CLI had already stopped using; all three now call the shared helper.
 
-Two real, if secondary, findings from the investigation that surfaced this, worth naming so they aren't lost: `PoaGraph::heaviest_path`'s edge-weight-sum objective double-counts an interior node's support (once on its incoming edge, once on its outgoing edge) relative to the single-edge bypass around it, biasing the extractor toward a spurious insertion whenever it's independently supported by more than roughly a third of reads rather than requiring an actual majority; and the multi-fold-order polishing ensemble (`CONTESTED_CONFIDENCE_THRESHOLD`) only checks *fold-order independence*, not correctness — three fold orders converging on the same *wrong* answer would pass that check. Neither turned out to be the dominant cause of the Nanopore failure (the doubled noise rate was), and at the coverage/redundancy that now passes reliably, neither has been observed to matter in practice — but they're real, scoped, and worth keeping in mind if a future noise profile or higher error rate resurfaces a similar-looking plateau.
+Two findings of that investigation stayed open. The consensus was the path with the most votes on its edges, which favours an inserted base; that is fixed (see "Choosing the consensus from the votes"). And where a vote is close, three fold orders are compared (`CONTESTED_CONFIDENCE_THRESHOLD`), which shows that the result does not depend on the order the reads were folded in. It does not show that the result is right: three orders can agree on the same wrong base.
+
+### Choosing the consensus from the votes
+
+Reads folded into the partial-order graph agree on some bases and split over
+others. The consensus used to be the path through the graph with the largest
+sum of edge weights. An inner base counts twice in that sum, on the edge in
+and on the edge out, and the edge that passes it by counts once. So of ten
+reads, six exact and four that shared one inserted base, the four won by 8 to
+6. No weight on the edges mends this, because whether four reads in ten have
+gained a base or six have lost one depends on the channel.
+
+`PoaGraph::likeliest_path` asks which sequence makes the reads most likely.
+The bases that reads have at one place form a column. Taking a base in it
+says that the reads with another base there misread it and that the reads
+with none lost it; passing the column by says that every read with a base
+there gained one. The three error rates come from the reads. They are counted
+along the path chosen so far and the path is chosen again, until it stands
+still. A split can stand still either way, with or without the base, each
+making its own rates look right, so both a channel that loses bases and one
+that gains them are tried, and the likelier outcome is kept. The k-th equal
+base in a row has k chances of having been lost, since which one of a run a
+read lost cannot be told.
+
+The confidence of a base is the share of the reads that have it.
 
 ### Measured on real nanopore reads
 
@@ -1762,31 +1786,64 @@ Twist-synthesized 110 nt strands with 269,709 Oxford Nanopore MinION reads.
 `nucle_ecc/tests/fixtures/cnr/` runs in CI.
 
 On the first 2,000 clusters (5.77% raw per-base error), the partial-order vote
-alone recovered 81.8% of strands exactly, leaving 0.338% per-base error. The
-failures had one shape: a homopolymer called one base short or long, or two to
-four junk bases on an end. A majority of the cluster's reads shared the error,
-so no vote could remove it.
+alone recovers 84.3% of strands exactly, leaving 0.213% per-base error. The
+failures have one shape: a homopolymer called one base short or long, or two to
+four junk bases on an end. A majority of the cluster's reads share the error,
+so no vote can remove it.
 
 `nucle_ecc::polish` adds the one fact the vote ignores, the strand length the
 codec wrote. Starting from the vote, it treats the consensus as a candidate
 median string. While the length is wrong, it applies the single insertion or
 deletion that keeps the summed edit distance to all reads lowest. Then it
-applies substitutions while they strictly lower that sum. Forward and backward
+applies substitutions while they strictly lower that sum. Where no
+substitution helps it tries a move, the best deletion and then the best
+insertion, since a strand of the right length can have a base too many in one
+run and one too few in another. Of edits that score alike, it inserts into the
+longest run and deletes from the shortest: reads shorten long runs and seldom
+lengthen them. Forward and backward
 alignment matrices per read score each candidate edit in time linear in the
-read length, so polishing added about 13% to consensus time on that run. Results:
+read length, and only the cells near the diagonal are filled in, since an
+alignment further off than the read's distance plus one cannot be the best
+after any single edit. Results:
 
 | Decoder | Exact | Residual error |
 |---|---:|---:|
-| Partial-order vote | 81.8% | 0.338% |
-| Vote + median polish, length unknown | 80.4% | 0.226% |
-| Vote + length-aware median polish | 94.7% | 0.100% |
+| Partial-order vote | 84.3% | 0.213% |
+| Vote + median polish, length unknown | 80.3% | 0.230% |
+| Vote + length-aware median polish | 95.0% | 0.093% |
+
+With the edge-weight rule the vote recovered 81.8% and the length-aware polish
+94.7%. The gain is small and real. On all 9,984 strands with a read the polish
+went from 9,395 to 9,433 exact: 75 gained and 37 lost, or 0.38 points more
+(95% interval 0.17 to 0.59). On the first 3, 5, 10 and 25 reads of up to 2,000
+strands from each of eleven other published sets, nanopore and Illumina (MGC+,
+LCRC, ERP173549), 72,102 of 82,506 came out exact where 71,995 did: 580 gained
+and 473 lost, or 0.13 points (0.05 to 0.21, taking every strand at every depth
+for one of its own). Both were scored more than once while this was being
+worked out, and two faults of earlier attempts were found on them, so they are
+not a test on unseen data.
+
+One figure is lower. The vote alone, with no length, recovers 94.2% of the
+whole low-fidelity ERP173549 pool, where it recovered 95.5%: most reads there
+lack the first base or two of their strand, and the old rule put them back.
+With the length that pool is at 97.0%, as before. No file or block is read with
+the vote alone. It is left where a header of an earlier release is looked for,
+beside votes polished to that header's lengths.
 
 Without the length, polishing still lowers per-base error but recovers fewer
 strands exactly, because a minimal-total-edit string can still be the wrong
 length. `dna_read`, the parity planner, the block devices and the demo know
 the length of every strand from the codec and the file's size, and
 `nucle_ecc::pipeline::vote_groups_of_lengths` polishes the groups whose vote
-disagrees with it.
+has another length, or a base that fewer than 7 in 10 of the reads have.
+
+Some reads miss a whole stretch of their strand, because synthesis stopped
+early or a molecule broke. Where most of a group's reads do, so does the
+vote, and polishing cannot make up thirty bases one at a time. The written
+length says which reads are whole. When most reads, or the vote, are off by
+more than one base in twenty, the vote of the whole ones alone is tried too,
+and the strand that the reads differ less from, beyond the bases they are
+short of, is kept (`consensus::fit_to_length`).
 
 `vote_groups` is for callers that do not know. It takes the length shared by
 a clear majority of a file's voted strands and polishes only the groups that
@@ -1819,12 +1876,6 @@ the same as before. The 4,001 strands of a 100 KB ternary file at 10
 Illumina reads each took 0.76 s on 4 cores where they took 28.3 s on one;
 1,001 strands at 10 Nanopore reads, 2.2 s where they took 18.3 s.
 
-A cheaper rule was considered and left out: take the sequence that more than
-half of the reads agree on exactly. On those simulated reads it gives the
-same answer. In general it does not, because of the bias toward insertions
-described above: with 6 reads exact and 4 that share one inserted base, the
-vote takes the insertion.
-
 All of the above uses the dataset's cluster labels. A real sequencing run has
 none: reads arrive shuffled, with nothing saying which strand each came from.
 `nucle_ecc::cluster::cluster_reads` recovers the groups from the reads alone,
@@ -1847,15 +1898,15 @@ length, which lost every header strand of a flanked order sheet). On the same 2,
 
 | Merge threshold (edit distance / length) | Clusters | Purity | Recovered |
 |---:|---:|---:|---:|
-| 0.15 (default) | 2,096 | 100.00% | 94.70% |
-| 0.20 | 1,998 | 99.86% | 94.55% |
-| 0.25 | 1,832 | 92.57% | 83.25% |
+| 0.15 (default) | 2,096 | 100.00% | 94.95% |
+| 0.20 | 1,998 | 99.86% | 94.90% |
+| 0.25 | 1,832 | 92.57% | 83.75% |
 
-With the true labels the same consensus recovers 94.65%, so at the default
-threshold blind decoding loses nothing. (The first version of the
+With the true labels the same consensus recovers 95.00%, so at the default
+threshold blind decoding loses one strand. (The first version of the
 clustering compared each read only with the bucket's first read and its
-neighbour; it split the same reads into 2,426 clusters and recovered
-94.40%.) Over-splitting costs little, because each fragment of a strand's
+neighbour; it split the same reads into 2,426 clusters and recovered 0.3
+points less.) Over-splitting costs little, because each fragment of a strand's
 reads still votes to the right sequence. Over-merging is what hurts: at 0.25, chains of
 near-threshold pairs join distinct references (the dataset notes its
 references are not uniformly random), and a merged cluster's vote matches
@@ -1912,11 +1963,11 @@ The estimate takes 2 to 8 seconds against minutes of clustering:
 | 0.03 | 99.71% | 94.42% | |
 | 0.05 | 97.07% | 95.79% | |
 | 0.08 | 95.66% | 94.05% | |
-| 0.10 | | | 93.10% |
-| 0.13 | | | 94.25% |
-| 0.15 | 93.93% | 92.16% | 94.70% |
+| 0.10 | | | 93.40% |
+| 0.13 | | | 94.65% |
+| 0.15 | 93.93% | 92.16% | 94.95% |
 | 90th percentile of mate distance | 0.000 | 0.031 | 0.097 |
-| **Fitted threshold** | **0.030 → 99.71%** | **0.050 → 95.79%** | **0.150 → 94.70%** |
+| **Fitted threshold** | **0.030 → 99.71%** | **0.050 → 95.79%** | **0.150 → 94.95%** |
 
 At the fitted threshold the breakdown of the high-fidelity pool finds 29
 misses instead of 676: 26 fail even with the true labels and 3 are
@@ -1945,17 +1996,19 @@ low-fidelity pool only about two reads in three carry an exact copy of the
 adapter, since the adapter was synthesized with the oligo and carries its
 errors, so the script also finds it by its last ten bases, then by its
 first six near position 129, and failing both cuts the read at 129. It
-keeps slightly more reads, with slightly more error. Run with a release
-build on 8 November 2026, the two pools took 20 minutes:
+keeps slightly more reads, with slightly more error. The program took 20
+minutes for the two pools, with a release build in November 2026. What the
+functions it calls gave on 24 December 2026:
 
 | | High fidelity | Low fidelity |
 |---|---:|---:|
 | Reads kept | 306,715 (0.22% raw error) | 292,942 (1.85% raw error) |
 | References with a read | 11,209 | 11,224 |
-| Labels kept | 99.73% (11,179 exact, 0.007% error left) | 96.94% (10,881 exact, 0.110% left) |
-| Labels discarded | 99.73% (threshold 0.030, 13,984 clusters, 100% pure) | 95.82% (threshold 0.050, 23,322 clusters, 99.84% pure) |
+| Labels kept | 99.74% (11,180 exact, 0.007% error left) | 96.99% (10,886 exact, 0.109% left) |
+| Labels discarded | 99.73% (threshold 0.030, 13,984 clusters, 100% pure) | 95.77% (threshold 0.050, 23,321 clusters, 99.84% pure) |
 
-Every recovery figure is within 0.13 points of the table above.
+In November they were 99.73%, 96.94%, 99.73% and 95.82%. The table above was
+not measured again; every figure here is within 0.2 points of it.
 
 ### Measured consensus curve
 
@@ -1976,7 +2029,7 @@ the per-base error left by the reads' own:
 cargo run --release -p nucle_ecc --example coverage_curve -- Centers.txt Clusters.txt
 ```
 
-It ran on 26 November 2026 on the MinION sample in the repository (50
+It ran on 24 December 2026 on the MinION sample in the repository (50
 strands, 5.76% raw error) and on both ERP173549 pools as
 `scripts/erp173549/prepare.py` builds them (11,293 strands each, 0.22% and
 1.85% raw error). Each cell is the error left as a share of the raw
@@ -1985,18 +2038,18 @@ used:
 
 | Reads per strand | MinION, 50 strands | Illumina, high fidelity | Illumina, low fidelity | Type now | 1/c² before |
 |---:|---:|---:|---:|---:|---:|
-| 2 | 0.9279 | 0.6282 | 0.7784 | **0.9279** | 0.2500 |
-| 3 | 0.2525 | 0.1827 | 0.1981 | **0.2525** | 0.1111 |
-| 4 | 0.1483 | 0.0792 | 0.1400 | **0.1483** | 0.0625 |
-| 5 | 0.0789 | 0.0357 | 0.0554 | **0.0789** | 0.0400 |
-| 6 | 0.0537 | 0.0341 | 0.0401 | **0.0537** | 0.0278 |
-| 8 | 0.0329 | 0.0251 | 0.0164 | **0.0367** | 0.0156 |
-| 10 | 0.0367 | 0.0183 | 0.0085 | **0.0367** | 0.0100 |
-| 12 | 0.0225 | 0.0155 | 0.0053 | **0.0225** | 0.0069 |
-| 15 | 0.0162 | 0.0158 | 0.0033 | **0.0210** | 0.0044 |
-| 20 | 0.0210 | 0.0167 | 0.0029 | **0.0210** | 0.0025 |
-| 25 | (0.0000) | 0.0091 | 0.0010 | **0.0210** | 0.0016 |
-| 30 | (0.0000) | 0.0004 | 0.0003 | **0.0210** | 0.0011 |
+| 2 | 0.8711 | 0.6581 | 0.7911 | **0.8711** | 0.2500 |
+| 3 | 0.2241 | 0.1699 | 0.2016 | **0.2241** | 0.1111 |
+| 4 | 0.1231 | 0.0845 | 0.1379 | **0.1379** | 0.0625 |
+| 5 | 0.0600 | 0.0383 | 0.0524 | **0.0600** | 0.0400 |
+| 6 | 0.0537 | 0.0331 | 0.0360 | **0.0537** | 0.0278 |
+| 8 | 0.0197 | 0.0239 | 0.0127 | **0.0367** | 0.0156 |
+| 10 | 0.0367 | 0.0176 | 0.0062 | **0.0367** | 0.0100 |
+| 12 | 0.0225 | 0.0165 | 0.0024 | **0.0225** | 0.0069 |
+| 15 | 0.0162 | 0.0155 | 0.0013 | **0.0210** | 0.0044 |
+| 20 | 0.0210 | 0.0160 | 0.0007 | **0.0210** | 0.0025 |
+| 25 | (0.0000) | 0.0091 | 0.0003 | **0.0210** | 0.0016 |
+| 30 | (0.0000) | 0.0004 | 0.0002 | **0.0210** | 0.0011 |
 
 `nucle_lang::probabilistic` keeps the three columns and builds the curve
 from them:
@@ -2012,10 +2065,10 @@ from them:
 - one read leaves the rate unchanged, as before
   (`E-CONSENSUS-NOOP-COVERAGE`).
 
-The MinION sample is the worst of the three at every coverage, so it alone
-sets the curve: an Illumina pool is typed with more error than its own
-reads left. Two reads barely help (0.93 of the error left): where they
-disagree there is no majority. The share falls fastest between 2 and 5
+The MinION sample is the worst of the three at every coverage but 4, so it
+sets nearly all of the curve: an Illumina pool is typed with more error than
+its own reads left. Two reads barely help (0.87 of the error left): where
+they disagree there is no majority. The share falls fastest between 2 and 5
 reads.
 
 Each row uses the strands with at least `c` reads, so the deepest rows

@@ -320,12 +320,19 @@ pub fn vote_groups(groups: &[Vec<DnaStrand>]) -> Vec<Option<ConsensusResult>> {
 }
 
 /// Consensus-vote every group, then length-polish the groups whose vote is
-/// not as long as `lengths` says their strand was written.
+/// not as long as `lengths` says their strand was written, or has a base
+/// that fewer than 7 in 10 of the reads have.
 pub fn vote_groups_of_lengths(groups: &[Vec<DnaStrand>], lengths: &[usize]) -> Vec<Option<ConsensusResult>> {
+    /// On groups of 3 to 30 of the MinION reads in `tests/fixtures/cnr`,
+    /// polishing the votes that are surer than this as well restored none of
+    /// the 7,104 strands that it did not restore anyway.
+    const SURE: f64 = 0.7;
     for_each_group(groups, |i, reads| {
         let voted = consensus::build_consensus(reads)?;
         Some(match lengths.get(i) {
-            Some(&len) if voted.sequence.len() != len => consensus::fit_to_length(voted, reads, len),
+            Some(&len) if voted.sequence.len() != len || voted.confidence.iter().any(|&c| c < SURE) => {
+                consensus::fit_to_length(voted, reads, len)
+            }
             _ => voted,
         })
     })

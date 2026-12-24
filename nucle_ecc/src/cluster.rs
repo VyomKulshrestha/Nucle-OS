@@ -26,9 +26,9 @@ use std::collections::HashMap;
 /// Tuning for [`cluster_reads`]. The defaults were chosen on real MinION
 /// reads (the Clustered Nanopore Reads dataset, about 6% per-read error,
 /// 110 nt strands): at a 0.15 distance fraction, clusters were 100% pure
-/// and blind decoding recovered 94.70% of strands, against 94.65% with the
+/// and blind decoding recovered 94.95% of strands, against 95.00% with the
 /// true labels. At 0.25, chains of near-threshold pairs merged distinct
-/// strands (92.6% purity, 83.3% recovered). Raise it for noisier reads.
+/// strands (92.6% purity, 83.8% recovered). Raise it for noisier reads.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ClusterConfig {
     /// k-mer length for sketching (at most 16).

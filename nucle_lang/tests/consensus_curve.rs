@@ -64,7 +64,7 @@ fn coverage_between_or_past_the_measurements_takes_the_lower_point() {
 #[test]
 fn the_documented_shares_hold() {
     let shares: Vec<(usize, f64)> = [2, 3, 5, 10, 20, 30].iter().map(|&c| (c, consensus_residual_ratio(c))).collect();
-    assert_eq!(shares, vec![(2, 0.92787), (3, 0.25248), (5, 0.07890), (10, 0.03670), (20, 0.02104), (30, 0.02104)]);
+    assert_eq!(shares, vec![(2, 0.87106), (3, 0.22408), (5, 0.05996), (10, 0.03670), (20, 0.02104), (30, 0.02104)]);
     assert!((consensus_error_rate_percent(5.0, 10) - 0.1835).abs() < 1e-9);
     assert!((consensus_error_rate_percent(0.35, 10) - 0.012845).abs() < 1e-9);
 }
