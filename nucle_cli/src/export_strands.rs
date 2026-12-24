@@ -86,7 +86,7 @@ pub fn add_strands(requests: &mut Vec<HardwareRequest>, source: &str, args: &Poo
         let mut made = make(&files, vendor, &args, &tube, &mut result.notes)?;
         match vendor {
             Some(vendor) => {
-                review(&mut made.oligos, vendor, args.allow_difficult, &mut result.notes)?;
+                review(&mut made, vendor, args.allow_difficult, &mut result.notes)?;
             }
             None => result.notes.push(format!("{} oligos are for pools declared for {profile}, which makes no DNA, so they are checked against no vendor's limits", made.oligos.len())),
         }

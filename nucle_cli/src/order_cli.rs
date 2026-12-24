@@ -3,6 +3,7 @@
 //! checked against the vendor's limits. Nothing is ordered; the sheet is
 //! for a person to upload (see `nucle_hardware::order_sheet`).
 
+use crate::bootstrap_cli::argument;
 use crate::output_file::OutputFile;
 use crate::tube::{Tube, PAIRS_KNOWN};
 use nucle_codec::base::DnaStrand;
@@ -83,6 +84,8 @@ pub struct Made {
 pub struct OrderedFile {
     pub name: String,
     pub bytes: usize,
+    /// The codec of its strands, as the header names it.
+    pub codec: String,
     /// The pair's number in the primer library.
     pub pair: usize,
     pub primers: PrimerPair,
@@ -110,7 +113,7 @@ fn order(args: &OrderArgs, passphrase: Option<&str>) -> Result<Order, String> {
     }
     let written = |e: String| format!("{e}\nNo sheet was written.");
     let mut made = make(&files, Some(vendor), &args.pool, &tube, &mut notes).map_err(written)?;
-    let report = review(&mut made.oligos, vendor, args.pool.allow_difficult, &mut notes).map_err(written)?;
+    let report = review(&mut made, vendor, args.pool.allow_difficult, &mut notes).map_err(written)?;
     sheet.write(render(format, &made.oligos).as_ref()).map_err(|e| format!("The sheet was not written: {e}"))?;
     Ok(Order { vendor, made, report, notes })
 }
@@ -128,7 +131,7 @@ pub fn make(files: &[StoredFile], vendor: Option<Vendor>, args: &PoolArgs, tube:
         let made = flanks.as_ref().map_or(oligo.sequence.clone(), |f| f.wrap(&oligo).sequence);
         vendor.is_none_or(|vendor| vendor.difficulties(&made).is_empty())
     };
-    let mut made = strands_of(files, first, tube, &fine)?;
+    let mut made = strands_of(files, first, tube, &fine, notes)?;
     notes.extend(stray_primer_sites(&made, tube));
     notes.extend(not_rebuilt(&made, tube)?);
     if let Some(flanks) = &flanks {
@@ -146,27 +149,27 @@ pub fn make(files: &[StoredFile], vendor: Option<Vendor>, args: &PoolArgs, tube:
     Ok(made)
 }
 
-/// Whether `vendor` would take `oligos` and make them well, or why not. With
+/// Whether `vendor` would take the oligos and make them well, or why not. With
 /// `allow_difficult` those it says it has trouble with are renamed to say so.
-pub fn review(oligos: &mut [Oligo], vendor: Vendor, allow_difficult: bool, notes: &mut Vec<String>) -> Result<OrderCheck, String> {
-    let report = check(vendor, oligos);
+pub fn review(made: &mut Made, vendor: Vendor, allow_difficult: bool, notes: &mut Vec<String>) -> Result<OrderCheck, String> {
+    let report = check(vendor, &made.oligos);
     if !report.problems.is_empty() {
         return Err(format!("{} would not take this order:\n  {}", vendor.name(), report.problems.join("\n  ")));
     }
     if !report.difficult.is_empty() {
         let past = format!("{} of {} oligos are past {}'s limits", report.difficult.len(), report.oligos, vendor.name());
         if !allow_difficult {
-            return Err(format!("{past}:\n{}\n{} To order these all the same, pass --allow-difficult.", listed(&report.difficult), how_to_avoid(&report.difficult)));
+            return Err(format!("{past}:\n{}\n{}\nTo order these all the same, pass --allow-difficult.", listed(&report.difficult), how_to_avoid(&report.difficult, made)));
         }
         notes.push(format!("{past} and are named {OVER_LIMITS}:\n{}", listed(&report.difficult)));
         let over: HashSet<&str> = report.difficult.iter().map(|d| d.oligo.as_str()).collect();
-        for oligo in oligos.iter_mut().filter(|o| over.contains(o.name.as_str())) {
+        for oligo in made.oligos.iter_mut().filter(|o| over.contains(o.name.as_str())) {
             oligo.name.push_str(OVER_LIMITS);
         }
     }
     if !report.copies.is_empty() {
         notes.push(format!(
-            "{} have the same sequence as an oligo before them, as the parity of a file that fits in one strand does (hedges numbers its strands); a vendor may make them as one, and then nothing makes up for losing it",
+            "{} have the same sequence as an oligo before them, as the parity of a file that fits in one strand does (hedges and yin-yang number their strands); a vendor may make them as one, and then nothing makes up for losing it",
             named(&report.copies)
         ));
     }
@@ -191,16 +194,34 @@ pub fn review(oligos: &mut [Oligo], vendor: Vendor, allow_difficult: bool, notes
 const HEADER_NAME: &str = "header_";
 
 /// What to change so that none of `difficult` is needed.
-fn how_to_avoid(difficult: &[Difficult]) -> String {
-    let is_header = |d: &Difficult| d.oligo.strip_prefix(HEADER_NAME).is_some_and(|number| number.bytes().all(|b| b.is_ascii_digit()));
+fn how_to_avoid(difficult: &[Difficult], made: &Made) -> String {
+    let numbered = |name: &str, before: &str| name.rsplit_once(before).is_some_and(|(_, number)| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()));
+    let is_header = |d: &&Difficult| d.oligo.starts_with(HEADER_NAME) && numbered(&d.oligo, HEADER_NAME);
+    let (header, mut others): (Vec<&Difficult>, Vec<&Difficult>) = difficult.iter().partition(is_header);
     let mut advice = Vec::new();
-    if !difficult.iter().all(is_header) {
-        advice.push("A pool with `codec: Hedges` avoids them in a file's strands, whatever the file holds.");
+    // Fountain screens its droplets. The parity over them has any bases.
+    for file in made.files.iter().filter(|file| file.codec == "dna-fountain") {
+        let parity: HashSet<&str> = made.oligos[file.oligos.clone()].iter().map(|oligo| oligo.name.as_str()).filter(|name| numbered(name, "_p")).collect();
+        let before = others.len();
+        others.retain(|d| !parity.contains(d.oligo.as_str()));
+        if others.len() < before {
+            let pool = file.name.split('/').next().unwrap_or_default();
+            advice.push(format!(
+                "The parity of {} is the cause: Fountain keeps its own strands within the limits and not the parity over them. Give `pool {pool}` in the program \
+                 `codec: YinYang` and order again: then all of them are, whatever the file holds. If the file is in a pool directory already, `nucle migrate {} --codec \
+                 yin-yang-screened` writes it there in strands that can be ordered.",
+                file.name,
+                argument(&file.name)
+            ));
+        }
     }
-    if difficult.iter().any(is_header) {
-        advice.push("The header's strands spell out the files' names and sizes, whatever the codec: another file name changes them.");
+    if !others.is_empty() {
+        advice.push("A pool with `codec: Hedges` avoids them in a file's strands, whatever the file holds.".to_string());
     }
-    advice.join(" ")
+    if !header.is_empty() {
+        advice.push("The header's strands spell out the files' names and sizes, whatever the codec: another file name changes them.".to_string());
+    }
+    advice.join("\n")
 }
 
 /// Ends the name of an oligo ordered past its vendor's limits, so the sheet
@@ -270,6 +291,7 @@ impl OrderedFile {
     pub fn primers_json(&self) -> serde_json::Value {
         serde_json::json!({
             "file": self.name,
+            "codec": self.codec,
             "pair": self.primers.id,
             "forward": self.primers.forward.to_string(),
             "reverse": self.primers.reverse.to_string(),
@@ -279,7 +301,7 @@ impl OrderedFile {
 
 impl std::fmt::Display for OrderedFile {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} ({} bytes), primers {}: {} and {}", self.name, self.bytes, self.primers.id, self.primers.forward, self.primers.reverse)
+        write!(f, "{} ({} bytes, {}), primers {}: {} and {}", self.name, self.bytes, self.codec, self.primers.id, self.primers.forward, self.primers.reverse)
     }
 }
 
@@ -460,16 +482,27 @@ fn is_real(file: &DnaFile) -> bool {
 /// pair number `first` on, so the sheet uses one pair per file however many
 /// the program used up on others.
 ///
+/// A pool that says Yin-Yang or ternary has strands that no vendor may make
+/// well, so its files are written in the screened form of the codec here.
+///
 /// `fine` says whether the vendor can make a strand, once it is on the
 /// sheet.
-fn strands_of(files: &[StoredFile], first: usize, tube: &Tube, fine: &dyn Fn(&DnaStrand) -> bool) -> Result<Made, String> {
+fn strands_of(files: &[StoredFile], first: usize, tube: &Tube, fine: &dyn Fn(&DnaStrand) -> bool, notes: &mut Vec<String>) -> Result<Made, String> {
     let mut os = NucleOS::new(first + files.len());
     os.skip_primers(first);
     for file in files {
         if let Some(holder) = tube.holder_of_file(&file.name) {
             return Err(format!("{holder} already holds a file called '{}'; reads of the tube could not say which is which, so store this one under another name or pool", file.name));
         }
-        os.dna_write_with_codec(&file.name, &file.bytes, file.parity, file.codec)?;
+        let codec = file.codec.to_order();
+        if let Err(why) = os.dna_write_with_codec(&file.name, &file.bytes, file.parity, codec) {
+            // Yin-Yang takes files a twentieth larger than its screened form.
+            if codec == file.codec {
+                return Err(why);
+            }
+            os.dna_write_with_codec(&file.name, &file.bytes, file.parity, file.codec)?;
+            notes.push(format!("{} is on the sheet in the codec its pool has, whose strands can be hard to make: {why}", file.name));
+        }
     }
     let header = header_strands(&os, tube, fine)?;
     let mut sheet = Made {
@@ -488,7 +521,7 @@ fn strands_of(files: &[StoredFile], first: usize, tube: &Tube, fine: &dyn Fn(&Dn
             sheet.oligos.push(Oligo { name: format!("{label}_{kind}{}", entry.strand_index), sequence: entry.strand.to_string() });
             sheet.strands.push((Some(pair), entry.strand.clone()));
         }
-        sheet.files.push(OrderedFile { name: file.name.clone(), bytes: file.bytes.len(), pair, primers: os.primers.get(&stored.primer_id).ok_or_else(lost)?.clone(), oligos: start..sheet.oligos.len() });
+        sheet.files.push(OrderedFile { name: file.name.clone(), bytes: file.bytes.len(), codec: stored.codec.clone(), pair, primers: os.primers.get(&stored.primer_id).ok_or_else(lost)?.clone(), oligos: start..sheet.oligos.len() });
     }
     match share_primers(&sheet.files) {
         Some(clash) => Err(clash),
@@ -605,7 +638,7 @@ mod tests {
 
     fn file(name: &str, pair: usize) -> OrderedFile {
         let primers = NucleOS::new(4).primers.primers[pair].clone();
-        OrderedFile { name: name.into(), bytes: 1, pair, primers, oligos: 0..0 }
+        OrderedFile { name: name.into(), bytes: 1, codec: "hedges".into(), pair, primers, oligos: 0..0 }
     }
 
     #[test]
@@ -617,7 +650,8 @@ mod tests {
 
     #[test]
     fn a_strand_past_a_limit_is_blamed_on_what_wrote_it() {
-        let past = |names: &[&str]| how_to_avoid(&names.iter().map(|name| Difficult { oligo: name.to_string(), reasons: Vec::new() }).collect::<Vec<_>>());
+        let made = Made { oligos: Vec::new(), files: Vec::new(), strands: Vec::new(), flanks: None };
+        let past = |names: &[&str]| how_to_avoid(&names.iter().map(|name| Difficult { oligo: name.to_string(), reasons: Vec::new() }).collect::<Vec<_>>(), &made);
         assert!(past(&["header_0", "header_2"]).contains("file name") && !past(&["header_0"]).contains("Hedges"));
         assert!(past(&["cold_a.txt_p4", "header_x.txt_d0"]).contains("Hedges") && !past(&["header_x.txt_d0"]).contains("file name"));
         assert!(past(&["cold_a.txt_p4", "header_1"]).contains("Hedges") && past(&["cold_a.txt_p4", "header_1"]).contains("file name"));
@@ -628,7 +662,7 @@ mod tests {
     #[test]
     fn a_file_no_reads_can_rebuild_is_named() {
         let stored = |name: &str| StoredFile { name: name.into(), profile: "Twist".into(), bytes: name.repeat(20).into_bytes(), codec: CodecKind::Ternary, parity: 2 };
-        let mut made = strands_of(&[stored("cold/a.txt"), stored("cold/b.txt")], 0, &Tube::default(), &|_: &DnaStrand| true).unwrap();
+        let mut made = strands_of(&[stored("cold/a.txt"), stored("cold/b.txt")], 0, &Tube::default(), &|_: &DnaStrand| true, &mut Vec::new()).unwrap();
         assert_eq!(not_rebuilt(&made, &Tube::default()).unwrap(), Vec::<String>::new());
         // Three of the second file's strands left out, one more than its
         // parity makes up for.

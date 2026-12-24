@@ -576,13 +576,14 @@ fn an_order_with_nothing_to_make_is_not_sent() {
         "email_env": "TEST_TWIST_EMAIL", "api_token_env": "TEST_TWIST_TOKEN"
     });
     std::fs::write(&config, template.to_string()).unwrap();
-    std::fs::write(dir.join("zeros.bin"), [0; 400]).unwrap();
+    // A strand of its Fountain parity has 66% G and C.
+    std::fs::write(dir.join("hard.txt"), "count 34305\n").unwrap();
     let pool = |codec: &str| format!("pool archive: DnaPool {{ codec: {codec}, redundancy: 3x, profile: Twist }}\n");
     let cases = [
         // The pool is empty: this used to order the word "strands".
         ("empty.nsl", pool("Hedges") + "let strands: Pool<Twist, 0.03%> = synthesise archive via Twist confirm hardware\n", "stores nothing to synthesize"),
         ("missing.nsl", pool("Hedges") + "store \"missing.csv\" into archive\n", "missing.csv"),
-        ("hard.nsl", pool("YinYang") + "store \"zeros.bin\" into archive\n", "past Twist's limits"),
+        ("hard.nsl", pool("Fountain") + "store \"hard.txt\" into archive\n", "past Twist's limits"),
     ];
     for (name, program, why) in cases {
         let source = dir.join(name);

@@ -25,32 +25,89 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// Yin-Yang writes a file of zeros as ATATAT... from end to end.
+/// A file whose Fountain strands are past Twist's limits. The parity over
+/// droplets has whatever bases it comes out with, and one file in 15,000 this
+/// small has a strand of 66% G and C.
+const HARD_FOR_TWIST: &[u8] = b"count 34305\n";
+/// The same with six C in a row, which IDT names.
+const HARD_FOR_IDT: &[u8] = b"count 122\n";
+
 #[test]
 fn strands_no_vendor_can_make_well_are_refused_by_name() {
-    let dir = scratch("zeros");
-    for (vendor, sheet) in [("twist", "order.fasta"), ("idt", "order.csv")] {
-        let out = order(&dir, "YinYang", &[0; 400], &["--vendor", vendor, "--out", sheet]);
+    let dir = scratch("hard");
+    for (vendor, sheet, file, strand, reason) in [
+        ("twist", "order.fasta", HARD_FOR_TWIST, "cold_data.bin_p3", "66% GC, outside"),
+        ("idt", "order.csv", HARD_FOR_IDT, "cold_data.bin_p5", "6 C in a row"),
+    ] {
+        let out = order(&dir, "Fountain", file, &["--vendor", vendor, "--out", sheet]);
         assert!(!out.status.success(), "{vendor} took it");
         let why = text(&out.stderr);
-        assert!(why.contains("cold_data.bin_d3") && why.contains("% GC, outside"), "{why}");
-        assert!(why.contains("--allow-difficult"), "{why}");
+        assert!(why.contains(strand) && why.contains(reason), "{why}");
+        assert!(why.contains("--allow-difficult") && why.contains("The parity of cold/data.bin is the cause"), "{why}");
         assert!(!dir.join(sheet).exists());
     }
-    let ones = order(&dir, "YinYang", &[0xFF; 400], &["--vendor", "twist", "--out", "ones.fasta"]);
-    assert!(!ones.status.success());
-    assert!(text(&ones.stderr).contains("in a row"), "{}", text(&ones.stderr));
+}
+
+/// What the refusal says to do works: the change to the program, and the
+/// command for a file the program has stored.
+#[test]
+fn a_fountain_file_past_the_limits_can_be_ordered_as_the_refusal_says() {
+    let dir = scratch("fountain");
+    let refused = order(&dir, "Fountain", HARD_FOR_IDT, &["--vendor", "idt", "--out", "order.csv"]);
+    let command = "nucle migrate cold/data.bin --codec yin-yang-screened";
+    let why = text(&refused.stderr);
+    assert!(why.contains("Give `pool cold` in the program `codec: YinYang`") && why.contains(command), "{why}");
+    let run = |args: &[&str]| {
+        let out = nucle().args(args).current_dir(&dir).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
+        text(&out.stderr)
+    };
+
+    // The pool the commands after it take when none is named.
+    run(&["--pool-dir", ".nucleos", "run", "p.nsl"]);
+    assert!(run(&["bootstrap", "export", "strands.fasta"]).contains(command));
+    run(&command.split(' ').skip(1).collect::<Vec<_>>());
+    assert!(!run(&["bootstrap", "export", "strands.fasta", "--force"]).contains("past what"));
+    run(&["restore", "strands.fasta", "--out", "back"]);
+    assert_eq!(std::fs::read(dir.join("back/cold/data.bin")).unwrap(), HARD_FOR_IDT);
+
+    let changed = order(&dir, "YinYang", HARD_FOR_IDT, &["--vendor", "idt", "--out", "order.csv"]);
+    assert!(changed.status.success(), "{}", text(&changed.stderr));
+}
+
+/// Yin-Yang writes a file of zeros as ATATAT... from end to end and one of
+/// 0xFF in runs of C, and the parity of a ternary file has any bases. No
+/// vendor took such an order. They are ordered in the screened form of the
+/// codec, which the command, the sheet's header and `restore` name.
+#[test]
+fn yin_yang_and_ternary_pools_are_ordered_in_strands_a_vendor_can_make() {
+    let dir = scratch("screened");
+    let table: String = (0..200).map(|i| format!("{i},S{:04},ok\n", i * 7 % 999)).collect();
+    for (codec, ordered_in) in [("YinYang", "yin-yang-screened"), ("Ternary", "ternary-screened"), ("YinYangScreened", "yin-yang-screened"), ("TernaryScreened", "ternary-screened")] {
+        for data in [vec![0; 1_200], vec![0xFF; 1_200], table.clone().into_bytes()] {
+            for (vendor, sheet) in [("twist", "order.fasta"), ("idt", "order.csv")] {
+                let out = order(&dir, codec, &data, &["--vendor", vendor, "--out", sheet, "--force"]);
+                assert!(out.status.success(), "{codec}: {}", text(&out.stderr));
+                assert!(!text(&out.stderr).contains("limits") && !text(&out.stderr).contains("in a row"), "{codec}: {}", text(&out.stderr));
+                assert!(text(&out.stdout).contains(&format!("({} bytes, {ordered_in})", data.len())), "{}", text(&out.stdout));
+            }
+            let back = nucle().args(["--json", "restore", "order.csv", "--out", "back"]).current_dir(&dir).output().unwrap();
+            assert!(back.status.success() && text(&back.stdout).contains(ordered_in), "{codec}: {}", text(&back.stderr));
+            assert!(std::fs::read(dir.join("back/cold/data.bin")).unwrap() == data, "{codec}");
+            std::fs::remove_dir_all(dir.join("back")).unwrap();
+        }
+    }
 }
 
 #[test]
 fn an_order_past_the_limits_says_so_on_the_sheet() {
     let dir = scratch("allowed");
-    let out = order(&dir, "YinYang", &[0; 400], &["--vendor", "twist", "--allow-difficult", "--out", "order.fasta"]);
+    let out = order(&dir, "Fountain", HARD_FOR_TWIST, &["--vendor", "twist", "--allow-difficult", "--out", "order.fasta"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(text(&out.stderr).contains("past Twist's limits"), "{}", text(&out.stderr));
     let sheet = std::fs::read_to_string(dir.join("order.fasta")).unwrap();
     let names: Vec<&str> = sheet.lines().filter_map(|l| l.strip_prefix('>')).collect();
-    assert!(names.contains(&"cold_data.bin_d3_over-limits"), "{names:?}");
+    assert!(names.contains(&"cold_data.bin_p3_over-limits"), "{names:?}");
     assert!(names.contains(&"header_0"), "a strand within the limits keeps its name: {names:?}");
     // The sheet still says what it holds.
     let header = nucle().args(["--json", "bootstrap", "inspect", "order.fasta"]).current_dir(&dir).output().unwrap();
@@ -73,14 +130,16 @@ fn ordinary_files_pass_in_the_codecs_that_whiten_or_screen() {
 #[test]
 fn an_oligo_that_folds_back_on_itself_is_named_but_ordered() {
     let dir = scratch("hairpin");
-    // Yin-Yang writes these as GATCCGTAAGCTTGCACTGAGTCC, a loop, and the
-    // reverse complement.
-    let hairpin = [0x82, 0xE4, 0x68, 0x79, 0xCC, 0x9B, 0x73, 0x3C, 0xF3, 0x26, 0x79, 0x68, 0x4E, 0xC2];
-    let data: Vec<u8> = (0u8..6).flat_map(|i| [&[0x37, 0x5A, 0x91, i][..], &hairpin, &[0x6C, 0xA3, i, 0x5D]].concat()).collect();
-    let out = order(&dir, "YinYang", &data, &["--vendor", "twist", "--out", "order.fasta"]);
+    // Ternary writes these as a strand with ATGAGACGACGCAGATGACGAGTA, a loop,
+    // and the reverse complement.
+    let data = [
+        92, 87, 202, 23, 217, 200, 44, 144, 85, 134, 223, 44, 159, 71, 126, 230, 209, 57, 122, 21, 162, 232, 181, 104, 82, 200, 26, 161, 192, 55, 38, 61, 100, 237, 254, 131,
+        244, 161, 47, 166, 136, 32, 167, 54, 87, 63, 247, 226, 160, 136, 83, 47, 193, 39, 115, 36, 247, 46, 188, 134,
+    ];
+    let out = order(&dir, "Ternary", &data, &["--vendor", "twist", "--out", "order.fasta"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     let said = text(&out.stderr);
-    assert!(said.contains("pair with themselves") && said.contains("cold_data.bin_d"), "{said}");
+    assert!(said.contains("pair with themselves") && said.contains("cold_data.bin_d1"), "{said}");
     let sheet = std::fs::read_to_string(dir.join("order.fasta")).unwrap();
     assert!(!sheet.contains("over-limits"));
 }

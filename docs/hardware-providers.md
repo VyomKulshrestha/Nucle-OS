@@ -219,6 +219,8 @@ number, so the 20 is NucleOS's own figure. The command also counts the
 oligos with 5 or more of one base in a row or a GC content outside 40-60%: the Yin-Yang codec's authors kept
 their Twist pools within that ([Ping et al. 2022](https://doi.org/10.1038/s43588-022-00231-2)). No vendor refuses those.
 
+### Strands a vendor can make
+
 What the codecs write, over files of 20,000 bytes with 16 parity strands
 per stripe, primers included (share of oligos past Twist's limits, past
 IDT's, and outside the authors' practice above; random is five files, one
@@ -233,11 +235,57 @@ for Fountain):
 | fountain | data | 0, 0, 0% | 0, 0, 0% | 0, 0, 0% | 0, 0, 0% |
 | fountain | parity | 0, 0.8, 27% | 0.8, 6.3, 27% | 0, 3.1, 29% | 0, 3.1, 26% |
 | hedges | both | 0, 0, 0% | 0, 0, 0% | 0, 0, 0% | 0, 0, 0% |
+| yin-yang-screened | both | 0, 0, 0% | 0, 0, 0% | 0, 0, 0% | 0, 0, 0% |
+| ternary-screened | both | 0, 0, 0% | 0, 0, 0% | 0, 0, 0% | 0, 0, 0% |
 
-HEDGES numbers and encodes its parity strands like its data; the other
-codecs write parity bytes straight to bases, and Yin-Yang writes the data's
-own patterns too. Order a pool with `codec: Hedges` unless there is a reason
-not to. The header's strands are HEDGES strands as well.
+HEDGES numbers and encodes its parity strands like its data. Fountain, ternary
+and Yin-Yang write parity bytes straight to bases, and Yin-Yang writes the
+data's own patterns too. The last two codecs write each strand in the best of
+[16 ways](architecture.md#screened-yin-yang-and-ternary).
+
+An order writes the files of a pool that says `codec: YinYang` or `Ternary` in
+the screened form of that codec, whose strands both vendors make well whatever
+the file holds. The command names the codec of each file, and so does the
+header on the sheet, by which `nucle restore` reads it. A Yin-Yang file too
+large for the screened form (2,210,812 bytes at 2 parity strands per stripe,
+where Yin-Yang takes 2,326,524) is ordered as it is, and the command says so.
+
+`codec: Fountain` keeps its own droplets within the limits and not the parity
+over them. Of 60,000 small files with 3 parity strands each, 7,033 of those
+strands were past a limit of IDT's and 4 past one of Twist's. Such an order is
+refused, and the command names the strands and what to change: `codec: YinYang`
+for that pool, or for a file that is stored already the `migrate` command below.
+
+That is for files a program stores. A file that is in a pool directory already
+keeps its strands. To synthesize it, turn it into strands a vendor can make:
+
+```bash
+nucle migrate report.bin --codec yin-yang-screened
+nucle bootstrap export strands.fasta
+```
+
+`bootstrap export` names every file with strands past a limit of either vendor,
+with this command for it. A new file can be stored that way at once, with
+`nucle store --codec yin-yang-screened` or `ternary-screened`. The header's
+strands are HEDGES strands.
+
+### Which codec to order in
+
+Every strand of these three is within the limits, whatever the file holds. They
+differ in how much DNA a file takes and in how many reads it needs.
+
+| Codec | Bits per base, with primers and 16 parity strands to a full stripe | Bases to a strand, with primers |
+|---|---:|---:|
+| `yin-yang-screened` | 1.336 | 188 |
+| `ternary-screened` | 0.914 | 202, parity 208 |
+| `hedges` | 0.619 | 192 |
+
+HEDGES decodes each read on its own, insertions and deletions included, where
+the others need a vote of several reads of a strand to come out right. So it is
+the one for nanopore reads and for few reads or copies per strand, at twice the
+DNA. `nucle parity FILE --codec CODEC --profile nanopore --coverage 10` says how
+many parity strands a file needs in each, from its own strands through simulated
+reads.
 
 `--flank FORWARD,REVERSE` adds one primer pair to every oligo, header
 strands included: the forward primer in front, the reverse primer's
@@ -287,11 +335,12 @@ mixture, which it tries before writing the sheet.
 Every sequence must be plain A/C/G/T and every name unique. Names keep
 letters, digits, `_`, `-` and `.`; file names that come out the same are
 numbered, and none starts with a character a spreadsheet takes for a
-formula. A sequence that is on the sheet twice is named: the parity of a
-file that fits in one strand is copies of it, except with HEDGES, and a
-vendor may make them as one. For IDT the command lists the scales that take
+formula. A sequence that is on the sheet twice is named: the parity strands of
+a file that fits in one strand can be alike, except with HEDGES and Yin-Yang,
+which number them, and a vendor may make them as one. For IDT the command lists the scales that take
 a pool of that size, and for Twist the length tier its FAQ prices the pool
-in (201-250 nt for the 202 nt strands of the ternary codec). IDT's oPools
+in (201-250 nt for the 202 and 208 nt strands of the ternary codec, 151-200 for
+the 188 nt of Yin-Yang). IDT's oPools
 entry page takes Excel files only (`.xlsx`, `.xls`) and, without an IDT
 account, shows neither a template nor its column names, hence the CSV to
 paste. That Twist takes a sequence file with one oligo per line is from

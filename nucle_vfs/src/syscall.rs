@@ -70,6 +70,16 @@ pub enum CodecKind {
 
 impl CodecKind {
     pub const ALL: [Self; 6] = [Self::Ternary, Self::Fountain, Self::YinYang, Self::Hedges, Self::YinYangScreened, Self::TernaryScreened];
+
+    /// The codec to order a file in that a program stored in this one: the same
+    /// layout in strands a vendor can make, where there is one.
+    pub fn to_order(self) -> Self {
+        match self {
+            Self::YinYang => Self::YinYangScreened,
+            Self::Ternary => Self::TernaryScreened,
+            other => other,
+        }
+    }
 }
 
 /// The codecs [`CodecKind::from_codec_name`] takes, for messages about one it

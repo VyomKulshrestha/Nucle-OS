@@ -161,7 +161,8 @@ fn a_yin_yang_file_is_rebuilt_from_its_sheet() {
         dir.join("p.nsl"),
         "pool y: DnaPool { codec: YinYang, redundancy: 3x, profile: Twist }\n\
          pool h: DnaPool { codec: Hedges, redundancy: 3x, profile: Twist }\n\
-         store \"a.txt\" into y\nstore \"b.txt\" into h\n",
+         pool t: DnaPool { codec: Ternary, redundancy: 3x, profile: Twist }\n\
+         store \"a.txt\" into y\nstore \"b.txt\" into h\nstore \"b.txt\" into t\n",
     )
     .unwrap();
     let out = nucle().args(["hardware", "order", "p.nsl", "--vendor", "twist", "--out", "order.fasta"]).current_dir(&dir).output().unwrap();
@@ -169,8 +170,9 @@ fn a_yin_yang_file_is_rebuilt_from_its_sheet() {
     assert!(!text(&out.stderr).contains("cannot rebuild"), "{}", text(&out.stderr));
     json(&nucle().args(["--json", "restore", "order.fasta", "--out", "restored"]).current_dir(&dir).output().unwrap());
     assert_eq!(read(dir.join("restored/y/a.txt")), "ordered by the pool directory");
-    // The file fits in one strand, whose Yin-Yang parity is copies of it.
-    assert!(text(&out.stderr).contains("y_a.txt_p1, y_a.txt_p2, y_a.txt_p3 have the same sequence"), "{}", text(&out.stderr));
+    // Each file fits in one strand. Ternary parity over one is the same
+    // strand three times; Yin-Yang strands had no number on the sheet either.
+    assert!(text(&out.stderr).contains("Note: t_b.txt_p2, t_b.txt_p3 have the same sequence"), "{}", text(&out.stderr));
 }
 
 /// An IDT sheet is a table, and says what it holds like any other.
@@ -194,8 +196,8 @@ fn every_codec_reads_back_from_its_sheet() {
     let data = "a line of an archive that fills a few strands\n".repeat(12);
     std::fs::write(dir.join("a.txt"), &data).unwrap();
     let codecs: [(&str, Box<dyn DnaCodec>); 4] = [
-        ("Ternary", Box::new(nucle_codec::ternary::TernaryCodec::new(nucle_codec::ternary::TernaryConfig::no_overlap()))),
-        ("YinYang", Box::new(nucle_codec::yinyang::YinYangCodec::new(Default::default()))),
+        ("Ternary", Box::new(nucle_codec::screened::ScreenedTernary::default())),
+        ("YinYang", Box::new(nucle_codec::screened::ScreenedYinYang::default())),
         ("Hedges", Box::new(nucle_codec::hedges::HedgesCodec::new(Default::default()))),
         ("Fountain", Box::new(nucle_codec::fountain::FountainCodec::new(Default::default()))),
     ];
