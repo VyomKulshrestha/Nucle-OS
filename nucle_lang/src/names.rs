@@ -435,9 +435,30 @@ pub(crate) enum Held<C> {
     PerhapsClosure(C),
 }
 
+/// A function of the language's own with a way of writing it that no other call
+/// has: `protect file for guarantee` and `consensus_vote(pool, coverage: 10x)`.
+/// That is what it runs, whatever a program calls `protect` or `consensus_vote`
+/// itself: no other call can be written with those names.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum BuiltIn {
+    Protect,
+    ConsensusVote,
+}
+
+impl BuiltIn {
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        match name {
+            "protect" => Some(BuiltIn::Protect),
+            "consensus_vote" => Some(BuiltIn::ConsensusVote),
+            _ => None,
+        }
+    }
+}
+
 /// What a call runs.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Callee<C, F> {
+    BuiltIn(BuiltIn),
     Closure(C),
     Function(F),
     Either(C, F),
@@ -447,8 +468,11 @@ pub(crate) enum Callee<C, F> {
 }
 
 /// What a call through `name` runs, given what its binding holds and the
-/// program's functions.
+/// program's functions. Checker, plan and run all ask this and nothing else.
 pub(crate) fn callee<'f, C, F>(name: &str, held: Held<C>, functions: &'f HashMap<String, F>) -> Callee<C, &'f F> {
+    if let Some(built_in) = BuiltIn::named(name) {
+        return Callee::BuiltIn(built_in);
+    }
     match (held, functions.get(name)) {
         (Held::Closure(closure), _) | (Held::PerhapsClosure(closure), None) => Callee::Closure(closure),
         (Held::PerhapsClosure(closure), Some(function)) => Callee::Either(closure, function),

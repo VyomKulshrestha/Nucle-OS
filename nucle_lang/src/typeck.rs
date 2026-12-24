@@ -2,7 +2,7 @@
 
 use crate::ast::*;
 use crate::effects::{closure_type, delete_has_required_confirmation, operation_effect};
-use crate::names::{self, Names};
+use crate::names::{self, BuiltIn, Names};
 use crate::middle::redundancy_written;
 use crate::package::{package_exists, resolve_import};
 use crate::probabilistic::{consensus_error_rate_percent, profile_error_rate_percent, ProbPoolType, RATE_TOLERANCE_PERCENT};
@@ -712,6 +712,11 @@ impl TypeChecker {
         self.functions_predeclared = true;
         for declaration in &program.declarations {
             let Declaration::Function(function) = declaration else { continue };
+            if BuiltIn::named(&function.name).is_some() {
+                self.report.warning(function.span, "E-FUNCTION-BUILT-IN", format!(
+                    "nothing calls this function: '{}' is a built-in one, and what is written with its name always runs that; give it another name", function.name
+                ));
+            }
             if self.functions.contains_key(&function.name) {
                 self.report.error(function.span, "E-FUNCTION-DUPLICATE", format!(
                     "function '{}' is declared more than once", function.name
@@ -1203,7 +1208,7 @@ impl TypeChecker {
                 copy.callable = self.closures.contains_key(item);
                 if let Some(seen) = (0..i).find(|&seen| items[seen] == *item && literal_items.get(seen) != Some(&true)) {
                     copy = copies[seen].clone();
-                } else if takes_name(&body, item) {
+                } else if takes_name(&body, item) || (copy.callable && BuiltIn::named(item).is_some()) {
                     match self.second_name(item, span) {
                         Some((name, alias)) => {
                             copy.item = name;
@@ -1304,6 +1309,12 @@ impl TypeChecker {
         let (functions, body): (Vec<_>, Vec<_>) = body.into_iter().partition(|decl| matches!(decl, Declaration::Function(_)));
         let enums: Vec<Declaration> = body.iter().filter(|decl| matches!(decl, Declaration::Enum(_))).cloned().collect();
         std::iter::once(Declaration::For(ForDecl { body, ..for_decl })).chain(enums).chain(functions).collect()
+    }
+
+    /// The closure a call of `name` runs, if it runs one: what
+    /// `names::callee` says where a type is all there is to go by.
+    fn closure_called(&self, name: &str) -> Option<&(Vec<String>, Vec<TypeExpr>, TypeExpr)> {
+        self.closures.get(name).filter(|_| BuiltIn::named(name).is_none())
     }
 
     /// Whether a `let` cannot take `name`: a pool, a `Result` or a closure
@@ -1921,7 +1932,7 @@ impl TypeChecker {
                 _ => None,
             },
             Expr::FunctionCall { name, .. } => {
-                let returns = self.closures.get(name).map(|(_, _, returns)| returns.clone()).or_else(|| self.lookup_function(name).map(|f| f.return_type.clone()));
+                let returns = self.closure_called(name).map(|(_, _, returns)| returns.clone()).or_else(|| self.lookup_function(name).map(|f| f.return_type.clone()));
                 match returns {
                     Some(TypeExpr::Pool(pool)) => Some(pool.error_rate_percent.unwrap_or(0.0)),
                     _ => None,
@@ -1937,7 +1948,7 @@ impl TypeChecker {
         let ty = match expr {
             Expr::Try(inner) | Expr::Ok(inner) => return self.rate_written_for(inner),
             Expr::Variable(name) => self.bindings.get(name)?.annotation.clone(),
-            Expr::FunctionCall { name, .. } => match self.closures.get(name) {
+            Expr::FunctionCall { name, .. } => match self.closure_called(name) {
                 Some((_, _, returns)) => returns.clone(),
                 None => self.lookup_function(name)?.return_type.clone(),
             },
@@ -1999,7 +2010,7 @@ impl TypeChecker {
                 if name == "consensus_vote" {
                     return false;
                 }
-                if let Some((type_params, params, return_type)) = self.closures.get(name).cloned() {
+                if let Some((type_params, params, return_type)) = self.closure_called(name).cloned() {
                     let Some(resolved) = self.check_closure_call_args(
                         name, &type_params, &params, &return_type, args, binding.span,
                     ) else {
@@ -2083,7 +2094,7 @@ impl TypeChecker {
         }
         let guarantee = match &binding.expr {
             Expr::Variable(name) => self.guarantees.get(name).copied(),
-            Expr::FunctionCall { name, args, .. } if name == "protect" && !self.functions.contains_key(name) => match args.get(1) {
+            Expr::FunctionCall { name, args, .. } if BuiltIn::named(name) == Some(BuiltIn::Protect) => match args.get(1) {
                 Some(Expr::Variable(guarantee)) => self.pool_bindings.get(guarantee).and_then(|pool| pool.error_rate_percent),
                 _ => None,
             },
@@ -2157,8 +2168,8 @@ impl TypeChecker {
             Expr::Variable(name) => self.result_bindings.get(name).cloned(),
             // Closures resolve first, same priority as `infer_expr`'s own
             // `FunctionCall` arm -- see its comment for why.
-            Expr::FunctionCall { name, args, .. } if self.closures.contains_key(name) => {
-                let (type_params, param_types, return_type) = self.closures.get(name).cloned()?;
+            Expr::FunctionCall { name, args, .. } if self.closure_called(name).is_some() => {
+                let (type_params, param_types, return_type) = self.closure_called(name).cloned()?;
                 if !matches!(return_type, TypeExpr::Result(_, _)) {
                     return None;
                 }
@@ -2246,8 +2257,8 @@ impl TypeChecker {
             // `LetDecl` of its own to look up in `self.bindings`) -- see
             // `TypeChecker::enum_bindings`'s own doc comment.
             Expr::Variable(name) => self.enum_bindings.get(name).cloned(),
-            Expr::FunctionCall { name, args, .. } if self.closures.contains_key(name) => {
-                let (type_params, params, return_type) = self.closures.get(name).cloned()?;
+            Expr::FunctionCall { name, args, .. } if self.closure_called(name).is_some() => {
+                let (type_params, params, return_type) = self.closure_called(name).cloned()?;
                 match self.check_closure_call_args(name, &type_params, &params, &return_type, args, span) {
                     Some(TypeExpr::Enum(n)) => Some(n),
                     _ => None,
@@ -2720,7 +2731,7 @@ impl TypeChecker {
             return Some(TypeExpr::Result(Box::new(ok), Box::new(err)));
         }
         if let Expr::FunctionCall { name, args, .. } = expr {
-            if let Some((type_params, params, return_type)) = self.closures.get(name).cloned() {
+            if let Some((type_params, params, return_type)) = self.closure_called(name).cloned() {
                 return self.check_closure_call_args(name, &type_params, &params, &return_type, args, span);
             }
             let return_type = self.lookup_function(name).map(|function| function.return_type.clone());
@@ -3174,7 +3185,7 @@ impl TypeChecker {
                 .or_else(|| self.strands.contains_key(name).then_some(TypeExpr::Strand))
                 .or_else(|| self.sequences.contains_key(name).then_some(TypeExpr::Sequence)),
             Expr::FunctionCall { name, args, .. } => {
-                if let Some((type_params, params, return_type)) = self.closures.get(name).cloned() {
+                if let Some((type_params, params, return_type)) = self.closure_called(name).cloned() {
                     self.check_closure_call_args(name, &type_params, &params, &return_type, args, span)
                 } else if let Some(function) = self.lookup_function(name) {
                     let return_type = function.return_type.clone();
@@ -3305,7 +3316,7 @@ impl TypeChecker {
                 // own env-before-`funcs` lookup order. A name in neither
                 // table falls through to the pre-existing
                 // `E-FUNCTION-UNDECLARED` below, completely unaffected.
-                if let Some((type_params, param_types, return_type)) = self.closures.get(name).cloned() {
+                if let Some((type_params, param_types, return_type)) = self.closure_called(name).cloned() {
                     let in_1_0 = given_pool(&return_type).and_then(|pool| pool.error_rate_percent).unwrap_or(0.0);
                     let resolved_return = self.check_closure_call_args(name, &type_params, &param_types, &return_type, args, span);
                     return match resolved_return {
@@ -3549,8 +3560,13 @@ impl TypeChecker {
     /// falls back to the built-ins (`stdlib::builtin_functions`) -- a
     /// program redeclaring a built-in's name shadows it, the same
     /// precedence `effects::function_table` gives it.
+    ///
+    /// Not so a built-in one: see `names::BuiltIn`.
     fn lookup_function(&self, name: &str) -> Option<Rc<FunctionDecl>> {
-        self.functions.get(name).cloned().or_else(|| crate::stdlib::builtin_functions().remove(name).map(Rc::new))
+        match BuiltIn::named(name) {
+            Some(_) => crate::stdlib::built_in(name).cloned().map(Rc::new),
+            None => self.functions.get(name).cloned(),
+        }
     }
 
     /// Every name `Expr::FunctionCall` could resolve to -- user-declared

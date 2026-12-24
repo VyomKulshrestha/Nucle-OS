@@ -51,6 +51,12 @@ pub fn builtin_functions() -> FunctionTable {
     table
 }
 
+/// What the built-in function `name` takes and gives back.
+pub(crate) fn built_in(name: &str) -> Option<&'static FunctionDecl> {
+    static BUILT_IN: std::sync::OnceLock<FunctionTable> = std::sync::OnceLock::new();
+    BUILT_IN.get_or_init(builtin_functions).get(name)
+}
+
 fn consensus_vote_decl() -> FunctionDecl {
     FunctionDecl {
         name: "consensus_vote".to_string(),

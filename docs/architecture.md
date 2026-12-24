@@ -280,6 +280,10 @@ diagnostic shape, not two that can drift.
 > [docs/stdlib.md](stdlib.md) for `consensus_vote`/`protect`, NucleScript's
 > two built-in functions.
 
+What is written `protect data for guarantee` or `consensus_vote(source,
+coverage: N)` runs the built-in function whatever a program declares under that
+name (`names::BuiltIn`): no other call can be written with it.
+
 `consensus_vote` and `protect` are ordinary `FunctionTable` entries
 (`stdlib::builtin_functions`), not separate AST nodes with their own
 hardcoded type-checking/effect logic. The parser still accepts their

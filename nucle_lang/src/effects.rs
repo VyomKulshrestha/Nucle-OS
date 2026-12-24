@@ -1319,6 +1319,10 @@ impl Walk<'_> {
             _ => (None, None),
         };
         match names::callee(name, held, &self.program.functions) {
+            Callee::BuiltIn(_) => {
+                let decl = crate::stdlib::built_in(name).expect("every built-in function is declared");
+                Called { closure: Callable::unseen(&decl.params), takes: Some(decl.params.iter().map(|param| param.ty.clone()).collect()), returns: Some(decl.return_type.clone()) }
+            }
             Callee::Closure(closure) => Called { closure: closure.clone(), takes, returns },
             Callee::Function(f) => Called { closure: f.call.clone(), takes: Some(f.takes.clone()), returns: Some(f.returns.clone()) },
             Callee::Either(closure, f) => Called {

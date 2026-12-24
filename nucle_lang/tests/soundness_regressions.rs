@@ -1299,3 +1299,27 @@ fn a_value_of_another_type_is_not_returned() {
     }
 }
 
+/// `protect d for r` is the built-in function, whatever the program declares.
+/// The checker took the type and the effects of the program's own, and the run
+/// the built-in one's.
+#[test]
+fn a_built_in_function_is_not_the_programs_own() {
+    let given = "let n: Pool<Nanopore> = simulate archive under Nanopore\nlet r: Pool<Recovered> = consensus_vote(n, coverage: 10x)\nlet d: File = \"a.txt\"\n";
+    let wiping = HELD.replace("fn g() returns Void { }", "fn g() returns Void { delete \"a.txt\" from archive confirm physical_key }");
+    let ty = "Fn() -> Void confirm sequencing";
+    for own in [
+        format!("fn protect(d: File, r: Recovery) returns {ty} {{ let k: {ty} = fn() -> Void {{ }} }}\n"),
+        format!("let protect: Fn(File, Recovery) -> {ty} = fn(d: File, r: Recovery) -> {ty} {{ let k: {ty} = fn() -> Void {{ }} }}\n"),
+    ] {
+        let src = format!("{POOL}{wiping}{given}{own}let g: {ty} = protect d for r\nlet t: Void = g()\n");
+        assert!(all_three(&src).0.contains(&"E-BINDING-TYPE-MISMATCH".to_string()), "{src}");
+    }
+    // What 1.0 ran it still runs, and it does what is reported of it.
+    let src = format!("{POOL}{wiping}{given}fn protect(d: File, r: Recovery) returns DnaFile {{\n    delete \"a.txt\" from archive confirm physical_key\n    let k: DnaFile = kept()\n}}\nfn kept() returns DnaFile {{ let d: File = \"a.txt\"\n let r: Pool<Recovered> = r\n let k: DnaFile = protect d for r }}\nlet k: DnaFile = protect d for r\n");
+    assert_eq!(effect_of(&src, "k"), Effect::Pure);
+    assert!(diagnostic_codes(&src).contains(&"E-FUNCTION-BUILT-IN".to_string()));
+    // The item of a loop is the closure, whatever that is called.
+    let src = format!("{POOL}{HELD}let protect: Fn() -> Void = fn() -> Void {{ let u: Void = wipe() }}\nfor k in [protect] {{ let u: Void = k() }}\n");
+    assert_eq!(all_three(&src), (vec![], 1, 1, vec![]), "{src}");
+}
+

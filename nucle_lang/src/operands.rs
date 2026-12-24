@@ -21,7 +21,7 @@
 //!   when they do.
 
 use crate::ast::*;
-use crate::names::{self, Callee, Names};
+use crate::names::{self, BuiltIn, Callee, Names};
 use crate::typeck::{did_you_mean, in_uncalled_function, suggest_name, Diagnostic, DiagnosticLevel, TypeReport};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -361,8 +361,8 @@ impl<'p> Walk<'p> {
                 let f: &'p FunctionDecl = f;
                 (f.name.clone(), &f.body[..], self.in_function(&f.params, passed_as(&f.params, &kinds)), &f.return_type)
             }
-            Callee::Nothing if name == "consensus_vote" => return Held::Pool(PoolKind::Simulated),
-            Callee::Nothing => return Held::Unknown,
+            Callee::BuiltIn(BuiltIn::ConsensusVote) => return Held::Pool(PoolKind::Simulated),
+            Callee::BuiltIn(BuiltIn::Protect) | Callee::Nothing => return Held::Unknown,
         };
         // Following a call is only worth it for the pools it is passed and
         // the pool it gives back.

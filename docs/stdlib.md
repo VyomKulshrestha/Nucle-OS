@@ -14,6 +14,11 @@ your own `fn` goes through -- arity checking, effect propagation, and
 "did you mean X?" suggestions all come from that one shared path, not a
 separate hardcoded case per built-in.
 
+A program's own function called `protect` or `consensus_vote` does not take
+their place. The two ways of writing below always mean the built-in one, and
+no other call can be written with either name, so `nucle check` warns that
+nothing calls it (`E-FUNCTION-BUILT-IN`).
+
 Both keep their existing keyword-sugar surface syntax (`consensus_vote(
 source, coverage: N)`, `protect data for guarantee`) -- the parser
 desugars each straight to an ordinary function call at parse time (see

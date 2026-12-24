@@ -3,7 +3,7 @@
 use crate::ast::*;
 use crate::effects::{closure_type, effect_summary, function_table, Bound, EffectSet, EffectSummary, FunctionTable, ProgramEffects, Scope};
 use crate::middle::{lower_pipeline, lower_program, query_to_mir_search, redundancy_written, MirOp};
-use crate::names::{self, first_name, Callee, Names, MAX_CALL_DEPTH};
+use crate::names::{self, first_name, BuiltIn, Callee, Names, MAX_CALL_DEPTH};
 use crate::stored_name::stored_name;
 use crate::typeck::TypeReport;
 use std::cell::OnceCell;
@@ -793,9 +793,11 @@ impl<'p> Planner<'p> {
     }
 
     fn call(&mut self, name: &'p str, passed: Vec<Held<'p>>, scope: &Names<Held<'p>>) -> Held<'p> {
-        // What it protects, a file, is what it gives back.
-        if name == "protect" {
-            return passed.into_iter().next().unwrap_or(Held::Unknown);
+        match BuiltIn::named(name) {
+            // What it protects, a file, is what it gives back.
+            Some(BuiltIn::Protect) => return passed.into_iter().next().unwrap_or(Held::Unknown),
+            Some(BuiltIn::ConsensusVote) => return Held::Other,
+            None => {}
         }
         self.sides_of(&[name], scope, &mut |planner, scope| planner.call_here(name, &passed, scope))
     }
@@ -821,6 +823,7 @@ impl<'p> Planner<'p> {
                 (Body::Closure(closure.clone()), closure.body, closure.return_type, names::in_closure(&closure.scope, itself, closure.params, passed.iter().cloned()))
             }
             Callee::Function(func) => (Body::Function(name), &func.body[..], &func.return_type, names::in_function(&func.params, passed.iter().cloned())),
+            Callee::BuiltIn(_) => return Held::Other,
             Callee::Nothing => return Held::Unknown,
         };
         // One that comes to itself again, with the same arguments, from an arm

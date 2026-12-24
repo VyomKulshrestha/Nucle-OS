@@ -18,7 +18,7 @@
 use crate::ast::*;
 use crate::effects::{effect_satisfies_annotation, function_table, FunctionTable};
 use crate::middle::{lower_pipeline, redundancy_written, MirOp};
-use crate::names::{self, Callee, Held, Names, MAX_CALL_DEPTH};
+use crate::names::{self, BuiltIn, Callee, Held, Names, MAX_CALL_DEPTH};
 use crate::query::{self, StoredFile};
 use crate::recovery;
 use crate::simulated::{self, Channel};
@@ -501,20 +501,23 @@ fn eval_call(
     base_dir: &Path,
     steps: &mut Vec<String>,
 ) -> EvalOutcome {
-    // `protect data for guarantee` is a value-preserving stdlib intrinsic:
-    // at runtime its protected plan carries the same file/path value as
-    // `data`. The safety guarantee is static metadata, so it has no separate
-    // runtime representation.
-    if name == "protect" {
-        return match args.first() {
-            Some(data) => eval_expr(data, env, funcs, pools, os, base_dir, steps),
-            None => EvalOutcome::Value(Value::Unit),
-        };
-    }
-    // `consensus_vote(pool, coverage: N)` is worked out by the checker; its
-    // recovered pool has no runtime shape.
-    if name == "consensus_vote" {
-        return EvalOutcome::Value(Value::Unit);
+    let held = match env.get(name) {
+        Some(Value::Closure(closure)) => Held::Closure(closure),
+        _ => Held::NoClosure,
+    };
+    let callee = names::callee(name, held, funcs);
+    match callee {
+        // At runtime the plan for a protected file carries the same path as
+        // the file does. The guarantee is of the checker's, and has no value.
+        Callee::BuiltIn(BuiltIn::Protect) => {
+            return match args.first() {
+                Some(data) => eval_expr(data, env, funcs, pools, os, base_dir, steps),
+                None => EvalOutcome::Value(Value::Unit),
+            };
+        }
+        // Worked out by the checker; the pool it gives has no runtime shape.
+        Callee::BuiltIn(BuiltIn::ConsensusVote) => return EvalOutcome::Value(Value::Unit),
+        Callee::Closure(_) | Callee::Function(_) | Callee::Either(..) | Callee::Nothing => {}
     }
     let mut arg_values = Vec::with_capacity(args.len());
     for arg in args {
@@ -523,14 +526,10 @@ fn eval_call(
             failed => return failed,
         }
     }
-    let held = match env.get(name) {
-        Some(Value::Closure(closure)) => Held::Closure(closure),
-        _ => Held::NoClosure,
-    };
-    match names::callee(name, held, funcs) {
+    match callee {
         Callee::Closure(closure) | Callee::Either(closure, _) => call_closure(name, closure, arg_values, funcs, pools, os, base_dir, steps),
         Callee::Function(func) => call_user_function(func, arg_values, funcs, pools, os, base_dir, steps),
-        Callee::Nothing => {
+        Callee::BuiltIn(_) | Callee::Nothing => {
             fault(format!("call to '{}', which names no function or closure in scope", name));
             EvalOutcome::Err(format!("internal error: undeclared function '{}' reached execution", name))
         }
