@@ -8,6 +8,7 @@
 use nucle_codec::stable_rng::StableRng;
 use nucle_synth::noise::SimulationConfig;
 use nucle_synth::profiles::HardwareProfile;
+use nucle_ecc::pipeline::ObservedErrors;
 use nucle_vfs::syscall::{CodecKind, NucleOS};
 
 fn random_bytes(size: usize, seed: u64) -> Vec<u8> {
@@ -128,8 +129,7 @@ fn a_lost_droplet_does_not_shift_the_error_report() {
     assert!(os.pool.remove_strand(ids[2]));
     assert_eq!(os.dna_read("f").as_ref(), Ok(&data));
     let report = os.catalog.get_by_name("f").unwrap().manifest.as_ref().unwrap().recovery_manifest.as_ref().unwrap();
-    let expected: Vec<(usize, f64)> = (0..ids.len()).filter(|&i| i != 2).map(|i| (i, 0.0)).collect();
-    assert_eq!(report.observed_error_distribution, expected);
+    assert_eq!(report.observed_errors, ObservedErrors { strands: ids.len() - 1, strands_with_errors: 0, mismatch_rate: 0.0 });
 }
 
 /// The wrong strand in place of strand `id`: the right length, other bases.

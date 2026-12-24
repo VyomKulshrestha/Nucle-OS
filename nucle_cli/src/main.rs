@@ -1233,9 +1233,8 @@ fn cmd_retrieve(name: &str, version: Option<u32>, to: Option<OutputFile>, pool: 
                     eprintln!("Sequencing Profile:  {}", manifest.sequencing_profile);
                     eprintln!("Recovered Strands:   {}", manifest.recovered_strands);
                     eprintln!("ECC Success:         {}", manifest.ecc_success);
-                    if !manifest.observed_error_distribution.is_empty() {
-                        let flagged = manifest.observed_error_distribution.iter().filter(|(_, r)| *r > 0.0).count();
-                        eprintln!("Positions w/ errors: {} of {}", flagged, manifest.observed_error_distribution.len());
+                    if manifest.observed_errors.strands > 0 {
+                        eprintln!("Positions w/ errors: {} of {}", manifest.observed_errors.strands_with_errors, manifest.observed_errors.strands);
                     }
                 }
             }

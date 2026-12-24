@@ -316,3 +316,47 @@ fn a_copy_of_an_earlier_key_is_not_kept_for_the_key() {
     assert_eq!(fs::read(dir.join("key.json")).unwrap(), fs::read(dir.join("key.json.previous")).unwrap());
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// What a read finds out is a few numbers for a file, however large. It used
+/// to be one for each strand, which the state carried from then on.
+#[test]
+fn a_read_adds_little_to_the_state_and_long_lists_are_dropped() {
+    let dir = std::env::temp_dir().join(format!("nucle_vfs_read_lists_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let state = dir.join("state.json");
+    let size = || std::fs::metadata(&state).unwrap().len();
+    let read_and_save = || {
+        let mut os = NucleOS::open(&dir, 1).unwrap();
+        os.dna_read("f").unwrap();
+        os.persist(&dir).unwrap();
+        os.catalog.get_by_name("f").unwrap().manifest.as_ref().unwrap().recovery_manifest.clone().unwrap()
+    };
+    let mut os = NucleOS::open(&dir, 1).unwrap();
+    os.dna_write("f", &[7; 20_000], 2).unwrap();
+    os.persist(&dir).unwrap();
+    let stored = size();
+    let found = read_and_save();
+    assert!(size() < stored + 400, "a read of 801 strands added {} bytes", size() - stored);
+    assert_eq!((found.observed_errors.strands, found.observed_errors.strands_with_errors), (801, 0));
+
+    // A list as releases up to v0.1.98 kept it, three of its strands wrong.
+    let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+    json.as_object_mut().unwrap().remove("sha256");
+    let file = json["catalog"]["files"].as_object_mut().unwrap().values_mut().next().unwrap();
+    let manifest = file["manifest"]["recovery_manifest"].as_object_mut().unwrap();
+    manifest.remove("observed_errors").unwrap();
+    let list: Vec<(usize, f64)> = (0..801).map(|i| (i, if i < 3 { 0.267 } else { 0.0 })).collect();
+    manifest.insert("observed_error_distribution".into(), serde_json::json!(list));
+    std::fs::write(&state, json.to_string()).unwrap();
+    let with_the_list = size();
+    let mut os = NucleOS::open(&dir, 1).unwrap();
+    let kept = os.catalog.get_by_name("f").unwrap().manifest.as_ref().unwrap().recovery_manifest.clone().unwrap().observed_errors;
+    assert_eq!((kept.strands, kept.strands_with_errors), (801, 3));
+    assert!((kept.mismatch_rate - 0.001).abs() < 1e-9);
+    // Any save drops it.
+    os.dna_tag("f", vec!["kept".into()]).unwrap();
+    os.persist(&dir).unwrap();
+    assert!(size() + 5_000 < with_the_list && size() < stored + 500);
+    assert_eq!(read_and_save().observed_errors, found.observed_errors);
+    let _ = std::fs::remove_dir_all(&dir);
+}

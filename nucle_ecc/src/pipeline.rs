@@ -45,47 +45,83 @@ impl Default for PipelineConfig {
 
 /// A recovery manifest tracking ECC and consensus details.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(from = "SavedManifest")]
 pub struct RecoveryManifest {
     pub observed_error_rate: f64,
     pub consensus_method: String,
     pub sequencing_profile: String,
     pub recovered_strands: usize,
     pub ecc_success: bool,
-    /// Per-strand-position observed mismatch rate: (strand index, fraction
-    /// of bases that differed between the pre-correction and post-correction
-    /// strand at that position). Empty when there was nothing to compare
-    /// (e.g. no parity strands were involved in recovery).
-    pub observed_error_distribution: Vec<(usize, f64)>,
+    /// What correction changed. A pool keeps this for every file that was
+    /// read, so it is a few numbers and not one for each strand.
+    pub observed_errors: ObservedErrors,
 }
 
-/// Compare strands before and after ECC correction to derive a real,
-/// per-position observed error distribution — not a synthetic estimate.
-/// Positions present in both slices are compared base-by-base; a position
-/// only present in one slice (an erasure) is skipped, since there is no
-/// "before" state to diff against.
-pub fn compute_error_distribution<'a>(
-    before: impl IntoIterator<Item = Option<&'a DnaStrand>>,
-    after: impl IntoIterator<Item = Option<&'a DnaStrand>>,
-) -> Vec<(usize, f64)> {
-    before
-        .into_iter()
-        .zip(after)
-        .enumerate()
-        .filter_map(|(i, (b, a))| {
-            let (b_bases, a_bases) = (b?.bases(), a?.bases());
-            let len = b_bases.len().min(a_bases.len());
-            if len == 0 {
-                return None;
-            }
-            let mismatches = b_bases
-                .iter()
-                .take(len)
-                .zip(a_bases.iter().take(len))
-                .filter(|(bb, ab)| bb != ab)
-                .count();
-            Some((i, mismatches as f64 / len as f64))
-        })
-        .collect()
+/// Strands as they were read, compared with what correction made of them.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+pub struct ObservedErrors {
+    /// Strands compared: those that were read and are in the result.
+    pub strands: usize,
+    /// Those of them that differ.
+    pub strands_with_errors: usize,
+    /// The share of a strand's bases that differ, on average over all of
+    /// them.
+    pub mismatch_rate: f64,
+}
+
+/// A manifest as pools have it. Releases up to v0.1.98 kept a number for
+/// each strand.
+#[derive(Deserialize)]
+struct SavedManifest {
+    observed_error_rate: f64,
+    consensus_method: String,
+    sequencing_profile: String,
+    recovered_strands: usize,
+    ecc_success: bool,
+    #[serde(default)]
+    observed_error_distribution: Vec<(usize, f64)>,
+    #[serde(default)]
+    observed_errors: Option<ObservedErrors>,
+}
+
+impl From<SavedManifest> for RecoveryManifest {
+    fn from(saved: SavedManifest) -> Self {
+        Self {
+            observed_error_rate: saved.observed_error_rate,
+            consensus_method: saved.consensus_method,
+            sequencing_profile: saved.sequencing_profile,
+            recovered_strands: saved.recovered_strands,
+            ecc_success: saved.ecc_success,
+            observed_errors: saved
+                .observed_errors
+                .unwrap_or_else(|| ObservedErrors::of(saved.observed_error_distribution.into_iter().map(|(_, rate)| rate))),
+        }
+    }
+}
+
+impl ObservedErrors {
+    /// From the share of bases that differ in each strand compared.
+    fn of(rates: impl Iterator<Item = f64>) -> Self {
+        let (mut strands, mut strands_with_errors, mut sum) = (0, 0, 0.0);
+        for rate in rates {
+            strands += 1;
+            strands_with_errors += usize::from(rate > 0.0);
+            sum += rate;
+        }
+        Self { strands, strands_with_errors, mismatch_rate: if strands > 0 { sum / strands as f64 } else { 0.0 } }
+    }
+
+    /// Compares strands before and after correction, base by base: a real
+    /// observation and not an estimate. A strand that is missing before or
+    /// after has nothing to be compared with and is passed over.
+    pub fn between<'a>(before: impl IntoIterator<Item = Option<&'a DnaStrand>>, after: impl IntoIterator<Item = Option<&'a DnaStrand>>) -> Self {
+        Self::of(before.into_iter().zip(after).filter_map(|(before, after)| {
+            let (before, after) = (before?.bases(), after?.bases());
+            let compared = before.len().min(after.len());
+            let mismatches = before.iter().zip(after).filter(|(before, after)| before != after).count();
+            (compared > 0).then(|| mismatches as f64 / compared as f64)
+        }))
+    }
 }
 
 /// How a file's strands were laid out, as far as its reader knows: the
@@ -1187,22 +1223,19 @@ mod tests {
     }
 
     #[test]
-    fn test_error_distribution_detects_mismatch() {
-        let before = [DnaStrand::from_str("ATCG").unwrap(), DnaStrand::from_str("GGGG").unwrap()];
-        let after = [DnaStrand::from_str("ATCC").unwrap(), DnaStrand::from_str("GGGG").unwrap()];
-        let dist = compute_error_distribution(before.iter().map(Some), after.iter().map(Some));
-        assert_eq!(dist.len(), 2);
-        assert_eq!(dist[0].0, 0);
-        assert!((dist[0].1 - 0.25).abs() < 1e-9); // 1 of 4 bases differs
-        assert_eq!(dist[1].0, 1);
-        assert_eq!(dist[1].1, 0.0); // identical strand
-    }
-
-    #[test]
-    fn test_error_distribution_empty_on_no_overlap() {
-        let before: Vec<DnaStrand> = vec![];
-        let after = [DnaStrand::from_str("ATCG").unwrap()];
-        assert!(compute_error_distribution(before.iter().map(Some), after.iter().map(Some)).is_empty());
+    fn strands_that_correction_changed_are_counted() {
+        let strands = |all: &[&str]| all.iter().map(|s| DnaStrand::from_str(s).ok()).collect::<Vec<_>>();
+        let between = |before: &[&str], after: &[&str]| {
+            let (before, after) = (strands(before), strands(after));
+            ObservedErrors::between(before.iter().map(Option::as_ref), after.iter().map(Option::as_ref))
+        };
+        // One of four bases in one of two strands.
+        let errors = between(&["ATCG", "GGGG"], &["ATCC", "GGGG"]);
+        assert_eq!(errors, ObservedErrors { strands: 2, strands_with_errors: 1, mismatch_rate: 0.125 });
+        // One that was not read, and one that could not be restored.
+        let errors = between(&["", "GGGG", "ATCG"], &["ATCC", "", "TTCG"]);
+        assert_eq!(errors, ObservedErrors { strands: 1, strands_with_errors: 1, mismatch_rate: 0.25 });
+        assert_eq!(between(&[], &["ATCG"]), ObservedErrors::default());
     }
 
     #[test]

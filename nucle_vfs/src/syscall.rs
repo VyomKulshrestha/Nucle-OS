@@ -28,8 +28,7 @@ use nucle_ecc::hedges_strands::{hedges_codec, hedges_decode_rows, hedges_parity_
 use nucle_ecc::reed_solomon::{ReedSolomon, RsConfig};
 use nucle_ecc::parallel::parallel_map;
 use nucle_ecc::pipeline::{
-    compute_error_distribution, pack_bases, retry_decode_within, vote_groups_of_lengths, Recovered, RecoveryManifest, RetryLimit, Slot, StrandLayout,
-    RETRY_WORK,
+    pack_bases, retry_decode_within, vote_groups_of_lengths, ObservedErrors, Recovered, RecoveryManifest, RetryLimit, Slot, StrandLayout, RETRY_WORK,
 };
 use nucle_index::primer::{PrimerLibrary, PrimerPair};
 use nucle_index::crispr_sim::{CrisprSimulator, CrisprConfig};
@@ -1548,11 +1547,11 @@ impl NucleOS {
             retried.recovered
         };
 
+        let failures = recovered.failures();
         // Real per-position signal: where correction actually changed bases,
         // derived from the strands themselves rather than a profile estimate:
         // one arbitrary raw read of each against what came of it.
-        let failures = recovered.failures();
-        let observed_error_distribution = compute_error_distribution(data_groups.iter().map(|group| group.first()), recovered.strands.iter().map(Option::as_deref));
+        let observed_errors = ObservedErrors::between(data_groups.iter().map(|group| group.first()), recovered.strands.iter().map(Option::as_deref));
 
         let recovered_strands_count = recovered.strands.iter().flatten().count();
         if recovered_strands_count == 0 {
@@ -1588,7 +1587,7 @@ impl NucleOS {
             sequencing_profile: seq_profile,
             recovered_strands: recovered_strands_count,
             ecc_success,
-            observed_error_distribution,
+            observed_errors,
         };
 
         // Persist onto this object's own storage manifest (keyed by its
@@ -1975,9 +1974,8 @@ impl fmt::Display for PoolStatus {
                 writeln!(f, "Sequencing Profile:  {}", r.sequencing_profile)?;
                 writeln!(f, "Recovered Strands:   {}", r.recovered_strands)?;
                 writeln!(f, "ECC Success:         {}", r.ecc_success)?;
-                if !r.observed_error_distribution.is_empty() {
-                    let flagged = r.observed_error_distribution.iter().filter(|(_, rate)| *rate > 0.0).count();
-                    writeln!(f, "Positions w/ errors: {} of {}", flagged, r.observed_error_distribution.len())?;
+                if r.observed_errors.strands > 0 {
+                    writeln!(f, "Positions w/ errors: {} of {}", r.observed_errors.strands_with_errors, r.observed_errors.strands)?;
                 }
             }
         }

@@ -455,8 +455,8 @@ fn test_roundtrip_survives_illumina_noise_via_consensus() {
         .recovery_manifest.expect("recovery manifest should be set after read");
     assert!(manifest.ecc_success);
     assert!(
-        manifest.observed_error_distribution.iter().any(|(_, rate)| *rate > 0.0),
-        "Illumina noise at 10x coverage should show up as real, non-zero per-position error rates"
+        manifest.observed_errors.strands_with_errors > 0 && manifest.observed_errors.mismatch_rate > 0.0,
+        "Illumina noise at 10x coverage should show up as strands that needed correcting"
     );
 }
 
