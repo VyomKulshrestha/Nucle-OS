@@ -35,7 +35,7 @@ use nucle_codec::bootstrap::{ArchiveHeader, BootstrapError};
 use nucle_codec::hedges::{HedgesCodec, HedgesConfig};
 use nucle_ecc::cluster::{bounded_edit_distance, cluster_reads, ClusterConfig};
 use nucle_ecc::consensus::{build_consensus, build_consensus_with_length};
-use nucle_ecc::parallel::parallel_map;
+use nucle_ecc::parallel::{one_of_few, parallel_map};
 use nucle_ecc::reed_solomon::{ReedSolomon, RsConfig};
 use nucle_index::locate::{Located, Motif, PrimerSearch, MAX_READ_BASES};
 use nucle_index::primer::PrimerPair;
@@ -591,7 +591,7 @@ fn header_rows(reads: &[DnaStrand]) -> (Rows, usize) {
             let decoded: Vec<_> = parallel_map(group, |cluster| {
                 let group: Vec<DnaStrand> = cluster.iter().take(64).map(|&i| reads[i].clone()).collect();
                 let consensus = build_consensus_with_length(&group, codec.strand_len())?;
-                codec.decode_consensus(&consensus.sequence, &consensus.confidence)
+                one_of_few(|| codec.decode_consensus(&consensus.sequence, &consensus.confidence))
             });
             // The largest come first, so if none of these is a header's,
             // none is.

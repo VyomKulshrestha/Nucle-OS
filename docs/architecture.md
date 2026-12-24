@@ -1218,7 +1218,9 @@ Reading a HEDGES file takes three steps:
 3. **Parallel.** Strands are independent, so after the trial they are
    decoded on every available core, up to 16 threads
    (`nucle_ecc::parallel`), handed out one at a time so a few hard strands
-   do not leave the other threads idle.
+   do not leave the other threads idle. A search keeps every state it has
+   seen, so at the full budget one that finds nothing holds 73 MB; at most six
+   of those run at once in the program, however many files it is reading.
 
 The search itself keys its visited states with a multiply-and-rotate hash
 instead of the default SipHash, which halved single-read decoding time

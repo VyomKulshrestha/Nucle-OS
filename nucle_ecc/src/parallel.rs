@@ -1,6 +1,7 @@
 //! Work on many strands at once.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, PoisonError};
 
 /// Threads one call uses at most, however many cores there are.
 pub const MAX_THREADS: usize = 16;
@@ -13,6 +14,30 @@ pub const MAX_THREADS: usize = 16;
 pub fn parallel_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     map_on(cores.min(MAX_THREADS), items, f)
+}
+
+/// Full HEDGES searches that run at once, in the whole program. One that
+/// finds nothing holds some 75 MB before it gives up, so sixteen of them
+/// took over a gigabyte.
+pub const MAX_LARGE: usize = 6;
+
+/// `f` when fewer than [`MAX_LARGE`] others called through here are running,
+/// for work that holds tens of megabytes. `f` must not call this itself.
+pub fn one_of_few<R>(f: impl FnOnce() -> R) -> R {
+    static RUNNING: Mutex<usize> = Mutex::new(0);
+    static ENDED: Condvar = Condvar::new();
+    /// Counts down when `f` is done, also by a panic.
+    struct Place;
+    impl Drop for Place {
+        fn drop(&mut self) {
+            *RUNNING.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+            ENDED.notify_one();
+        }
+    }
+    let running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+    *ENDED.wait_while(running, |running| *running >= MAX_LARGE).unwrap_or_else(PoisonError::into_inner) += 1;
+    let _place = Place;
+    f()
 }
 
 fn map_on<T: Sync, R: Send>(threads: usize, items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
@@ -60,5 +85,28 @@ mod tests {
             assert_eq!(map_on(threads, &items, slow_first), expected, "{threads} threads");
         }
         assert!(parallel_map(&[], |x: &u64| *x).is_empty());
+    }
+    #[test]
+    fn few_large_pieces_of_work_run_at_once() {
+        let (running, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let read_a_file = || {
+            map_on(16, &[0u8; 64], |_| {
+                one_of_few(|| {
+                    most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    running.fetch_sub(1, Ordering::SeqCst);
+                })
+            })
+            .len()
+        };
+        // Two files at once share the places.
+        let done = std::thread::scope(|scope| [scope.spawn(read_a_file), scope.spawn(read_a_file)].map(|file| file.join().unwrap()));
+        assert_eq!(done, [64, 64]);
+        assert!(most.load(Ordering::SeqCst) <= MAX_LARGE, "{most:?} at once");
+        // One that panics gives its place back.
+        for _ in 0..=MAX_LARGE {
+            assert!(std::panic::catch_unwind(|| one_of_few(|| panic!("as meant"))).is_err());
+        }
+        assert_eq!(one_of_few(|| 7), 7);
     }
 }

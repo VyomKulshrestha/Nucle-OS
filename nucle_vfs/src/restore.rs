@@ -35,7 +35,7 @@ use nucle_codec::yinyang::{YinYangCodec, YinYangConfig};
 use nucle_ecc::cluster::{cluster_reads, ClusterConfig};
 use nucle_ecc::consensus::build_consensus_with_length;
 use nucle_ecc::hedges_strands::{hedges_rebuild_data_strands, HEDGES_PER_READ_EXPANSIONS};
-use nucle_ecc::parallel::parallel_map;
+use nucle_ecc::parallel::{one_of_few, parallel_map};
 use nucle_ecc::pipeline::{pack_bases, retry_decode_within, RetryLimit, StrandLayout, RETRY_WORK};
 use nucle_ecc::realdata::edit_distance;
 use nucle_ecc::reed_solomon::{ReedSolomon, RsConfig, MAX_PARITY};
@@ -609,7 +609,7 @@ fn hedges_indices(reads: &FileReads, most_strands: usize) -> Vec<(u16, Vec<usize
                 let members: Vec<usize> = cluster.iter().map(|&i| unplaced[i]).collect();
                 let group = reads.voters(&members);
                 let consensus = build_consensus_with_length(&group[..group.len().min(NAMING_READS)], codec.strand_len())?;
-                let (index, _) = codec.decode_consensus(&consensus.sequence, &consensus.confidence)?;
+                let (index, _) = one_of_few(|| codec.decode_consensus(&consensus.sequence, &consensus.confidence))?;
                 Some((index, members))
             });
             if named.iter().all(Option::is_none) {

@@ -77,11 +77,14 @@ impl Default for EditCosts {
     }
 }
 
+/// What a state of the search has room for.
+const MOST_CONTEXT_BITS: u32 = 30;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HedgesConfig {
     /// Data bytes per strand (strand length is `(payload_bytes + 3) * 8`).
     pub payload_bytes: usize,
-    /// How many previous bits feed the hash.
+    /// How many previous bits feed the hash, at most 30.
     pub context_bits: u32,
     pub salt: u64,
     /// Search states expanded per read before giving up on it.
@@ -195,39 +198,49 @@ impl HedgesCodec {
         n_bits: usize,
         mut accept: impl FnMut(&[u8]) -> bool,
     ) -> Option<(Vec<u8>, u32)> {
+        // A search keeps every state it has seen, and a file is decoded with
+        // one on every thread, so states are kept small: the strand's bases
+        // so far, the read's, the bits that feed the hash and the last base,
+        // in one number.
+        let context = self.config.context_bits;
+        if read.len() > usize::from(u16::MAX) || n_bits > usize::from(u16::MAX) || context > MOST_CONTEXT_BITS {
+            return None;
+        }
+        let state = |i: usize, j: usize, history: u64, prev: Nucleotide| (i as u64) << 48 | (j as u64) << 32 | (history & self.mask()) << 2 | prev as u64;
+        /// The end of `parent` for the first state, which has none.
+        const NO_PARENT: u32 = u32::MAX >> 2;
+        #[derive(Clone, Copy)]
+        struct Node {
+            state: u64,
+            cost: u32,
+            /// The state before, and in the lowest two bits the bit decoded
+            /// on the way, or 2.
+            parent_and_bit: u32,
+        }
         let deletion = self.config.costs.deletion;
         let indel = costs.iter().map(|c| c.insertion).min().unwrap_or(u32::MAX).min(deletion);
         let mut candidates = 0usize;
-        #[derive(Clone, Copy)]
-        struct Node {
-            i: u32,
-            j: u32,
-            history: u64,
-            prev: Nucleotide,
-            cost: u32,
-            parent: u32,
-            bit: u8,
-        }
         let len = read.len();
         let bound = |i: usize, j: usize| ((len - j) as i64 - (n_bits - i) as i64).unsigned_abs() as u32 * indel;
-        let mut arena: Vec<Node> = vec![Node { i: 0, j: 0, history: 0, prev: Nucleotide::A, cost: 0, parent: u32::MAX, bit: 2 }];
+        let mut arena: Vec<Node> = vec![Node { state: state(0, 0, 0, Nucleotide::A), cost: 0, parent_and_bit: NO_PARENT << 2 | 2 }];
         let mut heap = BinaryHeap::new();
         heap.push(Reverse((bound(0, 0), 0u32)));
-        let mut best: HashMap<(u32, u32, u64, u8), u32, BuildHasherDefault<StateHasher>> = HashMap::default();
+        let mut best: HashMap<u64, u32, BuildHasherDefault<StateHasher>> = HashMap::default();
         let mut expansions = 0usize;
 
         while let Some(Reverse((_, idx))) = heap.pop() {
             let node = arena[idx as usize];
-            let (i, j) = (node.i as usize, node.j as usize);
+            let (i, j) = ((node.state >> 48) as usize, (node.state >> 32) as usize & 0xFFFF);
             if i == n_bits && j == len {
                 let mut bits = vec![0u8; n_bits];
                 let mut k = idx;
-                while k != u32::MAX {
+                while k != NO_PARENT {
                     let n = arena[k as usize];
-                    if n.bit < 2 {
-                        bits[n.i as usize - 1] = n.bit;
+                    let bit = (n.parent_and_bit & 3) as u8;
+                    if bit < 2 {
+                        bits[(n.state >> 48) as usize - 1] = bit;
                     }
-                    k = n.parent;
+                    k = n.parent_and_bit >> 2;
                 }
                 if accept(&bits) {
                     return Some((bits, node.cost));
@@ -238,42 +251,42 @@ impl HedgesCodec {
                 }
                 continue;
             }
-            let key = (node.i, node.j, node.history & self.mask(), node.prev as u8);
-            if best.get(&key).is_some_and(|&c| c < node.cost) {
+            if best.get(&node.state).is_some_and(|&c| c < node.cost) {
                 continue;
             }
             expansions += 1;
             if expansions > self.config.max_expansions {
                 return None;
             }
+            let history = node.state >> 2 & self.mask();
+            let prev = Nucleotide::ALL[(node.state & 3) as usize];
 
-            let mut push = |arena: &mut Vec<Node>, heap: &mut BinaryHeap<Reverse<(u32, u32)>>, n: Node| {
-                let key = (n.i, n.j, n.history & self.mask(), n.prev as u8);
-                let goal = n.i as usize == n_bits && n.j as usize == len;
-                if !goal && best.get(&key).is_some_and(|&c| c <= n.cost) {
+            let mut push = |arena: &mut Vec<Node>, heap: &mut BinaryHeap<Reverse<(u32, u32)>>, (i, j): (usize, usize), history: u64, prev: Nucleotide, cost: u32, bit: u32| {
+                let state = state(i, j, history, prev);
+                let goal = i == n_bits && j == len;
+                if !goal && best.get(&state).is_some_and(|&c| c <= cost) {
                     return;
                 }
-                best.insert(key, n.cost);
-                let f = n.cost + bound(n.i as usize, n.j as usize);
-                arena.push(n);
-                heap.push(Reverse((f, arena.len() as u32 - 1)));
+                best.insert(state, cost);
+                arena.push(Node { state, cost, parent_and_bit: idx << 2 | bit });
+                heap.push(Reverse((cost + bound(i, j), arena.len() as u32 - 1)));
             };
 
             // An extra base in the read.
             if j < len {
-                push(&mut arena, &mut heap, Node { j: node.j + 1, cost: node.cost + costs[j].insertion, parent: idx, bit: 2, ..node });
+                push(&mut arena, &mut heap, (i, j + 1), history, prev, node.cost + costs[j].insertion, 2);
             }
             if i < n_bits {
                 for b in 0..2u8 {
-                    let expected = self.choose(i, node.history, node.prev, b);
-                    let history = (node.history << 1) | b as u64;
+                    let expected = self.choose(i, history, prev, b);
+                    let history = (history << 1) | u64::from(b);
                     // Read base matches or was substituted.
                     if j < len {
                         let cost = node.cost + if read[j] != expected { costs[j].substitution } else { 0 };
-                        push(&mut arena, &mut heap, Node { i: node.i + 1, j: node.j + 1, history, prev: expected, cost, parent: idx, bit: b });
+                        push(&mut arena, &mut heap, (i + 1, j + 1), history, expected, cost, u32::from(b));
                     }
                     // The written base is missing from the read.
-                    push(&mut arena, &mut heap, Node { i: node.i + 1, j: node.j, history, prev: expected, cost: node.cost + deletion, parent: idx, bit: b });
+                    push(&mut arena, &mut heap, (i + 1, j), history, expected, node.cost + deletion, u32::from(b));
                 }
             }
         }
@@ -407,7 +420,9 @@ impl Hasher for StateHasher {
         self.add(x as u64);
     }
     fn finish(&self) -> u64 {
-        self.0
+        // The map picks its bucket by the lowest bits, and those a product
+        // mixes least.
+        self.0.rotate_left(26)
     }
 }
 

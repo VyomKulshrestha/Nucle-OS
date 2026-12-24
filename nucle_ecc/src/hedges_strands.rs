@@ -6,7 +6,7 @@
 //! every core.
 
 use crate::consensus::build_consensus_with_length;
-use crate::parallel::parallel_map;
+use crate::parallel::{one_of_few, parallel_map};
 use crate::pipeline::{rs_decode_rows, Recovered};
 use crate::reed_solomon::{ReedSolomon, RsConfig, MAX_PARITY};
 use nucle_codec::base::DnaStrand;
@@ -124,7 +124,7 @@ pub fn hedges_decode_rows(groups: &[&[DnaStrand]]) -> Vec<Option<Vec<u8>>> {
             Some(strand) => hedges.decode_read(&strand),
             None => {
                 let consensus = build_consensus_with_length(group, hedges.strand_len())?;
-                hedges.decode_consensus(&consensus.sequence, &consensus.confidence)
+                one_of_few(|| hedges.decode_consensus(&consensus.sequence, &consensus.confidence))
             }
         };
         decoded.filter(|(i, _)| *i == index).map(|(_, p)| p)
