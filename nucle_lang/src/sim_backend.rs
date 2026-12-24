@@ -62,6 +62,7 @@ pub fn compile_simulation(program: Program, type_report: TypeReport) -> Simulati
         notes: Vec::new(),
         calls: Vec::new(),
         followed: 0,
+        depth: 0,
         unsure: false,
         files: Some(BTreeSet::new()),
     };
@@ -89,6 +90,11 @@ pub fn compile_simulation(program: Program, type_report: TypeReport) -> Simulati
 /// that may or may not run can multiply the ways through a program.
 const MAX_CALLS_FOLLOWED: usize = 20_000;
 
+/// How deep the expressions and bodies around a call can be, one in another,
+/// for a plan to follow it. A run has the stack for all the calls it allows
+/// (`codegen::RUN_STACK`); a plan is made on the caller's, in a browser too.
+const MAX_DEPTH_FOLLOWED: usize = 400;
+
 /// Follows the program from the top, the way the interpreter runs it, and
 /// notes each operation it comes to instead of doing it.
 ///
@@ -107,6 +113,8 @@ struct Planner<'p> {
     /// of the arguments.
     calls: Vec<(&'p str, Vec<String>)>,
     followed: usize,
+    /// The expressions around the one at hand, across calls.
+    depth: usize,
     /// Inside an arm that may not be the one that runs.
     unsure: bool,
     /// The files stored so far, as `(pool, name)`, for loops over them. `None`
@@ -221,6 +229,13 @@ impl<'p> Planner<'p> {
     }
 
     fn expr(&mut self, expr: &'p Expr, scope: &Names<Held<'p>>) -> Held<'p> {
+        self.depth += 1;
+        let held = self.expr_here(expr, scope);
+        self.depth -= 1;
+        held
+    }
+
+    fn expr_here(&mut self, expr: &'p Expr, scope: &Names<Held<'p>>) -> Held<'p> {
         match expr {
             Expr::StringLiteral(text) => Held::Text(text.clone()),
             Expr::Variable(name) => match scope.get(name) {
@@ -326,13 +341,20 @@ impl<'p> Planner<'p> {
         if (self.unsure && self.calls.contains(&call)) || self.calls.len() >= MAX_CALL_DEPTH {
             return Held::Unknown;
         }
-        if self.followed == MAX_CALLS_FOLLOWED {
-            self.notes.push(format!("the plan leaves out what comes after {MAX_CALLS_FOLLOWED} calls"));
-        }
-        self.followed += 1;
-        if self.followed > MAX_CALLS_FOLLOWED {
+        let limit = if self.followed >= MAX_CALLS_FOLLOWED {
+            Some(format!("the plan leaves out what comes after {MAX_CALLS_FOLLOWED} calls"))
+        } else if self.depth > MAX_DEPTH_FOLLOWED {
+            Some(format!("the plan leaves out calls from more than {MAX_DEPTH_FOLLOWED} expressions deep"))
+        } else {
+            None
+        };
+        if let Some(note) = limit {
+            if !self.notes.contains(&note) {
+                self.notes.push(note);
+            }
             return Held::Unknown;
         }
+        self.followed += 1;
         self.calls.push(call);
         let last = self.block(body, &mut inside);
         self.calls.pop();
