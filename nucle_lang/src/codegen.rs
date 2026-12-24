@@ -651,6 +651,8 @@ fn declared_pool(pool: &str, env: &Names<Value>, sight: Sight<'_>) -> Result<Rc<
     match env.get(pool) {
         Some(Value::PoolRef(real)) => Ok(real.clone()),
         Some(Value::SimulatedPool(_)) => Err(Failure::Err(holds_no_files(pool))),
+        // A `Void` with the name of a simulated pool, which was given none.
+        Some(_) if sight.pool(pool).is_none() => Err(Failure::Err(holds_no_files(pool))),
         _ => sight
             .pool(pool)
             .cloned()

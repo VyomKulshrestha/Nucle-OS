@@ -255,7 +255,9 @@ type, which then stands for nothing, and any value but a closure for a `Void`. A
 `Void` that was given a file or a pool goes on naming it, so `store x into y`
 means that one, as it did in 1.0; the checker says which. `tests/void_names.rs`
 holds every place a `Void` can stand, everything it can be given and every use
-of it to what v0.1.98 did. An enum value whose payload has no value, such as
+of it to what v0.1.98 did. A `Void` with the name of a pool can go on as one,
+`g(hot)`, if that is what it was given: the checker refuses a program in which
+a call gives it another, and the run stops at one that the checker cannot know. An enum value whose payload has no value, such as
 a name that nothing declares, is not made, and neither is what it was to go
 into. The checker warns of each. `nucle_lang/tests/shapes/warnings.rs` has a
 program for every code that can be a warning, with what v0.1.98 stored and

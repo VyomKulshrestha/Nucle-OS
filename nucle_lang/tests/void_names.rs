@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 /// `cold` is a pool, a file on the disk and a file in `hot`, and in every
 /// program a `Void` too. `note` is no pool, for a `let`, which cannot take the
-/// name of one.
+/// name of one, and `noisy` one that is simulated.
 const PRELUDE: &str = "pool hot: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }
 pool cold: DnaPool { codec: Ternary, redundancy: 4x, profile: Twist }
 strand tag: Strand = \"TGATACATAGCATACGCAGCGTGCTCATACACATCAGCGACGATGTGTGCTCTATGCTGAGAGACATACGACATAGCGTCACACTCATACAGTGCGTCGCACTATCGTATGCTCAGATGCGTATGACGCTATGATGTGCGAGCAGTGCGTATGATACGCA\"
@@ -120,7 +120,7 @@ struct Program {
     value: &'static str,
     usage: &'static str,
     place: String,
-    /// The `Void`: `cold` or `note`.
+    /// The `Void`: `cold`, `note` or `noisy`.
     name: &'static str,
     /// What it is used as.
     role: &'static str,
@@ -137,7 +137,7 @@ impl Program {
     /// Whether what was put there gets to the name. A function that returns
     /// `Void` gives nothing back, whatever its last `let` holds.
     fn arrives(&self) -> bool {
-        !matches!(self.place.as_str(), "returned" | "returned_note")
+        !self.place.starts_with("returned") || self.place.starts_with("returned_ok")
     }
 
     /// What the name means as a file: the one that was passed, or its own.
@@ -147,19 +147,27 @@ impl Program {
 
     /// And as a pool.
     fn pool(&self) -> &'static str {
-        if matches!(self.value, "pool" | "called") && self.arrives() { "hot" } else { self.name }
+        match self.value {
+            "pool" | "called" if self.arrives() => "hot",
+            "own" if self.arrives() => "cold",
+            _ => self.name,
+        }
     }
 
     /// What a run does, which hangs on nothing else about the place. `None` if
-    /// it fails, for a file that is not there.
+    /// it fails, for a file that is not there or a pool that holds none.
     fn does(&self) -> Option<Vec<String>> {
         let (file, pool) = (self.file(), self.pool());
-        let in_pool: &[&str] = if pool == "hot" { &IN_HOT } else { &["b.txt"] };
-        let mut does: Vec<String> = match self.value {
-            "result" => vec!["store hot/a.txt".into()],
-            "retrieved" => vec!["retrieve hot".into()],
-            _ => Vec::new(),
+        let in_pool: &[&str] = match pool {
+            "hot" => &IN_HOT,
+            "cold" => &["b.txt"],
+            _ => &[],
         };
+        let mut does = made_for(self.value);
+        if pool == "noisy" && !matches!(self.usage, "nothing" | "files_deleted" | "retrieve" | "let_retrieve" | "synthesise" | "sequence" | "simulate") {
+            // It is an `Err` where that is a value.
+            return self.usage.starts_with("let_").then_some(does);
+        }
         does.extend(match self.usage.trim_start_matches("let_") {
             // No store and no delete: `asks` has what these ask for.
             "nothing" | "synthesise" | "sequence" | "simulate" => vec![],
@@ -177,6 +185,17 @@ impl Program {
         Some(does)
     }
 
+    /// What the plan has, which shows an operation whether or not it will work.
+    fn plans(&self) -> Option<Vec<String>> {
+        let mut plans = self.does()?;
+        match (self.pool(), self.usage) {
+            ("noisy", "let_store_pool") => plans.push("store noisy/c.txt".into()),
+            ("noisy", "let_delete_pool") => plans.push("delete noisy/b.txt".into()),
+            _ => {}
+        }
+        Some(plans)
+    }
+
     /// The pool that an order or a sequencing is of.
     fn asks(&self) -> Vec<&'static str> {
         if matches!(self.usage, "synthesise" | "sequence") { vec![self.pool()] } else { Vec::new() }
@@ -184,10 +203,11 @@ impl Program {
 
     /// Why 1.0 did something else, where a later version was right to change it.
     fn changed_since(&self) -> Option<&'static str> {
+        let place = self.place.trim_end_matches("_noisy");
         match () {
             _ if self.value == "closure" => Some("a closure for a `Void` is refused: it could be called under another type"),
             _ if self.usage == "pipeline" => Some("a pipeline in a function runs"),
-            _ if self.place == "ok_made" || self.place == "payload_made" || self.place == "bound_at_top" && matches!(self.value, "called" | "retrieved") => {
+            _ if place == "ok_made" || place == "payload_made" || place == "bound_at_top" && matches!(self.value, "called" | "retrieved") => {
                 Some("a `let` at the top level is evaluated whatever its type")
             }
             _ => None,
@@ -195,17 +215,26 @@ impl Program {
     }
 }
 
+/// What is stored or retrieved to make a value.
+fn made_for(value: &str) -> Vec<String> {
+    match value {
+        "result" => vec!["store hot/a.txt".into()],
+        "retrieved" => vec!["retrieve hot".into()],
+        _ => Vec::new(),
+    }
+}
+
 fn programs() -> Vec<Program> {
     let mut programs = Vec::new();
     for (place, template) in PLACES {
-        for name in ["cold", "note"] {
+        for name in ["cold", "note", "noisy"] {
             // Only a `let` needs another name than a pool's.
             if name == "note" && !template.contains("let cold") {
                 continue;
             }
             for (value, given) in VALUES {
                 for (usage, role, text) in USES {
-                    if name == "note" && role.contains('p') {
+                    if name == "note" && role.contains('p') || name == "noisy" && role != "p" {
                         continue;
                     }
                     // An arm is an expression, so a use in one is one that is a
@@ -225,7 +254,7 @@ fn programs() -> Vec<Program> {
                     let used = filled.lines().position(|line| line.contains("Has(cold)") || !text.is_empty() && line.contains(text));
                     let filled = filled.replace("cold", name).replace("VALUE", given);
                     let line = PRELUDE.lines().count() + 1 + used.unwrap_or(0);
-                    let place = if name == "note" { format!("{place}_note") } else { place.to_string() };
+                    let place = if name == "cold" { place.to_string() } else { format!("{place}_{name}") };
                     programs.push(Program { value, usage, place, name, role, source: format!("{PRELUDE}{filled}"), line });
                 }
             }
@@ -255,6 +284,15 @@ fn did(steps: &[String]) -> Vec<String> {
     steps.iter().filter_map(of).skip(IN_HOT.len() + 1).collect()
 }
 
+/// Writes the programs to `NSL_FORMS_DIR`, each under its row in the record, to
+/// run them with another release.
+fn write_out<'a>(table: &str, programs: impl Iterator<Item = (String, &'a String)>) {
+    let Some(dir) = std::env::var_os("NSL_FORMS_DIR") else { return };
+    for (i, (row, source)) in programs.enumerate() {
+        std::fs::write(Path::new(&dir).join(format!("{table}{i:05}.nsl")), format!("// {row}\n{source}")).unwrap();
+    }
+}
+
 /// `conformance/1.0/void.txt`: a value, a use, what a run did, and the places
 /// where it did that.
 fn recorded() -> Vec<(String, Vec<String>)> {
@@ -272,12 +310,8 @@ fn recorded() -> Vec<(String, Vec<String>)> {
 #[test]
 fn a_void_names_what_it_was_given_as_in_1_0() {
     let programs = programs();
-    if let Some(dir) = std::env::var_os("NSL_FORMS_DIR") {
-        for (i, program) in programs.iter().enumerate() {
-            std::fs::write(Path::new(&dir).join(format!("{i:05}.nsl")), format!("// {}\n{}", program.row(), program.source)).unwrap();
-        }
-    }
-    let recorded = recorded();
+    write_out("used", programs.iter().map(|program| (program.row(), &program.source)));
+    let recorded: Vec<(String, Vec<String>)> = recorded().into_iter().filter(|(row, _)| !row.contains(" | as_")).collect();
     let ran_in_1_0: BTreeSet<&str> = recorded.iter().map(|(row, _)| row.as_str()).collect();
     let known: BTreeSet<String> = programs.iter().map(Program::row).collect();
     assert_eq!((known.len(), ran_in_1_0.len()), (programs.len(), recorded.len()));
@@ -318,7 +352,7 @@ fn a_void_names_what_it_was_given_as_in_1_0() {
         if asked != program.asks() {
             wrong.push(format!("{row}: asks for {asked:?}, and should for {:?}", program.asks()));
         }
-        let Some(does) = does else { continue };
+        let Some(plans) = program.plans() else { continue };
         let steps = compile_for_simulation(&program.source).unwrap().steps;
         let planned: Vec<String> = steps
             .iter()
@@ -331,20 +365,26 @@ fn a_void_names_what_it_was_given_as_in_1_0() {
             .skip(IN_HOT.len() + 1)
             .collect();
         let planned: Vec<String> = planned.into_iter().map(|step| step.replace("/hot/", "/")).collect();
-        if planned != does {
-            wrong.push(format!("{row}: the plan has {planned:?}, and a run does {does:?}"));
+        if planned != plans {
+            wrong.push(format!("{row}: the plan has {planned:?}, and not {plans:?}"));
         }
         // The checker names the file and the pool.
         let warned = |code: &str| -> Vec<&str> { plan.type_report.diagnostics.iter().filter(|d| d.code == code && d.span.line == program.line).map(|d| d.message.as_str()).collect() };
         let (file, pool) = (program.file(), program.pool());
         let name = program.name;
         let of_the_file = if program.value == "file" && program.arrives() { format!("'{name}' is a Void, and this means the file that is passed for it, \"{file}\"") } else { format!("'{name}' is a Void that no file is passed for, so this means the file called \"{name}\"") };
-        let of_the_pool = if matches!(program.value, "pool" | "own" | "called") && program.arrives() { format!("this means the pool that is passed for it, '{pool}'") } else { "is a Void here that no pool is passed for, so this means the pool 'cold' that the program declares".to_string() };
+        let of_the_pool = match name {
+            _ if matches!(program.value, "pool" | "own" | "called") && program.arrives() => format!("this means the pool that is passed for it, '{pool}'"),
+            "noisy" => "is a Void here that no pool is passed for, so this means the simulated pool 'noisy', which holds no files".to_string(),
+            _ => "is a Void here that no pool is passed for, so this means the pool 'cold' that the program declares".to_string(),
+        };
         for (role, code, says) in [('f', "E-FILE-NAME-UNDECLARED", of_the_file), ('p', "E-POOL-NAME-VOID", of_the_pool)] {
             let found = warned(code);
             // A loop over a pool's files has a second statement in it.
             let statements = if program.role.contains(role) { 1 + usize::from(program.usage == "files_deleted") } else { 0 };
-            let right = found.len() == statements && found.iter().all(|one| one.contains(&says));
+            // Which is not reached if the pool has none.
+            let reached = if pool == "noisy" { statements.min(1) } else { statements };
+            let right = found.len() == statements && found.iter().take(reached).all(|one| one.contains(&says));
             if !right {
                 wrong.push(format!("{row}: {code} says {found:?}, and not {says}"));
             }
@@ -381,6 +421,7 @@ fn a_void_that_stands_for_several_things_is_named_with_all_of_them() {
     };
     let deletes = "fn f(note: Void) returns Void { delete note from hot confirm physical_key }\n";
     let stores = "fn f(cold: Void) returns Void { store \"c.txt\" into cold }\n";
+    let passes = "fn g(p: Pool<Illumina>) returns Void { }\nfn f(hot: Void) returns Void { let d: Void = g(hot) }\n";
     for (source, expected) in [
         (format!("{deletes}let a: Void = f(\"b.txt\")\nlet b: Void = f(\"a.txt\")\nlet c: Void = f(\"b.txt\")\n"), vec![(1, "a different file from call to call: \"b.txt\" and \"a.txt\"; give it the type File")]),
         (format!("{deletes}let a: Void = f(\"b.txt\")\nlet b: Void = f(quiet())\n"), vec![(1, "a different file from call to call: \"b.txt\" and the file called \"note\" where none is passed;")]),
@@ -412,6 +453,13 @@ fn a_void_that_stands_for_several_things_is_named_with_all_of_them() {
             "fn f(hot: Void) returns Void { let r: Result<DnaFile, Str> = store \"c.txt\" into cold\nlet d: Void = match r { Ok(x) => g(cold), Err(e) => g(hot) } }\nfn g(hot: Void) returns Void { let s: Pool<Illumina> = sequence hot via Illumina confirm hardware }\nlet a: Void = f(hot)\n".to_string(),
             vec![(3, "a different pool from call to call: 'cold' and 'hot';")],
         ),
+        // Passed on as a pool, from a function that nobody calls, and with what
+        // is wanted each time.
+        (passes.to_string(), vec![(2, "'hot' is a Void here, and this passes on what is passed for it, and a run stops where that is no Pool<Illumina>; give it the type Pool<Illumina>")]),
+        (
+            format!("{passes}let a: Void = f(hot)\nlet b: Void = f(simulate hot under Illumina)\nlet c: Void = f(quiet())\n"),
+            vec![(2, "this passes on what is passed for it, from call to call the pool 'hot', a Pool<Illumina>, a simulated Pool<Illumina> and a pool that holds nothing where none is passed; give")],
+        ),
         // Any other name says nothing.
         ("fn f(note: File, p: Pool<Illumina>) returns Void { store note into p }\nlet a: Void = f(\"b.txt\", hot)\n".to_string(), vec![]),
     ] {
@@ -442,4 +490,221 @@ fn an_order_of_no_pool_is_warned_of_as_an_argument_for_a_void() {
 fn the_error_rate_of_a_pool_is_not_that_of_a_void_with_its_name() {
     let found = check_source(&format!("{PRELUDE}fn f(hot: Void) returns Void {{ let s: Pool<Twist> = simulate hot under Twist }}\nlet a: Void = f(cold)\n")).diagnostics;
     assert!(!found.iter().any(|d| d.code == "E-SIMULATE-CLEANER"), "{found:?}");
+}
+
+/// What a `Void` is passed on as: the type of what takes it, what is done with it
+/// there, and which of the names below 1.0 took for a pool of that type.
+const TYPES: [(&str, &str, &str, &[&str]); 9] = [
+    ("illumina", "Pool<Illumina>", "store \"c.txt\" into p", &["hot"]),
+    ("twist", "Pool<Twist>", "store \"c.txt\" into p", &["cold"]),
+    ("nanopore", "Pool<Nanopore>", "let v: Pool<Recovered> = consensus_vote(p, coverage: 10x)", &["noisy"]),
+    ("recovered", "Pool<Recovered>", "", &[]),
+    ("any", "Pool<P>", "store \"c.txt\" into p", &["hot", "cold", "noisy"]),
+    ("reads", "", "", &["noisy"]),
+    ("file", "File", "store p into hot", &[]),
+    ("str", "Str", "store p into hot", &[]),
+    ("strand", "Strand", "", &[]),
+];
+
+/// The names it has: of no pool, of two that are declared, of one that is
+/// simulated and of a strand.
+const NAMES: [&str; 5] = ["x", "hot", "cold", "noisy", "tag"];
+
+/// Where it goes on to. `f` is called with the value.
+const WAYS: [(&str, &str); 7] = [
+    ("parameter", "fn g(p: TYPE) returns Void {\nUSE\n}\nfn f(NAME: Void) returns Void {\nlet d: Void = g(NAME)\n}\n"),
+    ("closure_parameter", "fn f(NAME: Void) returns Void {\nlet k: Fn(TYPE) -> Void = fn(p: TYPE) -> Void {\nUSE\n}\nlet d: Void = k(NAME)\n}\n"),
+    ("payload", "enum Of { Has(TYPE), Not }\nfn g(p: TYPE) returns Void {\nUSE\n}\nfn f(NAME: Void) returns Void {\nlet o: Of = Of::Has(NAME)\nlet d: Void = match o { Has(q) => g(q), Not => quiet() }\n}\n"),
+    ("let", "fn f(NAME: Void) returns Void {\nlet p: TYPE = NAME\nUSE\n}\n"),
+    ("ok", "fn g(p: TYPE) returns Void {\nUSE\n}\nfn f(NAME: Void) returns Void {\nlet r: Result<TYPE, Str> = Ok(NAME)\nlet d: Void = match r { Ok(q) => g(q), Err(why) => quiet() }\n}\n"),
+    ("returned", "fn g(p: TYPE) returns Void {\nUSE\n}\nfn k(NAME: Void) returns TYPE {\nlet q: TYPE = NAME\n}\nfn f(y: Void) returns Void {\nlet q: TYPE = k(y)\nlet d: Void = g(q)\n}\n"),
+    ("second_name", "fn g(p: TYPE) returns Void {\nUSE\n}\nfn f(y: Void) returns Void {\nlet NAME: Void = y\nlet d: Void = g(NAME)\n}\n"),
+];
+
+/// A `Void` that is passed on as something else.
+struct Passed {
+    value: &'static str,
+    ty: &'static str,
+    name: &'static str,
+    way: &'static str,
+    source: String,
+}
+
+fn passed_on() -> Vec<Passed> {
+    let mut programs = Vec::new();
+    for (ty, written, usage, _) in TYPES {
+        for (way, template) in WAYS {
+            // A type parameter belongs to a function, and a vote takes a name.
+            if ty == "any" && way != "parameter" || ty == "reads" && way != "let" {
+                continue;
+            }
+            let template = match ty {
+                "any" => template.replace("fn g(", "fn g<P>("),
+                "reads" => "fn f(NAME: Void) returns Void {\nlet v: Pool<Recovered> = consensus_vote(NAME, coverage: 10x)\n}\n".to_string(),
+                _ => template.to_string(),
+            };
+            for name in NAMES {
+                for (value, given) in VALUES {
+                    let filled = template.replace("TYPE", written).replace("USE", usage).replace("NAME", name);
+                    programs.push(Passed { value, ty, name, way, source: format!("{PRELUDE}{filled}let done: Void = f({given})\n") });
+                }
+            }
+        }
+    }
+    programs
+}
+
+/// What a value is, as the checker says it, and its state if it is a pool.
+/// `None` for nothing, which goes for a pool that holds nothing.
+fn stands_for(value: &str) -> Option<(&'static str, Option<&'static str>)> {
+    match value {
+        "file" => Some(("the text \"b.txt\"", None)),
+        "pool" | "called" => Some(("the pool 'hot', a Pool<Illumina>", Some("Illumina"))),
+        "own" => Some(("the pool 'cold', a Pool<Twist>", Some("Twist"))),
+        "simulated" => Some(("a simulated Pool<Nanopore>", Some("Nanopore"))),
+        "simulating" => Some(("a simulated Pool<Illumina>", Some("Illumina"))),
+        "voted" => Some(("a simulated Pool<Recovered>", Some("Recovered"))),
+        "strand" => Some(("a strand", None)),
+        "enum" | "variant" => Some(("the value of an enum", None)),
+        "result" | "ok" => Some(("a Result", None)),
+        "number" => Some(("a number", None)),
+        "condition" => Some(("a condition", None)),
+        _ => None,
+    }
+}
+
+impl Passed {
+    fn row(&self) -> String {
+        format!("{} | as_{} | {}_{}", self.value, self.ty, self.way, self.name)
+    }
+
+    /// Whether 1.0 looked no further than the name, and took it for a pool.
+    fn is_taken_for_a_pool(&self) -> bool {
+        let pools = TYPES.iter().find(|(ty, ..)| *ty == self.ty).unwrap().3;
+        pools.contains(&self.name) && (self.ty == "reads" || matches!(self.way, "parameter" | "closure_parameter"))
+    }
+
+    /// The profile of the pool that has the name.
+    fn profile(&self) -> &'static str {
+        match self.name {
+            "hot" => "Illumina",
+            "cold" => "Twist",
+            _ => "Nanopore",
+        }
+    }
+
+    /// What is wrong with the value as a pool of that type.
+    fn wrong(&self) -> Option<&'static str> {
+        let (what, state) = stands_for(self.value)?;
+        let has_reads = matches!(self.value, "simulated" | "simulating" | "voted");
+        (state != Some(self.profile()) || self.ty == "reads" && !has_reads).then_some(what)
+    }
+
+    /// What a run does. `None` if it fails: there is no storing into a pool that
+    /// is simulated, or nothing.
+    fn does(&self) -> Option<Vec<String>> {
+        let mut does = made_for(self.value);
+        if matches!(self.ty, "illumina" | "twist" | "any") {
+            let pool = match self.value {
+                "pool" | "called" => "hot",
+                "own" => "cold",
+                _ => return None,
+            };
+            does.push(format!("store {pool}/c.txt"));
+        }
+        Some(does)
+    }
+}
+
+/// 1.0 took a `Void` whose name is also that of a pool for that pool, wherever a
+/// pool was wanted, and ran on with what was passed. What was passed decides now:
+/// it goes on if it is of the profile that is wanted, and is refused otherwise,
+/// as it is when it is written there directly. A `Void` by any other name is no
+/// pool and no file, as it was in 1.0.
+#[test]
+fn a_void_goes_on_as_a_pool_if_that_is_what_it_was_given() {
+    let programs = passed_on();
+    write_out("passed", programs.iter().map(|program| (program.row(), &program.source)));
+    let recorded: Vec<(String, Vec<String>)> = recorded().into_iter().filter(|(row, _)| row.contains(" | as_")).collect();
+    let known: BTreeSet<String> = programs.iter().map(Passed::row).collect();
+    assert_eq!(known.len(), programs.len());
+    assert!(recorded.iter().all(|(row, _)| known.contains(row)));
+
+    let dir = scratch("passed_on");
+    let spare = NucleOS::new(4);
+    let (mut accepted, mut wrong) = (0, Vec::new());
+    for program in &programs {
+        let row = program.row();
+        let found = check_source(&program.source).diagnostics;
+        let errors: Vec<&str> = found.iter().filter(|d| d.level == DiagnosticLevel::Error).map(|d| d.message.as_str()).collect();
+        let in_1_0 = recorded.iter().find(|(of, _)| *of == row).map(|(_, did)| did);
+        if !program.is_taken_for_a_pool() || program.value == "closure" {
+            if errors.is_empty() || in_1_0.is_some() && program.value != "closure" {
+                wrong.push(format!("{row}: should be refused, as in 1.0: {errors:?}"));
+            }
+            continue;
+        }
+        let name = program.name;
+        let last = program.source.lines().count();
+        if let Some(what) = program.wrong() {
+            let says = format!("'{name}' is a Void here, and when line {last} runs it is {what}");
+            if !matches!(&errors[..], [one] if one.contains(&says)) {
+                wrong.push(format!("{row}: says {errors:?}, and not that {says}"));
+            }
+            continue;
+        }
+        if !errors.is_empty() {
+            wrong.push(format!("{row}: refused, and is what is wanted: {errors:?}"));
+            continue;
+        }
+        accepted += 1;
+        let warned: Vec<&str> = found.iter().filter(|d| d.code == "E-POOL-NAME-VOID").map(|d| d.message.as_str()).collect();
+        let says = match stands_for(program.value) {
+            Some((what, _)) => format!("'{name}' is a Void here, and this passes on what is passed for it, {what};"),
+            None => format!("'{name}' is a Void here that no pool is passed for, so this passes on a pool that holds nothing;"),
+        };
+        if !matches!(&warned[..], [one] if one.contains(&says)) {
+            wrong.push(format!("{row}: warns {warned:?}, and not that {says}"));
+        }
+        let mut plan = compile(&program.source).unwrap();
+        let mut os = NucleOS::new(2);
+        os.primers = spare.primers.clone();
+        let ran = execute_program(&mut os, &mut plan, &dir);
+        let faults = take_run_trace().faults;
+        let does = program.does();
+        let did = ran.as_ref().ok().map(|report| did(&report.steps));
+        if did != does || !faults.is_empty() || in_1_0.is_some_and(|in_1_0| does.as_ref() != Some(in_1_0)) {
+            wrong.push(format!("{row}: does {did:?} {faults:?}, and should {does:?}; 1.0 did {in_1_0:?}: {:?}", ran.err()));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    eprintln!("{} programs, {accepted} accepted, {} ran in 1.0", programs.len(), recorded.len());
+    assert!(wrong.is_empty(), "{} are wrong:\n{}", wrong.len(), wrong.iter().take(30).cloned().collect::<Vec<_>>().join("\n"));
+}
+
+/// One call that passes something else is enough, wherever it is, and an `if`
+/// cannot wait for what will be passed.
+#[test]
+fn a_void_that_is_once_no_pool_of_the_kind_is_refused() {
+    let passes = "fn g(p: Pool<Illumina>) returns Void { }\nfn f(hot: Void) returns Void { let d: Void = g(hot) }\n";
+    let at = PRELUDE.lines().count();
+    for (source, line, says) in [
+        (format!("{passes}let a: Void = f(hot)\nlet b: Void = f(quiet())\nlet c: Void = f(cold)\n"), 2, format!("argument for parameter 'p' expects Pool<Illumina>, but 'hot' is a Void here, and when line {} runs it is the pool 'cold', a Pool<Twist>", at + 5)),
+        // By way of another function, and in a `test`.
+        (format!("{passes}fn h(x: Void) returns Void {{ let d: Void = f(x) }}\nlet a: Void = h(noisy)\n"), 2, format!("when line {} runs it is a simulated Pool<Nanopore>", at + 4)),
+        (format!("{passes}let a: Void = f(hot)\ntest \"t\" {{\nlet b: Void = f(cold)\n}}\n"), 2, format!("when line {} runs it is the pool 'cold', a Pool<Twist>", at + 5)),
+        // One side of a choice.
+        (format!("{passes}fn h() returns Void {{ let r: Result<DnaFile, Str> = store \"c.txt\" into hot\nlet d: Void = match r {{ Ok(x) => f(hot), Err(e) => f(cold) }} }}\nlet a: Void = h()\n"), 2, format!("when line {} runs it is the pool 'cold', a Pool<Twist>", at + 5)),
+        ("fn f(noisy: Void) returns Void { let v: Pool<Recovered> = consensus_vote(noisy, coverage: 10x) }\nlet a: Void = f(noisy)\nlet b: Void = f(hot)\n".to_string(), 1, format!("consensus_vote takes the reads of a Pool<Nanopore>, but 'noisy' is a Void here, and when line {} runs it is the pool 'hot', a Pool<Illumina>", at + 3)),
+        ("fn f(noisy: Void) returns Void { if noisy < 10 { store \"c.txt\" into hot } }\nlet a: Void = f(noisy)\n".to_string(), 1, "this if condition compares an error rate, and 'noisy' is a Void".to_string()),
+        ("fn f(hot: Void) returns Void { assert hot < 10 }\nlet a: Void = f(noisy)\n".to_string(), 1, "this assert condition compares an error rate, and 'hot' is a Void".to_string()),
+        // By any other name, and what is not even a `Void`.
+        ("fn g(p: Pool<Illumina>) returns Void { }\nfn f(x: Void) returns Void { let d: Void = g(x) }\nlet a: Void = f(hot)\n".to_string(), 2, "argument for parameter 'p' expects Pool<Illumina>, but 'x' is a Void here".to_string()),
+        ("fn g(p: Pool<Illumina>) returns Void { }\nfn f(hot: File) returns Void { let d: Void = g(hot) }\nlet a: Void = f(\"b.txt\")\n".to_string(), 2, "argument for parameter 'p' expects Pool<Illumina>, but 'hot' is a File here".to_string()),
+        ("fn f(cold: Void) returns Void { let k: Fn(Pool<Illumina>) -> Void = fn(p: Pool<Illumina>) -> Void { }\nlet d: Void = k(cold) }\nlet a: Void = f(hot)\n".to_string(), 2, "an argument for 'k' expects Pool<Illumina>, but 'cold' is a Void here".to_string()),
+    ] {
+        let found = check_source(&format!("{PRELUDE}{source}")).diagnostics;
+        let errors: Vec<_> = found.iter().filter(|d| d.level == DiagnosticLevel::Error).collect();
+        assert!(matches!(&errors[..], [one] if one.span.line == at + line && one.message.contains(&says)), "{errors:?}\n{source}\n{says}");
+    }
 }

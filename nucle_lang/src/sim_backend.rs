@@ -124,19 +124,19 @@ pub fn compile_simulation(program: Program, type_report: TypeReport) -> Simulati
     SimulationPlan { steps: planner.steps, optimiser_notes, type_report }
 }
 
-/// What every name that a statement of `program` takes for a file or a pool
-/// stands for, in each of the ways that a run can come to it; and how many
-/// declarations, steps and calls that took to follow.
-pub(crate) fn what_names_stand_for(program: &Program) -> (Vec<(Use, What)>, usize) {
+/// What each of the names `asked` about stands for where `program` uses it, in
+/// each of the ways that a run can come to it; and how many declarations, steps
+/// and calls that took to follow.
+pub(crate) fn what_names_stand_for(program: &Program, asked: &[Use]) -> (Vec<(Use, What)>, usize) {
     let tables = Tables::of(program);
-    let mut planner = Planner { named: Some(Vec::new()), ..Planner::of(program, &tables) };
+    let mut planner = Planner { asked, ..Planner::of(program, &tables) };
     let mut scope = Names::new();
     for (at, declaration) in program.declarations.iter().enumerate() {
         planner.at = at;
         planner.declaration(declaration, &mut scope);
     }
     let work = program.declarations.len() + planner.steps.len() + planner.followed;
-    let mut named = planner.named.unwrap_or_default();
+    let mut named = planner.named;
     // Where the plan stops following calls, more can come to any of them.
     if !planner.left_out.is_empty() {
         let mut all: Vec<Use> = Vec::new();
@@ -206,8 +206,9 @@ struct Planner<'p> {
     /// The files stored so far, as `(pool, name)`, for loops over them. `None`
     /// once that hangs on something unknown.
     files: Option<BTreeMap<(String, String), InPool>>,
-    /// What each name of a file or a pool stood for, if that is asked for.
-    named: Option<Vec<(Use, What)>>,
+    /// The names that are asked about, and what each stood for.
+    asked: &'p [Use],
+    named: Vec<(Use, What)>,
     /// The `let` whose value is being followed.
     binding: Span,
 }
@@ -466,14 +467,20 @@ impl<'p> Planner<'p> {
             within: Vec::new(),
             attempts: 0,
             files: Some(BTreeMap::new()),
-            named: None,
+            asked: &[],
+            named: Vec::new(),
             binding: Span::default(),
         }
     }
 
     /// Keeps what `name` stands for in the statement at `span`.
     fn name(&mut self, span: Span, name: &str, role: Role, scope: &Names<Held<'p>>) {
-        let Some(named) = &mut self.named else { return };
+        let of = Use { span, name: first_name(name).to_string(), role };
+        if !self.asked.contains(&of) {
+            return;
+        }
+        let line = self.program.declarations.get(self.at).map_or(0, |decl| decl.span().line);
+        let value = |is: String, pool: Option<PoolState>, reads: bool| What::Value { is, pool, reads, line };
         let mut held: Vec<Option<&Held>> = vec![scope.get(name)];
         while let Some(held_here) = held.pop() {
             let what = match (role, held_here) {
@@ -485,11 +492,17 @@ impl<'p> Planner<'p> {
                     continue;
                 }
                 (_, Some(Held::Unknown | Held::Lost(_))) => What::Unknown,
-                _ => What::Own,
+                (Role::File | Role::Pool, _) => What::Own,
+                (Role::Value, Some(Held::Pool(pool))) => value(format!("the pool '{}', a Pool<{}>", pool.name, pool.profile), Some(PoolState::Profile(pool.profile)), false),
+                (Role::Value, Some(Held::Simulated(state) | Held::Idle(_, Some(state)))) => value(format!("a simulated Pool<{state}>"), Some(state.clone()), true),
+                (Role::Value, Some(Held::Idle(was, None))) => value(was.to_string(), None, false),
+                (Role::Value, Some(Held::Text(text))) => value(format!("the text \"{text}\""), None, false),
+                (Role::Value, Some(Held::Stored(file, _))) => value(format!("the file '{file}'"), None, false),
+                (Role::Value, _) => What::Nothing,
             };
-            let found = (Use { span, name: first_name(name).to_string(), role }, what);
-            if !named.contains(&found) {
-                named.push(found);
+            let found = (of.clone(), what);
+            if !self.named.contains(&found) {
+                self.named.push(found);
             }
         }
     }
@@ -696,7 +709,12 @@ impl<'p> Planner<'p> {
     /// `for f in files of pool`.
     fn files_loop(&mut self, for_decl: &'p ForDecl, scope: &Names<Held<'p>>) {
         self.name(for_decl.span, for_decl.files_of.as_deref().unwrap_or_default(), Role::Pool, scope);
-        let pool = self.pool(for_decl.files_of.as_deref().unwrap_or_default(), scope).map(|pool| pool.name.clone());
+        let of = for_decl.files_of.as_deref().unwrap_or_default();
+        let pool = self.pool(of, scope).map(|pool| pool.name.clone());
+        // What is known to be no pool of the program's has no files.
+        if pool.is_none() && scope.get(of).is_some_and(|held| !matches!(held, Held::Unknown | Held::Lost(_) | Held::Either(_))) {
+            return;
+        }
         if let (Some(pool), Some(files)) = (&pool, &self.files) {
             let names: Vec<String> = files.keys().filter(|(of, _)| of == pool).map(|(_, name)| name.clone()).collect();
             for name in names {
@@ -816,6 +834,11 @@ impl<'p> Planner<'p> {
 
     #[inline(never)]
     fn called(&mut self, name: &'p str, args: &'p [Expr], scope: &Names<Held<'p>>) -> Held<'p> {
+        for arg in args {
+            if let Expr::Variable(arg) = arg {
+                self.name(self.binding, arg, Role::Value, scope);
+            }
+        }
         let passed: Vec<Held> = args.iter().map(|arg| self.expr(arg, scope)).collect();
         self.call(name, passed, scope)
     }

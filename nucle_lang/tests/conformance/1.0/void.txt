@@ -1,59 +1,76 @@
 # The programs of tests/void_names.rs that the v0.1.98 release ran to the end: a
 # value, how it is used, what a run did after the stores of the prelude, and the
 # places where a `Void` that was given the value did that.
+called | as_any | store hot/c.txt: parameter_hot parameter_cold parameter_noisy
+called | as_illumina | store hot/c.txt: parameter_hot closure_parameter_hot
+called | as_nanopore | nothing: parameter_noisy closure_parameter_noisy
+called | as_reads | nothing: let_noisy
+called | as_twist | store hot/c.txt: parameter_cold closure_parameter_cold
 called | delete_both | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
 called | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 called | delete_file | delete hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 called | delete_pool | delete cold/b.txt: bound_at_top
-called | delete_pool | delete hot/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+called | delete_pool | delete hot/b.txt: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy
 called | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: bound_at_top
-called | files_copied | store hot/a.txt, store hot/b.txt, store hot/cold, store hot/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+called | files_copied | store hot/a.txt, store hot/b.txt, store hot/cold, store hot/note: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy
 called | files_deleted | delete cold/b.txt: bound_at_top
-called | files_deleted | delete hot/a.txt, delete hot/b.txt, delete hot/cold, delete hot/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+called | files_deleted | delete hot/a.txt, delete hot/b.txt, delete hot/cold, delete hot/note: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy
+called | files_deleted | nothing: bound_at_top_noisy
 called | let_delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 called | let_delete_file | delete hot/note: second_name_note let_note returned_note returned_ok_note arm_note
 called | let_delete_pool | delete cold/b.txt: bound_at_top
-called | let_delete_pool | delete hot/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+called | let_delete_pool | delete hot/b.txt: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy
+called | let_delete_pool | nothing: bound_at_top_noisy
 called | let_retrieve | retrieve cold: bound_at_top
-called | let_retrieve | retrieve hot: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+called | let_retrieve | retrieve hot: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy
+called | let_retrieve | retrieve noisy: bound_at_top_noisy
 called | let_store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 called | let_store_file | store hot/note: second_name_note let_note returned_note returned_ok_note arm_note
+called | let_store_pool | nothing: bound_at_top_noisy
 called | let_store_pool | store cold/c.txt: bound_at_top
-called | let_store_pool | store hot/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+called | let_store_pool | store hot/c.txt: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy
 called | nothing | nothing: parameter closure_parameter second_name_note let_note passed_on to_a_closure captured payload ok tried_note renamed bound bound_at_top returned_note returned_ok_note arm_note
 called | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 called | retrieve | retrieve cold: bound_at_top
-called | retrieve | retrieve hot: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
-called | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
-called | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
+called | retrieve | retrieve hot: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy
+called | retrieve | retrieve noisy: bound_at_top_noisy
+called | sequence | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy arm_binding arm_binding_noisy
+called | simulate | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy arm_binding arm_binding_noisy
 called | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 called | simulate_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 called | simulate_pool | store cold/c.txt: bound_at_top
-called | simulate_pool | store hot/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+called | simulate_pool | store hot/c.txt: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy
 called | store_both | store cold/cold: bound_at_top
 called | store_both | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
 called | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 called | store_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 called | store_pool | store cold/c.txt: bound_at_top
-called | store_pool | store hot/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
-called | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
+called | store_pool | store hot/c.txt: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy
+called | synthesise | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy arm_binding arm_binding_noisy
+closure | as_nanopore | nothing: parameter_noisy closure_parameter_noisy
+closure | as_reads | nothing: let_noisy
 closure | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 closure | delete_file | delete hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 closure | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 closure | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 closure | files_deleted | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+closure | files_deleted | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 closure | let_delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 closure | let_delete_file | delete hot/note: second_name_note returned_note returned_ok_note arm_note
 closure | let_delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+closure | let_delete_pool | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 closure | let_retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+closure | let_retrieve | retrieve noisy: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 closure | let_store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 closure | let_store_file | store hot/note: second_name_note returned_note returned_ok_note arm_note
+closure | let_store_pool | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 closure | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 closure | nothing | nothing: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_note returned_ok_note arm_note
 closure | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 closure | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
-closure | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
-closure | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
+closure | retrieve | retrieve noisy: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
+closure | sequence | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy arm_binding arm_binding_noisy
+closure | simulate | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy arm_binding arm_binding_noisy
 closure | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 closure | simulate_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 closure | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
@@ -61,24 +78,31 @@ closure | store_both | store cold/cold: parameter closure_parameter passed_on to
 closure | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 closure | store_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 closure | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
-closure | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
+closure | synthesise | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy arm_binding arm_binding_noisy
+condition | as_nanopore | nothing: parameter_noisy closure_parameter_noisy
+condition | as_reads | nothing: let_noisy
 condition | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 condition | delete_file | delete hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 condition | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 condition | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 condition | files_deleted | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+condition | files_deleted | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 condition | let_delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 condition | let_delete_file | delete hot/note: second_name_note returned_note returned_ok_note arm_note
 condition | let_delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+condition | let_delete_pool | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 condition | let_retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+condition | let_retrieve | retrieve noisy: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 condition | let_store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 condition | let_store_file | store hot/note: second_name_note returned_note returned_ok_note arm_note
+condition | let_store_pool | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 condition | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 condition | nothing | nothing: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_note returned_ok_note arm_note
 condition | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 condition | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
-condition | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
-condition | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
+condition | retrieve | retrieve noisy: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
+condition | sequence | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy arm_binding arm_binding_noisy
+condition | simulate | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy arm_binding arm_binding_noisy
 condition | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 condition | simulate_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 condition | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
@@ -86,24 +110,31 @@ condition | store_both | store cold/cold: parameter closure_parameter passed_on 
 condition | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 condition | store_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 condition | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
-condition | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
+condition | synthesise | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy arm_binding arm_binding_noisy
+enum | as_nanopore | nothing: parameter_noisy closure_parameter_noisy
+enum | as_reads | nothing: let_noisy
 enum | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 enum | delete_file | delete hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 enum | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 enum | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 enum | files_deleted | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+enum | files_deleted | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 enum | let_delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 enum | let_delete_file | delete hot/note: second_name_note returned_note returned_ok_note arm_note
 enum | let_delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+enum | let_delete_pool | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 enum | let_retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+enum | let_retrieve | retrieve noisy: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 enum | let_store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 enum | let_store_file | store hot/note: second_name_note returned_note returned_ok_note arm_note
+enum | let_store_pool | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 enum | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 enum | nothing | nothing: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_note returned_ok_note arm_note
 enum | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 enum | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
-enum | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
-enum | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
+enum | retrieve | retrieve noisy: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
+enum | sequence | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy arm_binding arm_binding_noisy
+enum | simulate | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy arm_binding arm_binding_noisy
 enum | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 enum | simulate_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 enum | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
@@ -111,25 +142,32 @@ enum | store_both | store cold/cold: parameter closure_parameter passed_on to_a_
 enum | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 enum | store_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 enum | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
-enum | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
+enum | synthesise | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy arm_binding arm_binding_noisy
+file | as_nanopore | nothing: parameter_noisy closure_parameter_noisy
+file | as_reads | nothing: let_noisy
 file | delete_both | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 file | delete_file | delete hot/b.txt: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_ok_note arm_note
 file | delete_file | delete hot/note: returned_note
 file | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 file | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 file | files_deleted | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+file | files_deleted | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 file | let_delete_file | delete hot/b.txt: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok renamed returned_ok_note arm_note
 file | let_delete_file | delete hot/note: returned_note
 file | let_delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+file | let_delete_pool | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 file | let_retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+file | let_retrieve | retrieve noisy: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 file | let_store_file | store hot/b.txt: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok renamed returned_ok_note arm_note
 file | let_store_file | store hot/note: returned_note
+file | let_store_pool | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 file | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 file | nothing | nothing: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_note returned_ok_note arm_note
 file | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 file | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
-file | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
-file | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
+file | retrieve | retrieve noisy: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
+file | sequence | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy arm_binding arm_binding_noisy
+file | simulate | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy arm_binding arm_binding_noisy
 file | simulate_file | store hot/b.txt: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_ok_note arm_note
 file | simulate_file | store hot/note: returned_note
 file | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
@@ -137,65 +175,76 @@ file | store_both | store cold/b.txt: parameter closure_parameter passed_on to_a
 file | store_file | store hot/b.txt: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_ok_note arm_note
 file | store_file | store hot/note: returned_note
 file | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
-file | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
+file | synthesise | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy arm_binding arm_binding_noisy
+nothing | as_nanopore | nothing: parameter_noisy closure_parameter_noisy
+nothing | as_reads | nothing: let_noisy
 nothing | delete_both | nothing: ok_made
 nothing | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
 nothing | delete_file | delete hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 nothing | delete_file | nothing: ok_made
 nothing | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
-nothing | delete_pool | nothing: ok_made
-nothing | files_copied | nothing: ok_made
+nothing | delete_pool | nothing: ok_made ok_made_noisy
+nothing | files_copied | nothing: ok_made ok_made_noisy
 nothing | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
 nothing | files_deleted | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
-nothing | files_deleted | nothing: ok_made
+nothing | files_deleted | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy payload_made_noisy ok_noisy ok_made ok_made_noisy renamed_noisy bound_noisy bound_at_top_noisy
 nothing | let_delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
 nothing | let_delete_file | delete hot/note: second_name_note let_note returned_note returned_ok_note arm_note
 nothing | let_delete_file | nothing: ok_made
 nothing | let_delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
-nothing | let_delete_pool | nothing: ok_made
-nothing | let_retrieve | nothing: ok_made
+nothing | let_delete_pool | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy payload_made_noisy ok_noisy ok_made ok_made_noisy renamed_noisy bound_noisy bound_at_top_noisy
+nothing | let_retrieve | nothing: ok_made ok_made_noisy
 nothing | let_retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
+nothing | let_retrieve | retrieve noisy: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy payload_made_noisy ok_noisy renamed_noisy bound_noisy bound_at_top_noisy
 nothing | let_store_file | nothing: ok_made
 nothing | let_store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
 nothing | let_store_file | store hot/note: second_name_note let_note returned_note returned_ok_note arm_note
-nothing | let_store_pool | nothing: ok_made
+nothing | let_store_pool | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy payload_made_noisy ok_noisy ok_made ok_made_noisy renamed_noisy bound_noisy bound_at_top_noisy
 nothing | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
 nothing | nothing | nothing: parameter closure_parameter second_name_note let_note passed_on to_a_closure captured payload payload_made ok ok_made tried_note renamed bound bound_at_top returned_note returned_ok_note arm_note
 nothing | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok ok_made renamed bound bound_at_top
-nothing | retrieve | nothing: ok_made
+nothing | retrieve | nothing: ok_made ok_made_noisy
 nothing | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
-nothing | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok ok_made renamed bound bound_at_top arm_binding
-nothing | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok ok_made renamed bound bound_at_top arm_binding
+nothing | retrieve | retrieve noisy: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy payload_made_noisy ok_noisy renamed_noisy bound_noisy bound_at_top_noisy
+nothing | sequence | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy payload_made payload_made_noisy ok ok_noisy ok_made ok_made_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy arm_binding arm_binding_noisy
+nothing | simulate | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy payload_made payload_made_noisy ok ok_noisy ok_made ok_made_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy arm_binding arm_binding_noisy
 nothing | simulate_file | nothing: ok_made
 nothing | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
 nothing | simulate_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
-nothing | simulate_pool | nothing: ok_made
+nothing | simulate_pool | nothing: ok_made ok_made_noisy
 nothing | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
 nothing | store_both | nothing: ok_made
 nothing | store_both | store cold/cold: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
 nothing | store_file | nothing: ok_made
 nothing | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
 nothing | store_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
-nothing | store_pool | nothing: ok_made
+nothing | store_pool | nothing: ok_made ok_made_noisy
 nothing | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
-nothing | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok ok_made renamed bound bound_at_top arm_binding
+nothing | synthesise | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy payload_made payload_made_noisy ok ok_noisy ok_made ok_made_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy arm_binding arm_binding_noisy
+number | as_nanopore | nothing: parameter_noisy closure_parameter_noisy
+number | as_reads | nothing: let_noisy
 number | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 number | delete_file | delete hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 number | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 number | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 number | files_deleted | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+number | files_deleted | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 number | let_delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 number | let_delete_file | delete hot/note: second_name_note returned_note returned_ok_note arm_note
 number | let_delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+number | let_delete_pool | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 number | let_retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+number | let_retrieve | retrieve noisy: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 number | let_store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 number | let_store_file | store hot/note: second_name_note returned_note returned_ok_note arm_note
+number | let_store_pool | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 number | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 number | nothing | nothing: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_note returned_ok_note arm_note
 number | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 number | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
-number | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
-number | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
+number | retrieve | retrieve noisy: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
+number | sequence | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy arm_binding arm_binding_noisy
+number | simulate | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy arm_binding arm_binding_noisy
 number | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 number | simulate_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 number | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
@@ -203,24 +252,31 @@ number | store_both | store cold/cold: parameter closure_parameter passed_on to_
 number | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 number | store_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 number | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
-number | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
+number | synthesise | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy arm_binding arm_binding_noisy
+ok | as_nanopore | nothing: parameter_noisy closure_parameter_noisy
+ok | as_reads | nothing: let_noisy
 ok | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 ok | delete_file | delete hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 ok | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 ok | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 ok | files_deleted | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+ok | files_deleted | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 ok | let_delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 ok | let_delete_file | delete hot/note: second_name_note returned_note returned_ok_note arm_note
 ok | let_delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+ok | let_delete_pool | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 ok | let_retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+ok | let_retrieve | retrieve noisy: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 ok | let_store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 ok | let_store_file | store hot/note: second_name_note returned_note returned_ok_note arm_note
+ok | let_store_pool | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 ok | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 ok | nothing | nothing: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_note returned_ok_note arm_note
 ok | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 ok | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
-ok | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
-ok | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
+ok | retrieve | retrieve noisy: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
+ok | sequence | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy arm_binding arm_binding_noisy
+ok | simulate | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy arm_binding arm_binding_noisy
 ok | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 ok | simulate_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 ok | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
@@ -228,75 +284,92 @@ ok | store_both | store cold/cold: parameter closure_parameter passed_on to_a_cl
 ok | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 ok | store_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 ok | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
-ok | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
+ok | synthesise | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy arm_binding arm_binding_noisy
+own | as_any | store cold/c.txt: parameter_hot parameter_cold parameter_noisy
+own | as_illumina | store cold/c.txt: parameter_hot closure_parameter_hot
+own | as_nanopore | nothing: parameter_noisy closure_parameter_noisy
+own | as_reads | nothing: let_noisy
+own | as_twist | store cold/c.txt: parameter_cold closure_parameter_cold
 own | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 own | delete_file | delete hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
-own | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
-own | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
-own | files_deleted | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+own | delete_pool | delete cold/b.txt: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy
+own | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy
+own | files_deleted | delete cold/b.txt: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy
 own | let_delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 own | let_delete_file | delete hot/note: second_name_note let_note returned_note returned_ok_note arm_note
-own | let_delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
-own | let_retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+own | let_delete_pool | delete cold/b.txt: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy
+own | let_retrieve | retrieve cold: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy
 own | let_store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 own | let_store_file | store hot/note: second_name_note let_note returned_note returned_ok_note arm_note
-own | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+own | let_store_pool | store cold/c.txt: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy
 own | nothing | nothing: parameter closure_parameter second_name_note let_note passed_on to_a_closure captured payload ok tried_note renamed bound bound_at_top returned_note returned_ok_note arm_note
 own | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
-own | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
-own | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
-own | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
+own | retrieve | retrieve cold: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy
+own | sequence | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy arm_binding arm_binding_noisy
+own | simulate | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy arm_binding arm_binding_noisy
 own | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 own | simulate_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
-own | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+own | simulate_pool | store cold/c.txt: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy
 own | store_both | store cold/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 own | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 own | store_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
-own | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
-own | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
+own | store_pool | store cold/c.txt: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy
+own | synthesise | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy arm_binding arm_binding_noisy
+pool | as_any | store hot/c.txt: parameter_hot parameter_cold parameter_noisy
+pool | as_illumina | store hot/c.txt: parameter_hot closure_parameter_hot
+pool | as_nanopore | nothing: parameter_noisy closure_parameter_noisy
+pool | as_reads | nothing: let_noisy
+pool | as_twist | store hot/c.txt: parameter_cold closure_parameter_cold
 pool | delete_both | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 pool | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 pool | delete_file | delete hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
-pool | delete_pool | delete hot/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
-pool | files_copied | store hot/a.txt, store hot/b.txt, store hot/cold, store hot/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
-pool | files_deleted | delete hot/a.txt, delete hot/b.txt, delete hot/cold, delete hot/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+pool | delete_pool | delete hot/b.txt: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy
+pool | files_copied | store hot/a.txt, store hot/b.txt, store hot/cold, store hot/note: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy
+pool | files_deleted | delete hot/a.txt, delete hot/b.txt, delete hot/cold, delete hot/note: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy
 pool | let_delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 pool | let_delete_file | delete hot/note: second_name_note let_note returned_note returned_ok_note arm_note
-pool | let_delete_pool | delete hot/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
-pool | let_retrieve | retrieve hot: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+pool | let_delete_pool | delete hot/b.txt: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy
+pool | let_retrieve | retrieve hot: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy
 pool | let_store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 pool | let_store_file | store hot/note: second_name_note let_note returned_note returned_ok_note arm_note
-pool | let_store_pool | store hot/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+pool | let_store_pool | store hot/c.txt: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy
 pool | nothing | nothing: parameter closure_parameter second_name_note let_note passed_on to_a_closure captured payload ok tried_note renamed bound bound_at_top returned_note returned_ok_note arm_note
 pool | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
-pool | retrieve | retrieve hot: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
-pool | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
-pool | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
+pool | retrieve | retrieve hot: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy
+pool | sequence | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy arm_binding arm_binding_noisy
+pool | simulate | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy arm_binding arm_binding_noisy
 pool | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 pool | simulate_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
-pool | simulate_pool | store hot/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+pool | simulate_pool | store hot/c.txt: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy
 pool | store_both | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 pool | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 pool | store_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
-pool | store_pool | store hot/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
-pool | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
+pool | store_pool | store hot/c.txt: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy
+pool | synthesise | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy arm_binding arm_binding_noisy
+result | as_nanopore | store hot/a.txt: parameter_noisy closure_parameter_noisy
+result | as_reads | store hot/a.txt: let_noisy
 result | delete_file | store hot/a.txt, delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 result | delete_file | store hot/a.txt, delete hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 result | delete_pool | store hot/a.txt, delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 result | files_copied | store hot/a.txt, store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+result | files_deleted | store hot/a.txt: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 result | files_deleted | store hot/a.txt, delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 result | let_delete_file | store hot/a.txt, delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 result | let_delete_file | store hot/a.txt, delete hot/note: second_name_note returned_note returned_ok_note arm_note
+result | let_delete_pool | store hot/a.txt: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 result | let_delete_pool | store hot/a.txt, delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 result | let_retrieve | store hot/a.txt, retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+result | let_retrieve | store hot/a.txt, retrieve noisy: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 result | let_store_file | store hot/a.txt, store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 result | let_store_file | store hot/a.txt, store hot/note: second_name_note returned_note returned_ok_note arm_note
+result | let_store_pool | store hot/a.txt: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 result | let_store_pool | store hot/a.txt, store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 result | nothing | store hot/a.txt: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_note returned_ok_note arm_note
 result | pipeline | store hot/a.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 result | retrieve | store hot/a.txt, retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
-result | sequence | store hot/a.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
-result | simulate | store hot/a.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
+result | retrieve | store hot/a.txt, retrieve noisy: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
+result | sequence | store hot/a.txt: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy arm_binding arm_binding_noisy
+result | simulate | store hot/a.txt: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy arm_binding arm_binding_noisy
 result | simulate_file | store hot/a.txt, store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 result | simulate_file | store hot/a.txt, store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 result | simulate_pool | store hot/a.txt, store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
@@ -304,7 +377,9 @@ result | store_both | store hot/a.txt, store cold/cold: parameter closure_parame
 result | store_file | store hot/a.txt, store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 result | store_file | store hot/a.txt, store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 result | store_pool | store hot/a.txt, store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
-result | synthesise | store hot/a.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
+result | synthesise | store hot/a.txt: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy arm_binding arm_binding_noisy
+retrieved | as_nanopore | retrieve hot: parameter_noisy closure_parameter_noisy
+retrieved | as_reads | retrieve hot: let_noisy
 retrieved | delete_file | delete hot/cold: bound_at_top
 retrieved | delete_file | retrieve hot, delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
 retrieved | delete_file | retrieve hot, delete hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
@@ -313,17 +388,25 @@ retrieved | delete_pool | retrieve hot, delete cold/b.txt: parameter closure_par
 retrieved | files_copied | retrieve hot, store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
 retrieved | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: bound_at_top
 retrieved | files_deleted | delete cold/b.txt: bound_at_top
+retrieved | files_deleted | nothing: bound_at_top_noisy
+retrieved | files_deleted | retrieve hot: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy bound_noisy
 retrieved | files_deleted | retrieve hot, delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
 retrieved | let_delete_file | delete hot/cold: bound_at_top
 retrieved | let_delete_file | retrieve hot, delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
 retrieved | let_delete_file | retrieve hot, delete hot/note: second_name_note let_note returned_note returned_ok_note arm_note
 retrieved | let_delete_pool | delete cold/b.txt: bound_at_top
+retrieved | let_delete_pool | nothing: bound_at_top_noisy
+retrieved | let_delete_pool | retrieve hot: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy bound_noisy
 retrieved | let_delete_pool | retrieve hot, delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
 retrieved | let_retrieve | retrieve cold: bound_at_top
 retrieved | let_retrieve | retrieve hot, retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+retrieved | let_retrieve | retrieve hot, retrieve noisy: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy bound_noisy
+retrieved | let_retrieve | retrieve noisy: bound_at_top_noisy
 retrieved | let_store_file | retrieve hot, store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
 retrieved | let_store_file | retrieve hot, store hot/note: second_name_note let_note returned_note returned_ok_note arm_note
 retrieved | let_store_file | store hot/cold: bound_at_top
+retrieved | let_store_pool | nothing: bound_at_top_noisy
+retrieved | let_store_pool | retrieve hot: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy bound_noisy
 retrieved | let_store_pool | retrieve hot, store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
 retrieved | let_store_pool | store cold/c.txt: bound_at_top
 retrieved | nothing | nothing: bound_at_top
@@ -332,10 +415,12 @@ retrieved | pipeline | nothing: bound_at_top
 retrieved | pipeline | retrieve hot: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
 retrieved | retrieve | retrieve cold: bound_at_top
 retrieved | retrieve | retrieve hot, retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
-retrieved | sequence | nothing: bound_at_top
-retrieved | sequence | retrieve hot: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound arm_binding
-retrieved | simulate | nothing: bound_at_top
-retrieved | simulate | retrieve hot: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound arm_binding
+retrieved | retrieve | retrieve hot, retrieve noisy: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy bound_noisy
+retrieved | retrieve | retrieve noisy: bound_at_top_noisy
+retrieved | sequence | nothing: bound_at_top bound_at_top_noisy
+retrieved | sequence | retrieve hot: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy arm_binding arm_binding_noisy
+retrieved | simulate | nothing: bound_at_top bound_at_top_noisy
+retrieved | simulate | retrieve hot: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy arm_binding arm_binding_noisy
 retrieved | simulate_file | retrieve hot, store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
 retrieved | simulate_file | retrieve hot, store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 retrieved | simulate_file | store hot/cold: bound_at_top
@@ -348,25 +433,32 @@ retrieved | store_file | retrieve hot, store hot/note: second_name_note let_note
 retrieved | store_file | store hot/cold: bound_at_top
 retrieved | store_pool | retrieve hot, store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
 retrieved | store_pool | store cold/c.txt: bound_at_top
-retrieved | synthesise | nothing: bound_at_top
-retrieved | synthesise | retrieve hot: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound arm_binding
+retrieved | synthesise | nothing: bound_at_top bound_at_top_noisy
+retrieved | synthesise | retrieve hot: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy arm_binding arm_binding_noisy
+simulated | as_nanopore | nothing: parameter_noisy closure_parameter_noisy
+simulated | as_reads | nothing: let_noisy
 simulated | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
 simulated | delete_file | delete hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 simulated | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
 simulated | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
 simulated | files_deleted | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+simulated | files_deleted | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy bound_noisy
 simulated | let_delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
 simulated | let_delete_file | delete hot/note: second_name_note let_note returned_note returned_ok_note arm_note
 simulated | let_delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+simulated | let_delete_pool | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy bound_noisy
 simulated | let_retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+simulated | let_retrieve | retrieve noisy: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy bound_noisy
 simulated | let_store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
 simulated | let_store_file | store hot/note: second_name_note let_note returned_note returned_ok_note arm_note
+simulated | let_store_pool | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy bound_noisy
 simulated | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
 simulated | nothing | nothing: parameter closure_parameter second_name_note let_note passed_on to_a_closure captured payload ok tried_note renamed bound returned_note returned_ok_note arm_note
 simulated | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
 simulated | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
-simulated | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound arm_binding
-simulated | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound arm_binding
+simulated | retrieve | retrieve noisy: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy bound_noisy
+simulated | sequence | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy arm_binding arm_binding_noisy
+simulated | simulate | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy arm_binding arm_binding_noisy
 simulated | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
 simulated | simulate_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 simulated | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
@@ -374,24 +466,31 @@ simulated | store_both | store cold/cold: parameter closure_parameter passed_on 
 simulated | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
 simulated | store_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 simulated | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
-simulated | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound arm_binding
+simulated | synthesise | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy arm_binding arm_binding_noisy
+simulating | as_nanopore | nothing: parameter_noisy closure_parameter_noisy
+simulating | as_reads | nothing: let_noisy
 simulating | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 simulating | delete_file | delete hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 simulating | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 simulating | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 simulating | files_deleted | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+simulating | files_deleted | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy bound_noisy bound_at_top_noisy
 simulating | let_delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 simulating | let_delete_file | delete hot/note: second_name_note let_note returned_note returned_ok_note arm_note
 simulating | let_delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+simulating | let_delete_pool | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy bound_noisy bound_at_top_noisy
 simulating | let_retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+simulating | let_retrieve | retrieve noisy: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy bound_noisy bound_at_top_noisy
 simulating | let_store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 simulating | let_store_file | store hot/note: second_name_note let_note returned_note returned_ok_note arm_note
+simulating | let_store_pool | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy bound_noisy bound_at_top_noisy
 simulating | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 simulating | nothing | nothing: parameter closure_parameter second_name_note let_note passed_on to_a_closure captured payload ok tried_note renamed bound bound_at_top returned_note returned_ok_note arm_note
 simulating | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 simulating | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
-simulating | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
-simulating | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
+simulating | retrieve | retrieve noisy: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy bound_noisy bound_at_top_noisy
+simulating | sequence | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy arm_binding arm_binding_noisy
+simulating | simulate | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy arm_binding arm_binding_noisy
 simulating | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 simulating | simulate_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 simulating | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
@@ -399,24 +498,31 @@ simulating | store_both | store cold/cold: parameter closure_parameter passed_on
 simulating | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 simulating | store_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 simulating | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
-simulating | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
+simulating | synthesise | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy arm_binding arm_binding_noisy
+strand | as_nanopore | nothing: parameter_noisy closure_parameter_noisy
+strand | as_reads | nothing: let_noisy
 strand | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 strand | delete_file | delete hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 strand | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 strand | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 strand | files_deleted | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+strand | files_deleted | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy bound_noisy bound_at_top_noisy
 strand | let_delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 strand | let_delete_file | delete hot/note: second_name_note let_note returned_note returned_ok_note arm_note
 strand | let_delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+strand | let_delete_pool | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy bound_noisy bound_at_top_noisy
 strand | let_retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+strand | let_retrieve | retrieve noisy: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy bound_noisy bound_at_top_noisy
 strand | let_store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 strand | let_store_file | store hot/note: second_name_note let_note returned_note returned_ok_note arm_note
+strand | let_store_pool | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy bound_noisy bound_at_top_noisy
 strand | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 strand | nothing | nothing: parameter closure_parameter second_name_note let_note passed_on to_a_closure captured payload ok tried_note renamed bound bound_at_top returned_note returned_ok_note arm_note
 strand | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 strand | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
-strand | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
-strand | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
+strand | retrieve | retrieve noisy: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy bound_noisy bound_at_top_noisy
+strand | sequence | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy arm_binding arm_binding_noisy
+strand | simulate | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy arm_binding arm_binding_noisy
 strand | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 strand | simulate_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 strand | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
@@ -424,24 +530,31 @@ strand | store_both | store cold/cold: parameter closure_parameter passed_on to_
 strand | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 strand | store_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 strand | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
-strand | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
+strand | synthesise | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy arm_binding arm_binding_noisy
+undeclared | as_nanopore | nothing: parameter_noisy closure_parameter_noisy
+undeclared | as_reads | nothing: let_noisy
 undeclared | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 undeclared | delete_file | delete hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 undeclared | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 undeclared | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 undeclared | files_deleted | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+undeclared | files_deleted | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 undeclared | let_delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 undeclared | let_delete_file | delete hot/note: second_name_note returned_note returned_ok_note arm_note
 undeclared | let_delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+undeclared | let_delete_pool | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 undeclared | let_retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+undeclared | let_retrieve | retrieve noisy: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 undeclared | let_store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 undeclared | let_store_file | store hot/note: second_name_note returned_note returned_ok_note arm_note
+undeclared | let_store_pool | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 undeclared | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 undeclared | nothing | nothing: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_note returned_ok_note arm_note
 undeclared | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 undeclared | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
-undeclared | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
-undeclared | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
+undeclared | retrieve | retrieve noisy: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
+undeclared | sequence | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy arm_binding arm_binding_noisy
+undeclared | simulate | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy arm_binding arm_binding_noisy
 undeclared | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 undeclared | simulate_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 undeclared | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
@@ -449,24 +562,31 @@ undeclared | store_both | store cold/cold: parameter closure_parameter passed_on
 undeclared | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 undeclared | store_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 undeclared | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
-undeclared | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
+undeclared | synthesise | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy arm_binding arm_binding_noisy
+variant | as_nanopore | nothing: parameter_noisy closure_parameter_noisy
+variant | as_reads | nothing: let_noisy
 variant | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 variant | delete_file | delete hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 variant | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 variant | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 variant | files_deleted | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+variant | files_deleted | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 variant | let_delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 variant | let_delete_file | delete hot/note: second_name_note returned_note returned_ok_note arm_note
 variant | let_delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+variant | let_delete_pool | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 variant | let_retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+variant | let_retrieve | retrieve noisy: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 variant | let_store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 variant | let_store_file | store hot/note: second_name_note returned_note returned_ok_note arm_note
+variant | let_store_pool | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
 variant | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 variant | nothing | nothing: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_note returned_ok_note arm_note
 variant | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 variant | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
-variant | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
-variant | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
+variant | retrieve | retrieve noisy: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy
+variant | sequence | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy arm_binding arm_binding_noisy
+variant | simulate | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy arm_binding arm_binding_noisy
 variant | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 variant | simulate_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 variant | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
@@ -474,24 +594,31 @@ variant | store_both | store cold/cold: parameter closure_parameter passed_on to
 variant | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 variant | store_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 variant | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
-variant | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
+variant | synthesise | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy arm_binding arm_binding_noisy
+voted | as_nanopore | nothing: parameter_noisy closure_parameter_noisy
+voted | as_reads | nothing: let_noisy
 voted | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 voted | delete_file | delete hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 voted | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 voted | files_copied | store cold/a.txt, store cold/b.txt, store cold/cold, store cold/note: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 voted | files_deleted | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+voted | files_deleted | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy bound_noisy bound_at_top_noisy
 voted | let_delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 voted | let_delete_file | delete hot/note: second_name_note let_note returned_note returned_ok_note arm_note
 voted | let_delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+voted | let_delete_pool | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy bound_noisy bound_at_top_noisy
 voted | let_retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+voted | let_retrieve | retrieve noisy: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy bound_noisy bound_at_top_noisy
 voted | let_store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 voted | let_store_file | store hot/note: second_name_note let_note returned_note returned_ok_note arm_note
+voted | let_store_pool | nothing: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy bound_noisy bound_at_top_noisy
 voted | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 voted | nothing | nothing: parameter closure_parameter second_name_note let_note passed_on to_a_closure captured payload ok tried_note renamed bound bound_at_top returned_note returned_ok_note arm_note
 voted | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 voted | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
-voted | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
-voted | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
+voted | retrieve | retrieve noisy: parameter_noisy closure_parameter_noisy passed_on_noisy to_a_closure_noisy captured_noisy payload_noisy ok_noisy renamed_noisy bound_noisy bound_at_top_noisy
+voted | sequence | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy arm_binding arm_binding_noisy
+voted | simulate | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy arm_binding arm_binding_noisy
 voted | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 voted | simulate_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 voted | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
@@ -499,4 +626,4 @@ voted | store_both | store cold/cold: parameter closure_parameter passed_on to_a
 voted | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 voted | store_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 voted | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
-voted | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
+voted | synthesise | nothing: parameter parameter_noisy closure_parameter closure_parameter_noisy passed_on passed_on_noisy to_a_closure to_a_closure_noisy captured captured_noisy payload payload_noisy ok ok_noisy renamed renamed_noisy bound bound_noisy bound_at_top bound_at_top_noisy arm_binding arm_binding_noisy
