@@ -43,6 +43,7 @@ use nucle_index::locate::{Located, PrimerSearch};
 use nucle_index::primer::{PrimerLibrary, PrimerPair};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Reads tried one by one before deciding whether single reads decode, and
@@ -166,9 +167,10 @@ pub fn restore_from_reads(reads: &[DnaStrand], flanks: Option<&PrimerPair>) -> R
         let lengths = named.values().map(|files| files.iter().flat_map(|&i| strand_lengths(&header.files[i])).collect()).collect();
         let groups = reads_by_pair(&inner, named.keys().map(|&n| &library.primers[n as usize]), lengths);
         for (of_pair, group) in named.values().zip(&groups) {
+            let tried = Tried::new(of_pair.iter().map(|&i| strand_count(&header.files[i])).max().unwrap_or(0));
             for &i in of_pair {
                 files[i].reads = group.strands.len();
-                match rebuild(group, &header.files[i], header.rs_parity as usize, RETRY_WORK) {
+                match rebuild(group, &tried, &header.files[i], header.rs_parity as usize, RETRY_WORK) {
                     Ok(bytes) => files[i].bytes = Some(bytes),
                     Err(looked_at) => files[i].problem = Some(not_rebuilt(group.strands.len(), looked_at, &header.files[i])),
                 }
@@ -179,22 +181,31 @@ pub fn restore_from_reads(reads: &[DnaStrand], flanks: Option<&PrimerPair>) -> R
     // Older headers do not. The pair the writing pool gave a file is one of
     // the library's; the hash says which.
     let mut left: Vec<usize> = (0..files.len()).filter(|&i| files[i].problem.is_none() && files[i].bytes.is_none()).collect();
-    let mut tried = 0;
+    let starts: BTreeMap<usize, Option<Starts>> = left.iter().map(|&i| (i, starts_of(&header.files[i], header.files[i].data_strands_needed().unwrap_or(0), header.rs_parity as usize))).collect();
+    let mut pairs_tried = 0;
     for pairs in PAIRS_TRIED {
         if left.is_empty() {
             break;
         }
         let library = library(pairs);
         let lengths: Vec<usize> = left.iter().flat_map(|&i| strand_lengths(&header.files[i])).collect();
-        let mut groups = reads_by_pair(&inner, &library.primers[tried..], vec![lengths; pairs - tried]);
+        let mut groups = reads_by_pair(&inner, &library.primers[pairs_tried..], vec![lengths; pairs - pairs_tried]);
         groups.retain(|group| !group.strands.is_empty());
         groups.sort_by_key(|group| std::cmp::Reverse(group.strands.len()));
-        tried = pairs;
-        // Any file against any pair: retries are for what is left after that.
+        pairs_tried = pairs;
+        let most_strands = left.iter().map(|&i| strand_count(&header.files[i])).max().unwrap_or(0);
+        let mut groups: Vec<(FileReads, Tried)> = groups.into_iter().map(|group| (group, Tried::new(most_strands))).collect();
+        // Any file against any pair, those with about as many strands as the
+        // reads are of first: retries are for what is left after that.
         for retries in [false, true] {
-            groups.retain(|group| {
-                let work = if retries { RETRY_WORK / (left.len().max(1) * tried) as u64 } else { 0 };
-                let found = left.iter().find_map(|&i| Some((i, rebuild(group, &header.files[i], header.rs_parity as usize, work).ok()?)));
+            groups.retain(|(group, tried)| {
+                let mut can_be: Vec<usize> = left.iter().copied().filter(|i| can_be(group, starts[i].as_ref())).collect();
+                if can_be.len() > 1 && group.strands.len() <= LEAST_READS {
+                    let strands = tried.all.clusters(group).iter().filter(|cluster| cluster.len() > 1).count();
+                    can_be.sort_by_key(|&i| strand_count(&header.files[i]).abs_diff(strands));
+                }
+                let work = if retries { RETRY_WORK / (left.len().max(1) * pairs_tried) as u64 } else { 0 };
+                let found = can_be.into_iter().find_map(|i| Some((i, rebuild(group, tried, &header.files[i], header.rs_parity as usize, work).ok()?)));
                 if let Some((i, bytes)) = &found {
                     files[*i].reads = group.strands.len();
                     files[*i].bytes = Some(bytes.clone());
@@ -245,6 +256,11 @@ fn strand_lengths(entry: &FileEntry) -> Vec<usize> {
     }
 }
 
+/// How many strands the header says a file has.
+fn strand_count(entry: &FileEntry) -> usize {
+    entry.data_strands as usize + entry.parity_strands as usize
+}
+
 /// A file's reads, primers removed.
 #[derive(Clone, Default)]
 struct FileReads {
@@ -283,6 +299,41 @@ impl FileReads {
         // The certain ones stay in front.
         chosen.sort_unstable();
         Self { certain: chosen.partition_point(|&i| i < self.certain), strands: chosen.into_iter().map(|i| self.strands[i].clone()).collect() }
+    }
+}
+
+/// What was found out about a group of reads, which holds whichever file they
+/// are tried as: of all of them, and of the certain ones alone.
+struct Tried {
+    /// The strands of the largest file they can be.
+    strands: usize,
+    all: Sorted,
+    certain: Sorted,
+}
+
+type StrandCounts = (usize, usize, usize);
+
+/// What was found out about some reads.
+#[derive(Default)]
+struct Sorted {
+    /// Those of one strand each.
+    clusters: OnceCell<Vec<Vec<usize>>>,
+    /// Those that say which strand of a HEDGES file they are of.
+    hedges_indices: OnceCell<Vec<(u16, Vec<usize>)>>,
+    /// The data strands of a HEDGES file, if all came back, by how many there
+    /// are of those, of parity strands, and of these for each stripe.
+    hedges_strands: RefCell<HashMap<StrandCounts, Option<Vec<DnaStrand>>>>,
+}
+
+impl Tried {
+    fn new(strands: usize) -> Self {
+        Self { strands, all: Sorted::default(), certain: Sorted::default() }
+    }
+}
+
+impl Sorted {
+    fn clusters(&self, reads: &FileReads) -> &[Vec<usize>] {
+        self.clusters.get_or_init(|| cluster_reads(&reads.strands, &ClusterConfig::fitted(&reads.strands)))
     }
 }
 
@@ -349,6 +400,18 @@ impl Starts {
     }
 }
 
+/// Whether a group of reads can be of a file whose strands have these starts:
+/// if one read in 8 starts like one. Half of the reads of a file do at one
+/// error in 10 bases. The seed a Fountain strand starts with is too long for
+/// that.
+fn can_be(reads: &FileReads, starts: Option<&Starts>) -> bool {
+    const LOOKED_AT: usize = 32;
+    let Some(starts @ Starts::Of { .. }) = starts else { return true };
+    let count = reads.strands.len().min(LOOKED_AT);
+    let fit = evenly(reads.strands.len(), count).filter(|&i| starts.fit(&reads.strands[i])).count();
+    fit > 0 && 8 * fit >= count
+}
+
 /// How the strands of a file start, in the numbering of its codec.
 fn starts_of(entry: &FileEntry, data: usize, header_parity: usize) -> Option<Starts> {
     let strands = data + entry.parity_strands as usize;
@@ -392,7 +455,7 @@ fn droplet_seeds(droplets: usize) -> std::ops::Range<u64> {
 /// were looked at. The entry must have passed [`FileEntry::impossible`]: its
 /// counts are allocated for. `work` is for decoding it again with other
 /// strands left out ([`RetryLimit`]).
-fn rebuild(reads: &FileReads, entry: &FileEntry, header_parity: usize, work: u64) -> Result<Vec<u8>, usize> {
+fn rebuild(reads: &FileReads, tried: &Tried, entry: &FileEntry, header_parity: usize, work: u64) -> Result<Vec<u8>, usize> {
     // The size gives the data strands; a header that kept 16 bits can have
     // cut the count itself by one. Only Fountain's is open.
     let data = match entry.codec {
@@ -402,15 +465,15 @@ fn rebuild(reads: &FileReads, entry: &FileEntry, header_parity: usize, work: u64
     let ternary = TernaryCodec::new(TernaryConfig::no_overlap());
     let yin_yang = YinYangCodec::new(YinYangConfig::default());
     // The file, or how many of its strands there are reads of.
-    let from = |reads: &FileReads| -> Result<Vec<u8>, usize> {
+    let from = |reads: &FileReads, sorted: &Sorted| -> Result<Vec<u8>, usize> {
         if reads.strands.is_empty() {
             return Err(0);
         }
         match entry.codec {
-            CODEC_HEDGES => rebuild_hedges(reads, entry, data, header_parity),
-            CODEC_TERNARY => rebuild_numbered(reads, entry, data, (header_parity, work), &ternary, |i| ternary.number_bases(i).ok()),
-            CODEC_YINYANG => rebuild_numbered(reads, entry, data, (header_parity, work), &yin_yang, |i| yin_yang.number_bases(i).ok()),
-            CODEC_FOUNTAIN => rebuild_fountain(reads, entry, data, header_parity, work),
+            CODEC_HEDGES => rebuild_hedges(reads, (sorted, tried.strands), entry, data, header_parity),
+            CODEC_TERNARY => rebuild_numbered((reads, sorted), entry, data, (header_parity, work), &ternary, |i| ternary.number_bases(i).ok()),
+            CODEC_YINYANG => rebuild_numbered((reads, sorted), entry, data, (header_parity, work), &yin_yang, |i| yin_yang.number_bases(i).ok()),
+            CODEC_FOUNTAIN => rebuild_fountain((reads, sorted), entry, data, header_parity, work),
             _ => Err(0),
         }
     };
@@ -430,12 +493,15 @@ fn rebuild(reads: &FileReads, entry: &FileEntry, header_parity: usize, work: u64
     for size in sizes {
         looked_at = size;
         let some = reads.some(size, &likely);
-        let named = match from(&some) {
+        // Of a selection, nothing holds for another file's.
+        let selected = Tried::new(tried.strands);
+        let tried = if size == reads.strands.len() { tried } else { &selected };
+        let named = match from(&some, &tried.all) {
             Ok(bytes) => return Ok(bytes),
             Err(named) => named,
         };
         if some.certain < some.strands.len() {
-            if let Ok(bytes) = from(&some.only_certain()) {
+            if let Ok(bytes) = from(&some.only_certain(), &tried.certain) {
                 return Ok(bytes);
             }
         }
@@ -446,8 +512,10 @@ fn rebuild(reads: &FileReads, entry: &FileEntry, header_parity: usize, work: u64
     Err(looked_at)
 }
 
-fn has_hash(bytes: &[u8], entry: &FileEntry) -> bool {
-    Sha256::digest(bytes)[..4] == entry.hash_prefix
+/// The file that `strands` decode to, if it has the hash the header gives.
+fn decode_right(codec: &dyn DnaCodec, strands: Vec<DnaStrand>, entry: &FileEntry) -> Option<Vec<u8>> {
+    let bytes = codec.decode(&StrandCollection::from_strands(strands, entry.size as usize)).ok()?;
+    (Sha256::digest(&bytes)[..4] == entry.hash_prefix).then_some(bytes)
 }
 
 /// Every parity per stripe that gives a file of `data` strands the parity
@@ -472,17 +540,39 @@ fn parity_per_stripe(entry: &FileEntry, data: usize, header_parity: usize) -> Ve
 
 /// A HEDGES file. Every read names its strand's index; reads are sorted by
 /// it, voted as the pool's own read path votes them, and Reed-Solomon fills
-/// the gaps.
-fn rebuild_hedges(reads: &FileReads, entry: &FileEntry, data: usize, header_parity: usize) -> Result<Vec<u8>, usize> {
+/// the gaps. All but the last step is the same for any file with as many
+/// strands.
+fn rebuild_hedges(reads: &FileReads, (sorted, most_strands): (&Sorted, usize), entry: &FileEntry, data: usize, header_parity: usize) -> Result<Vec<u8>, usize> {
     let parity = entry.parity_strands as usize;
     let codec = HedgesCodec::new(HedgesConfig::default());
-    let indexer = HedgesCodec::new(HedgesConfig { max_expansions: HEDGES_PER_READ_EXPANSIONS, ..HedgesConfig::default() });
     let mut by_index: Vec<Vec<usize>> = vec![Vec::new(); data + parity];
-    let mut place = |index: u16, members: &[usize]| {
-        if let Some(slot) = by_index.get_mut(index as usize) {
+    for (index, members) in sorted.hedges_indices.get_or_init(|| hedges_indices(reads, most_strands)) {
+        if let Some(slot) = by_index.get_mut(usize::from(*index)) {
             slot.extend_from_slice(members);
         }
-    };
+    }
+    let named = by_index.iter().filter(|members| !members.is_empty()).count();
+    if named < data {
+        return Err(named);
+    }
+    let mut known = sorted.hedges_strands.borrow_mut();
+    let restored = parity_per_stripe(entry, data, header_parity).into_iter().find_map(|p| {
+        let strands = known.entry((data, parity, p)).or_insert_with(|| {
+            let by_index: Vec<Vec<DnaStrand>> = parallel_map(&by_index, |members| reads.voters(members));
+            let (data_groups, parity_groups) = by_index.split_at(data);
+            hedges_rebuild_data_strands(data_groups, parity_groups, p).strands.into_iter().collect()
+        });
+        decode_right(&codec, strands.clone()?, entry)
+    });
+    restored.ok_or(named)
+}
+
+/// Which reads of a HEDGES file of up to `most_strands` strands are of which
+/// strand.
+fn hedges_indices(reads: &FileReads, most_strands: usize) -> Vec<(u16, Vec<usize>)> {
+    let codec = HedgesCodec::new(HedgesConfig::default());
+    let indexer = HedgesCodec::new(HedgesConfig { max_expansions: HEDGES_PER_READ_EXPANSIONS, ..HedgesConfig::default() });
+    let mut found: Vec<(u16, Vec<usize>)> = Vec::new();
     // Single reads name their index when the channel is clean enough; a
     // trial of the first few says whether it is, and so do those of each
     // batch. Otherwise, and for any read that does not decode, reads are
@@ -502,7 +592,7 @@ fn rebuild_hedges(reads: &FileReads, entry: &FileEntry, data: usize, header_pari
         one_by_one = 4 * decoded.iter().flatten().count() >= batch.len();
         for (&i, decoded) in batch.iter().zip(decoded) {
             match decoded {
-                Some((index, _)) => place(index, &[i]),
+                Some((index, _)) => found.push((index, vec![i])),
                 None => unplaced.push(i),
             }
         }
@@ -513,7 +603,7 @@ fn rebuild_hedges(reads: &FileReads, entry: &FileEntry, data: usize, header_pari
         // takes the longest to decode, so when there is no other for a
         // while, that is all of them.
         let clusters = cluster_reads(&left, &ClusterConfig::fitted(&left));
-        let most = clusters.len().min(CLUSTERS_PER_STRAND * (data + parity) + NAMING_AT_ONCE);
+        let most = clusters.len().min(CLUSTERS_PER_STRAND * most_strands + NAMING_AT_ONCE);
         for clusters in clusters[..most].chunks(NAMING_AT_ONCE) {
             let named = parallel_map(clusters, |cluster| {
                 let members: Vec<usize> = cluster.iter().map(|&i| unplaced[i]).collect();
@@ -525,25 +615,16 @@ fn rebuild_hedges(reads: &FileReads, entry: &FileEntry, data: usize, header_pari
             if named.iter().all(Option::is_none) {
                 break;
             }
-            for (index, members) in named.into_iter().flatten() {
-                place(index, &members);
-            }
+            found.extend(named.into_iter().flatten());
         }
     }
-    let named = by_index.iter().filter(|members| !members.is_empty()).count();
-    let by_index: Vec<Vec<DnaStrand>> = parallel_map(&by_index, |members| reads.voters(members));
-    let (data_groups, parity_groups) = by_index.split_at(data);
-    parity_per_stripe(entry, data, header_parity).into_iter().find_map(|p| {
-        let strands: Vec<DnaStrand> = hedges_rebuild_data_strands(data_groups, parity_groups, p).strands.into_iter().collect::<Option<_>>()?;
-        let bytes = codec.decode(&StrandCollection::from_strands(strands, entry.size as usize)).ok()?;
-        has_hash(&bytes, entry).then_some(bytes)
-    }).ok_or(named)
+    found
 }
 
 /// A file whose data strands start with their number, as `number_bases`
 /// gives it.
 fn rebuild_numbered(
-    reads: &FileReads,
+    (reads, sorted): (&FileReads, &Sorted),
     entry: &FileEntry,
     data: usize,
     (header_parity, work): (usize, u64),
@@ -553,24 +634,28 @@ fn rebuild_numbered(
     let size = entry.size as usize;
     let lengths: Vec<usize> = (0..data).map(|i| codec.strand_length(size, i)).collect::<Option<_>>().ok_or(0usize)?;
     let numbers: Vec<Vec<Nucleotide>> = (0..data).map(number_bases).collect::<Option<_>>().ok_or(0usize)?;
-    let clusters = cluster_reads(&reads.strands, &ClusterConfig::fitted(&reads.strands));
+    let clusters = sorted.clusters(reads);
     let mut named = 0;
     let restored = parity_per_stripe(entry, data, header_parity).into_iter().find_map(|p| {
         let slots = Slots::new(&numbers, &lengths, p);
-        let (data_groups, parity_groups) = slots.sort(reads, &clusters);
-        named = named.max(data_groups.iter().chain(&parity_groups).filter(|group| !group.is_empty()).count());
+        let (data_groups, parity_groups) = slots.sort(reads, clusters);
+        let count = data_groups.iter().chain(&parity_groups).filter(|group| !group.is_empty()).count();
+        named = named.max(count);
+        if count < data {
+            return None;
+        }
         decode_sorted(&data_groups, &parity_groups, &lengths, p, codec, entry, work)
     });
     restored.ok_or(named)
 }
 
 /// A Fountain file, whose droplets start with their seed.
-fn rebuild_fountain(reads: &FileReads, entry: &FileEntry, data: usize, header_parity: usize, work: u64) -> Result<Vec<u8>, usize> {
+fn rebuild_fountain((reads, sorted): (&FileReads, &Sorted), entry: &FileEntry, data: usize, header_parity: usize, work: u64) -> Result<Vec<u8>, usize> {
     let codec = FountainCodec::default_codec();
     let (size, seeds) = (entry.size as usize, droplet_seeds(data));
     let len = codec.strand_length(size, 0).ok_or(0usize)?;
-    let clusters = cluster_reads(&reads.strands, &ClusterConfig::fitted(&reads.strands));
-    let named = parallel_map(&clusters, |cluster| {
+    let clusters = sorted.clusters(reads);
+    let named = parallel_map(clusters, |cluster| {
         let group = reads.voters(cluster);
         let consensus = build_consensus_with_length(&group[..group.len().min(NAMING_READS)], len)?;
         let seed = FountainCodec::seed_of(&consensus.sequence).filter(|seed| seeds.contains(seed))?;
@@ -594,7 +679,7 @@ fn rebuild_fountain(reads: &FileReads, entry: &FileEntry, data: usize, header_pa
         let numbers: Vec<Vec<Nucleotide>> = droplets.keys().map(|seed| votes[seed].1.bases()[..32].to_vec()).collect();
         let lengths = vec![len; data];
         let restored = parity_per_stripe(entry, data, header_parity).into_iter().find_map(|p| {
-            let (data_groups, parity_groups) = Slots::new(&numbers, &lengths, p).sort(reads, &clusters);
+            let (data_groups, parity_groups) = Slots::new(&numbers, &lengths, p).sort(reads, clusters);
             decode_sorted(&data_groups, &parity_groups, &lengths, p, &codec, entry, work)
         });
         if let Some(bytes) = restored {
@@ -613,7 +698,7 @@ fn rebuild_fountain(reads: &FileReads, entry: &FileEntry, data: usize, header_pa
         if strands.len() < codec.segment_count(size) {
             break;
         }
-        if let Some(bytes) = codec.decode(&StrandCollection::from_strands(strands.clone(), size)).ok().filter(|bytes| has_hash(bytes, entry)) {
+        if let Some(bytes) = decode_right(&codec, strands.clone(), entry) {
             return Ok(bytes);
         }
         strands.pop();
@@ -640,8 +725,7 @@ fn decode_sorted(
     let layout = StrandLayout::new(RsConfig::new(parity_per_stripe).with_bases_per_symbol(BASES_PER_SYMBOL), lengths);
     let mut restored = None;
     retry_decode_within(data_groups, parity_groups, layout, limit, |strands| {
-        let strands: Vec<DnaStrand> = strands.iter().flatten().cloned().collect();
-        restored = codec.decode(&StrandCollection::from_strands(strands, entry.size as usize)).ok().filter(|bytes| has_hash(bytes, entry));
+        restored = decode_right(codec, strands.iter().flatten().cloned().collect(), entry);
         restored.is_some()
     });
     restored

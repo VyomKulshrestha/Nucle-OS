@@ -19,7 +19,7 @@
 
 use crate::primer::{edit_distance, PrimerPair, MAX_PRIMER_ERROR_FRACTION};
 use nucle_codec::base::{DnaStrand, Nucleotide};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 /// Bases looked at from the start of a read. Strands are a few hundred
 /// bases long; a read past this is something else, and searching it whole
@@ -32,7 +32,7 @@ const MOST_PAIRS: usize = 64;
 /// Seeds a pair has to share with a read when there are more pairs than
 /// that. A primer with an error in the middle still has 3 or more; bases at
 /// random share one with many pairs, and seldom more with any.
-const SEEDS_OF_MANY: usize = 3;
+const SEEDS_OF_MANY: u16 = 3;
 
 /// Looking up the seeds of a read takes longer than searching it for this
 /// many pairs.
@@ -231,8 +231,8 @@ pub struct Located {
 #[derive(Debug, Clone)]
 pub struct PrimerSearch {
     sites: Vec<Sites>,
-    /// Pairs with each run of [`SEED`] bases in either site.
-    seeds: HashMap<u32, Vec<u32>>,
+    /// Pairs with each run of [`SEED`] bases in either site, by the run.
+    seeds: Vec<Vec<u32>>,
     lengths: Lengths,
 }
 
@@ -248,12 +248,12 @@ enum Lengths {
 
 impl PrimerSearch {
     pub fn new<'a>(pairs: impl IntoIterator<Item = &'a PrimerPair>) -> Self {
-        let (mut sites, mut seeds) = (Vec::new(), HashMap::<u32, Vec<u32>>::new());
+        let (mut sites, mut seeds) = (Vec::new(), vec![Vec::new(); 1 << (2 * SEED)]);
         for (i, pair) in pairs.into_iter().enumerate() {
             sites.push(Sites::new(pair));
             for site in [&pair.forward, &pair.reverse.reverse_complement()] {
                 for seed in seeds_of(site.bases()) {
-                    let with_it = seeds.entry(seed).or_default();
+                    let with_it: &mut Vec<u32> = &mut seeds[seed as usize];
                     if with_it.last() != Some(&(i as u32)) {
                         with_it.push(i as u32);
                     }
@@ -306,17 +306,22 @@ impl PrimerSearch {
     /// [`Self::strands`] of the pairs with most bases in common with a read.
     fn by_seeds(&self, directions: &[&[Nucleotide]; 2]) -> Vec<Candidate> {
         // Seeds each pair shares with the read, per direction.
-        let mut shared: BTreeMap<(usize, u32), usize> = BTreeMap::new();
+        let pairs = self.sites.len();
+        let mut shared = vec![0u16; 2 * pairs];
+        let least = if pairs > MOST_PAIRS { SEEDS_OF_MANY } else { 1 };
+        let mut hinted: Vec<usize> = Vec::new();
         for (direction, bases) in directions.iter().enumerate() {
-            for pair in seeds_of(bases).filter_map(|seed| self.seeds.get(&seed)).flatten() {
-                *shared.entry((direction, *pair)).or_default() += 1;
+            for &pair in seeds_of(bases).flat_map(|seed| &self.seeds[seed as usize]) {
+                let at = direction * pairs + pair as usize;
+                shared[at] = shared[at].saturating_add(1);
+                if shared[at] == least {
+                    hinted.push(at);
+                }
             }
         }
-        let least = if self.sites.len() > MOST_PAIRS { SEEDS_OF_MANY } else { 1 };
-        let mut hinted: Vec<((usize, u32), usize)> = shared.into_iter().filter(|&(_, seeds)| seeds >= least).collect();
-        hinted.sort_by_key(|&(_, seeds)| std::cmp::Reverse(seeds));
+        hinted.sort_unstable_by_key(|&at| (std::cmp::Reverse(shared[at]), at));
         hinted.truncate(MOST_PAIRS);
-        let hinted: Vec<(usize, usize)> = hinted.into_iter().map(|((direction, pair), _)| (direction, pair as usize)).collect();
+        let hinted: Vec<(usize, usize)> = hinted.into_iter().map(|at| (at / pairs, at % pairs)).collect();
         self.strands(directions, &hinted)
     }
 

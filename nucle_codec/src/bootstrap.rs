@@ -353,6 +353,12 @@ impl ArchiveHeader {
         [(SECTOR_ZERO_TAG, SECTOR_ZERO_BYTES), (SECTOR_ONE_TAG, SECTOR_ONE_BYTES)].map(|(tag, bytes)| (encode_bytes(&tag), 6 * bytes))
     }
 
+    /// Whether any of `strands` is an intact strand of a header, in either
+    /// sector.
+    pub fn any_strand(strands: &[DnaStrand]) -> bool {
+        !Self::find_strands(strands).is_empty()
+    }
+
     /// The intact header strands among `strands`, by how many sector-one
     /// strands their header has.
     fn find_strands(strands: &[DnaStrand]) -> BTreeMap<usize, HeaderStrands> {

@@ -30,16 +30,16 @@
 //!
 //! Headers in versions 1 and 2 (`nucle_codec::bootstrap`) are read as before.
 
-use nucle_codec::base::DnaStrand;
+use nucle_codec::base::{DnaStrand, Nucleotide};
 use nucle_codec::bootstrap::{ArchiveHeader, BootstrapError};
 use nucle_codec::hedges::{HedgesCodec, HedgesConfig};
-use nucle_ecc::cluster::{cluster_reads, ClusterConfig};
+use nucle_ecc::cluster::{bounded_edit_distance, cluster_reads, ClusterConfig};
 use nucle_ecc::consensus::{build_consensus, build_consensus_with_length};
 use nucle_ecc::parallel::parallel_map;
 use nucle_ecc::reed_solomon::{ReedSolomon, RsConfig};
-use nucle_index::locate::{Located, Motif, PrimerSearch};
+use nucle_index::locate::{Located, Motif, PrimerSearch, MAX_READ_BASES};
 use nucle_index::primer::PrimerPair;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Table bytes in each row.
 pub const ROW_BYTES: usize = 14;
@@ -55,16 +55,25 @@ const PARITY_PER_STRIPE: usize = 64;
 /// Search states for one read. Past this a read is left to the consensus of
 /// its cluster.
 const READ_EXPANSIONS: usize = 50_000;
-/// Reads of headers looked at. Their strands are few, and each needs a
-/// handful of reads.
+/// Reads of headers looked at, unless a header says it has so many strands
+/// that this is under [`READS_PER_STRAND`] of each.
 const MAX_HEADER_READS: usize = 20_000;
+const READS_PER_STRAND: usize = 16;
 /// Reads of them sorted by likeness first, which takes the time of comparing
-/// many of them with many others. The rest follow only if these gave
-/// something.
+/// many of them with many others. If these gave something and not enough,
+/// [`MORE`] times as many are sorted, and so on.
 const SORTED_FIRST: usize = 2_048;
-/// Strands of an older header sorted by likeness at most: 8 of each of the
-/// 256 that the largest has.
-const MAX_OLD_STRANDS: usize = 2_048;
+const MORE: usize = 4;
+/// Strands of each sector of an older header sorted by likeness first: 4 of
+/// each of the 256 that the largest has, of which some give it right.
+const OLD_STRANDS_FIRST: usize = 1_024;
+/// And at most, if one did: 64 of each. An older header has no parity, so
+/// every one of its strands must come out right.
+const MAX_OLD_STRANDS: usize = 64 * 256;
+/// Consensuses of each sector that came out wrong whose other reads are
+/// looked for, and the run of bases a read must share with one.
+const MOST_BAITS: usize = 4_096;
+const BAIT_SEED: usize = 12;
 /// Reads, or clusters of them, decoded at a time.
 const AT_ONCE: usize = 64;
 /// Reads decoded one by one even if a header is complete sooner, in case
@@ -168,26 +177,29 @@ pub fn merged(headers: Vec<Result<ArchiveHeader, String>>) -> (Option<ArchiveHea
 /// Every header there are strands of among sequencing reads, or why it
 /// cannot be read. Never empty. Of any number of reads, only those with the
 /// header's primers, or the first bases of a strand of an older one, are
-/// looked at closely, and no more than [`MAX_HEADER_READS`] and
-/// [`MAX_OLD_STRANDS`] of them.
+/// looked at closely. How many has a limit, which is low until some of them
+/// turn out to be a header's.
 pub fn read_headers(reads: &[DnaStrand]) -> Vec<Result<ArchiveHeader, String>> {
     let (rows, with_primers) = header_rows(reads);
     let mut headers = rows.headers();
-    let old = OldStrands::among(reads);
-    let older = ArchiveHeader::every_from_strands(&old.whole());
-    let none_yet = !headers.iter().any(Result::is_ok) && !older.iter().any(Result::is_ok);
-    headers.extend(older.into_iter().map(|header| header.map_err(|e| e.to_string())));
-    if none_yet {
-        if let Ok(header) = ArchiveHeader::from_strands(&old.consensus()) {
-            return vec![Ok(header)];
+    let mut old = OldStrands::among(reads);
+    let mut older = ArchiveHeader::every_from_strands(&old.right);
+    if !headers.iter().any(Result::is_ok) && !older.iter().any(Result::is_ok) {
+        old.vote(reads);
+        match ArchiveHeader::from_strands(&old.right) {
+            Ok(header) => return vec![Ok(header)],
+            // Part of one, so what is missing is worth saying.
+            Err(why) if !old.right.is_empty() => older = vec![Err(why)],
+            Err(_) => older.clear(),
         }
     }
+    headers.extend(older.into_iter().map(|header| header.map_err(|e| e.to_string())));
     if headers.is_empty() {
-        let compared = old.likeliest(0).len() + old.likeliest(1).len();
         headers.push(Err(format!(
-            "of {} reads, {with_primers} have the primers of an archive header and {} the first bases of a strand of an older one ({compared} compared), and they give none",
+            "of {} reads, {with_primers} have the primers of an archive header and {} the first bases of a strand of an older one ({} compared), and they give none",
             reads.len(),
-            old.0.len(),
+            old.found.len(),
+            old.compared,
         )));
     }
     headers
@@ -195,19 +207,32 @@ pub fn read_headers(reads: &[DnaStrand]) -> Vec<Result<ArchiveHeader, String>> {
 
 /// What reads hold from the first bases of an older header's strands on.
 /// Those strands have no primers, but the first 12 bases of each are one of
-/// two sequences. One read in some hundreds has either by chance, with up to
-/// one error, and 4 in 5 of a header's own do through nanopore reads.
-struct OldStrands(Vec<OldStrand>);
+/// two sequences. One random read of 150 bases in 1,000 has either by chance,
+/// with up to one error and enough bases after it, and 5 in 6 nanopore reads
+/// of a header do.
+struct OldStrands {
+    found: Vec<OldStrand>,
+    /// Strands with the checksum they were written with.
+    right: Vec<DnaStrand>,
+    /// How many of those found were compared with each other.
+    compared: usize,
+}
 
 struct OldStrand {
     /// Of sector zero, or one.
     sector: usize,
     /// Edits in its first bases.
     errors: usize,
-    /// As many bases as the strand was written with, if the read has them.
     bases: DnaStrand,
-    /// Whether it has.
-    whole: bool,
+}
+
+/// A strand of `len` bases that starts at `at` in a read, if as good as all
+/// of it is there. Errors make a read of it a few bases shorter or longer, so
+/// a read that ends about where the strand does ends with it.
+fn cut_out(read: &[Nucleotide], at: usize, len: usize) -> Option<DnaStrand> {
+    let slack = len / 16 + 2;
+    let rest = &read[at.min(read.len())..];
+    (rest.len() + slack >= len).then(|| DnaStrand::new(if rest.len() <= len + slack { rest.to_vec() } else { rest[..len].to_vec() }))
 }
 
 impl OldStrands {
@@ -217,53 +242,158 @@ impl OldStrands {
             let mut found = Vec::new();
             for bases in [read.bases(), read.reverse_complement().bases()] {
                 for (sector, (motif, len)) in starts.iter().enumerate() {
-                    for (at, errors) in motif.starts(bases) {
-                        let end = bases.len().min(at + len);
-                        // Short of a few bases, as where the read lost some.
-                        if end - at + len / 16 + 2 >= *len {
-                            found.push(OldStrand { sector, errors, bases: DnaStrand::new(bases[at..end].to_vec()), whole: end - at == *len });
-                        }
-                    }
+                    let here = motif.starts(bases).filter_map(|(at, errors)| Some(OldStrand { sector, errors, bases: cut_out(bases, at, *len)? }));
+                    found.extend(here);
                 }
             }
             found
         };
-        Self(parallel_map(reads, in_read).into_iter().flatten().collect())
-    }
-
-    /// Those that may be right as they are.
-    fn whole(&self) -> Vec<DnaStrand> {
-        self.0.iter().filter(|strand| strand.whole && strand.errors == 0).map(|strand| strand.bases.clone()).collect()
+        let found: Vec<OldStrand> = parallel_map(reads, in_read).into_iter().flatten().collect();
+        let right = found.iter().filter(|strand| strand.errors == 0 && is_right(&strand.bases)).map(|strand| strand.bases.clone()).collect();
+        Self { found, right, compared: 0 }
     }
 
     /// The strands of a sector that go into the consensus: those with its
     /// exact first bases before those with an error in them, and of either
-    /// an even selection if there are too many.
-    fn likeliest(&self, sector: usize) -> Vec<DnaStrand> {
+    /// an even selection if there are more than `most`.
+    fn likeliest(&self, sector: usize, most: usize) -> Vec<DnaStrand> {
         let mut chosen = Vec::new();
         for errors in [0, 1] {
-            let these: Vec<&OldStrand> = self.0.iter().filter(|strand| strand.sector == sector && strand.errors == errors).collect();
-            let room = these.len().min(MAX_OLD_STRANDS / 2 - chosen.len());
+            let these: Vec<&OldStrand> = self.found.iter().filter(|strand| strand.sector == sector && strand.errors == errors).collect();
+            let room = these.len().min(most - chosen.len());
             chosen.extend(evenly(these.len(), room).map(|i| these[i].bases.clone()));
         }
         chosen
     }
 
-    /// The consensus of the strands that are like each other, as voted and
-    /// as polished to the length of their sector's: that recovers strands a
-    /// plain vote of a few noisy reads gets wrong.
-    fn consensus(&self) -> Vec<DnaStrand> {
-        let mut strands = Vec::new();
-        for (sector, (_, len)) in ArchiveHeader::strand_starts().into_iter().enumerate() {
-            let likeliest = self.likeliest(sector);
-            let mut clusters = cluster_reads(&likeliest, &ClusterConfig::fitted(&likeliest));
-            clusters.retain(|cluster| cluster.len() > 1);
-            strands.extend(parallel_map(&clusters, |cluster| {
-                let group: Vec<DnaStrand> = cluster.iter().take(64).map(|&i| likeliest[i].clone()).collect();
-                [build_consensus(&group), build_consensus_with_length(&group, len)].into_iter().flatten().map(|voted| voted.sequence).collect::<Vec<_>>()
-            }));
+    /// Adds the strands that come out right by consensus of those like each
+    /// other, until there is a header: of a few first, and of more if these
+    /// seem to be of one.
+    fn vote(&mut self, reads: &[DnaStrand]) {
+        let mut wrong: [Vec<DnaStrand>; 2] = Default::default();
+        for most in std::iter::successors(Some(OLD_STRANDS_FIRST), |&most| (most < MAX_OLD_STRANDS).then_some(most * MORE)) {
+            let sectors = [0, 1].map(|sector| self.likeliest(sector, most));
+            let compared = sectors.iter().map(Vec::len).sum();
+            if compared == self.compared {
+                break;
+            }
+            self.compared = compared;
+            let mut alike = false;
+            for ((likeliest, (_, len)), wrong) in sectors.iter().zip(ArchiveHeader::strand_starts()).zip(&mut wrong) {
+                let clusters = cluster_reads(likeliest, &ClusterConfig::fitted(likeliest));
+                alike |= clusters.iter().any(|cluster| cluster.len() > 2);
+                let groups: Vec<Vec<DnaStrand>> = clusters.iter().map(|cluster| cluster.iter().take(64).map(|&i| likeliest[i].clone()).collect()).collect();
+                *wrong = self.add_right(&groups, len);
+            }
+            if ArchiveHeader::from_strands(&self.right).is_ok() || !alike && self.right.is_empty() {
+                return;
+            }
         }
-        strands.concat()
+        // One read in 6 is not among those found, for the errors in its first
+        // bases, but is like the consensus of those that are.
+        for (baits, (_, len)) in wrong.iter().zip(ArchiveHeader::strand_starts()) {
+            let groups = Baits::new(baits, len).reads(reads);
+            self.add_right(&groups, len);
+        }
+    }
+
+    /// Adds the consensus of each group that is right, as voted or as
+    /// polished to the length of the sector's strands: that recovers strands
+    /// a plain vote of a few noisy reads gets wrong. Returns the others.
+    fn add_right(&mut self, groups: &[Vec<DnaStrand>], len: usize) -> Vec<DnaStrand> {
+        let voted = parallel_map(groups, |group| {
+            let polished = build_consensus_with_length(group, len).map(|voted| voted.sequence);
+            let plain = build_consensus(group).map(|voted| voted.sequence);
+            let right = [&polished, &plain].into_iter().flatten().find(|strand| is_right(strand)).cloned();
+            let wrong = if right.is_none() { polished.or(plain) } else { None };
+            (right, wrong)
+        });
+        let (right, wrong): (Vec<_>, Vec<_>) = voted.into_iter().unzip();
+        self.right.extend(right.into_iter().flatten());
+        wrong.into_iter().flatten().collect()
+    }
+}
+
+fn is_right(strand: &DnaStrand) -> bool {
+    ArchiveHeader::any_strand(std::slice::from_ref(strand))
+}
+
+/// Strands of `len` bases, all unlike each other, to find those like them.
+struct Baits<'a> {
+    baits: Vec<&'a DnaStrand>,
+    /// The baits with each run of [`BAIT_SEED`] bases, and where.
+    seeds: HashMap<&'a [Nucleotide], Vec<(usize, usize)>>,
+    len: usize,
+}
+
+impl<'a> Baits<'a> {
+    /// Of strands that are alike, the first alone: two consensuses of one
+    /// strand's reads would share those between them.
+    fn new(strands: &'a [DnaStrand], len: usize) -> Self {
+        let mut all = Self { baits: Vec::new(), seeds: HashMap::new(), len };
+        for strand in strands {
+            if all.baits.len() == MOST_BAITS {
+                break;
+            }
+            if all.like([strand.bases()]).is_some() {
+                continue;
+            }
+            for (at, seed) in strand.bases().windows(BAIT_SEED).enumerate() {
+                let places = all.seeds.entry(seed).or_default();
+                // The first bases are the same in all.
+                if places.len() < 4 {
+                    places.push((all.baits.len(), at));
+                }
+            }
+            all.baits.push(strand);
+        }
+        all
+    }
+
+    /// The strand in a read, given in the directions to look in, that is most
+    /// like a bait, and which. The two baits it has most runs of bases in
+    /// common with are compared with it.
+    fn like<'b>(&self, directions: impl IntoIterator<Item = &'b [Nucleotide]>) -> Option<(usize, DnaStrand)> {
+        /// One base in so many may differ from the bait. Nanopore reads of a
+        /// strand of 162 bases differ from it by up to 20. The strands of a
+        /// header have much in common, and some differ by 31.
+        const ALIKE: usize = 6;
+        let mut best: Option<(usize, usize, DnaStrand)> = None;
+        for bases in directions {
+            // Seeds in common with each bait, and where it would start.
+            let mut shared: Vec<(usize, usize, usize)> = Vec::new();
+            for (i, seed) in bases.windows(BAIT_SEED).enumerate().take(MAX_READ_BASES) {
+                for &(bait, at) in self.seeds.get(seed).into_iter().flatten() {
+                    match shared.iter_mut().find(|(other, ..)| *other == bait) {
+                        Some((_, count, _)) => *count += 1,
+                        None => shared.push((bait, 1, i.saturating_sub(at))),
+                    }
+                }
+            }
+            shared.sort_by_key(|&(bait, count, _)| (std::cmp::Reverse(count), bait));
+            for (bait, _, at) in shared.into_iter().take(2) {
+                // About at the read's start is at its start.
+                let at = if at <= self.len / 16 + 2 { 0 } else { at };
+                let Some(strand) = cut_out(bases, at, self.len) else { continue };
+                let within = best.as_ref().map_or(self.len / ALIKE, |(errors, ..)| errors.saturating_sub(1));
+                if let Some(errors) = bounded_edit_distance(strand.bases(), self.baits[bait].bases(), within) {
+                    best = Some((errors, bait, strand));
+                }
+            }
+        }
+        best.map(|(_, bait, strand)| (bait, strand))
+    }
+
+    /// The strands in `reads` that are like each, up to 64 of them.
+    fn reads(&self, reads: &[DnaStrand]) -> Vec<Vec<DnaStrand>> {
+        let mut groups: Vec<Vec<DnaStrand>> = vec![Vec::new(); self.baits.len()];
+        if self.baits.is_empty() {
+            return groups;
+        }
+        for (bait, strand) in parallel_map(reads, |read| self.like([read.bases(), read.reverse_complement().bases()])).into_iter().flatten() {
+            groups[bait].push(strand);
+        }
+        groups.into_iter().map(|group| evenly(group.len(), 64).map(|i| group[i].clone()).collect()).collect()
     }
 }
 
@@ -271,6 +401,14 @@ impl OldStrands {
 pub(crate) fn evenly(of: usize, count: usize) -> impl Iterator<Item = usize> {
     let count = count.min(of);
     (0..count).map(move |i| i * of / count)
+}
+
+/// The numbers below `of` in such an order that the first [`ENOUGH_READS`]
+/// are evenly spaced, and so are the next ones between them. As they are if
+/// there are no more than that.
+fn spread(of: usize) -> impl Iterator<Item = usize> {
+    let step = of.div_ceil(ENOUGH_READS).max(1);
+    (0..step).flat_map(move |from| (from..of).step_by(step))
 }
 
 /// How many data rows each header among `strands` has, those that cannot be
@@ -337,6 +475,16 @@ impl Rows {
         headers
     }
 
+    /// How many strands the header has that most of the rows are of, but no
+    /// more than a few times as many as there are rows: a read of something
+    /// else can decode as a row of a header of any size.
+    fn strands(&self) -> usize {
+        let votes = |votes: &Votes| votes.values().sum::<usize>();
+        let Some((&largest, most)) = self.0.iter().max_by_key(|(_, of_size)| votes(of_size)) else { return 0 };
+        let strands = largest + (0..largest).step_by(STRIPE_ROWS).map(|first| parity_rows(STRIPE_ROWS.min(largest - first))).sum::<usize>();
+        strands.min(16 * votes(most))
+    }
+
     /// Whether there is a header, and each there is can be read.
     fn complete(&self) -> bool {
         let headers = self.headers();
@@ -391,15 +539,33 @@ fn mixed(votes: &Votes) -> bool {
 fn header_rows(reads: &[DnaStrand]) -> (Rows, usize) {
     let codec = codec();
     let search = PrimerSearch::new([&primers()]).of_lengths(vec![vec![codec.strand_len()]]);
-    // Those with both primers first.
-    let mut found: Vec<Located> = parallel_map(reads, |r| search.locate(r)).into_iter().flatten().collect();
+    let found: Vec<Located> = parallel_map(reads, |r| search.locate(r)).into_iter().flatten().collect();
     let with_primers = found.len();
-    found.sort_by_key(|strand| !strand.certain);
-    let reads: Vec<DnaStrand> = found.into_iter().take(MAX_HEADER_READS).map(|found| found.strand).collect();
+    // Those with both primers first, and of either a selection of all of
+    // them first: a file can have the reads of one strand after those of
+    // another.
+    let mut reads: Vec<DnaStrand> = Vec::with_capacity(found.len());
+    for certain in [true, false] {
+        let these: Vec<&Located> = found.iter().filter(|strand| strand.certain == certain).collect();
+        reads.extend(spread(these.len()).map(|i| these[i].strand.clone()));
+    }
+    drop(found);
+    let most = |rows: &Rows| reads.len().min(MAX_HEADER_READS.max(READS_PER_STRAND * rows.strands()));
+    // Putting a large header together takes a while, so that is tried each
+    // time there is an eighth more to do it with.
+    let mut tried_at = 0;
+    let mut complete = |rows: &Rows, looked_at: usize| {
+        if looked_at < tried_at + tried_at / 8 {
+            return false;
+        }
+        tried_at = looked_at;
+        rows.complete()
+    };
     let per_read = HedgesCodec::new(HedgesConfig { payload_bytes: 2 + ROW_BYTES, salt: SALT, max_expansions: READ_EXPANSIONS, ..HedgesConfig::default() });
     let mut rows = Rows::default();
     for (i, group) in reads.chunks(AT_ONCE).enumerate() {
-        if i * AT_ONCE >= ENOUGH_READS && rows.complete() {
+        let looked_at = i * AT_ONCE;
+        if looked_at >= ENOUGH_READS && (complete(&rows, looked_at) || looked_at >= most(&rows)) {
             break;
         }
         let decoded: Vec<_> = parallel_map(group, |r| per_read.decode_read(r)).into_iter().flatten().collect();
@@ -410,17 +576,18 @@ fn header_rows(reads: &[DnaStrand]) -> (Rows, usize) {
             break;
         }
     }
-    let mut sizes = vec![reads.len().min(SORTED_FIRST), reads.len()];
-    sizes.dedup();
-    for size in sizes {
-        if rows.complete() {
+    let mut compared = 0;
+    loop {
+        let size = most(&rows).min(SORTED_FIRST.max(MORE * compared));
+        if size == compared || rows.complete() {
             break;
         }
-        let reads: Vec<DnaStrand> = evenly(reads.len(), size).map(|i| reads[i].clone()).collect();
-        let mut clusters = cluster_reads(&reads, &ClusterConfig::fitted(&reads));
+        compared = size;
+        let reads = &reads[..size];
+        let mut clusters = cluster_reads(reads, &ClusterConfig::fitted(reads));
         clusters.retain(|cluster| cluster.len() > 1);
-        let mut any = false;
-        for group in clusters.chunks(AT_ONCE / 4) {
+        let (mut any, mut tried_at) = (false, 0);
+        for (i, group) in clusters.chunks(AT_ONCE / 4).enumerate() {
             let decoded: Vec<_> = parallel_map(group, |cluster| {
                 let group: Vec<DnaStrand> = cluster.iter().take(64).map(|&i| reads[i].clone()).collect();
                 let consensus = build_consensus_with_length(&group, codec.strand_len())?;
@@ -431,8 +598,14 @@ fn header_rows(reads: &[DnaStrand]) -> (Rows, usize) {
             let found = decoded.iter().flatten().count() > 0;
             any |= found;
             decoded.into_iter().flatten().for_each(|row| rows.add(row));
-            if !found || rows.complete() {
+            if !found {
                 break;
+            }
+            if 8 * i >= 9 * tried_at {
+                tried_at = i;
+                if rows.complete() {
+                    break;
+                }
             }
         }
         if !any {
@@ -588,18 +761,107 @@ mod tests {
             }
         }
         let found = OldStrands::among(&reads);
-        assert!((24..100).contains(&found.0.len()), "{} of {} reads", found.0.len(), reads.len());
+        assert!((24..100).contains(&found.found.len()), "{} of {} reads", found.found.len(), reads.len());
         assert_eq!(read_header(&reads).unwrap(), old);
         // Of any number that can, only so many are compared.
         let start = ArchiveHeader::strand_starts()[1].0.clone();
-        let alike: Vec<DnaStrand> = others(2 * MAX_OLD_STRANDS).iter().map(|read| DnaStrand::new([start.bases(), read.bases()].concat())).collect();
-        assert_eq!(OldStrands::among(&alike).likeliest(1).len(), MAX_OLD_STRANDS / 2);
+        let alike: Vec<DnaStrand> = others(2_000).iter().map(|read| DnaStrand::new([start.bases(), read.bases()].concat())).collect();
+        assert_eq!(OldStrands::among(&alike).likeliest(1, 1_000).len(), 1_000);
 
         let error = read_header(&others(500)).unwrap_err();
         assert!(error.starts_with("of 500 reads, 0 have the primers of an archive header") && error.contains("compared"), "{error}");
         assert_eq!(evenly(10, 4).collect::<Vec<_>>(), [0, 2, 5, 7]);
         assert_eq!(evenly(3, 9).collect::<Vec<_>>(), [0, 1, 2]);
         assert_eq!(evenly(0, 9).count(), 0);
+    }
+
+    /// An older header has no parity, so one strand short is one too few. A
+    /// sample that has some of them is followed by a larger one.
+    #[test]
+    fn an_older_header_is_read_though_the_first_sample_lacks_a_strand() {
+        let mut old = header(3);
+        old.files.iter_mut().for_each(|f| (f.primer, f.rs_parity) = (None, None));
+        let strands = old.to_strands().unwrap();
+        let read = |strand: &DnaStrand, i: usize| {
+            let mut bases = strand.bases().to_vec();
+            bases.remove(20 + i % 30);
+            DnaStrand::new(bases)
+        };
+        let (last, others) = strands[1..].split_last().unwrap();
+        let of_last = |read: &DnaStrand| read.bases().ends_with(&last.bases()[61..]);
+        // Of the reads in the first sample, every other one, none is of the
+        // last strand.
+        let ones = (0..2 * OLD_STRANDS_FIRST).map(|i| read(if i % 16 == 1 { last } else { &others[i / 2 % others.len()] }, i));
+        let reads: Vec<DnaStrand> = (0..8).map(|i| read(&strands[0], i)).chain(ones).collect();
+        let first = OldStrands::among(&reads).likeliest(1, OLD_STRANDS_FIRST);
+        assert!(first.len() == OLD_STRANDS_FIRST && !first.iter().any(of_last));
+        assert_eq!(read_header(&reads).unwrap(), old);
+
+        // Without it, the error is about the header there is.
+        let short: Vec<DnaStrand> = reads.into_iter().filter(|read| !of_last(read)).collect();
+        let error = read_header(&short).unwrap_err();
+        assert!(error.contains("found 4 of 5 strands"), "{error}");
+    }
+
+    /// One read in 6 of a noisy channel cannot be told to be a header's by its
+    /// first bases. Without them too few are left of a strand here and there.
+    #[test]
+    fn an_older_header_is_read_from_reads_with_errors_in_their_first_bases() {
+        let mut old = header(3);
+        old.files.iter_mut().for_each(|f| (f.primer, f.rs_parity) = (None, None));
+        let mut reads = Vec::new();
+        for (n, strand) in old.to_strands().unwrap().iter().enumerate() {
+            // Four that lost base 40 have the first bases, and seven others
+            // of the last strand do not.
+            for i in 0..if n == 5 { 11 } else { 5 } {
+                let mut bases = strand.bases().to_vec();
+                if n == 5 && i > 3 {
+                    bases.remove(50 + 9 * i);
+                    bases.remove(i);
+                    bases.remove(i - 4);
+                } else {
+                    bases.remove(if n == 5 { 40 } else { 45 + 3 * i });
+                }
+                reads.push(DnaStrand::new(bases));
+            }
+        }
+        assert_eq!(OldStrands::among(&reads).likeliest(1, 99).len(), 5 * 4 + 4);
+        assert_eq!(read_header(&reads).unwrap(), old);
+    }
+
+    /// A read keeps its last bases, however many it lost or gained before.
+    #[test]
+    fn a_strand_is_cut_out_of_a_read_up_to_where_the_read_ends_if_that_is_near() {
+        let read: Vec<Nucleotide> = (0..200).map(|i| Nucleotide::ALL[i * i % 4]).collect();
+        let len = |read: &[Nucleotide], at: usize| cut_out(read, at, 162).map(|strand| strand.len());
+        assert_eq!(len(&read[..170], 0), Some(170));
+        assert_eq!(len(&read[..150], 0), Some(150));
+        assert_eq!(len(&read[..149], 0), None);
+        assert_eq!(len(&read, 0), Some(162));
+        assert_eq!(len(&read, 30), Some(170));
+        assert_eq!(len(&read, 300), None);
+    }
+
+    /// Of many reads only some are looked at, and how many depends on how
+    /// many strands the header has.
+    #[test]
+    fn the_first_reads_looked_at_are_of_every_strand() {
+        assert_eq!(spread(5).collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
+        assert_eq!(spread(0).count(), 0);
+        // 30 reads of each of 1,300 strands, one strand after the other.
+        let mut order: Vec<usize> = spread(39_000).collect();
+        let first: std::collections::BTreeSet<usize> = order[..MAX_HEADER_READS].iter().map(|read| read / 30).collect();
+        assert_eq!(first.len(), 1_300);
+        order.sort_unstable();
+        assert_eq!(order, (0..39_000).collect::<Vec<_>>());
+
+        // A read of something else says there are 30,000 rows.
+        let mut rows = Rows::default();
+        let row = |data: u16, number: u16| (number, [data.to_le_bytes().to_vec(), vec![0; ROW_BYTES]].concat());
+        rows.add(row(30_000, 7));
+        assert_eq!(rows.strands(), 16);
+        (0..250).for_each(|number| rows.add(row(250, number)));
+        assert_eq!(rows.strands(), 250 + 2 * parity_rows(100) + parity_rows(50));
     }
 
     #[test]

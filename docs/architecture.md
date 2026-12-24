@@ -2460,13 +2460,22 @@ so only reads that can be are looked at closely. Those of a format 3 header
 have its primers. The strands of an older header have none, but the first 12
 bases of each are one of two sequences. A read is a candidate if it holds one
 of the two with at most one error and as many bases after it as the strand
-has, which 1 random read in 1,000 does, and 4 in 5 nanopore reads of the
-header. Of these, 2,048 at most are compared with each other for a consensus,
-those with the exact 12 bases first: 8 reads of each of the 256 strands that
-the largest older header has. When there is no header, the error says how many
-reads there were, how many were candidates and how many were compared. Every
-read used to be compared with the others when no header was found, so that
-200,000 random reads took over 150 seconds.
+has, which 1 random read in 1,000 does, and 5 in 6 nanopore reads of the
+header. Of these, 1,024 at most of each kind of strand are compared with each
+other for a consensus, those with the exact 12 bases first. That is 4 reads of
+each of the 256 strands that the largest older header has, enough for some of
+them to come out right. If one does, four times as many are compared, and so
+on up to 64 of each, because this header has no parity and needs every strand.
+The other sixth of the reads, with more errors in their first bases, are found
+at the end by their likeness to the consensus of those before, of which 1 base
+in 6 may differ. Nanopore reads of a strand of 162 bases differ from it by up
+to 20, and the strands of one header, which have much in common, by as few as
+31 from each other. If no strand comes out right, there is no header. The
+strands of a format 3 header are looked at in the same way, 2,048 first, then
+up to 20,000 or 16 for each strand the header says it has. When there is no header, the error says how many reads
+there were, how many were candidates and how many were compared. Every read
+used to be compared with the others when no header was found, so that 200,000
+random reads took over 150 seconds.
 
 The same goes for a file's reads. How a strand starts depends on its number
 alone, whatever the file holds, so of many reads under a file's primers those
@@ -2475,29 +2484,41 @@ first. If there are too few of them or they do not give the file, others
 follow: 64 reads for each strand the file has, or 2,048 for a small one, and
 four times as many if half its strands were found in those. 30,000 reads of
 random bases under one file's primers, with 30 of each of its strands among
-them, took over 150 seconds and take 0.6; 300,000 take 2.5.
+them, took over 150 seconds and take 0.4; 300,000 take 1.8.
 
 Four cores, functions built with optimization, reads of 150 random bases beside
 30 of each strand of a pool with one 500-byte HEDGES file:
 
 | Reads | 200,000 | 2,000,000 |
 |---|---:|---:|
-| No header among them | 0.4 s, 91 MB | 4.5 s, 859 MB |
-| `--flank` with another pair | 0.2 s | 2.1 s |
-| Restored under an old header, Illumina | 1.6 s | 14.7 s |
-| Restored under an old header, nanopore | 6.9 s | 27.2 s |
-| Restored under a format 3 header, nanopore | 8.8 s | 14.3 s |
+| No header among them | 0.3 s, 91 MB | 3.4 s, 859 MB |
+| `--flank` with another pair | 0.2 s | 1.6 s |
+| Restored under an old header, Illumina | 0.8 s | 8.4 s |
+| Restored under an old header, nanopore | 4.9 s | 12.4 s |
+| Restored under a format 3 header, nanopore | 6.0 s | 10.4 s |
 
-Reading the reads' file takes 0.5 and 5 seconds more. The memory is the reads',
+Reading the reads' file takes 0.4 and 4 seconds more. The memory is the reads',
 about 430 bytes for each while the file is being read; decoding nanopore reads
-of a HEDGES file took up to 1.4 GB.
+of a HEDGES file took up to 1.5 GB.
+
+A limit can lose what the search without one found, so both were run on 215
+pools with headers in formats 1 and 2: 1 to 191 files, of HEDGES alone or of
+all codecs, read 5 to 50 times through the Illumina or the nanopore profile, in
+file order or shuffled, alone and among 20 times as many random reads. On 126
+of them the search without a limit finished in 120 seconds. It listed 1,714
+files and restored 1,591. All of these are listed and restored now, among
+1,780 listed and 1,778 restored. On the other 89 it got 120 seconds for the
+header's reads alone and listed 2,679 files, and all of these are listed now,
+among 3,719. No pool gave less among random reads than alone.
 
 **Which file.** The primer library is generated from a fixed seed, so a fresh
 one holds the pairs the writing pool gave its files, and the header says which
 pair is whose. Older headers do not. A pool takes a new pair for every store,
 new versions and deleted files included, so for those the first 4,096 pairs
-are tried, against the first 10 before, and the hash tells which file a pair's
-reads are.
+are tried, where there were as many as files before, or 10, and the hash tells
+which file a pair's reads are. A pair's reads are not tried as a file if fewer
+than 1 in 8 starts as one of its strands does. The files with about as many
+strands as the reads are of go first.
 
 **Which strand.** That depends on the codec:
 
@@ -2513,6 +2534,21 @@ reads are.
   is what the parity is over, follows only when all of them were read. So the
   parity of a Fountain file corrects wrong droplets here and cannot replace
   lost ones. The file's spare droplets do that.
+
+A file of 500 bytes with 8 parity strands per stripe came back this often in 100
+simulated runs, from reads as the strands were written, from reads in both
+directions with up to 60 bases of adapter at each end, and from reads in both
+directions of which 41% end or start 6 to 18 bases inside a primer and 5% are
+two strands in one. The last row is the restore before all this, in 20 runs
+where it says so; it gave back no file of another codec.
+
+| Codec | Illumina, 10 reads | Nanopore, 10 reads | Low-fidelity array, 30 reads |
+|---|---:|---:|---:|
+| HEDGES | 100, 100, 100 | 100, 100, 100 | 100, 100, 100 |
+| ternary | 100, 100, 100 | 100, 100, 100 | 100, 100, 100 |
+| Yin-Yang | 100, 100, 100 | 100, 100, 100 | 100, 100, 100 |
+| Fountain | 100, 100, 100 | 100, 100, 100 | 100, 100, 100 |
+| HEDGES, before | 100, 0, 93 | 20 of 20, 0, 0 of 20 | 91, 0, 57 |
 
 The reads are then voted, corrected and decoded as `dna_read` does it, and a
 file is written only if it hashes to the header's record. A file whose name in
