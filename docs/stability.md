@@ -69,6 +69,116 @@ program, is logged below and recorded by running the test with
 
 ## Log
 
+- **24 December 2026, NucleOS v0.1.99:** a run holds itself to the promises of
+  the checker.
+  - `nucle run` and `nucle test` stop before a store, a delete, a `synthesise`
+    or a `sequence` that lacks its own confirmation, that `nucle explain` does
+    not report for the statement that is running, or that exceeds the ceiling
+    of a closure in progress, and where a value is not of the type its place
+    says. No program that the checker is right about sees any of this. The
+    message says what was about to happen, that nothing of it was done, and
+    that it is a fault of the checker to report; a `match` or a `?` cannot
+    catch it.
+  - What 1.0 finished with a harmless value in the wrong place still finishes:
+    `retrieve` or a pool of another profile under a name of any type, any
+    value but a closure for a `Void` parameter, and an enum value whose
+    payload has no value (`Job::Named(typo)` with nothing called `typo`),
+    which is not made. Every code that can be a warning has a program pinned
+    with what v0.1.98 did in it.
+- **24 December 2026, NucleOS v0.1.99:** soundness fixes, which refuse or stop
+  programs 1.0 accepted.
+  - A `let` whose value is of another type than its annotation is an error
+    (`E-BINDING-TYPE-MISMATCH`) where 1.0 dropped the name without a word: a
+    pool under any type but `Pool`, `Recovery` and `Void`, a strand, a
+    sequence, or a pool of the program. Such a name could be returned as an
+    enum, and a `match` on it ran no arm, which let a delete past `confirm
+    hardware`. This also refuses a program that never uses the name. `let x: T
+    = retrieve from p` stays a warning, but a function or closure can no
+    longer return `x`.
+  - `protect d for r` and `consensus_vote(p, coverage: 10x)` are the built-in
+    functions to the checker too, as they were to every run, if the program
+    declares its own `protect` or `consensus_vote`. A program that gave the
+    result the type its own function returns is refused. New warning
+    `E-FUNCTION-BUILT-IN`: nothing calls the program's own.
+  - `E-FOR-TOO-LONG`: the loops over lists of a program write out at most
+    250,000 statements and expressions. Three loops in one another with 60
+    items each are within that for one `store`; with 120 each they are 1.7
+    million.
+  - A run stops after 10,000,000 calls, which take half a minute at most.
+    Functions that each call the one before twice came to 2^64 within the
+    depth limit.
+- **24 December 2026, NucleOS v0.1.99:** new warnings on programs 1.0 accepted
+  without one.
+  - `let n: Pool<Illumina> = a` with `a` a declared pool, and another `let n`
+    after it (`E-BINDING-DUPLICATE`, as a warning). The later one has the
+    name.
+  - `Job::Pooled(p)` with a pool `p` of another type than the variant takes,
+    or with nothing called `p` (`E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH`, as a
+    warning). Nothing is made of the value, as in 1.0.
+  - `let x: Void = hot` with a pool `hot`, and a strand or a sequence for a
+    `Void` (`E-BINDING-TYPE-MISMATCH`, as a warning).
+- **24 December 2026, NucleOS v0.1.99:** other changes to the checker, the
+  plan and the CLI's language commands.
+  - After `for f in files of a { enum L { ... } }`, `L` means the enum in the
+    loop to every part of the checker and to the run. A delete could pass a
+    ceiling through it.
+  - A `test` can call a function it declares in a loop over files. It ended
+    the test in an internal error.
+  - A pool of another profile, passed on to a closure in a generic function,
+    is an error, as in 1.0.
+  - A warning is said once for a line in a loop over a list, and not once for
+    each item, unless it names the item.
+  - `nucle plan` shows the arm that runs where a function gives back an enum
+    value whose variant is called `Ok` or `Err`, and stops following calls
+    after 250,000 steps, with a note.
+  - `nucle hardware export` and `nucle hardware order` name what they leave
+    out: a `synthesise` in a function, a closure, a loop over files or an
+    expression, a `sequence` (in an order), what a `test` asks for, and a file
+    that is stored and deleted again. The batch has the `verify roundtrip` of
+    a pipeline in a function, once for each time it asks for the file to be
+    made, and after that.
+  - A `Void` that was given a file or a pool goes on naming it, as in v0.1.98,
+    in a parameter, a `let`, a payload, an `Ok(...)` and an arm. The checker
+    names what a `store`, a `delete`, a `retrieve`, a pipeline or a loop over
+    files means by such a name, and up to ten of them where calls pass
+    different things: `E-FILE-NAME-UNDECLARED` for a file, and the new warning
+    `E-POOL-NAME-VOID` for a pool. `fn f(cold: Void) { store "a.txt" into cold
+    }`, called with `hot`, has always stored into `hot`, whatever pool the
+    program calls `cold`.
+  - `E-FILE-NAME-UNDECLARED` is given for a name that holds nothing (`let x:
+    Str = retrieve from p`).
+  - A `}` missing at the end of a file is reported as that, with the line on
+    which the block opens.
+  - A pool that a `test` declares before the program's own of the same name no
+    longer takes its place for the program's statements and functions.
+  - `nucle plan` lists a delete in the program's own function when an `import`
+    in an `if` names a package's function of that name, and no longer lists
+    one in a closure that a `Void` function ends on.
+  - `nucle explain` includes what is reported for the program once its `if`s
+    and loops are resolved, so it never says less than a run is held to.
+  - `store "a.txt" into p { tag: "a", tags: ["b"] }` gives the file both tags.
+    Only the last option counted.
+  - New warning `E-OPTION-REPEATED`: another option of a pool, a `store` or a
+    `decode reads` is given twice with different values. The last counts, as
+    before.
+  - New warning `E-STORE-COVERAGE-HIGH`, and a simulated store makes at most
+    300 reads of each strand. `coverage: 100000x` did not come to an end.
+  - `run`, `plan` and `explain` have a JSON form with `--json`, with `ok`,
+    `language` and `diagnostics`, for a failed run and a program that does not
+    compile too. `test --json` gains `language`. The shape of `check --json`
+    is unchanged.
+  - A failure of a run, and of a `test`, names the line of the statement.
+  - `let x = store ...` is told which type it needs. The EBNF had the type as
+    optional, and one type, `Sequence`, as open to any value: both are
+    corrections of the grammar to what the parser has always done, and its
+    digest changes.
+  - E-STORE-SYNTHESIS-WITHOUT-SIMULATE keeps its code and level and says what
+    a store does here, what it is on hardware, and what `simulate store` is
+    for.
+  - What is missing at the end of a line is reported there, and the next
+    statement is read as one. `1e999%` is an invalid percentage.
+  - `nucle plan` shows a store's coverage only if the program gives one, or if
+    the store is simulated.
 - **24 December 2026, NucleOS v0.1.99:** run-time fixes to `restore`.
   - A HEDGES file of up to 16 bytes, or with blocks that repeat, such as
     zeros, comes back from nanopore reads. Its strands hold the same and were
