@@ -336,14 +336,16 @@ fn named_file(file: &FileArg, files: &HashMap<&str, &str>) -> String {
     }
 }
 
-/// The parity every store writes: what it asks for, raised to the least its
-/// pool's profile needs at `coverage`. This is the one rule, for a statement,
-/// a `let`, a function's body and a pipeline alike.
+/// The parity every store writes: what it asks for, or the least that a store
+/// into such a pool gets. This is the one rule, for a statement, a `let`, a
+/// function's body and a pipeline alike.
 pub(crate) fn redundancy_written(profile: Profile, coverage: usize, asked: usize) -> usize {
-    asked.max(recommended_redundancy(profile, coverage))
+    asked.max(least_redundancy(profile, coverage))
 }
 
-fn recommended_redundancy(profile: Profile, coverage: usize) -> usize {
+/// The least parity a store gets, whatever it asks for. It is not enough for
+/// every channel: `nucle parity` plans what brings a file back.
+fn least_redundancy(profile: Profile, coverage: usize) -> usize {
     match profile {
         Profile::Twist => 2,
         Profile::Idt => 3,

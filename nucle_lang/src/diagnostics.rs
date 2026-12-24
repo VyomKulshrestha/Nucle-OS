@@ -60,7 +60,7 @@ pub fn generate_explanation(notes: &[String], summary: &EffectSummary) -> String
         explanation.push_str("### Optimization Decisions:\n");
         for note in notes {
             if note.contains("raised redundancy") {
-                explanation.push_str(&format!("- {}. That is the least parity a store into such a pool gets.\n", note));
+                explanation.push_str(&format!("- {}. That is the least parity a store into such a pool gets, and not always enough: `nucle parity` plans it for a file and its reads.\n", note));
             } else if note.contains("still carries") {
                 explanation.push_str(&format!("- {}. The consensus voting strategy was not able to fully eliminate errors due to limited coverage.\n", note));
             } else {

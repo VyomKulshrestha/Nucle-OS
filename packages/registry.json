@@ -12,7 +12,7 @@
       "name": "@nuclescript/profiles",
       "import": "nuclescript/profiles",
       "version": "0.2.0",
-      "description": "Illumina, Nanopore, Twist, and IDT hardware profile presets with recommended redundancy and measured error rates.",
+      "description": "Illumina, Nanopore, Twist, and IDT hardware profile presets with the least parity a store gets and measured error rates.",
       "manifest": "packages/nuclescript-profiles/package.json"
     },
     {

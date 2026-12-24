@@ -1,6 +1,6 @@
-// Reference hardware profile presets: recommended pool defaults per
-// synthesis/sequencing platform, matching NucleOS's own optimizer
-// recommendations (nucle_lang::middle::recommended_redundancy) and
+// Reference hardware profile presets: a pool per synthesis/sequencing
+// platform, with the least parity a store into it gets
+// (nucle_lang::middle::least_redundancy; not enough for every depth) and
 // measured error rates (nucle_lang::probabilistic::profile_error_rate_percent).
 
 pool illumina_standard: DnaPool {

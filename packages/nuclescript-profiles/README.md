@@ -1,8 +1,9 @@
 # @nuclescript/profiles
 
 Reference hardware profile presets for Illumina, Nanopore, Twist, and IDT —
-recommended pool defaults and reusable simulation functions matching
-NucleOS's own optimizer recommendations and measured error rates.
+pools with the least parity a store into each gets, and reusable simulation
+functions with the measured error rates. That parity is not enough for every
+depth of sequencing: `nucle parity` plans it for a file and its reads.
 
 ```nuclescript
 import {
@@ -37,7 +38,7 @@ import {
 - Version: `0.2.0`
 - Source: `src/profiles.nsl`
 
-Redundancy values mirror `nucle_lang::middle::recommended_redundancy`; error
+Redundancy values mirror `nucle_lang::middle::least_redundancy`; error
 rates mirror `nucle_lang::probabilistic::profile_error_rate_percent`. If
 either changes in the compiler, this package's presets should be updated to
 match.
