@@ -174,6 +174,7 @@ const MAX_DEPTH_FOLLOWED: usize = 400;
 /// says that call may do (see [`Planner::leaves_out`]).
 struct Planner<'p> {
     program: &'p Program,
+    tables: &'p Tables,
     /// The number of the declaration at hand.
     at: usize,
     /// What the checker says each declaration may do, once that is asked for.
@@ -264,9 +265,13 @@ enum Held<'p> {
     /// The `Result` of an operation: this if it works.
     Attempt(Cause, Rc<Held<'p>>),
     Either(Rc<Choice<'p>>),
-    /// A pool that exists only while checking, or one in a body: it holds no
-    /// files.
-    Simulated,
+    /// A pool that exists only while checking, or one in a body, by its profile:
+    /// it holds no files.
+    Simulated(PoolState),
+    /// What a `Void` was given, or a value that has no use but as itself, where
+    /// that names neither a file nor a pool of the program's: what it is, and of
+    /// what profile if it is a simulated pool (see `Value::Idle`).
+    Idle(&'static str, Option<PoolState>),
     /// Nothing a plan goes by, and no closure: what an `Err` says, or nothing at
     /// all.
     Other,
@@ -309,7 +314,7 @@ impl<'p> Held<'p> {
             Held::Either(choice) => choice.worked.closures(found, seen) && choice.failed.closures(found, seen),
             Held::Lost(closures) => closures.iter().all(|held| held.closures(found, seen)),
             Held::Unknown => false,
-            Held::Text(_) | Held::Stored(..) | Held::Pool(_) | Held::Variant(_, None) | Held::Enum(_, None) | Held::Simulated | Held::Other => true,
+            Held::Text(_) | Held::Stored(..) | Held::Pool(_) | Held::Variant(_, None) | Held::Enum(_, None) | Held::Simulated(_) | Held::Idle(..) | Held::Other => true,
         }
     }
 
@@ -382,7 +387,9 @@ fn same(one: &Held, other: &Held) -> bool {
                 left.extend(a.iter().zip(b.iter()));
                 a.len() == b.len()
             }
-            (Held::Other, Held::Other) | (Held::Simulated, Held::Simulated) | (Held::Unknown, Held::Unknown) => true,
+            (Held::Simulated(a), Held::Simulated(b)) => a == b,
+            (Held::Idle(a, of), Held::Idle(b, other)) => a == b && of == other,
+            (Held::Other, Held::Other) | (Held::Unknown, Held::Unknown) => true,
             _ => false,
         };
         if !alike {
@@ -447,6 +454,7 @@ impl<'p> Planner<'p> {
             bound: HashMap::new(),
             own_enums: false,
             left_out: Vec::new(),
+            tables,
             functions: &tables.functions,
             pools: tables.pools.iter().map(|(name, pool)| (name.as_str(), &**pool)).collect(),
             steps: Vec::new(),
@@ -678,7 +686,7 @@ impl<'p> Planner<'p> {
             // own of its name.
             Declaration::Pool(pool) => {
                 if self.pools.get(pool.name.as_str()).is_none_or(|declared| **declared != *pool) {
-                    scope.insert(&pool.name, Held::Simulated);
+                    scope.insert(&pool.name, Held::Simulated(PoolState::Profile(pool.profile)));
                 }
             }
         }
@@ -844,7 +852,7 @@ impl<'p> Planner<'p> {
             }
             _ => {}
         }
-        Held::Other
+        Held::Idle("a condition", None)
     }
 
     #[inline(never)]
@@ -853,7 +861,12 @@ impl<'p> Planner<'p> {
             Expr::StringLiteral(text) => Held::Text(text.clone()),
             Expr::Variable(name) => match scope.get(name) {
                 Some(held) => held.clone(),
-                None => self.pools.get(name.as_str()).map_or(Held::Other, |pool| Held::Pool(pool)),
+                None => match (self.pools.get(name.as_str()), self.tables.simulated.get(name)) {
+                    (Some(pool), _) => Held::Pool(pool),
+                    (None, Some(state)) => Held::Simulated(state.clone()),
+                    (None, None) if self.tables.strands.contains(name) => Held::Idle("a strand", None),
+                    (None, None) => Held::Other,
+                },
             },
             Expr::StoreExpr(op) => self.store(op, scope),
             Expr::DeleteExpr(op) => self.delete(op, scope),
@@ -864,11 +877,11 @@ impl<'p> Planner<'p> {
             Expr::Closure { params, return_type, body, .. } => literal(None, params, return_type, body, scope),
             // These have others in them, and so a function of their own.
             Expr::Try(_) | Expr::Ok(_) | Expr::Err(_) | Expr::EnumConstruct { .. } | Expr::Match { .. } | Expr::FunctionCall { .. } | Expr::Chain { .. } | Expr::BinaryOp { .. } | Expr::Not(_) => Held::Unknown,
-            Expr::SimulatePool { pool, .. } | Expr::SynthesizePool { source: pool, .. } | Expr::SequencePool { source: pool, .. } => {
+            Expr::SimulatePool { pool, profile } | Expr::SynthesizePool { source: pool, profile, .. } | Expr::SequencePool { source: pool, profile, .. } => {
                 self.name(self.binding, pool, Role::Pool, scope);
-                Held::Simulated
+                Held::Simulated(PoolState::Profile(*profile))
             }
-            Expr::Number(_) => Held::Other,
+            Expr::Number(_) => Held::Idle("a number", None),
         }
     }
 
@@ -932,7 +945,7 @@ impl<'p> Planner<'p> {
         match BuiltIn::named(name) {
             // What it protects, a file, is what it gives back.
             Some(BuiltIn::Protect) => return passed.into_iter().next().unwrap_or(Held::Unknown),
-            Some(BuiltIn::ConsensusVote) => return Held::Simulated,
+            Some(BuiltIn::ConsensusVote) => return Held::Simulated(PoolState::Recovered),
             None => {}
         }
         self.sides_of(&[name], scope, &mut |planner, scope| planner.call_here(name, &passed, scope))
@@ -1018,7 +1031,7 @@ impl<'p> Planner<'p> {
         match scope.get(name) {
             Some(Held::Pool(pool)) => Some(pool),
             // Not known, or simulated and holding no files.
-            Some(Held::Simulated | Held::Unknown | Held::Lost(_) | Held::Either(_)) => None,
+            Some(Held::Simulated(_) | Held::Unknown | Held::Lost(_) | Held::Either(_)) => None,
             // What is no pool does not stand for one, and the name does.
             _ => self.pools.get(first_name(name)).copied(),
         }
@@ -1127,9 +1140,13 @@ impl<'p> Planner<'p> {
 fn bound<'p>(ty: &TypeExpr, held: Held<'p>) -> Held<'p> {
     match (ty, held) {
         (TypeExpr::Void | TypeExpr::Pool(_), Held::Either(choice)) => Held::either(choice.cause.clone(), bound(ty, choice.worked.clone()), bound(ty, choice.failed.clone())),
-        (TypeExpr::Void, held @ (Held::Text(_) | Held::Stored(..) | Held::Pool(_) | Held::Lost(_) | Held::Unknown)) => held,
+        (TypeExpr::Void, held @ (Held::Text(_) | Held::Stored(..) | Held::Pool(_) | Held::Idle(..) | Held::Lost(_) | Held::Unknown)) => held,
+        (TypeExpr::Void, Held::Simulated(state)) => Held::Idle("a simulated pool", Some(state)),
+        (TypeExpr::Void, Held::Variant(..) | Held::Attempt(..)) => Held::Idle("a Result", None),
+        (TypeExpr::Void, Held::Enum(..)) => Held::Idle("the value of an enum", None),
         (TypeExpr::Void, _) => Held::Other,
-        (TypeExpr::Pool(_), Held::Other) => Held::Simulated,
+        (TypeExpr::Pool(_), Held::Idle(_, Some(state))) => Held::Simulated(state),
+        (TypeExpr::Pool(ty), Held::Other) => Held::Simulated(ty.state.clone()),
         (_, held) => held,
     }
 }

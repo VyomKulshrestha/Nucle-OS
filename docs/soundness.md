@@ -238,10 +238,10 @@ with a fault,
   value comes through: a `let`, a parameter, a return type, an `Ok`, an enum's
   payload;
 - where a value is not of the type its place says (`Value::conforms_to`): at a
-  `let`, an argument, a return or an enum's payload, including a declared pool
-  whose profile is not the one a `Pool<Profile>` names, and where `?` or
-  `match` meets a value it cannot take, or a call a name that is nothing to
-  call.
+  `let`, an argument, a return or an enum's payload, including a pool, declared
+  or simulated, whose profile is not the one a `Pool<Profile>` names, and where
+  `?` or `match` meets a value it cannot take, or a call a name that is nothing
+  to call.
 
 The confirmation is the one written with the operation, and a ceiling travels
 with the closure, so neither depends on what the checker took a name to mean.

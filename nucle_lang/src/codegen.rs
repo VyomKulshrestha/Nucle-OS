@@ -190,16 +190,19 @@ fn observe(effect: Effect, confirmed: bool, target: String) -> Result<(), Failur
 /// `Fn(...) -> T confirm ...` slot takes on that ceiling, in an `Ok` too, and
 /// nothing at all in a `Pool<...>` slot is a pool that exists only while
 /// checking. A `Void` carries nothing, but the name of a file or a pool that was
-/// passed for one goes on naming it, as in 1.0.
+/// passed for one goes on naming it, as in 1.0, and what else it was is kept too
+/// (`Value::Idle`).
 fn bound_into(value: Value, ty: &TypeExpr) -> Value {
     match (value, ty) {
         (Value::Closure(mut closure), TypeExpr::Fn(_, _, Some(ceiling))) => {
             closure.ceilings.push(*ceiling);
             Value::Closure(closure)
         }
-        (Value::Unit, TypeExpr::Pool(_)) => Value::SimulatedPool,
-        (value @ (Value::Str(_) | Value::DnaFile { .. } | Value::PoolRef(_)), TypeExpr::Void) => value,
-        (_, TypeExpr::Void) => Value::Unit,
+        (Value::Unit, TypeExpr::Pool(ty)) => Value::SimulatedPool(ty.state.clone()),
+        (Value::Idle { pool: Some(state), .. }, TypeExpr::Pool(_)) => Value::SimulatedPool(state),
+        (value @ (Value::Str(_) | Value::DnaFile { .. } | Value::PoolRef(_) | Value::Idle { .. }), TypeExpr::Void) => value,
+        (Value::Unit | Value::Nothing | Value::Deleted { .. }, TypeExpr::Void) => Value::Unit,
+        (value, TypeExpr::Void) => Value::Idle { was: value.kind(), pool: if let Value::SimulatedPool(state) = value { Some(state) } else { None } },
         (Value::Result(Ok(inner)), TypeExpr::Result(ok, _)) => Value::Result(Ok(Box::new(bound_into(*inner, ok)))),
         (value, _) => value,
     }
@@ -390,7 +393,7 @@ fn eval_expr(
                     };
                     // Nothing is made of what has no value, as in 1.0. A pool is
                     // one only as itself.
-                    let has_none = matches!(value, Value::Unit | Value::Nothing | Value::PoolRef(_) | Value::SimulatedPool);
+                    let has_none = matches!(value, Value::Unit | Value::Nothing | Value::PoolRef(_)) || matches!((&value, ty), (Value::SimulatedPool(_), ty) if !matches!(ty, TypeExpr::Pool(_)));
                     if has_none && !fits(&value, ty) {
                         return EvalOutcome::Value(Value::Nothing);
                     }
@@ -416,10 +419,10 @@ fn eval_expr(
             // A declared pool passed as an argument to a `Pool<...>`
             // parameter.
             (None, Some(pool)) => Value::PoolRef(pool.clone()),
-            // Anything else the type checker accepted is a compile-time
-            // value with no runtime shape (a simulated pool or a recovery
-            // profile passed as a `Recovery` guarantee).
-            (None, None) => Value::Unit,
+            // A simulated pool of the program's, which its functions see too.
+            // Anything else the type checker accepted is a compile-time value
+            // with no runtime shape (a strand, or a name nothing declares).
+            (None, None) => sight.simulated(name).map_or(Value::Unit, |state| Value::SimulatedPool(state.clone())),
         }),
         // Capture *is* this `env.clone()` -- see `Value::Closure`'s doc
         // comment in value.rs. Nothing to filter: a captured `Pool`/
@@ -458,7 +461,8 @@ fn eval_expr(
         // done than to ask whether they may.
         Expr::SynthesizePool { source, profile, confirmed } => of_hardware(Effect::Synthesis, resolve_pool(source, env).unwrap_or(source), *profile, *confirmed),
         Expr::SequencePool { source, profile, confirmed } => of_hardware(Effect::Sequencing, resolve_pool(source, env).unwrap_or(source), *profile, *confirmed),
-        Expr::SimulatePool { .. } | Expr::Number(_) | Expr::BinaryOp { .. } | Expr::Chain { .. } | Expr::Not(_) => EvalOutcome::Value(Value::Unit),
+        Expr::SimulatePool { profile, .. } => EvalOutcome::Value(Value::SimulatedPool(PoolState::Profile(*profile))),
+        Expr::Number(_) | Expr::BinaryOp { .. } | Expr::Chain { .. } | Expr::Not(_) => EvalOutcome::Value(Value::Unit),
     }
 }
 
@@ -469,7 +473,7 @@ fn of_hardware(effect: Effect, pool: &str, profile: Profile, confirmed: bool) ->
     }
     let asked = Asked { declaration: CURRENT_DECLARATION.with(|d| d.get()), line: CURRENT_LINE.with(|l| l.get()), effect, pool: pool.to_string(), profile };
     RUN_TRACE.with(|t| t.borrow_mut().asked.push(asked));
-    EvalOutcome::Value(Value::Unit)
+    EvalOutcome::Value(Value::SimulatedPool(PoolState::Profile(profile)))
 }
 
 /// What a `store` or `delete` came to as a value: its failure is an `Err` the
@@ -573,8 +577,8 @@ fn eval_call(
                 None => EvalOutcome::Value(Value::Unit),
             };
         }
-        // Worked out by the checker; the pool it gives has no runtime shape.
-        Callee::BuiltIn(BuiltIn::ConsensusVote) => return EvalOutcome::Value(Value::Unit),
+        // Worked out by the checker.
+        Callee::BuiltIn(BuiltIn::ConsensusVote) => return EvalOutcome::Value(Value::SimulatedPool(PoolState::Recovered)),
         Callee::Closure(_) | Callee::Function(_) | Callee::Either(..) | Callee::Nothing => {}
     }
     let mut arg_values = Vec::with_capacity(args.len());
@@ -629,7 +633,7 @@ fn run_match_arm(
 fn resolve_pool<'a>(pool: &'a str, env: &'a Names<Value>) -> Option<&'a str> {
     match env.get(pool) {
         Some(Value::PoolRef(real)) => Some(&real.name),
-        Some(Value::SimulatedPool) => None,
+        Some(Value::SimulatedPool(_)) => None,
         _ => Some(pool),
     }
 }
@@ -646,7 +650,7 @@ fn holds_no_files(pool: &str) -> String {
 fn declared_pool(pool: &str, env: &Names<Value>, sight: Sight<'_>) -> Result<Rc<PoolDecl>, Failure> {
     match env.get(pool) {
         Some(Value::PoolRef(real)) => Ok(real.clone()),
-        Some(Value::SimulatedPool) => Err(Failure::Err(holds_no_files(pool))),
+        Some(Value::SimulatedPool(_)) => Err(Failure::Err(holds_no_files(pool))),
         _ => sight
             .pool(pool)
             .cloned()
@@ -1252,7 +1256,7 @@ fn exec_declaration_here(
         // files, and hides the program's own of its name.
         Declaration::Pool(pool) => {
             if sight.pool(&pool.name).is_none_or(|declared| **declared != *pool) {
-                env.insert(pool.name.clone(), Value::SimulatedPool);
+                env.insert(pool.name.clone(), Value::SimulatedPool(PoolState::Profile(pool.profile)));
             }
         }
         // An `assert` is evaluated during type-checking (see
@@ -1285,7 +1289,7 @@ fn exec_let(
         // so it stands for nothing here: for no file and no pool.
         Expr::RetrieveExpr(_) => Value::Unit,
         _ if value == Value::Nothing => Value::Nothing,
-        Expr::Variable(_) if has_wrong_profile(&value, &binding.annotation) => Value::SimulatedPool,
+        Expr::Variable(_) if has_wrong_profile(&value, &binding.annotation) => bound_into(Value::Unit, &binding.annotation),
         _ => placed(value, &binding.annotation, || format!("'{}'", binding.name))?,
     };
     if let (Expr::Closure { .. }, Value::Closure(closure)) = (&binding.expr, &mut value) {

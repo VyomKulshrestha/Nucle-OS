@@ -3,9 +3,9 @@
 //! the plan, a run and a `test` look them up in tables from the one constructor
 //! here, so that a name is the same thing to each of them.
 
-use crate::ast::{Declaration, EnumDecl, PoolDecl, Program};
+use crate::ast::{Declaration, EnumDecl, PoolDecl, PoolState, Program, TypeExpr};
 use crate::effects::FunctionTable;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 #[derive(Debug, Default)]
@@ -14,6 +14,11 @@ pub(crate) struct Tables {
     pub(crate) functions: FunctionTable,
     pub(crate) pools: HashMap<String, Rc<PoolDecl>>,
     pub(crate) enums: HashMap<String, Rc<EnumDecl>>,
+    /// The simulated and recovered pools that a `let` binds, by what their types
+    /// say of them. A function sees those, and none of the other values.
+    pub(crate) simulated: HashMap<String, PoolState>,
+    /// The strands and sequences, which are values of the checker's alone.
+    pub(crate) strands: HashSet<String>,
 }
 
 impl Tables {
@@ -54,10 +59,18 @@ impl Tables {
             Declaration::Enum(decl) => {
                 self.enums.insert(decl.name.clone(), Rc::new(decl.clone()));
             }
+            Declaration::Let(binding) => {
+                if let TypeExpr::Pool(pool) = &binding.annotation {
+                    self.simulated.insert(binding.name.clone(), pool.state.clone());
+                }
+            }
+            Declaration::Strand(strand) => {
+                self.strands.insert(strand.name.clone());
+            }
+            Declaration::Sequence(sequence) => {
+                self.strands.insert(sequence.name.clone());
+            }
             Declaration::Import(_)
-            | Declaration::Strand(_)
-            | Declaration::Sequence(_)
-            | Declaration::Let(_)
             | Declaration::Pipeline(_)
             | Declaration::Operation(_)
             | Declaration::If(_)
@@ -95,6 +108,11 @@ impl<'a> Sight<'a> {
 
     pub(crate) fn pool(self, name: &str) -> Option<&'a Rc<PoolDecl>> {
         self.of_test().and_then(|test| test.pools.get(name)).or_else(|| self.program.pools.get(name))
+    }
+
+    /// What the simulated pool `name` of the program is, or of the `test`.
+    pub(crate) fn simulated(self, name: &str) -> Option<&'a PoolState> {
+        self.of_test().and_then(|test| test.simulated.get(name)).or_else(|| self.program.simulated.get(name))
     }
 
     pub(crate) fn enumeration(self, name: &str) -> Option<&'a Rc<EnumDecl>> {

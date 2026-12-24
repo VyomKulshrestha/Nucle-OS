@@ -131,6 +131,44 @@ fn a_value_is_of_the_type_its_place_says() {
     }
 }
 
+/// A pool that exists only while checking has a profile too, and the error rate
+/// of that is what the checker goes by. The run knows it however the pool came
+/// there.
+#[test]
+fn a_simulated_pool_is_of_the_profile_its_place_says() {
+    let start = "let noisy: Pool<Nanopore> = simulate hot under Nanopore\nfn g(p: Pool<Illumina>) returns Void { let x: Void = wipe() }\nfn wipe() returns Void { delete \"a.txt\" from hot confirm physical_key }\nstore \"a.txt\" into hot\n";
+    for (body, at) in [
+        ("let a: Void = g(noisy)\n", "argument 'p' of 'g': it is a simulated Pool<Nanopore>, where the program says Pool<Illumina>"),
+        // Its functions see the pools a program simulates.
+        ("fn f() returns Void { let a: Void = g(noisy) }\nlet a: Void = f()\n", "argument 'p' of 'g': it is a simulated Pool<Nanopore>"),
+        ("let a: Void = g(synthesise hot via Twist confirm hardware)\n", "argument 'p' of 'g': it is a simulated Pool<Twist>"),
+        ("let a: Void = g(sequence hot via Nanopore confirm hardware)\n", "it is a simulated Pool<Nanopore>"),
+        ("let a: Void = g(consensus_vote(noisy, coverage: 10x))\n", "it is a simulated Pool<Recovered>"),
+        ("let p: Pool<Illumina> = noisy\nlet a: Void = wipe()\n", "'p': it is a simulated Pool<Nanopore>"),
+        ("fn f() returns Pool<Illumina> { let p: Pool<Nanopore> = simulate hot under Nanopore }\nlet p: Pool<Illumina> = f()\nlet a: Void = wipe()\n", "the value 'f' returned: it is a simulated Pool<Nanopore>"),
+        ("let r: Result<Pool<Illumina>, Str> = Ok(noisy)\nlet a: Void = wipe()\n", "'r': it is a Result that holds a simulated Pool<Nanopore>"),
+        ("enum C { Has(Pool<Illumina>), Not }\nlet c: C = C::Has(noisy)\nlet a: Void = wipe()\n", "what C::Has carries: it is a simulated Pool<Nanopore>"),
+        ("let k: Fn(Pool<Illumina>) -> Void = fn(p: Pool<Illumina>) -> Void { let x: Void = wipe() }\nlet a: Void = k(noisy)\n", "argument 'p' of closure 'k': it is a simulated Pool<Nanopore>"),
+        // By way of a `Void`, which goes on knowing what it was given.
+        ("fn f(x: Void) returns Void { let a: Void = g(x) }\nlet a: Void = f(noisy)\n", "argument 'p' of 'g': it is a simulated Pool<Nanopore>"),
+        ("enum Side { Left, Right }\nfn f(x: Void) returns Void { let a: Void = g(x) }\nlet a: Void = f(Side::Left)\n", "argument 'p' of 'g': it is Side::Left"),
+        ("fn f(x: Void) returns Void { let y: Void = x\nlet a: Void = g(y) }\nlet a: Void = f(Ok(\"b\"))\n", "argument 'p' of 'g': it is a Result that holds a text"),
+    ] {
+        let stopped = stops(&format!("{start}{body}"));
+        assert!(stopped.contains(at), "{stopped}\n{body}");
+    }
+    // One of the same profile goes everywhere, and so does nothing at all.
+    for body in [
+        "let same: Pool<Illumina> = simulate hot under Illumina\nlet a: Void = g(same)\n",
+        "fn any<P>(p: Pool<P>) returns Void { let x: Void = wipe() }\nlet a: Void = any(noisy)\n",
+        "let same: Pool<Illumina> = simulate hot under Illumina\nfn f(x: Void) returns Void { let a: Void = g(x) }\nlet a: Void = f(same)\n",
+        "fn quiet() returns Void { }\nfn f(x: Void) returns Void { let a: Void = g(x) }\nlet a: Void = f(quiet())\n",
+    ] {
+        let ran = unchecked(&format!("{start}{body}"));
+        assert_eq!((ran.stopped, ran.trace.faults.len(), ran.files.len()), (None, 0, 0), "{body}");
+    }
+}
+
 /// What NucleScript 1.0 ran with a value in a place of another type, where the
 /// value can do nothing, still runs.
 #[test]

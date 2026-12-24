@@ -8,7 +8,7 @@
 //! execution path) and `sim_backend.rs` (its narrating counterpart)
 //! consume this -- every other pipeline stage is unaffected.
 
-use crate::ast::{Declaration, EnumDecl, FnEffectAnnotation, FnParam, PoolDecl, TypeExpr};
+use crate::ast::{Declaration, EnumDecl, FnEffectAnnotation, FnParam, PoolDecl, PoolState, TypeExpr};
 use crate::names::{self, Names};
 use std::rc::Rc;
 
@@ -58,8 +58,14 @@ pub enum Value {
     PoolRef(Rc<PoolDecl>),
     /// A simulated, synthesized, sequenced or recovered pool bound to a
     /// `Pool<...>` name: it exists only while checking, and the name must
-    /// not be mistaken for a declared pool's.
-    SimulatedPool,
+    /// not be mistaken for a declared pool's. It has a profile, or is
+    /// recovered, and goes by the error rate of that.
+    SimulatedPool(PoolState),
+    /// What a `Void` was given where that names neither a file nor a pool of the
+    /// program's. It is nothing there, as in 1.0, but not forgotten: a simulated
+    /// pool cannot go on from there as one of another profile, nor anything else
+    /// as a pool.
+    Idle { was: String, pool: Option<PoolState> },
     /// A plain `Str` value -- today, only ever an `Err`'s message bound
     /// by a `match` arm's `Err(<name>)` pattern (see `codegen::eval_expr`'s
     /// `Expr::Match` arm). Contrast `EvalOutcome::Err`, which is the same
@@ -134,7 +140,8 @@ impl Value {
             (TypeExpr::DnaFile, value) => matches!(value, Value::Str(_) | Value::DnaFile { .. }),
             // A declared pool passed by name, or a simulated pool, which
             // exists only at compile time.
-            (TypeExpr::Pool(_), value) => matches!(value, Value::PoolRef(_) | Value::SimulatedPool | Value::Unit),
+            (TypeExpr::Pool(ty), Value::SimulatedPool(state) | Value::Idle { pool: Some(state), .. }) => can_be(state, &ty.state),
+            (TypeExpr::Pool(_), value) => matches!(value, Value::PoolRef(_) | Value::Unit),
             (TypeExpr::Strand | TypeExpr::Sequence | TypeExpr::Recovery, _) => true,
         }
     }
@@ -146,7 +153,8 @@ impl Value {
             Value::Deleted { .. } | Value::Unit | Value::Nothing => "nothing".to_string(),
             Value::Str(_) => "a text".to_string(),
             Value::PoolRef(pool) => format!("the pool '{}'", pool.name),
-            Value::SimulatedPool => "a simulated pool".to_string(),
+            Value::SimulatedPool(state) => format!("a simulated Pool<{state}>"),
+            Value::Idle { was, .. } => was.clone(),
             Value::Result(Ok(inner)) => format!("a Result that holds {}", inner.kind()),
             Value::Result(Err(_)) => "a Result that failed".to_string(),
             Value::EnumInstance { of, variant, .. } => format!("{}::{variant}", of.name),
@@ -154,6 +162,12 @@ impl Value {
             Value::Closure(_) => "a closure".to_string(),
         }
     }
+}
+
+/// Whether a pool in the state `is` is one in the state `wanted`, as far as that
+/// is known: a type parameter can be any.
+pub(crate) fn can_be(is: &PoolState, wanted: &PoolState) -> bool {
+    is == wanted || matches!(is, PoolState::Var(_)) || matches!(wanted, PoolState::Var(_))
 }
 
 /// Whether two types are of one kind: the same but for the ceilings on their
