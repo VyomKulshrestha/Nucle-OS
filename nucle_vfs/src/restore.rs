@@ -278,6 +278,13 @@ fn strand_lengths(entry: &FileEntry) -> Vec<usize> {
     }
 }
 
+/// Whether a read or vote is of a strand that has no base twice in a row, as
+/// opposed to one of random bases, of which a quarter are like the one before.
+/// Noise makes some, in fewer than one base in eight.
+fn is_without_repeats(strand: &DnaStrand) -> bool {
+    8 * strand.bases().windows(2).filter(|two| two[0] == two[1]).count() < strand.len()
+}
+
 /// How many strands the header says a file has.
 fn strand_count(entry: &FileEntry) -> usize {
     entry.data_strands as usize + entry.parity_strands as usize
@@ -355,8 +362,9 @@ struct Named {
 /// What was found out about some reads.
 #[derive(Default)]
 struct Sorted {
-    /// Those of one strand each.
-    clusters: OnceCell<Vec<Vec<usize>>>,
+    /// Those of one strand each, and the share of its bases that a read can
+    /// differ in from another of its strand.
+    clusters: OnceCell<(Vec<Vec<usize>>, f64)>,
     /// Those of a HEDGES file that were decoded alone and in clusters, and
     /// which are like no other. What the consensus of the latter would be is
     /// found out last: most have too many errors, which takes the longest.
@@ -395,7 +403,18 @@ impl Tried {
 
 impl Sorted {
     fn clusters(&self, reads: &FileReads) -> &[Vec<usize>] {
-        self.clusters.get_or_init(|| cluster_reads(&reads.strands, &ClusterConfig::fitted(&reads.strands)))
+        &self.clusters_and_noise(reads).0
+    }
+
+    fn noise(&self, reads: &FileReads) -> f64 {
+        self.clusters_and_noise(reads).1
+    }
+
+    fn clusters_and_noise(&self, reads: &FileReads) -> &(Vec<Vec<usize>>, f64) {
+        self.clusters.get_or_init(|| {
+            let config = ClusterConfig::fitted(&reads.strands);
+            (cluster_reads(&reads.strands, &config), config.max_distance_fraction)
+        })
     }
 }
 
@@ -925,18 +944,18 @@ fn rebuild_screened((reads, sorted): (&FileReads, &Sorted), entry: &FileEntry, d
             Screened::YinYang => None,
             Screened::Ternary => Some(screened_ternary_slots(size, data, p)?),
         };
-        let mut restore = |shared_out: bool| {
+        let mut restore = |by: PlaceBy, work: u64| {
             let (data_groups, parity_groups) = match &slots {
                 None => {
                     let strands = data + if p == 0 { 0 } else { entry.parity_strands as usize };
                     let number = |strand: &DnaStrand| Some(vec![ScreenedYinYang::read(strand)?.0]);
-                    sort_by_strand(reads, clusters, &vec![ScreenedYinYang::STRAND_BASES; strands], data, shared_out, number)
+                    sort_by_strand((reads, clusters, by), &vec![ScreenedYinYang::STRAND_BASES; strands], data, ScreenedYinYang::START_BASES, number)
                 }
-                Some(slots) => sort_by_strand(reads, clusters, &slots.lengths, data, shared_out, |strand| {
+                Some(slots) => sort_by_strand((reads, clusters, by), &slots.lengths, data, ScreenedTernary::parity_bases(slots.start_len), |strand| {
                     let undone = ScreenedTernary::read_parity(strand)?;
-                    let as_data = slots.starting_as(strand).into_iter().flatten().filter(|&&slot| slot < data);
-                    let as_parity = slots.starting_as(&undone).into_iter().flatten().filter(|&&slot| slot >= data);
-                    Some(as_data.chain(as_parity).copied().collect())
+                    let as_data = slots.starting_as(strand).into_iter().flatten().filter(|&slot| slot < data);
+                    let as_parity = slots.starting_as(&undone).into_iter().flatten().filter(|&slot| slot >= data);
+                    Some(as_data.chain(as_parity).collect())
                 }),
             };
             let count = data_groups.iter().chain(&parity_groups).filter(|group| !group.is_empty()).count();
@@ -947,8 +966,9 @@ fn rebuild_screened((reads, sorted): (&FileReads, &Sorted), entry: &FileEntry, d
             let limit = RetryLimit { work, per_check: 1_000 * data as u64, spare: 0 };
             screened.read((&data_groups, &parity_groups), size, p, limit, &|bytes| is_the_file(bytes, entry)).1
         };
-        let repeats = slots.as_ref().is_some_and(|slots| slots.by_start.values().any(|same| same.iter().filter(|&&slot| slot >= data).count() > 1));
-        restore(false).or_else(|| if repeats && work > 0 { restore(true) } else { None })
+        restore(PlaceBy::Start, 0)
+            .or_else(|| restore(PlaceBy::Likeness(sorted.noise(reads)), work))
+            .or_else(|| if slots.as_ref().is_some_and(Slots::some_start_alike) { restore(PlaceBy::SharedStart, work) } else { None })
     });
     restored.ok_or(named)
 }
@@ -961,7 +981,7 @@ fn screened_ternary_slots(size: usize, data: usize, parity_per_stripe: usize) ->
     let lengths: Vec<usize> = (0..data).map(|i| codec.strand_length(size, i)).collect::<Option<_>>()?;
     let mut slots = Slots::new(&numbers, &lengths, parity_per_stripe);
     slots.lengths[data..].iter_mut().for_each(|len| *len = ScreenedTernary::parity_bases(*len));
-    Some(slots)
+    Some(slots.of_ternary())
 }
 
 /// A Fountain file, whose droplets start with their seed.
@@ -1039,8 +1059,9 @@ fn decode_slots(
     let per_check = if entry.codec == CODEC_FOUNTAIN { 1_500 * strands + strands * strands } else { 1_000 * strands };
     let spare = lengths.len() - codec.strands_needed(entry.size as usize, lengths.len());
     let slots = Slots::new(numbers, lengths, parity_per_stripe);
-    let vote = |clusters: &[Vec<usize>], shared_out: bool, accept: &mut dyn FnMut(Vec<DnaStrand>, bool) -> bool| {
-        let (data_groups, parity_groups) = slots.sort(reads, clusters, shared_out);
+    let slots = if entry.codec == CODEC_TERNARY { slots.of_ternary() } else { slots };
+    let vote = |clusters: &[Vec<usize>], by: PlaceBy, work: u64, accept: &mut dyn FnMut(Vec<DnaStrand>, bool) -> bool| {
+        let (data_groups, parity_groups) = slots.sort(reads, clusters, by);
         let count = data_groups.iter().chain(&parity_groups).filter(|group| !group.is_empty()).count();
         if count >= lengths.len() {
             let limit = RetryLimit { work, per_check, spare };
@@ -1055,7 +1076,7 @@ fn decode_slots(
         let mut voted = sorted.voted.borrow_mut();
         let (count, sets) = voted.entry((entry.codec, lengths.to_vec(), parity_per_stripe, spare)).or_insert_with(|| {
             let mut sets = Vec::new();
-            let count = vote(clusters, false, &mut |strands, many| {
+            let count = vote(clusters, PlaceBy::Start, 0, &mut |strands, many| {
                 sets.push((strands, many));
                 false
             });
@@ -1063,24 +1084,45 @@ fn decode_slots(
         });
         return (*count, sets.iter().find_map(|(strands, many)| decode_right(codec, strands.clone(), *many, entry)));
     }
-    let restore = |clusters: &[Vec<usize>], shared_out: bool| {
+    let restore = |clusters: &[Vec<usize>], by: PlaceBy, work: u64| {
         let mut restored = None;
-        let count = vote(clusters, shared_out, &mut |strands, many| {
+        let count = vote(clusters, by, work, &mut |strands, many| {
             restored = decode_right(codec, strands, many, entry);
             restored.is_some()
         });
         (count, restored)
     };
-    let first = restore(clusters, false);
-    if first.1.is_some() {
-        return first;
+    let mut most = 0;
+    for (by, work) in [(PlaceBy::Start, 0), (PlaceBy::Likeness(sorted.noise(reads)), work)] {
+        let (count, restored) = restore(clusters, by, work);
+        most = most.max(count);
+        if restored.is_some() {
+            return (most, restored);
+        }
     }
     let apart = slots.told_apart(reads, clusters);
-    if apart.is_none() && slots.by_start.values().all(|slots| slots.len() == 1) {
-        return first;
+    if apart.is_none() && !slots.some_start_alike() {
+        return (most, None);
     }
-    let (count, restored) = restore(apart.as_deref().unwrap_or(clusters), true);
-    (count.max(first.0), restored)
+    let (count, restored) = restore(apart.as_deref().unwrap_or(clusters), PlaceBy::SharedStart, work);
+    (count.max(most), restored)
+}
+
+/// How clusters of reads are put to strands.
+#[derive(Clone, Copy, PartialEq)]
+enum PlaceBy {
+    /// What their votes start like. Enough for most files, and right for one
+    /// that repeats itself, whose strands are more alike than noisy reads.
+    Start,
+    /// The same for strands that hold the same, as all do of a file with one
+    /// data strand. Those that share a cluster get a part of it each: a wrong
+    /// vote of all is wrong in every strand, and of many votes the parity
+    /// corrects some.
+    SharedStart,
+    /// The start, which is a few bases and can be read wrong, and the rest
+    /// ([`by_likeness`]). The number is the share of its bases that a read
+    /// differs in from another of its strand.
+    Likeness(f64),
 }
 
 /// The strands a file was written as: how each starts and how long it is.
@@ -1090,6 +1132,12 @@ struct Slots {
     by_start: HashMap<Vec<Nucleotide>, Vec<usize>>,
     start_len: usize,
     lengths: Vec<usize>,
+    /// The first parity strand of a stripe with one data strand, which its
+    /// parity repeats.
+    first_copy: usize,
+    /// Whether the codec never writes one base twice in a row, as ternary.
+    /// Parity over several strands does so once in four bases.
+    without_repeats: bool,
 }
 
 impl Slots {
@@ -1109,12 +1157,37 @@ impl Slots {
             by_start.entry(start).or_default().push(slot);
         }
         let parity_lengths = layout.parity_lengths().unwrap_or_default();
+        let strands = starts.len() + parity.len();
         Self {
+            first_copy: match rs.data_per_stripe() {
+                1 => starts.len(),
+                per_stripe if starts.len() % per_stripe == 1 => strands - parity_per_stripe.min(parity.len()),
+                _ => strands,
+            },
             data: starts.len(),
             by_start,
             start_len: starts.first().map_or(0, Vec::len),
             lengths: lengths.iter().copied().chain(parity_lengths).collect(),
+            without_repeats: false,
         }
+    }
+
+    fn of_ternary(self) -> Self {
+        Self { without_repeats: true, ..self }
+    }
+
+    /// Whether several strands start alike and nothing but their length, if
+    /// that, tells them apart.
+    fn some_start_alike(&self) -> bool {
+        self.by_start.values().any(|slots| {
+            let one_kind = |repeats: bool| slots.iter().filter(|&&slot| !self.without_repeats || self.can_repeat(slot) == repeats).count() > 1;
+            one_kind(false) || one_kind(true)
+        })
+    }
+
+    /// Whether a strand of ternary can have one base twice in a row.
+    fn can_repeat(&self, slot: usize) -> bool {
+        slot >= self.data && slot < self.first_copy
     }
 
     /// Clusters taken apart that hold the reads of several strands, if any
@@ -1134,33 +1207,32 @@ impl Slots {
         (!heaps.is_empty()).then_some(others)
     }
 
-    /// The strands that start as this one does.
-    fn starting_as(&self, strand: &DnaStrand) -> Option<&Vec<usize>> {
-        self.by_start.get(strand.bases().get(..self.start_len)?)
+    /// The strands that start as this one does and can be it.
+    fn starting_as(&self, strand: &DnaStrand) -> Option<Vec<usize>> {
+        let slots = self.by_start.get(strand.bases().get(..self.start_len)?)?;
+        if !self.without_repeats {
+            return Some(slots.clone());
+        }
+        let has_none = is_without_repeats(strand);
+        Some(slots.iter().copied().filter(|&slot| self.can_repeat(slot) != has_none).collect())
     }
 
     /// The reads of every data strand and of every parity strand
     /// ([`sort_by_strand`]).
-    fn sort(&self, reads: &FileReads, clusters: &[Vec<usize>], shared_out: bool) -> (Vec<Vec<DnaStrand>>, Vec<Vec<DnaStrand>>) {
-        sort_by_strand(reads, clusters, &self.lengths, self.data, shared_out, |strand| self.starting_as(strand).cloned())
+    fn sort(&self, reads: &FileReads, clusters: &[Vec<usize>], by: PlaceBy) -> (Vec<Vec<DnaStrand>>, Vec<Vec<DnaStrand>>) {
+        sort_by_strand((reads, clusters, by), &self.lengths, self.data, self.start_len, |strand| self.starting_as(strand))
     }
 }
 
 /// The reads of every data strand and of every parity strand, from clusters of
 /// reads of one strand each. The strands were written with these `lengths`, the
 /// first `data` of them data strands, and `strands_of` says which start as the
-/// vote of a cluster does.
-///
-/// Strands that are the same, as all are of a file with one data strand, have a
-/// cluster in common. Each gets all of it, or with `shared_out` its part: a
-/// wrong vote of all is wrong in every strand, and of many votes the parity
-/// corrects some.
+/// vote of a cluster does, going by its first `start_len` bases.
 fn sort_by_strand(
-    reads: &FileReads,
-    clusters: &[Vec<usize>],
+    (reads, clusters, by): (&FileReads, &[Vec<usize>], PlaceBy),
     lengths: &[usize],
     data: usize,
-    shared_out: bool,
+    start_len: usize,
     strands_of: impl Fn(&DnaStrand) -> Option<Vec<usize>> + Sync,
 ) -> (Vec<Vec<DnaStrand>>, Vec<Vec<DnaStrand>>) {
     /// Reads for each strand that a cluster is worth sharing out with.
@@ -1168,7 +1240,9 @@ fn sort_by_strand(
     let mut kinds = lengths.to_vec();
     kinds.sort_unstable();
     kinds.dedup();
-    let named = parallel_map(clusters, |cluster| {
+    let strands_of = |vote: &DnaStrand| -> Vec<usize> { strands_of(vote).into_iter().flatten().filter(|&strand| strand < lengths.len()).collect() };
+    let shares = |cluster: &[usize], strands: &[usize]| by == PlaceBy::SharedStart && cluster.len() >= LEAST_SHARE * strands.len();
+    let vote = |cluster: &[usize]| -> Option<Cluster> {
         let group = reads.voters(cluster);
         let mut read_lengths: Vec<usize> = group.iter().map(DnaStrand::len).collect();
         read_lengths.sort_unstable();
@@ -1177,30 +1251,168 @@ fn sort_by_strand(
         // lengths can start alike.
         let mut kinds: Vec<usize> = kinds.iter().copied().filter(|len| len.abs_diff(typical) <= typical / 10 + 4).collect();
         kinds.sort_by_key(|len| len.abs_diff(typical));
-        kinds.into_iter().find_map(|len| {
-            let consensus = build_consensus_with_length(&group[..group.len().min(NAMING_READS)], len)?;
-            let strands: Vec<usize> = strands_of(&consensus.sequence)?.into_iter().filter(|&strand| strand < lengths.len()).collect();
+        let mut first = None;
+        for len in kinds {
+            let vote = build_consensus_with_length(&group[..group.len().min(NAMING_READS)], len)?.sequence;
+            let mut strands = strands_of(&vote);
             // Parity is up to three bases longer than the strand it
             // repeats.
-            if shared_out && cluster.len() >= LEAST_SHARE * strands.len() {
-                return (!strands.is_empty()).then_some(strands);
+            if !shares(cluster, &strands) {
+                strands.retain(|&strand| lengths[strand] == len);
             }
-            let strands: Vec<usize> = strands.into_iter().filter(|&strand| lengths[strand] == len).collect();
-            (!strands.is_empty()).then_some(strands)
-        })
-    });
-    let mut members: Vec<Vec<usize>> = vec![Vec::new(); lengths.len()];
-    for (strands, cluster) in named.into_iter().zip(clusters) {
-        let strands = strands.unwrap_or_default();
-        if shared_out && cluster.len() >= LEAST_SHARE * strands.len() {
-            cluster.iter().zip(strands.iter().cycle()).for_each(|(&read, &strand)| members[strand].push(read));
-        } else {
-            strands.into_iter().for_each(|strand| members[strand].extend_from_slice(cluster));
+            if !strands.is_empty() {
+                return Some(Cluster { vote, reads: cluster.to_vec(), starts_as: strands });
+            }
+            first.get_or_insert(vote);
         }
-    }
+        Some(Cluster { vote: first?, reads: cluster.to_vec(), starts_as: Vec::new() })
+    };
+    let clusters = parallel_map(clusters, |cluster| vote(cluster)).into_iter().flatten();
+    let members = match by {
+        PlaceBy::Likeness(noise) => by_likeness(clusters.collect(), noise, lengths.len(), start_len, (&strands_of, &vote)),
+        PlaceBy::Start | PlaceBy::SharedStart => {
+            let mut members: Vec<Vec<usize>> = vec![Vec::new(); lengths.len()];
+            for Cluster { reads, starts_as, .. } in clusters {
+                if shares(&reads, &starts_as) {
+                    reads.iter().zip(starts_as.iter().cycle()).for_each(|(&read, &strand)| members[strand].push(read));
+                } else {
+                    starts_as.into_iter().for_each(|strand| members[strand].extend_from_slice(&reads));
+                }
+            }
+            members
+        }
+    };
     let mut groups: Vec<Vec<DnaStrand>> = parallel_map(&members, |members| reads.voters(members));
     let parity = groups.split_off(data);
     (groups, parity)
+}
+
+/// Reads that are of one strand.
+struct Cluster {
+    vote: DnaStrand,
+    reads: Vec<usize>,
+    /// Strands that start as the vote does.
+    starts_as: Vec<usize>,
+}
+
+/// Clusters in doubt times strands, up to which each is compared with every
+/// strand, and clusters like no strand that are compared with each other. A
+/// comparison takes about 30 microseconds.
+const MOST_VOTES_COMPARED: usize = 1 << 19;
+const MOST_UNLIKE: usize = 256;
+
+/// Wrong, lost or gained bases in the start of a vote, up to which the strand
+/// it is of is looked for.
+const MOST_START_ERRORS: usize = 2;
+
+/// The reads of each of `strands` strands, from clusters, the largest first.
+///
+/// A start is a few bases and can be read as that of another strand or of none.
+/// So a strand gets the largest cluster that starts like it, and what is like
+/// that cluster over its whole length. Clusters that are like no strand's are
+/// put together with those they are like, and go to the strand without reads
+/// that they start most nearly like. Single reads, which are wrong most often,
+/// come after all that have a vote.
+fn by_likeness(
+    clusters: Vec<Cluster>,
+    noise: f64,
+    strands: usize,
+    start_len: usize,
+    (strands_of, vote): (&(impl Fn(&DnaStrand) -> Vec<usize> + Sync), &(impl Fn(&[usize]) -> Option<Cluster> + Sync)),
+) -> Vec<Vec<usize>> {
+    // Two single reads both have errors.
+    let within_noise = |errors: usize, vote: &DnaStrand| errors as f64 <= 2.0 * noise * vote.len() as f64;
+    let alike = |a: &DnaStrand, b: &DnaStrand| within_noise(edit_distance(a.bases(), b.bases()), a);
+    // With too many to compare, a cluster is taken for what it starts like.
+    let doubtful = clusters.iter().filter(|cluster| cluster.reads.len() == 1 || cluster.starts_as.is_empty()).count();
+    let compare = doubtful.saturating_mul(strands) <= MOST_VOTES_COMPARED;
+
+    let mut members: Vec<Vec<usize>> = vec![Vec::new(); strands];
+    // Of each strand, the vote of its largest cluster.
+    let mut found: Vec<Option<DnaStrand>> = vec![None; strands];
+    let mut left: Vec<Cluster> = Vec::new();
+    for cluster in clusters {
+        let waits = cluster.reads.len() == 1 && compare;
+        let of: Vec<usize> = cluster.starts_as.iter().copied().filter(|&strand| !waits && found[strand].as_ref().is_none_or(|first| alike(first, &cluster.vote))).collect();
+        for &strand in &of {
+            found[strand].get_or_insert_with(|| cluster.vote.clone());
+            members[strand].extend_from_slice(&cluster.reads);
+        }
+        if of.is_empty() {
+            left.push(cluster);
+        }
+    }
+    if !compare {
+        return members;
+    }
+
+    let like = parallel_map(&left, |Cluster { vote, .. }| {
+        let errors = found.iter().enumerate().filter_map(|(i, other)| Some((edit_distance(vote.bases(), other.as_ref()?.bases()), i)));
+        errors.min().filter(|&(errors, _)| within_noise(errors, vote)).map(|(_, i)| i)
+    });
+    let mut unlike: Vec<Vec<Cluster>> = Vec::new();
+    for (cluster, like) in left.into_iter().zip(like) {
+        if let Some(strand) = like {
+            members[strand].extend(cluster.reads);
+        } else if let Some(others) = unlike.iter_mut().take(MOST_UNLIKE).find(|others| alike(&others[0].vote, &cluster.vote)) {
+            others.push(cluster);
+        } else {
+            unlike.push(vec![cluster]);
+        }
+    }
+    // Of those put together a vote of all is better than of the largest.
+    let mut unlike: Vec<Cluster> = parallel_map(&unlike, |alike| match &alike[..] {
+        [one] => Some(Cluster { vote: one.vote.clone(), reads: one.reads.clone(), starts_as: one.starts_as.clone() }),
+        many => vote(&many.iter().flat_map(|cluster| cluster.reads.iter().copied()).collect::<Vec<usize>>()),
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    unlike.sort_by_key(|cluster| std::cmp::Reverse(cluster.reads.len()));
+    // What starts as a strand does first, so that the rest have fewer to
+    // choose from. A vote of the wrong length can start right.
+    for errors in 0..=MOST_START_ERRORS {
+        if errors > 0 {
+            unlike.truncate(MOST_UNLIKE);
+        }
+        unlike.retain_mut(|cluster| {
+            if found.iter().all(Option::is_some) {
+                return false;
+            }
+            let free = |strands: &[usize]| strands.iter().copied().filter(|&strand| found[strand].is_none()).collect::<Vec<usize>>();
+            let mut near = free(&starts_near(&cluster.vote, start_len, errors, strands_of));
+            near.sort_unstable();
+            near.dedup();
+            // Of two as near, either can be wrong.
+            let only = near.first().copied().filter(|_| near.len() == 1);
+            let strand = if errors == 0 { free(&cluster.starts_as).first().copied().or(only) } else { only };
+            if let Some(strand) = strand {
+                found[strand] = Some(cluster.vote.clone());
+                members[strand].append(&mut cluster.reads);
+            }
+            strand.is_none()
+        });
+    }
+    members
+}
+
+/// The strands that start like `vote` with this many of its first `start_len`
+/// bases read wrong, lost or gained, or fewer.
+fn starts_near(vote: &DnaStrand, start_len: usize, errors: usize, strands_of: &impl Fn(&DnaStrand) -> Vec<usize>) -> Vec<usize> {
+    let mut starts: Vec<Vec<Nucleotide>> = vec![vote.bases().to_vec()];
+    // A longer start is a seed, which two errors do not make another of.
+    for _ in 0..if start_len <= 16 { errors } else { 1 } {
+        let changed = |bases: &Vec<Nucleotide>| {
+            let at_each = |at: usize| {
+                let (before, from) = bases.split_at(at);
+                let changes = Nucleotide::ALL.into_iter().flat_map(move |base| [[before, &[base], &from[1..]].concat(), [before, &[base], from].concat()]);
+                changes.chain([[before, &from[1..]].concat()]).collect::<Vec<_>>()
+            };
+            (0..start_len.min(bases.len())).flat_map(at_each).collect::<Vec<_>>()
+        };
+        starts = starts.iter().flat_map(changed).collect();
+    }
+    starts.into_iter().flat_map(|bases| strands_of(&DnaStrand::new(bases))).collect()
 }
 
 #[cfg(test)]
@@ -1505,6 +1717,74 @@ mod tests {
             let strands = os.strands_with_header().unwrap();
             let report = restore_from_reads(&strands, None).unwrap();
             assert_eq!(report.files[0].bytes.as_ref(), Some(&bytes), "{codec:?}, {size} bytes: {:?}", report.files[0].problem);
+        }
+    }
+
+    /// Some parity strands of ternary start like a data strand: the sums of the
+    /// numbers are numbers too. They were told apart by their lengths, 162
+    /// bases and 164, which noisy reads do not have, and each got the other's
+    /// reads. Of these files none came back, and 17 do from a pool, which knows
+    /// what each read is of.
+    #[test]
+    fn a_parity_strand_that_starts_like_a_data_strand_is_told_from_it() {
+        let ternary = TernaryCodec::new(TernaryConfig::no_overlap());
+        let numbers: Vec<Vec<Nucleotide>> = (0..41).map(|i| ternary.number_bases(i).unwrap()).collect();
+        for parity in [8, 16] {
+            let slots = Slots::new(&numbers, &[162; 41], parity).of_ternary();
+            assert!(slots.by_start.values().filter(|slots| slots.len() > 1).count() >= 3 && !slots.some_start_alike());
+        }
+
+        let mut back = 0;
+        for seed in 0..20 {
+            let mut rng = StableRng::seed_from_u64(seed);
+            let bytes: Vec<u8> = (0..1_000).map(|_| rng.gen_u8()).collect();
+            let mut os = NucleOS::new(4);
+            os.dna_write_with_codec("f", &bytes, 16, CodecKind::Ternary).unwrap();
+            let reads = reads_of(&os.strands_with_header().unwrap(), HardwareProfile::OxfordNanopore, 4, seed);
+            // The header is not what this is about.
+            let reads = [reads, crate::header::header_strands(&os.archive_header()).unwrap()].concat();
+            back += usize::from(restore_from_reads(&reads, None).unwrap().files[0].bytes.as_ref() == Some(&bytes));
+        }
+        assert!(back >= 14, "{back} of 20 came back");
+    }
+
+    /// Whatever a few noisy reads start with, no file ends the program or comes
+    /// back as another, and parity 16 brings most back.
+    #[test]
+    fn starts_read_wrong_cost_no_more_than_their_strands() {
+        for codec in [CodecKind::YinYangScreened, CodecKind::TernaryScreened, CodecKind::YinYang, CodecKind::Ternary] {
+            let mut back = 0;
+            for seed in 0..12 {
+                let mut rng = StableRng::seed_from_u64(seed);
+                let bytes: Vec<u8> = (0..1_000).map(|_| rng.gen_u8()).collect();
+                let mut os = NucleOS::new(4);
+                os.dna_write_with_codec("f", &bytes, 16, codec).unwrap();
+                let reads = reads_of(&os.strands_with_header().unwrap(), HardwareProfile::OxfordNanopore, 6, seed);
+                // The header is not what this is about.
+                let reads = [reads, crate::header::header_strands(&os.archive_header()).unwrap()].concat();
+                let restored = restore_from_reads(&reads, None).unwrap().files.swap_remove(0).bytes;
+                assert!(restored.is_none() || restored.as_ref() == Some(&bytes), "{codec:?}, {seed}");
+                back += usize::from(restored.is_some());
+            }
+            assert!(back >= 9, "{codec:?}: {back} of 12 came back");
+        }
+    }
+
+    /// Repeated bases tell the two apart also in a vote of few reads.
+    #[test]
+    fn a_vote_of_few_noisy_reads_shows_whether_it_is_ternary_data() {
+        let mut rng = StableRng::seed_from_u64(31);
+        let bytes: Vec<u8> = (0..1_000).map(|_| rng.gen_u8()).collect();
+        let mut os = NucleOS::new(4);
+        let written = os.dna_write_with_codec("f", &bytes, 40, CodecKind::Ternary).unwrap();
+        let pair = library(1).primers[0].clone();
+        for (i, id) in os.pool.get_file_strand_ids(&written.file_id).into_iter().enumerate() {
+            let strand = pair.untag_strand(&os.pool.get_strand(id).unwrap().strand).unwrap();
+            for reads in [1, 3, 5] {
+                let group = reads_of(std::slice::from_ref(&strand), HardwareProfile::OxfordNanopore, reads, i as u64);
+                let Some(vote) = build_consensus_with_length(&group, strand.len()) else { continue };
+                assert_eq!(is_without_repeats(&vote.sequence), i < written.data_strand_count, "strand {i}, {} reads: {}", group.len(), vote.sequence);
+            }
         }
     }
 

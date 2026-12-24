@@ -2682,7 +2682,12 @@ strand. `restore` says on standard error what it is trying.
   were said to have none, and these codecs were not restored for that reason,
   but it does not hold: a parity strand is a weighted sum of its stripe's data
   strands, symbol by symbol, so its first bases are the same sum of their
-  numbers, whatever the file holds. That names it.
+  numbers, whatever the file holds. That names it, but it can also be the
+  number of a data strand: at 41 ternary data strands and 8 of parity it is for
+  three, and a quarter of file sizes have such a pair. A ternary data strand
+  never has a base twice in a row and a parity strand has one in four, which
+  tells them apart in a vote of any number of reads. Two such Yin-Yang strands
+  are told apart by their lengths, 150 bases and 152.
   Yin-Yang strands of equal blocks differ in one base of their number, so they
   are taken apart in the same way when a file does not come back. Zeros are the
   limit: Yin-Yang writes them as `TATATA` all along, and nanopore reads lose and
@@ -2703,6 +2708,22 @@ strand. `restore` says on standard error what it is trying.
   parity of a Fountain file corrects wrong droplets here and cannot replace
   lost ones. The file's spare droplets do that, and with some lost, what is left
   of them still [shows which of the others are wrong](#how-far-a-failed-read-goes).
+
+All but HEDGES start with 8 to 32 bases that say which strand it is, and noisy
+reads have them wrong at times. The votes of 10 nanopore reads do in one of 20
+strands, and a wrong Yin-Yang number is often another strand's. So a file that
+does not come back from the starts is sorted once more, by the whole strand. A
+strand's reads are then the largest cluster that starts like it and all that is
+like that cluster, as far as reads of one strand differ here. Reads that are like
+no strand's are put together with those they are like, voted again, and go to the
+strand without reads that they start most nearly like, with up to two errors, if
+there is one such. Files past about 1,800 strands have too many to compare and go
+by the starts alone.
+
+A pool's own read knows which strand each read is of. Of 200 ternary files of
+1,000 bytes with 8 parity strands, from 10 nanopore reads of 10 copies per
+strand, it gives back 152 and `restore` 156. For Yin-Yang it stays a few ahead,
+since a number of 8 bases that was read wrong cannot always be put right.
 
 A file of 500 bytes with 8 parity strands per stripe came back this often in 100
 simulated runs, from reads as the strands were written, from reads in both

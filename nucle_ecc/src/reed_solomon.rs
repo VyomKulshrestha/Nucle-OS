@@ -319,7 +319,7 @@ impl ReedSolomon {
 
     /// Maximum number of data strands a single stripe can hold for this
     /// codec's parity count, while staying within GF(256)'s 256 positions.
-    pub(crate) fn data_per_stripe(&self) -> usize {
+    pub fn data_per_stripe(&self) -> usize {
         MAX_BLOCK_SYMBOLS.saturating_sub(self.config.parity_count).max(1)
     }
 
