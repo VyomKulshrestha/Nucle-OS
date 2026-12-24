@@ -3,7 +3,7 @@
 >// motivating pain point this closes: without a type parameter, this
 #^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ source.nuclescript comment.line.double-slash.nuclescript
 >// would need one hardcoded copy per profile (Illumina/Nanopore/Twist/IDT).
-#^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ source.nuclescript comment.line.double-slash.nuclescript
+#^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ source.nuclescript comment.line.double-slash.nuclescript
 >
 >pool illumina_archive: DnaPool {
 #^^^^ source.nuclescript keyword.control.nuclescript
@@ -63,7 +63,7 @@
 #^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ source.nuclescript comment.line.double-slash.nuclescript
 >/// instead of one per profile.
 #^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ source.nuclescript comment.line.double-slash.nuclescript
->fn recover_from<P>(source: Pool<P, 0.35%>) returns Pool<Recovered> {
+>fn recover_from<P>(source: Pool<P>) returns Pool<Recovered> {
 #^^ source.nuclescript keyword.control.nuclescript
 #  ^ source.nuclescript
 #   ^^^^^^^^^^^^ source.nuclescript variable.other.nuclescript
@@ -76,17 +76,15 @@
 #                           ^^^^ source.nuclescript storage.type.nuclescript
 #                               ^ source.nuclescript keyword.operator.comparison.nuclescript
 #                                ^ source.nuclescript variable.other.nuclescript
-#                                 ^^ source.nuclescript
-#                                   ^^^^^ source.nuclescript constant.numeric.percentage.nuclescript
-#                                        ^ source.nuclescript keyword.operator.comparison.nuclescript
-#                                         ^^ source.nuclescript
-#                                           ^^^^^^^ source.nuclescript keyword.control.nuclescript
-#                                                  ^ source.nuclescript
-#                                                   ^^^^ source.nuclescript storage.type.nuclescript
-#                                                       ^ source.nuclescript keyword.operator.comparison.nuclescript
-#                                                        ^^^^^^^^^ source.nuclescript support.constant.pool-state.nuclescript
-#                                                                 ^ source.nuclescript keyword.operator.comparison.nuclescript
-#                                                                  ^^^ source.nuclescript
+#                                 ^ source.nuclescript keyword.operator.comparison.nuclescript
+#                                  ^^ source.nuclescript
+#                                    ^^^^^^^ source.nuclescript keyword.control.nuclescript
+#                                           ^ source.nuclescript
+#                                            ^^^^ source.nuclescript storage.type.nuclescript
+#                                                ^ source.nuclescript keyword.operator.comparison.nuclescript
+#                                                 ^^^^^^^^^ source.nuclescript support.constant.pool-state.nuclescript
+#                                                          ^ source.nuclescript keyword.operator.comparison.nuclescript
+#                                                           ^^^ source.nuclescript
 >    let recovered: Pool<Recovered> = consensus_vote(source, coverage: 10x)
 #^^^^ source.nuclescript
 #    ^^^ source.nuclescript keyword.control.nuclescript
@@ -121,7 +119,7 @@
 #^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ source.nuclescript comment.line.double-slash.nuclescript
 >/// unifies `P` exactly like a named generic function call already does.
 #^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ source.nuclescript comment.line.double-slash.nuclescript
->fn recover_via_closure<P>(source: Pool<P, 0.35%>) returns Pool<Recovered> {
+>fn recover_via_closure<P>(source: Pool<P>) returns Pool<Recovered> {
 #^^ source.nuclescript keyword.control.nuclescript
 #  ^ source.nuclescript
 #   ^^^^^^^^^^^^^^^^^^^ source.nuclescript variable.other.nuclescript
@@ -134,18 +132,16 @@
 #                                  ^^^^ source.nuclescript storage.type.nuclescript
 #                                      ^ source.nuclescript keyword.operator.comparison.nuclescript
 #                                       ^ source.nuclescript variable.other.nuclescript
-#                                        ^^ source.nuclescript
-#                                          ^^^^^ source.nuclescript constant.numeric.percentage.nuclescript
-#                                               ^ source.nuclescript keyword.operator.comparison.nuclescript
-#                                                ^^ source.nuclescript
-#                                                  ^^^^^^^ source.nuclescript keyword.control.nuclescript
-#                                                         ^ source.nuclescript
-#                                                          ^^^^ source.nuclescript storage.type.nuclescript
-#                                                              ^ source.nuclescript keyword.operator.comparison.nuclescript
-#                                                               ^^^^^^^^^ source.nuclescript support.constant.pool-state.nuclescript
-#                                                                        ^ source.nuclescript keyword.operator.comparison.nuclescript
-#                                                                         ^^^ source.nuclescript
->    let recover: Fn(Pool<P, 0.35%>) -> Pool<Recovered> = fn<P>(inner: Pool<P, 0.35%>) -> Pool<Recovered> {
+#                                        ^ source.nuclescript keyword.operator.comparison.nuclescript
+#                                         ^^ source.nuclescript
+#                                           ^^^^^^^ source.nuclescript keyword.control.nuclescript
+#                                                  ^ source.nuclescript
+#                                                   ^^^^ source.nuclescript storage.type.nuclescript
+#                                                       ^ source.nuclescript keyword.operator.comparison.nuclescript
+#                                                        ^^^^^^^^^ source.nuclescript support.constant.pool-state.nuclescript
+#                                                                 ^ source.nuclescript keyword.operator.comparison.nuclescript
+#                                                                  ^^^ source.nuclescript
+>    let recover: Fn(Pool<P>) -> Pool<Recovered> = fn<P>(inner: Pool<P>) -> Pool<Recovered> {
 #^^^^ source.nuclescript
 #    ^^^ source.nuclescript keyword.control.nuclescript
 #       ^ source.nuclescript
@@ -156,40 +152,36 @@
 #                    ^^^^ source.nuclescript storage.type.nuclescript
 #                        ^ source.nuclescript keyword.operator.comparison.nuclescript
 #                         ^ source.nuclescript variable.other.nuclescript
-#                          ^^ source.nuclescript
-#                            ^^^^^ source.nuclescript constant.numeric.percentage.nuclescript
-#                                 ^ source.nuclescript keyword.operator.comparison.nuclescript
-#                                  ^^ source.nuclescript
-#                                    ^^ source.nuclescript keyword.operator.arrow.nuclescript
-#                                      ^ source.nuclescript
-#                                       ^^^^ source.nuclescript storage.type.nuclescript
-#                                           ^ source.nuclescript keyword.operator.comparison.nuclescript
-#                                            ^^^^^^^^^ source.nuclescript support.constant.pool-state.nuclescript
-#                                                     ^ source.nuclescript keyword.operator.comparison.nuclescript
-#                                                      ^ source.nuclescript
-#                                                       ^ source.nuclescript keyword.operator.assignment.nuclescript
-#                                                        ^ source.nuclescript
-#                                                         ^^ source.nuclescript keyword.control.nuclescript
-#                                                           ^ source.nuclescript keyword.operator.comparison.nuclescript
-#                                                            ^ source.nuclescript variable.other.nuclescript
-#                                                             ^ source.nuclescript keyword.operator.comparison.nuclescript
-#                                                              ^ source.nuclescript
-#                                                               ^^^^^ source.nuclescript variable.other.nuclescript
-#                                                                    ^^ source.nuclescript
-#                                                                      ^^^^ source.nuclescript storage.type.nuclescript
-#                                                                          ^ source.nuclescript keyword.operator.comparison.nuclescript
-#                                                                           ^ source.nuclescript variable.other.nuclescript
-#                                                                            ^^ source.nuclescript
-#                                                                              ^^^^^ source.nuclescript constant.numeric.percentage.nuclescript
-#                                                                                   ^ source.nuclescript keyword.operator.comparison.nuclescript
-#                                                                                    ^^ source.nuclescript
-#                                                                                      ^^ source.nuclescript keyword.operator.arrow.nuclescript
-#                                                                                        ^ source.nuclescript
-#                                                                                         ^^^^ source.nuclescript storage.type.nuclescript
-#                                                                                             ^ source.nuclescript keyword.operator.comparison.nuclescript
-#                                                                                              ^^^^^^^^^ source.nuclescript support.constant.pool-state.nuclescript
-#                                                                                                       ^ source.nuclescript keyword.operator.comparison.nuclescript
-#                                                                                                        ^^^ source.nuclescript
+#                          ^ source.nuclescript keyword.operator.comparison.nuclescript
+#                           ^^ source.nuclescript
+#                             ^^ source.nuclescript keyword.operator.arrow.nuclescript
+#                               ^ source.nuclescript
+#                                ^^^^ source.nuclescript storage.type.nuclescript
+#                                    ^ source.nuclescript keyword.operator.comparison.nuclescript
+#                                     ^^^^^^^^^ source.nuclescript support.constant.pool-state.nuclescript
+#                                              ^ source.nuclescript keyword.operator.comparison.nuclescript
+#                                               ^ source.nuclescript
+#                                                ^ source.nuclescript keyword.operator.assignment.nuclescript
+#                                                 ^ source.nuclescript
+#                                                  ^^ source.nuclescript keyword.control.nuclescript
+#                                                    ^ source.nuclescript keyword.operator.comparison.nuclescript
+#                                                     ^ source.nuclescript variable.other.nuclescript
+#                                                      ^ source.nuclescript keyword.operator.comparison.nuclescript
+#                                                       ^ source.nuclescript
+#                                                        ^^^^^ source.nuclescript variable.other.nuclescript
+#                                                             ^^ source.nuclescript
+#                                                               ^^^^ source.nuclescript storage.type.nuclescript
+#                                                                   ^ source.nuclescript keyword.operator.comparison.nuclescript
+#                                                                    ^ source.nuclescript variable.other.nuclescript
+#                                                                     ^ source.nuclescript keyword.operator.comparison.nuclescript
+#                                                                      ^^ source.nuclescript
+#                                                                        ^^ source.nuclescript keyword.operator.arrow.nuclescript
+#                                                                          ^ source.nuclescript
+#                                                                           ^^^^ source.nuclescript storage.type.nuclescript
+#                                                                               ^ source.nuclescript keyword.operator.comparison.nuclescript
+#                                                                                ^^^^^^^^^ source.nuclescript support.constant.pool-state.nuclescript
+#                                                                                         ^ source.nuclescript keyword.operator.comparison.nuclescript
+#                                                                                          ^^^ source.nuclescript
 >        let recovered: Pool<Recovered> = consensus_vote(inner, coverage: 10x)
 #^^^^^^^^ source.nuclescript
 #        ^^^ source.nuclescript keyword.control.nuclescript

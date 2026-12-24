@@ -817,7 +817,7 @@ instead of a hardcoded copy per `Illumina`/`Nanopore`/`Twist`/`IDT`:
 pool illumina_archive: DnaPool { codec: Ternary, redundancy: 3x, profile: Illumina }
 pool nanopore_archive: DnaPool { codec: Ternary, redundancy: 3x, profile: Nanopore }
 
-fn recover_from<P>(source: Pool<P, 0.35%>) returns Pool<Recovered> {
+fn recover_from<P>(source: Pool<P>) returns Pool<Recovered> {
     let recovered: Pool<Recovered> = consensus_vote(source, coverage: 10x)
 }
 
