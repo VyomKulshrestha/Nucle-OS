@@ -69,6 +69,40 @@ program, is logged below and recorded by running the test with
 
 ## Log
 
+- **24 December 2026, NucleOS v0.1.99:** strands that a DNA company can make,
+  and what else changed for orders.
+  - **Addition:** two storage codecs, `yin-yang-screened` and
+    `ternary-screened`, whose strands Twist and IDT take whatever the file
+    holds: `nucle store --codec`, `migrate`, and `codec: YinYangScreened` or
+    `TernaryScreened` in NucleScript, also spelled with hyphens. The EBNF
+    gains the names, so the grammar digest changed. Nothing is stored in them
+    unasked. Releases up to v0.1.98 cannot read such files, in a pool or in an
+    archive header.
+  - **Run-time fix:** `nucle hardware order` and `export` write the files of
+    pools that say Yin-Yang or ternary in the screened form of the codec. A
+    Yin-Yang file with long runs was refused, and a ternary one could be for
+    its parity. The strands on a sheet differ from an earlier release's for
+    the same program. The output, `--json` (`codec` under `primers`) and the
+    header name the codec.
+  - A refused order of a Fountain file says that its parity is the cause and
+    what to change.
+  - `nucle bootstrap export` names files with strands past a limit of Twist or
+    IDT, and the `nucle migrate` command that writes each again in strands
+    that are not (`hard_to_make` in `--json`).
+  - **Run-time fix:** `nucle restore` gave ternary data strands the reads of
+    parity strands that start like them, and the other way round. From 10
+    simulated nanopore reads of 10 copies per strand, 86 of 200 files of 1,000
+    bytes with 8 parity strands came back, and 156 do. Reads whose strand
+    number was read wrong are placed by the rest of the strand.
+  - A block-device image without a checksum that lacks a field is refused and
+    left as it is, as a pool's state is.
+  - `store` in a pool that has given out its 65,536 primer pairs says where to
+    go on.
+  - For programs that use the library: `CodecKind` and `nucle_lang::Codec`
+    have two more variants, `OrderCheck::beyond_practice` holds the names of
+    the oligos and not their number, `nucle_ecc::pipeline` has
+    `retry_decode_written`, and `Place` and `ReedSolomon::data_per_stripe` are
+    public.
 - **24 December 2026, NucleOS v0.1.99:** a run holds itself to the promises of
   the checker.
   - `nucle run` and `nucle test` stop before a store, a delete, a `synthesise`
