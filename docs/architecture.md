@@ -2429,9 +2429,12 @@ from what a stranger put there, so the owner has to say so:
 `nucle --pool-key ... encrypt-pool --finish` takes the plain state for the pool's
 own, encrypts it and says how many files are in it.
 
-This does not protect a directory whose key files a stranger can remove too.
-What is left then is a plain pool, and a command that is given a key for it notes
-that the pool is not encrypted. If both key files are gone and the state is still
+A stranger who can remove the key files too leaves a plain pool, in which nothing
+says that it was encrypted. The owner does, by giving `--pool-key`: a pool that is
+not encrypted is refused then, before anything of it is read or written. Before,
+it was read as the owner's, with a note, and what was stored after that went to
+the disk in plain text. For `NUCLEOS_POOL_PASSPHRASE`, which can be there for other
+pools, it is a warning. If both key files are gone and the state is still
 encrypted, every command says that the key is missing and which files to put
 back. It used to say that the state does not parse.
 

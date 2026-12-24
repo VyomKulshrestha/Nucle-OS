@@ -58,7 +58,8 @@ struct Cli {
     pool_dir: Option<String>,
 
     /// Passphrase to unlock an encrypted pool (see `nucle encrypt-pool`).
-    /// Defaults to NUCLEOS_POOL_PASSPHRASE if set. Ignored (with a note)
+    /// Defaults to NUCLEOS_POOL_PASSPHRASE if set. Refused (with a warning only
+    /// for the variable)
     /// if the pool isn't actually encrypted. Note: passing this directly
     /// on the command line can leak via shell history or a process
     /// listing (`ps`) -- the environment variable is marginally safer,
@@ -786,6 +787,7 @@ fn run() {
         std::process::exit(1);
     });
     let passphrase = resolve_passphrase(cli.pool_key.as_deref());
+    KEY_BY_FLAG.store(cli.pool_key.is_some(), std::sync::atomic::Ordering::Relaxed);
     let wait = std::time::Duration::from_secs(cli.wait);
     let pool = PoolAt { dir: &pool_dir, passphrase: passphrase.as_deref(), max_files: MAX_FILES, wait };
 
@@ -817,12 +819,21 @@ fn run() {
         Commands::Pool => cmd_pool(&pool_dir, passphrase.as_deref(), cli.json),
         Commands::List { prefix } => cmd_list(prefix.as_deref().unwrap_or(""), &pool_dir, passphrase.as_deref(), cli.json),
         Commands::Capacity { max_nucleotides, unlimited } => cmd_capacity(max_nucleotides, unlimited, &pool, cli.json),
-        Commands::Audit { tail } => cmd_audit(tail, &pool_dir, cli.json),
-        Commands::ConfirmUsers { add, remove } => cmd_confirm_users(add, remove, &pool_dir, cli.json),
+        Commands::Audit { tail } => {
+            check_the_key(&pool_dir, passphrase.as_deref());
+            cmd_audit(tail, &pool_dir, cli.json)
+        }
+        Commands::ConfirmUsers { add, remove } => {
+            check_the_key(&pool_dir, passphrase.as_deref());
+            cmd_confirm_users(add, remove, &pool_dir, cli.json)
+        }
         Commands::EncryptPool { finish } => cmd_encrypt_pool(&pool, finish, cli.json),
         Commands::DecryptPool => cmd_decrypt_pool(&pool, cli.json),
         Commands::Scan { prefix } => cmd_scan(prefix.as_deref().unwrap_or(""), &pool, cli.json),
-        Commands::Serve { port, bind } => cmd_serve(&bind, port, &pool_dir, passphrase.as_deref(), cli.json),
+        Commands::Serve { port, bind } => {
+            check_the_key(&pool_dir, passphrase.as_deref());
+            cmd_serve(&bind, port, &pool_dir, passphrase.as_deref(), cli.json)
+        }
         Commands::Tenants => cmd_tenants(&resolve_base_pool_dir(cli.pool_dir.as_deref()), cli.json),
         Commands::Block { action } => cmd_block(action, cli.json),
         Commands::Bootstrap { action } => match action {
@@ -1050,8 +1061,7 @@ fn resolve_passphrase(explicit: Option<&str>) -> Option<String> {
 /// read -- shared by every command that touches the real, durable pool.
 /// `passphrase` unlocks an encrypted pool (see `nucle encrypt-pool`); a
 /// passphrase given for a pool that isn't actually encrypted is a no-op,
-/// noted rather than silently ignored, in case the caller expected it to
-/// matter.
+/// an error if it came with `--pool-key` (see [`check_the_key_is_for`]).
 fn open_pool(pool_dir: &std::path::Path, passphrase: Option<&str>) -> NucleOS {
     try_open_pool(pool_dir, passphrase).unwrap_or_else(|why| {
         eprintln!("{why}");
@@ -1061,7 +1071,7 @@ fn open_pool(pool_dir: &std::path::Path, passphrase: Option<&str>) -> NucleOS {
 
 /// The same for a command that has more to say of a failure.
 fn try_open_pool(pool_dir: &std::path::Path, passphrase: Option<&str>) -> Result<NucleOS, String> {
-    note_unused_passphrase(pool_dir, passphrase);
+    check_the_key_is_for(pool_dir, passphrase)?;
     let result = match passphrase {
         Some(p) => NucleOS::open_encrypted(pool_dir, MAX_FILES, p),
         None => NucleOS::open(pool_dir, MAX_FILES),
@@ -1080,10 +1090,36 @@ fn try_open_pool(pool_dir: &std::path::Path, passphrase: Option<&str>) -> Result
 /// Files a pool is opened for; it grows when they are used up.
 const MAX_FILES: usize = 100;
 
-fn note_unused_passphrase(pool_dir: &std::path::Path, passphrase: Option<&str>) {
-    if passphrase.is_some() && !nucle_vfs::crypto::is_encrypted(pool_dir) && nucle_vfs::crypto::key_is_gone(pool_dir).is_none() {
-        eprintln!("Note: --pool-key/NUCLEOS_POOL_PASSPHRASE given but this pool isn't encrypted; ignoring.");
+/// Whether the key for this command came from `--pool-key`.
+static KEY_BY_FLAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Refuses a pool that is not encrypted and is given a key, before anything of
+/// it is read or written. Someone may have put it in the place of one that is:
+/// it would be read as the owner's, and what is stored from then on would go to
+/// the disk in plain text. The variable can be there for other pools, so with
+/// that it is a warning.
+fn check_the_key_is_for(pool_dir: &std::path::Path, passphrase: Option<&str>) -> Result<(), String> {
+    use std::sync::atomic::Ordering::Relaxed;
+    if passphrase.is_none() || nucle_vfs::crypto::is_encrypted(pool_dir) || nucle_vfs::crypto::key_is_gone(pool_dir).is_some() {
+        return Ok(());
     }
+    let replaced = "If it should be, someone or something has replaced it: look for its state.json and key.json in a backup, and store nothing here";
+    if KEY_BY_FLAG.load(Relaxed) {
+        return Err(format!(
+            "the pool at '{}' is not encrypted, and --pool-key is for one that is. {replaced}. If not, leave out --pool-key, or run `nucle encrypt-pool` with it first",
+            pool_dir.display()
+        ));
+    }
+    eprintln!("Warning: NUCLEOS_POOL_PASSPHRASE is set, and the pool at '{}' is not encrypted. {replaced}.", pool_dir.display());
+    Ok(())
+}
+
+/// The same for a command that exits when it fails.
+fn check_the_key(pool_dir: &std::path::Path, passphrase: Option<&str>) {
+    check_the_key_is_for(pool_dir, passphrase).unwrap_or_else(|why| {
+        eprintln!("{why}");
+        std::process::exit(1);
+    });
 }
 
 /// The name that the pool has a file under which is called `given` here, or
@@ -1113,7 +1149,7 @@ fn change_pool_if<T>(pool: &PoolAt, failed: &str, nothing: &str, change: impl Fn
 
 /// The same for a command that has more to say of a failure.
 fn try_change_pool_if<T>(pool: &PoolAt, failed: &str, nothing: &str, change: impl FnOnce(&mut NucleOS) -> Result<(T, bool), String>) -> Result<T, String> {
-    note_unused_passphrase(pool.dir, pool.passphrase);
+    check_the_key_is_for(pool.dir, pool.passphrase)?;
     let change = |os: &mut NucleOS| {
         tenant::confirm()?;
         change(os)

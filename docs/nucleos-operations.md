@@ -263,6 +263,12 @@ pool is saved, with the pool version it is in, and as failed when saving was
 refused. The metrics exporter binds to localhost by default and
 reopens the pool on every scrape.
 
+`--pool-key` is for a pool that is encrypted. For any other it is refused before
+anything is read or written, since someone may have put a plain pool in the place
+of the encrypted one. `encrypt-pool` takes it. A passphrase in
+`NUCLEOS_POOL_PASSPHRASE`, which may be there for several pools, is a warning on
+standard error for one that is not encrypted.
+
 A `state.json` that is not encrypted, in a pool that is, is refused: it was not
 written with the pool's key. An `encrypt-pool` or `decrypt-pool` that was cut off
 is the exception. The pool opens with its key then, and the next save encrypts

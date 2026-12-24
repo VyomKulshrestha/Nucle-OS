@@ -53,8 +53,11 @@ pub struct Tube {
 }
 
 impl Tube {
+    /// The key is for those of the pools that are encrypted, if any is.
     pub fn read(paths: &[String], passphrase: Option<&str>) -> Result<Self, String> {
-        let parts = paths.iter().map(|path| if Path::new(path).is_dir() { read_pool(path, passphrase) } else { read_sheet(path) });
+        let is_encrypted = |path: &String| nucle_vfs::crypto::is_encrypted(Path::new(path));
+        let any = paths.iter().any(is_encrypted);
+        let parts = paths.iter().map(|path| if Path::new(path).is_dir() { read_pool(path, passphrase.filter(|_| !any || is_encrypted(path))) } else { read_sheet(path) });
         let tube = Self { parts: parts.collect::<Result<_, _>>()? };
         // Without its header, nothing says what size the next one must not
         // have, and two of one size cannot be read apart.

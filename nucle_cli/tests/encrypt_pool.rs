@@ -167,37 +167,6 @@ fn the_env_var_works_as_well_as_the_flag() {
     let _ = std::fs::remove_dir_all(&pool_dir);
 }
 
-#[test]
-fn a_passphrase_given_to_an_unencrypted_pool_is_a_harmless_noted_no_op() {
-    let pool_dir = scratch_dir("noop_passphrase_pool");
-    let src_dir = scratch_dir("noop_passphrase_src");
-    let _ = std::fs::remove_dir_all(&pool_dir);
-    let _ = std::fs::remove_dir_all(&src_dir);
-    std::fs::create_dir_all(&src_dir).unwrap();
-
-    let file = src_dir.join("a.txt");
-    std::fs::write(&file, b"data").unwrap();
-
-    Command::new(nucle_cli_bin())
-        .arg("--pool-dir").arg(&pool_dir)
-        .arg("store").arg(&file)
-        .arg("--redundancy").arg("0")
-        .output()
-        .expect("failed to spawn nucle-cli for store");
-
-    let with_unused_key = Command::new(nucle_cli_bin())
-        .arg("--pool-dir").arg(&pool_dir)
-        .arg("--pool-key").arg("nobody asked for this")
-        .arg("retrieve").arg("a.txt")
-        .output()
-        .expect("failed to spawn nucle-cli for retrieve with an unused key");
-    assert!(with_unused_key.status.success());
-    assert!(String::from_utf8_lossy(&with_unused_key.stderr).contains("isn't encrypted"));
-
-    let _ = std::fs::remove_dir_all(&pool_dir);
-    let _ = std::fs::remove_dir_all(&src_dir);
-}
-
 /// An export is the pool's files as plain DNA, whatever its state file is.
 #[test]
 fn exporting_an_encrypted_pool_says_the_strands_are_plain() {
@@ -226,7 +195,9 @@ const KEY: &str = "correct horse battery staple";
 /// Runs `nucle` with the pool's key: whether it succeeded, and all it said.
 fn with_key(pool_dir: &std::path::Path, args: &[&str]) -> (bool, String) {
     let out = Command::new(nucle_cli_bin()).arg("--pool-dir").arg(pool_dir).args(["--pool-key", KEY]).args(args).output().unwrap();
-    (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(!said.is_empty(), "{args:?} said nothing: {}", out.status);
+    (out.status.success(), said)
 }
 
 /// A pool under `dir` that holds `name` with this content.
@@ -272,6 +243,64 @@ fn a_plain_state_put_into_an_encrypted_pool_is_refused() {
     std::fs::write(&copy, &good_copy).unwrap();
     let (ok, said) = with_key(&owner, &["retrieve", "secret.txt"]);
     assert!(ok && said.contains("the owner's") && !said.contains("Warning"), "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The files of a directory with their bytes, but for what says nothing.
+fn contents(dir: &std::path::Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Default::default() };
+    entries.map(|entry| entry.unwrap().path()).filter(|path| path.is_file()).map(|path| (path.clone(), std::fs::read(path).unwrap())).collect()
+}
+
+/// Who removes the key files too can put a plain pool in the place of the
+/// encrypted one. It was read with a note, and what the owner stored after that
+/// went to the disk in plain text. Whoever gives `--pool-key` means a pool that
+/// is encrypted.
+#[test]
+fn a_key_for_a_pool_that_is_not_encrypted_is_refused_and_nothing_is_touched() {
+    let dir = scratch_dir("key_for_plain");
+    let _ = std::fs::remove_dir_all(&dir);
+    let pool = pool_with(&dir, "pool", "a.txt", "alpha");
+    assert!(with_key(&pool, &["encrypt-pool"]).0);
+    let planted = pool_with(&dir, "stranger", "a.txt", "a stranger's");
+    for name in ["key.json", "key.json.previous", "state.json.previous"] {
+        std::fs::remove_file(pool.join(name)).unwrap();
+    }
+    std::fs::copy(planted.join("state.json"), pool.join("state.json")).unwrap();
+    std::fs::write(dir.join("p.nsl"), "pool c: DnaPool { codec: Hedges, redundancy: 3x, profile: Twist }\nstore \"a.txt\" into c\n").unwrap();
+    let (file, program, out) = (dir.join("a.txt"), dir.join("p.nsl"), dir.join("out"));
+    let [file, program, out] = [&file, &program, &out].map(|path| path.to_str().unwrap());
+    let commands: &[&[&str]] = &[
+        &["store", file], &["retrieve", "a.txt"], &["retrieve", "a.txt", "-o", out], &["list"], &["--json", "list"], &["pool"], &["history", "a.txt"], &["search", "a"], &["scan"],
+        &["rename", "a.txt", "b.txt"], &["delete", "a.txt", "--confirm"], &["migrate", "a.txt", "--codec", "hedges"], &["capacity"], &["capacity", "100000"], &["audit"],
+        &["confirm-users", "--add", "me"], &["decrypt-pool"], &["bootstrap", "export", out], &["shelf-life", "--stored", "a.txt"], &["run", program], &["agent", "list files"],
+        &["agent", "store", file], &["serve", "--port", "19196"],
+    ];
+    let (before, new) = (contents(&pool), dir.join("new"));
+    for command in commands {
+        for pool in [&pool, &new] {
+            let (ok, said) = with_key(pool, command);
+            assert!(!ok && said.contains("not encrypted") && said.contains("replaced") && said.contains("leave out --pool-key") && said.contains("encrypt-pool"), "{command:?}: {said}");
+            assert!(!said.contains("a stranger's") && !said.contains("a.txt ("), "{command:?}: {said}");
+        }
+        assert_eq!(contents(&pool), before, "{command:?} changed the pool");
+        assert!(!new.exists() && !dir.join("out").exists(), "{command:?} wrote something");
+    }
+
+    // The variable may stand for several pools.
+    let with_variable = |pool: &std::path::Path, args: &[&str]| {
+        let out = Command::new(nucle_cli_bin()).env("NUCLEOS_POOL_PASSPHRASE", KEY).arg("--pool-dir").arg(pool).args(args).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    for args in [&["retrieve", "a.txt"][..], &["--json", "list"], &["store", file], &["audit"]] {
+        let (ok, printed, said) = with_variable(&planted, args);
+        assert!(ok && said.contains("Warning") && said.contains("not encrypted") && said.contains("replaced"), "{args:?}: {said}");
+        assert!(!printed.contains("Warning"), "{args:?}: {printed}");
+    }
+    // Both ways on, and commands that no pool is used in.
+    assert!(with_key(&planted, &["encrypt-pool"]).0 && with_key(&planted, &["list"]).0);
+    assert!(with_key(&new, &["encrypt-pool"]).0 && with_key(&new, &["store", file]).0);
+    assert!(with_key(&dir.join("none"), &["check", program]).0 && with_key(&dir.join("none"), &["encode", file]).0);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
