@@ -20,11 +20,11 @@ use crate::effects::{effect_satisfies_annotation, function_table, FunctionTable}
 use crate::middle::{lower_pipeline, redundancy_written, MirOp};
 use crate::names::{self, Callee, Held, Names, MAX_CALL_DEPTH};
 use crate::query::{self, StoredFile};
-use crate::recovery::{self, profile_to_hardware};
+use crate::recovery;
+use crate::simulated::{self, Channel};
 use crate::stored_name::{pool_path, stored_name};
 use crate::typeck::TypeReport;
 use crate::value::{same_kind, Closure, EvalOutcome, Failure, Value};
-use nucle_synth::noise::SimulationConfig;
 use nucle_vfs::file::DnaFile;
 use nucle_vfs::syscall::{CodecKind, NucleOS, PoolStatus};
 use std::collections::{HashMap, HashSet};
@@ -42,6 +42,11 @@ pub struct ExecutionReport {
     pub type_report: TypeReport,
     pub steps: Vec<String>,
     pub pool_status: PoolStatus,
+    /// The files, by `<pool>/<name>`, that the program only simulated. The pool
+    /// does not hold them.
+    pub simulated: Vec<String>,
+    /// Whether the program stored into the pool or deleted from it, or tried.
+    pub changed: bool,
 }
 
 impl std::fmt::Display for ExecutionReport {
@@ -53,7 +58,11 @@ impl std::fmt::Display for ExecutionReport {
         for step in &self.steps {
             writeln!(f, "{}", step)?;
         }
-        writeln!(f, "\n{}", self.pool_status)
+        writeln!(f, "\n{}", self.pool_status)?;
+        if !self.simulated.is_empty() {
+            writeln!(f, "Only simulated, and not in the pool: {}", self.simulated.join(", "))?;
+        }
+        Ok(())
     }
 }
 
@@ -91,9 +100,6 @@ pub struct ObservedEffect {
 }
 
 thread_local! {
-    /// The files, by `<pool>/<name>`, that only a `simulate store` put in
-    /// their pool. A real one is never among them.
-    static SIMULATED: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
     static RUN_TRACE: std::cell::RefCell<RunTrace> = std::cell::RefCell::new(RunTrace::default());
     static CURRENT_DECLARATION: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The ceilings of every closure call in progress, outermost first.
@@ -187,7 +193,10 @@ pub fn execute_program(
     base_dir: &Path,
 ) -> Result<ExecutionReport, String> {
     let steps = run(os, &plan.program, None, base_dir)?;
-    Ok(ExecutionReport { type_report: plan.type_report.clone(), steps, pool_status: os.dna_stat() })
+    let of_run = simulated::take();
+    let changed = of_run.changed;
+    simulated::set(of_run);
+    Ok(ExecutionReport { type_report: plan.type_report.clone(), steps, pool_status: os.dna_stat(), simulated: simulated::names(), changed })
 }
 
 /// Runs the `test` block at index `at` of `program`'s declarations, which
@@ -208,14 +217,15 @@ pub fn execute_test(os: &mut NucleOS, program: &Program, at: usize, base_dir: &P
 const RUN_STACK: usize = if cfg!(target_pointer_width = "64") { 256 << 20 } else { 64 << 20 };
 
 fn run(os: &mut NucleOS, program: &Program, test: Option<usize>, base_dir: &Path) -> Result<Vec<String>, String> {
-    let (result, trace) = std::thread::scope(|scope| {
-        let run = move || (run_on_this_thread(os, program, test, base_dir), take_run_trace());
+    let (result, trace, of_run) = std::thread::scope(|scope| {
+        let run = move || (run_on_this_thread(os, program, test, base_dir), take_run_trace(), simulated::take());
         match std::thread::Builder::new().name("nucle run".to_string()).stack_size(RUN_STACK).spawn_scoped(scope, run) {
             Ok(running) => running.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-            Err(why) => (Err(format!("could not start a thread to run the program on: {why}")), RunTrace::default()),
+            Err(why) => (Err(format!("could not start a thread to run the program on: {why}")), RunTrace::default(), Default::default()),
         }
     });
     RUN_TRACE.with(|t| *t.borrow_mut() = trace);
+    simulated::set(of_run);
     result
 }
 
@@ -230,7 +240,7 @@ fn run_on_this_thread(os: &mut NucleOS, program: &Program, test: Option<usize>, 
     RUN_TRACE.with(|t| *t.borrow_mut() = RunTrace::default());
     CEILINGS.with(|c| c.borrow_mut().clear());
     NAMES_USED.with(|n| n.borrow_mut().clear());
-    SIMULATED.with(|s| s.borrow_mut().clear());
+    simulated::take();
     let enums = |of: &[Declaration]| -> Vec<Rc<EnumDecl>> {
         of.iter().filter_map(|decl| if let Declaration::Enum(decl) = decl { Some(Rc::new(decl.clone())) } else { None }).collect()
     };
@@ -590,8 +600,9 @@ fn declared_pool<'a>(name: &str, pools: &'a HashMap<String, PoolDecl>) -> Result
 enum Source {
     /// A path on disk, as the program writes it, relative to its folder.
     Disk(String),
-    /// A file a pool already holds, by its `<pool>/<name>`.
-    Stored(String),
+    /// A file a pool already holds, by its `<pool>/<name>`, and whether it is
+    /// one a `simulate store` gave.
+    Stored(String, bool),
 }
 
 impl Source {
@@ -601,7 +612,7 @@ impl Source {
         if let FileArg::Name(name) = file {
             match env.get(name) {
                 Some(Value::Str(path)) => return Source::Disk(path.clone()),
-                Some(Value::DnaFile { filename, .. }) => return Source::Stored(filename.clone()),
+                Some(Value::DnaFile { filename, simulated, .. }) => return Source::Stored(filename.clone(), *simulated),
                 _ => {}
             }
         }
@@ -616,7 +627,10 @@ impl Source {
                 let path = resolve_source_path(base_dir, file);
                 std::fs::read(&path).map_err(|err| format!("failed to read '{}': {}", path.display(), err))
             }
-            Source::Stored(path) => os.dna_read(path).map_err(|err| format!("failed to read '{path}' back: {err}")),
+            Source::Stored(path, simulated) => {
+                let read = if simulated::is_meant(path, Some(*simulated), os) { simulated::read(path, os) } else { os.dna_read(path) };
+                read.map_err(|err| format!("failed to read '{path}' back: {err}"))
+            }
         }
     }
 
@@ -624,7 +638,7 @@ impl Source {
     fn path_in(&self, pool: &str) -> String {
         match self {
             Source::Disk(file) => pool_path(pool, file),
-            Source::Stored(path) => format!("{pool}/{}", path.split_once('/').map_or(path.as_str(), |(_, name)| name)),
+            Source::Stored(path, _) => format!("{pool}/{}", path.split_once('/').map_or(path.as_str(), |(_, name)| name)),
         }
     }
 
@@ -638,18 +652,28 @@ impl Source {
         let path = self.path_in(pool);
         let Source::Disk(file) = self else { return Ok(path) };
         let name = stored_name(file);
-        if name.contains('/') || os.catalog.contains_name(&path) || NAMES_USED.with(|n| n.borrow().contains(&path)) {
+        if name.contains('/') || os.catalog.contains_name(&path) || simulated::holds(&path) || NAMES_USED.with(|n| n.borrow().contains(&path)) {
             return Ok(path);
         }
         let suffix = format!("/{name}");
-        let mut same: Vec<String> = os.dna_list(&format!("{pool}/")).into_iter().map(|f| f.filename).filter(|f| f.ends_with(&suffix)).collect();
-        same.sort();
+        let same: Vec<String> = files_in(pool, os).into_iter().map(|f| f.filename).filter(|f| f.ends_with(&suffix)).collect();
         match same.len() {
             0 => Ok(path),
-            1 => Ok(same.remove(0)),
+            1 => Ok(same[0].clone()),
             _ => Err(format!("'{name}' could be any of these files in {pool}: {}; write its folder too", same.join(", "))),
         }
     }
+}
+
+/// The files the program finds in `pool`, by name: those it really holds, and
+/// the simulated ones without a real one of their name.
+fn files_in(pool: &str, os: &NucleOS) -> Vec<DnaFile> {
+    let prefix = format!("{pool}/");
+    let mut files: Vec<DnaFile> = os.catalog.list_prefixed(&prefix).into_iter().cloned().collect();
+    files.extend(simulated::files_in(&prefix).into_iter().filter(|file| !os.catalog.contains_name(&file.filename)));
+    files.sort_by(|a, b| a.filename.cmp(&b.filename));
+    files.dedup_by(|a, b| a.filename == b.filename);
+    files
 }
 
 /// How a store writes, from its options and its pool.
@@ -682,20 +706,21 @@ fn store_file(source: &Source, pool: &str, settings: &StoreSettings, os: &mut Nu
     let redundancy = redundancy_written(settings.profile, settings.coverage, settings.redundancy);
 
     observe(if settings.simulate { Effect::Pure } else { Effect::Synthesis }, true, path.clone());
+    let codec = codec_to_vfs_kind(settings.codec);
     let written = if settings.simulate {
-        simulate_store(&path, &data, redundancy, settings, os)
+        let channel = Channel { profile: settings.profile, coverage: settings.coverage, redundancy, codec };
+        simulated::store(&path, &data, &channel, &settings.tags, os).map(|(result, how)| (result, Some(how)))
     } else {
-        // The noisy strands of a simulated one are no version of the real file.
-        if SIMULATED.with(|s| s.borrow_mut().remove(&path)) {
-            os.dna_delete(&path)?;
-        }
-        os.dna_write_with_codec(&path, &data, redundancy, codec_to_vfs_kind(settings.codec)).map(|result| (result, None, None))
+        simulated::really_stored(&path);
+        os.dna_write_with_codec(&path, &data, redundancy, codec).and_then(|result| {
+            os.dna_tag(&path, settings.tags.clone())?;
+            Ok((result, None))
+        })
     };
-    let (result, simulated, aside) = match written {
+    let (result, simulated) = match written {
         Ok(written) => written,
         Err(msg) => return failed(steps, msg),
     };
-    os.dna_tag(&path, settings.tags.clone())?;
     NAMES_USED.with(|n| n.borrow_mut().insert(path.clone()));
     steps.push(format!("✓ {}store into {}: {}", if settings.simulate { "simulate " } else { "" }, pool, result));
     steps.extend(simulated);
@@ -712,52 +737,13 @@ fn store_file(source: &Source, pool: &str, settings: &StoreSettings, os: &mut Nu
         }
     }
     if let Some((years, storage)) = &settings.retain {
-        check_retention(aside.as_ref().unwrap_or(os), &result, storage, *years, steps)?;
+        if settings.simulate {
+            simulated::with_files(|files| check_retention(files, &result, storage, *years, steps)).unwrap_or(Ok(()))?;
+        } else {
+            check_retention(os, &result, storage, *years, steps)?;
+        }
     }
     Ok((path, data))
-}
-
-/// A `simulate store`: writes the file's strands through the noise of its
-/// pool's profile and reads them back. The noisy file is in the pool from
-/// then on, for the program to go on with, unless the pool really holds a file
-/// of that name: that one stays as it is, and the simulation is done aside.
-/// Gives back what was written, a line on how it went, and the pool it was
-/// done in if that was not the program's.
-fn simulate_store(
-    path: &str,
-    data: &[u8],
-    redundancy: usize,
-    settings: &StoreSettings,
-    os: &mut NucleOS,
-) -> Result<(nucle_vfs::syscall::WriteResult, Option<String>, Option<NucleOS>), String> {
-    let really_held = os.catalog.contains_name(path) && !SIMULATED.with(|s| s.borrow().contains(path));
-    let mut aside = really_held.then(|| NucleOS::new(1));
-    let os = aside.as_mut().unwrap_or(os);
-    // The noise is this store's alone: whatever the file system was set to
-    // before, it is set to again for the next one.
-    let before = (os.simulate_noise, os.noise_config.clone());
-    os.simulate_noise = true;
-    os.noise_config = SimulationConfig::realistic(profile_to_hardware(settings.profile), settings.coverage as u32, 42);
-    let written = os.dna_write_with_codec(path, data, redundancy, codec_to_vfs_kind(settings.codec));
-    (os.simulate_noise, os.noise_config) = before;
-    let result = written?;
-    let came_back = match os.dna_read(path) {
-        Ok(read) if read == data => "came back".to_string(),
-        Ok(_) => "came back with other contents".to_string(),
-        Err(why) => format!("did not come back ({why})"),
-    };
-    // The program has not read the file, and its pool does not say it has.
-    if let Some(manifest) = os.catalog.get_by_name_mut(path).and_then(|file| file.manifest.as_mut()) {
-        manifest.recovery_manifest = None;
-    }
-    let kept = if really_held {
-        "; the pool keeps the file it really holds under that name"
-    } else {
-        SIMULATED.with(|s| s.borrow_mut().insert(path.to_string()));
-        ""
-    };
-    let reads = if settings.coverage == 1 { "1 read".to_string() } else { format!("{} reads", settings.coverage) };
-    Ok((result, Some(format!("  simulated with {reads} per strand: '{path}' {came_back}, and no real strand was written{kept}")), aside))
 }
 
 /// `store <file> into <pool> { ... }`, as a statement or an expression.
@@ -789,7 +775,7 @@ fn exec_store(op: &StoreOp, env: &Names<Value>, pools: &HashMap<String, PoolDecl
         expect: op.options.expect_recovery_gt,
     };
     let (filename, _) = store_file(&Source::resolve(&op.file, env), &pool.name, &settings, os, base_dir, steps)?;
-    Ok(Value::DnaFile { filename, pool: pool.name.clone() })
+    Ok(Value::DnaFile { filename, pool: pool.name.clone(), simulated: op.simulate })
 }
 
 /// `delete <file> from <pool> confirm ...`, as a statement or an expression.
@@ -799,7 +785,13 @@ fn exec_delete(op: &DeleteOp, env: &Names<Value>, os: &mut NucleOS, steps: &mut 
     let deleted = pool.ok_or_else(|| holds_no_files(&op.pool)).and_then(|pool| {
         let path = source.find_in(pool, os)?;
         observe(Effect::Destructive, op.confirmed, path.clone());
-        os.dna_delete(&path).map_err(|err| match path.rsplit_once('/') {
+        // A file from another pool stands for the one of its name in this one.
+        let by_file = if let Source::Stored(from, simulated) = &source { Some(*simulated && *from == path) } else { None };
+        if simulated::is_meant(&path, by_file, os) {
+            return simulated::delete(&path).map(|result| (result, os.catalog.contains_name(&path)));
+        }
+        simulated::really_deleted(&path);
+        os.dna_delete(&path).map(|result| (result, false)).map_err(|err| match path.rsplit_once('/') {
             // A pool written by an earlier version has the file name alone.
             // It could be another file, so it is left for the program to ask
             // for by that name.
@@ -811,10 +803,13 @@ fn exec_delete(op: &DeleteOp, env: &Names<Value>, os: &mut NucleOS, steps: &mut 
     });
     let pool = pool.unwrap_or(&op.pool);
     match deleted {
-        Ok(result) => {
+        Ok((result, really_held)) => {
             NAMES_USED.with(|n| n.borrow_mut().insert(result.filename.clone()));
-            SIMULATED.with(|s| s.borrow_mut().remove(&result.filename));
-            steps.push(format!("delete from {}: removed '{}' ({} strands)", pool, result.filename, result.strands_removed));
+            steps.push(if really_held {
+                format!("delete from {}: removed the simulated '{}', and not the file the pool really holds under that name", pool, result.filename)
+            } else {
+                format!("delete from {}: removed '{}' ({} strands)", pool, result.filename, result.strands_removed)
+            });
             Ok(Value::Deleted { filename: result.filename, strands_removed: result.strands_removed })
         }
         Err(msg) => {
@@ -1081,16 +1076,15 @@ fn exec_retrieve(op: &RetrieveOp, env: &Names<Value>, os: &NucleOS, steps: &mut 
     let query = crate::middle::query_to_mir_search(&op.query);
     let pool = resolve_pool(&op.pool, env);
     let mut problem = op.query.iter().find_map(query::never_holds);
-    let mut found: Vec<&DnaFile> = Vec::new();
+    let mut found: Vec<DnaFile> = Vec::new();
     match pool {
         Some(pool) if problem.is_none() => {
             let prefix = format!("{pool}/");
-            found = os.catalog.list_prefixed(&prefix);
+            found = files_in(pool, os);
             found.retain(|file| {
                 let file = StoredFile { name: &file.filename[prefix.len()..], size: file.size, stored_at: file.created_at, tags: &file.tags };
                 op.query.iter().all(|condition| query::holds(condition, &file).unwrap_or(false))
             });
-            found.sort_by(|a, b| a.filename.cmp(&b.filename));
         }
         Some(_) => {}
         None => problem = Some(holds_no_files(&op.pool)),
@@ -1229,13 +1223,11 @@ fn run_files_loop(
 ) -> Result<(), Failure> {
     let named = for_decl.files_of.as_deref().unwrap_or_default();
     let pool = resolve_pool(named, env);
-    let mut names: Vec<String> = pool.map_or_else(Vec::new, |pool| os.dna_list(&format!("{pool}/"))).into_iter().map(|info| info.filename).collect();
+    let names: Vec<String> = pool.map_or_else(Vec::new, |pool| files_in(pool, os)).into_iter().map(|file| file.filename).collect();
     let pool = pool.unwrap_or(named).to_string();
-    names.sort();
-    names.dedup();
     steps.push(format!("for {} in files of {pool}: {} file(s)", for_decl.binding, names.len()));
     for filename in names {
-        let mut scope = names::in_pass(env, &for_decl.binding, Value::DnaFile { filename, pool: pool.clone() });
+        let mut scope = names::in_pass(env, &for_decl.binding, Value::DnaFile { filename, pool: pool.clone(), simulated: false });
         exec_function_body(&for_decl.body, &mut scope, funcs, pools, os, base_dir, steps).into_value()?;
     }
     Ok(())

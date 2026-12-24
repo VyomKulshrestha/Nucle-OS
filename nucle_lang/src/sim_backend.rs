@@ -6,7 +6,7 @@ use crate::middle::{lower_pipeline, lower_program, query_to_mir_search, redundan
 use crate::names::{self, first_name, Callee, Names, MAX_CALL_DEPTH};
 use crate::stored_name::stored_name;
 use crate::typeck::TypeReport;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -64,7 +64,7 @@ pub fn compile_simulation(program: Program, type_report: TypeReport) -> Simulati
         followed: 0,
         depth: 0,
         unsure: false,
-        files: Some(BTreeSet::new()),
+        files: Some(BTreeMap::new()),
     };
     let mut scope = Names::new();
     for declaration in &program.declarations {
@@ -119,7 +119,15 @@ struct Planner<'p> {
     unsure: bool,
     /// The files stored so far, as `(pool, name)`, for loops over them. `None`
     /// once that hangs on something unknown.
-    files: Option<BTreeSet<(String, String)>>,
+    files: Option<BTreeMap<(String, String), InPool>>,
+}
+
+/// Whether a file is really in its pool, and whether it is there as a simulated
+/// one (see `simulated`).
+#[derive(Default, Clone, Copy)]
+struct InPool {
+    real: bool,
+    simulated: bool,
 }
 
 /// What a name holds.
@@ -127,8 +135,9 @@ struct Planner<'p> {
 enum Held<'p> {
     /// A file on disk, or any string.
     Text(String),
-    /// A file in a pool, by the name it has there.
-    Stored(String),
+    /// A file in a pool, by the name it has there, and whether a simulated
+    /// store gave it.
+    Stored(String, bool),
     Pool(&'p PoolDecl),
     Closure(Rc<Literal<'p>>),
     Variant(&'p str, Option<Rc<Held<'p>>>),
@@ -142,7 +151,7 @@ impl Held<'_> {
     fn key(&self) -> String {
         match self {
             Held::Text(path) => format!("{path:?}"),
-            Held::Stored(name) => format!("stored {name:?}"),
+            Held::Stored(name, simulated) => format!("stored {name:?} {simulated}"),
             Held::Pool(pool) => format!("pool {}", pool.name),
             Held::Closure(closure) => format!("{:p}", closure.body),
             Held::Variant(variant, None) => variant.to_string(),
@@ -201,14 +210,14 @@ impl<'p> Planner<'p> {
             Declaration::For(for_decl) => {
                 let pool = self.pool(for_decl.files_of.as_deref().unwrap_or_default(), scope).map(|pool| pool.name.clone());
                 if let (Some(pool), Some(files)) = (&pool, &self.files) {
-                    let names: Vec<String> = files.iter().filter(|(of, _)| of == pool).map(|(_, name)| name.clone()).collect();
+                    let names: Vec<String> = files.keys().filter(|(of, _)| of == pool).map(|(_, name)| name.clone()).collect();
                     for name in names {
-                        self.block(&for_decl.body, &mut names::in_pass(scope, &for_decl.binding, Held::Stored(name)));
+                        self.block(&for_decl.body, &mut names::in_pass(scope, &for_decl.binding, Held::Stored(name, false)));
                     }
                 } else {
                     // Once, for files that only the run knows.
                     let around = std::mem::replace(&mut self.unsure, true);
-                    let each = Held::Stored(format!("(each file in {})", pool.unwrap_or_else(|| "the pool".to_string())));
+                    let each = Held::Stored(format!("(each file in {})", pool.unwrap_or_else(|| "the pool".to_string())), false);
                     self.block(&for_decl.body, &mut names::in_pass(scope, &for_decl.binding, each));
                     self.unsure = around;
                 }
@@ -380,7 +389,7 @@ impl<'p> Planner<'p> {
         match file {
             FileArg::Quoted(path) => Held::Text(path.clone()),
             FileArg::Name(name) => match scope.get(name) {
-                Some(held @ (Held::Text(_) | Held::Stored(_))) => held.clone(),
+                Some(held @ (Held::Text(_) | Held::Stored(..))) => held.clone(),
                 _ => Held::Text(first_name(name).to_string()),
             },
         }
@@ -419,9 +428,14 @@ impl<'p> Planner<'p> {
         if self.unsure {
             self.files = None;
         } else if let Some(files) = &mut self.files {
-            files.insert((pool.to_string(), name.clone()));
+            let file = files.entry((pool.to_string(), name.clone())).or_default();
+            if simulate {
+                file.simulated = true;
+            } else {
+                *file = InPool { real: true, simulated: false };
+            }
         }
-        Held::Stored(name)
+        Held::Stored(name, simulate)
     }
 
     fn delete(&mut self, op: &DeleteOp, scope: &Names<Held<'p>>) {
@@ -429,9 +443,17 @@ impl<'p> Planner<'p> {
         let pool = self.pool(&op.pool, scope).map_or_else(|| first_name(&op.pool).to_string(), |pool| pool.name.clone());
         self.steps.push(SimulationStep::Delete { file: file_name(&file), pool: pool.clone(), hardware_free: true });
         // One it does not find may be the end of a longer name, or fail.
-        let found = self.files.as_mut().is_some_and(|files| files.remove(&(pool, kept_as(&file))));
-        if self.unsure || !found {
+        let key = (pool, kept_as(&file));
+        let found = self.files.as_mut().and_then(|files| files.remove(&key));
+        let Some(found) = found.filter(|_| !self.unsure) else {
             self.files = None;
+            return;
+        };
+        // The file a simulated store gave leaves a real one where it is.
+        if matches!(file, Held::Stored(_, true)) && found.simulated && found.real {
+            if let Some(files) = &mut self.files {
+                files.insert(key, InPool { real: true, simulated: false });
+            }
         }
     }
 
@@ -449,7 +471,7 @@ fn literal<'p>(own: Option<&'p str>, params: &'p [FnParam], return_type: &'p Typ
 /// already in a pool.
 fn file_name(file: &Held) -> String {
     match file {
-        Held::Text(text) | Held::Stored(text) => text.clone(),
+        Held::Text(text) | Held::Stored(text, _) => text.clone(),
         _ => "an unknown file".to_string(),
     }
 }

@@ -1062,8 +1062,13 @@ fn note_unused_passphrase(pool_dir: &std::path::Path, passphrase: Option<&str>) 
 /// `nucle_vfs::update`). If any of that fails it prints why, and that
 /// `nothing` was done, and exits: `failed` is what the message starts with.
 fn change_pool<T>(pool: &PoolAt, failed: &str, nothing: &str, change: impl FnOnce(&mut NucleOS) -> Result<T, String>) -> T {
+    change_pool_if(pool, failed, nothing, |os| change(os).map(|value| (value, true)))
+}
+
+/// The same for a command that may change nothing, and says so.
+fn change_pool_if<T>(pool: &PoolAt, failed: &str, nothing: &str, change: impl FnOnce(&mut NucleOS) -> Result<(T, bool), String>) -> T {
     note_unused_passphrase(pool.dir, pool.passphrase);
-    let why = match nucle_vfs::update::update(*pool, change) {
+    let why = match nucle_vfs::update::update_if(*pool, change) {
         Ok(done) => {
             if let Some(notice) = done.recovery_notice {
                 eprintln!("Warning: {}", notice);
@@ -2428,11 +2433,20 @@ fn cmd_run(source: &str, pool: Option<&PoolAt>) {
         }
         return;
     };
-    let report = change_pool(pool, "NucleScript failed", "nothing the program did was saved", |os| {
-        run(os).map_err(|e| format!("{e}\nNothing the program did was saved: the pool at '{}' is as it was before the run.", pool.dir.display()))
+    let report = change_pool_if(pool, "NucleScript failed", "nothing the program did was saved", |os| {
+        run(os)
+            .map(|report| {
+                let changed = report.changed;
+                (report, changed)
+            })
+            .map_err(|e| format!("{e}\nNothing the program did was saved: the pool at '{}' is as it was before the run.", pool.dir.display()))
     });
     println!("{report}");
-    println!("What this run did is saved in the pool at '{}'.", pool.dir.display());
+    if report.changed {
+        println!("What this run did is saved in the pool at '{}'.", pool.dir.display());
+    } else {
+        println!("This run changed nothing in the pool at '{}'.", pool.dir.display());
+    }
 }
 
 fn cmd_doc(source: &str, output: Option<OutputFile>) {

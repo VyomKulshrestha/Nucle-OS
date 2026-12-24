@@ -485,11 +485,18 @@ at `coverage` reads per strand, and reads them back. The run says whether the
 file came back. No real strand is written, and exports and orders leave the
 store out.
 
-The program goes on with the noisy file: `retrieve` and `files of` find it,
-`delete` removes it, and the `DnaFile` it gives can be stored on, if it came
-back. A file the program has really stored under the same name is not replaced:
-the simulation is done aside, and the pool keeps the real one. A real store
-after a simulated one replaces it.
+The pool never holds a simulated file, whether it is in memory or kept with
+`nucle --pool-dir DIR run`: the run's last lines name the files that were only
+simulated. Until then the program goes on with one as with any other.
+`retrieve` and `files of` find it, `delete` removes it, and the `DnaFile` it
+gives can be stored on. That stores what came back from the noisy strands, and
+fails if nothing did, unless the pool really holds the same file.
+
+A file the pool really holds under the same name stays as it is, and is the one
+`retrieve` and `files of` find. The `DnaFile` a simulated store gave is still
+the simulated file, and so is the name, unless the program has really stored
+the file itself. So a program that simulates a file and deletes it does not
+delete a real one that an earlier run left.
 
 `expect recovery` asks how often the file comes back. The checker warns of a
 target that the reads and the parity cannot meet

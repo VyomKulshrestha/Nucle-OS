@@ -122,3 +122,73 @@ fn runs_on_one_pool_take_turns() {
     assert_eq!(names(&dir), ["hot/a.txt", "hot/b.txt", "hot/c.txt"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Every file in the pool's directory, with its contents.
+fn everything_in(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()).filter(|path| path.is_file()).collect();
+    files.sort();
+    files.into_iter().map(|path| (path.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(&path).unwrap())).collect()
+}
+
+/// A simulated store became the file's second version in the pool on disk,
+/// noise included, and the current one.
+#[test]
+fn nothing_simulated_is_written_to_a_kept_pool() {
+    let dir = scratch("simulated");
+    let store = program(&dir, "store.nsl", "store \"a.txt\" into hot\nstore \"b.txt\" into hot");
+    assert!(nucle(&dir, &["--pool-dir", "kept", "run", &store]).status.success());
+    let mut before = everything_in(&dir.join("kept"));
+    assert!(before.iter().any(|(name, _)| name == "state.json"));
+    for (i, body) in [
+        "simulate store \"a.txt\" into hot { coverage: 5x }",
+        "simulate store \"a.txt\" into hot { coverage: 1x }\nsimulate store \"c.txt\" into hot { coverage: 5x }\nretrieve from hot",
+        "simulate store \"a.txt\" into hot { coverage: 5x }\ndelete \"a.txt\" from hot confirm physical_key",
+        "simulate store \"c.txt\" into hot { coverage: 5x }\nfor f in files of hot {\n    simulate store f into hot { coverage: 5x }\n}",
+        "retrieve from hot",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let simulates = program(&dir, &format!("{i}.nsl"), body);
+        let ran = nucle(&dir, &["--pool-dir", "kept", "run", &simulates]);
+        assert!(ran.status.success(), "{}", text(&ran));
+        let after = everything_in(&dir.join("kept"));
+        for ((name, was), (_, is)) in before.iter().zip(&after) {
+            // Reading a real file to simulate a store of it is a read, which
+            // the log has. Nothing else is there.
+            let added = is.strip_prefix(&was[..]).map(|added| String::from_utf8_lossy(added).into_owned());
+            let only_reads = i == 3 && name.starts_with("audit") && added.is_some_and(|added| added.lines().count() == 2 && added.lines().all(|line| line.contains("\"read\"")));
+            assert!(is == was || only_reads, "{name} is not what it was after {body}: {}", text(&ran));
+        }
+        assert_eq!(after.len(), before.len());
+        before = after;
+        let said = String::from_utf8_lossy(&ran.stdout).trim_end().to_string();
+        let last: Vec<&str> = said.lines().rev().take(3).collect();
+        assert!(last[0].contains("changed nothing in the pool at 'kept'"), "{said}");
+        let named = last.iter().find(|line| line.starts_with("Only simulated, and not in the pool: "));
+        let expected = match i {
+            0 => Some("hot/a.txt"),
+            1 => Some("hot/a.txt, hot/c.txt"),
+            3 => Some("hot/a.txt, hot/b.txt, hot/c.txt"),
+            _ => None,
+        };
+        assert_eq!(named.map(|line| line.rsplit_once(": ").unwrap().1), expected, "{said}");
+    }
+
+    // A program that also stores is saved, without what it simulated.
+    let both = program(&dir, "both.nsl", "simulate store \"a.txt\" into hot { coverage: 5x }\nsimulate store \"b.txt\" into hot { coverage: 5x }\nstore \"c.txt\" into hot\nstore \"b.txt\" into hot");
+    let ran = nucle(&dir, &["--pool-dir", "kept", "run", &both]);
+    assert!(ran.status.success() && text(&ran).contains("Only simulated, and not in the pool: hot/a.txt\n") && text(&ran).contains("saved in the pool at 'kept'"), "{}", text(&ran));
+    assert_eq!(names(&dir), ["hot/a.txt", "hot/b.txt", "hot/c.txt"]);
+    for (file, versions) in [("hot/a.txt", 1), ("hot/b.txt", 2), ("hot/c.txt", 1)] {
+        let history = nucle(&dir, &["--pool-dir", "kept", "--json", "history", file]);
+        let history: serde_json::Value = serde_json::from_slice(&history.stdout).unwrap();
+        assert_eq!(history.as_array().map(Vec::len), Some(versions), "{file}: {history}");
+        assert_eq!(nucle(&dir, &["--pool-dir", "kept", "retrieve", file]).stdout, format!("content of {}", &file[4..]).into_bytes());
+    }
+    // Neither the log nor the primer pairs know of a simulation.
+    let audit = text(&nucle(&dir, &["--pool-dir", "kept", "audit"]));
+    let written: Vec<&str> = audit.lines().filter(|line| line.contains("hot/a.txt") && line.contains("write")).collect();
+    assert_eq!(written.len(), 1, "{audit}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

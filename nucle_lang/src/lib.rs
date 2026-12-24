@@ -23,6 +23,8 @@ pub mod probabilistic;
 pub mod query;
 mod recovery;
 pub mod sim_backend;
+#[cfg(feature = "runtime")]
+mod simulated;
 pub mod stdlib;
 pub mod stored_name;
 #[cfg(feature = "runtime")]
@@ -49,6 +51,8 @@ pub use lexer::{Lexer, Token, TokenKind};
 pub use parser::Parser;
 pub use playground::{analyze_source, PlaygroundDiagnostic, PlaygroundReport};
 pub use stored_name::pool_path;
+#[cfg(feature = "runtime")]
+pub use simulated::take_simulated_files;
 pub use sim_backend::{compile_simulation, SimulationPlan, SimulationStep};
 #[cfg(feature = "runtime")]
 pub use test_runner::{run_tests, TestFailure, TestResult, TestRunReport};

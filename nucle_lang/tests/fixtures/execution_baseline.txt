@@ -163,24 +163,24 @@ NucleScript diagnostics:
 8:1: warning [E-STORE-UNSATISFIABLE-RECOVERY]: expect recovery > 99.9% cannot be met for a file of more than about 47 strands of data: at 1x coverage about 4.7% of the strands of 'field_pool' (Nanopore) get no read, and it has 8 parity strands a stripe to make up for them; raise `coverage`, or plan the parity with `nucle parity`
 
 ✓ simulate store into field_pool: Stored 'field_pool/sample_a.txt' (30 bytes → 2 data + 8 parity = 10 strands, 5.00× redundancy, primer=P0000, version=1)
-  simulated with 1 read per strand: 'field_pool/sample_a.txt' did not come back (codec decoding failed: decoding error: the first strands, which hold the file's length, are missing or damaged; it was decoded 52 more times with other strands taken as lost, which is every retry there is), and no real strand was written
+  simulated with 1 read per strand: 'field_pool/sample_a.txt' did not come back (codec decoding failed: decoding error: the first strands, which hold the file's length, are missing or damaged; 1 of 1 stripes had more damage than their parity can correct; decoded 52 more times with other strands taken as lost, which is every retry there is), and no real strand was written
 
 ╔══════════════════════════════════════╗
 ║         NucleOS Pool Status          ║
 ╠══════════════════════════════════════╣
-║ Files:               1               ║
-║ Total strands:      10               ║
-║ Data strands:        2               ║
-║ Parity strands:      8               ║
-║ Nucleotides:      2035               ║
-║ Avg strand len:    204 nt            ║
-║ Redundancy:      5.00×              ║
+║ Files:               0               ║
+║ Total strands:       0               ║
+║ Data strands:        0               ║
+║ Parity strands:      0               ║
+║ Nucleotides:         0               ║
+║ Avg strand len:      0 nt            ║
+║ Redundancy:      0.00×              ║
 ║ Encrypted:          no               ║
 ╟──────────────────────────────────────╢
 ║ Files:                               ║
-║   field_pool/sample_a.txt (ID: archive-fe0e, 30 B, 2d+8p strands, 5.0×)
 ╚══════════════════════════════════════╝
 
+Only simulated, and not in the pool: field_pool/sample_a.txt
 
 === END nanopore_recovery_warning.nsl ===
 === pipeline_backup.nsl === OK
@@ -303,19 +303,19 @@ NucleScript diagnostics:
 ╔══════════════════════════════════════╗
 ║         NucleOS Pool Status          ║
 ╠══════════════════════════════════════╣
-║ Files:               1               ║
-║ Total strands:      59               ║
-║ Data strands:       19               ║
-║ Parity strands:     40               ║
-║ Nucleotides:     11989               ║
-║ Avg strand len:    203 nt            ║
-║ Redundancy:      3.11×              ║
+║ Files:               0               ║
+║ Total strands:       0               ║
+║ Data strands:        0               ║
+║ Parity strands:      0               ║
+║ Nucleotides:         0               ║
+║ Avg strand len:      0 nt            ║
+║ Redundancy:      0.00×              ║
 ║ Encrypted:          no               ║
 ╟──────────────────────────────────────╢
 ║ Files:                               ║
-║   archive/sample_a.txt (ID: archive-7fef, 30 B, 2d+4p strands, 3.0×)
 ╚══════════════════════════════════════╝
 
+Only simulated, and not in the pool: archive/sample_a.txt
 
 === END simulate_store.nsl ===
 === store.nsl === OK

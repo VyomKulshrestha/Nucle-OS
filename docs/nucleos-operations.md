@@ -122,6 +122,11 @@ earlier runs and commands stored, and a file stored again becomes its next
 version. `NUCLEOS_POOL_DIR` and the default `.nucleos/` do not count: a run is
 kept only if the command says where.
 
+What a program only simulates (`simulate store`) is not kept: no strand, no
+version, no primer pair and no line in the audit log. The run's last lines name
+those files. A program that neither stores nor deletes for real leaves the pool
+unsaved, and `state.json` as it was.
+
 A run is one change to the pool. It waits its turn like a `store`, holds the
 pool until it ends, and is saved as a whole at the end. If a statement fails,
 the run stops there and nothing it did is saved, deletes included: the pool is

@@ -37,7 +37,8 @@ pub enum Value {
     /// The `Ok(T)` payload of a successful `store` expression --
     /// `nucle_vfs::syscall::WriteResult`'s filename/pool, not the full
     /// struct (nothing downstream needs more than this today).
-    DnaFile { filename: String, pool: String },
+    /// `simulated` if a `simulate store` gave it.
+    DnaFile { filename: String, pool: String, simulated: bool },
     /// The `Ok(T)` payload of a successful `delete` expression.
     Deleted { filename: String, strands_removed: usize },
     /// `Void`'s one runtime inhabitant.

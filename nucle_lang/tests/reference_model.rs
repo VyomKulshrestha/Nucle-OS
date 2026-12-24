@@ -24,7 +24,7 @@
 //! `NSL_MODEL_PROGRAMS` runs more of them than CI's 150.
 
 use nucle_codec::stable_rng::StableRng;
-use nucle_lang::{compile, execute_program, take_run_trace, Effect};
+use nucle_lang::{compile, execute_program, take_run_trace, take_simulated_files, Effect};
 use nucle_vfs::syscall::NucleOS;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -322,8 +322,9 @@ const SIMULATED_COVERAGE: usize = 3;
 enum Val {
     /// A path on disk.
     Path(String),
-    /// A file in a pool, by the pool and its name there.
-    Stored(String, String),
+    /// A file in a pool, by the pool and its name there, and whether a
+    /// simulated store gave it.
+    Stored(String, String, bool),
     Pool(String),
     Closure(Rc<(Params, Vec<Stmt>, Env)>),
     /// Nothing a store or delete can use.
@@ -349,7 +350,6 @@ fn held_by_loop(name: &str) -> String {
 struct Version {
     bytes: Vec<u8>,
     parity: usize,
-    simulated: bool,
 }
 
 /// The message does not matter, only that something failed.
@@ -358,8 +358,12 @@ struct Failed;
 struct Model<'a> {
     disk: &'a HashMap<String, Vec<u8>>,
     functions: HashMap<&'a str, &'a Function>,
-    /// The files in the pools, `<pool>/<name>`, each with its versions.
+    /// The files in the pools, `<pool>/<name>`, each with its versions, and
+    /// apart from them the simulated ones.
     pools: BTreeMap<String, Vec<Version>>,
+    simulated: BTreeMap<String, Vec<Version>>,
+    /// Every one the program has really stored, and not deleted since.
+    stored: HashSet<String>,
     did: Vec<String>,
     /// Every `<pool>/<name>` the program has stored under or deleted.
     known: HashSet<String>,
@@ -393,7 +397,11 @@ impl<'a> Model<'a> {
     fn store(&mut self, file: &Val, pool: &str, parity: Option<usize>, simulate: bool) -> Result<Val, Failed> {
         let (bytes, name) = match file {
             Val::Path(path) => (self.disk.get(path).ok_or(Failed)?.clone(), Self::name_in_pool(path)),
-            Val::Stored(from, name) => (self.pools.get(&format!("{from}/{name}")).and_then(|v| v.last()).ok_or(Failed)?.bytes.clone(), name.clone()),
+            Val::Stored(from, name, simulated) => {
+                let path = format!("{from}/{name}");
+                let files = if self.is_simulated(&path, Some(*simulated)) { &self.simulated } else { &self.pools };
+                (files.get(&path).and_then(|v| v.last()).ok_or(Failed)?.bytes.clone(), name.clone())
+            }
             _ => unreachable!("not a file"),
         };
         let Some((_, default)) = POOLS.iter().find(|(declared, _)| *declared == pool) else {
@@ -408,30 +416,48 @@ impl<'a> Model<'a> {
         self.known.insert(target.clone());
         // A simulated store leaves a file that is really there as it is, and a
         // real one takes the place of a simulated one.
-        let versions = self.pools.entry(target).or_default();
-        match versions.last() {
-            Some(last) if simulate && !last.simulated => {}
-            last => {
-                if !simulate && last.is_some_and(|last| last.simulated) {
-                    versions.clear();
-                }
-                versions.push(Version { bytes, parity, simulated: simulate });
-            }
+        if simulate {
+            self.simulated.entry(target).or_default().push(Version { bytes, parity });
+        } else {
+            self.simulated.remove(&target);
+            self.stored.insert(target.clone());
+            self.pools.entry(target).or_default().push(Version { bytes, parity });
         }
-        Ok(Val::Stored(pool.to_string(), name))
+        Ok(Val::Stored(pool.to_string(), name, simulate))
+    }
+
+    /// Whether a path stands for the simulated file of that name: always if a
+    /// simulated store gave it, unless a real store has followed; a name does
+    /// unless the program has really stored the file; and one from a loop over a
+    /// pool's files only if there is no real one.
+    fn is_simulated(&self, path: &str, given: Option<bool>) -> bool {
+        match given {
+            Some(true) => self.simulated.contains_key(path) || !self.stored.contains(path),
+            Some(false) => self.simulated.contains_key(path) && !self.pools.contains_key(path),
+            None => self.simulated.contains_key(path) && !self.stored.contains(path),
+        }
+    }
+
+    /// Every file there is to find, by name.
+    fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.pools.keys().chain(self.simulated.keys()).cloned().collect();
+        names.sort();
+        names.dedup();
+        names
     }
 
     fn delete(&mut self, file: &Val, pool: &str) -> Result<(), Failed> {
         let mut target = match file {
             Val::Path(path) => format!("{pool}/{}", Self::name_in_pool(path)),
-            Val::Stored(_, name) => format!("{pool}/{name}"),
+            Val::Stored(_, name, _) => format!("{pool}/{name}"),
             _ => unreachable!("not a file"),
         };
         // A bare name the program never stored under may be the base name
         // of the one file that has it.
         if let Val::Path(path) = file {
-            if !path.contains('/') && !self.pools.contains_key(&target) && !self.known.contains(&target) {
-                let same: Vec<&String> = self.pools.keys().filter(|k| k.starts_with(&format!("{pool}/")) && k.ends_with(&format!("/{path}"))).collect();
+            let names = self.names();
+            if !path.contains('/') && !names.contains(&target) && !self.known.contains(&target) {
+                let same: Vec<&String> = names.iter().filter(|k| k.starts_with(&format!("{pool}/")) && k.ends_with(&format!("/{path}"))).collect();
                 match same[..] {
                     [] => {}
                     [only] => target = only.clone(),
@@ -440,7 +466,14 @@ impl<'a> Model<'a> {
             }
         }
         self.did.push(format!("delete {target}"));
-        self.pools.remove(&target).ok_or(Failed)?;
+        let given = if let Val::Stored(from, _, simulated) = file { Some(*simulated && from == pool) } else { None };
+        if self.is_simulated(&target, given) {
+            self.simulated.remove(&target).ok_or(Failed)?;
+        } else {
+            self.simulated.remove(&target);
+            self.stored.remove(&target);
+            self.pools.remove(&target).ok_or(Failed)?;
+        }
         self.known.insert(target);
         Ok(())
     }
@@ -503,11 +536,11 @@ impl<'a> Model<'a> {
                 }
                 Stmt::ForFilesOf { var, pool, body } => {
                     let pool = self.pool(pool, env);
-                    let names: Vec<String> = self.pools.keys().filter_map(|k| k.strip_prefix(&format!("{pool}/")).map(str::to_string)).collect();
+                    let names: Vec<String> = self.names().iter().filter_map(|k| k.strip_prefix(&format!("{pool}/")).map(str::to_string)).collect();
                     for name in names {
                         // Names the body binds end with the loop.
                         let mut inner = env.clone();
-                        set(&mut inner, var, Val::Stored(pool.clone(), name));
+                        set(&mut inner, var, Val::Stored(pool.clone(), name, false));
                         self.run(body, &mut inner)?;
                     }
                 }
@@ -1202,6 +1235,8 @@ fn compare(program: &Program, bench: &Bench) -> Result<Vec<String>, String> {
         disk: &bench.disk,
         functions: program.functions.iter().map(|f| (f.name.as_str(), f)).collect(),
         pools: BTreeMap::new(),
+        simulated: BTreeMap::new(),
+        stored: HashSet::new(),
         did: Vec::new(),
         known: HashSet::new(),
         nonsense: false,
@@ -1236,14 +1271,21 @@ fn compare(program: &Program, bench: &Bench) -> Result<Vec<String>, String> {
     if !trace.faults.is_empty() {
         return Err(format!("type faults: {:?}", trace.faults));
     }
-    let mut held: Vec<String> = os.dna_list("").into_iter().map(|f| f.filename).collect();
-    held.sort();
-    let expected: Vec<String> = model.pools.keys().cloned().collect();
-    if held != expected {
-        return Err(format!("the pools hold {held:?}, not {expected:?}"));
+    let aside = take_simulated_files();
+    let names_of = |files: Option<&NucleOS>| {
+        let mut names: Vec<String> = files.map(|files| files.dna_list("")).unwrap_or_default().into_iter().map(|f| f.filename).collect();
+        names.sort();
+        names
+    };
+    for (files, expected, simulated) in [(Some(&os), &model.pools, false), (aside.as_ref(), &model.simulated, true)] {
+        let (held, expected) = (names_of(files), expected.keys().cloned().collect::<Vec<_>>());
+        if held != expected {
+            return Err(format!("the {} files are {held:?}, not {expected:?}", if simulated { "simulated" } else { "real" }));
+        }
     }
-    for (name, versions) in &model.pools {
-        let file = os.catalog.get_by_name(name).unwrap().clone();
+    let every = model.pools.iter().map(|(name, versions)| (name, versions, false)).chain(model.simulated.iter().map(|(name, versions)| (name, versions, true)));
+    for (name, versions, simulated) in every {
+        let file = if simulated { aside.as_ref().unwrap() } else { &os }.catalog.get_by_name(name).unwrap().clone();
         let last = versions.last().unwrap();
         if file.version as usize != versions.len() {
             return Err(format!("{name} is version {}, not {}", file.version, versions.len()));
@@ -1252,8 +1294,8 @@ fn compare(program: &Program, bench: &Bench) -> Result<Vec<String>, String> {
             return Err(format!("{name} has parity {}, not {}", file.rs_parity_per_stripe, last.parity));
         }
         let noisy = file.manifest.as_ref().is_some_and(|m| m.simulation_assumptions.is_some());
-        if noisy != last.simulated {
-            return Err(format!("{name} {} through the noise model, and its store {} simulated", if noisy { "went" } else { "did not go" }, if last.simulated { "was" } else { "was not" }));
+        if noisy != simulated {
+            return Err(format!("{name} {} through the noise model, and its store {} simulated", if noisy { "went" } else { "did not go" }, if simulated { "was" } else { "was not" }));
         }
         // Reading the file back would check this too, and take most of the
         // test's time.

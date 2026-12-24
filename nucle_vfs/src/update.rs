@@ -54,6 +54,12 @@ pub enum UpdateError {
 /// Applies `change` to the pool and saves it. If this returns an error, the
 /// pool is what it was, and the audit log says that the change was not saved.
 pub fn update<T>(at: PoolAt, change: impl FnOnce(&mut NucleOS) -> Result<T, String>) -> Result<Updated<T>, UpdateError> {
+    update_if(at, |os| change(os).map(|value| (value, true)))
+}
+
+/// The same for a change that may turn out to be none, which it says itself:
+/// then nothing is saved, and the pool's files stay what they are.
+pub fn update_if<T>(at: PoolAt, change: impl FnOnce(&mut NucleOS) -> Result<(T, bool), String>) -> Result<Updated<T>, UpdateError> {
     std::fs::create_dir_all(at.dir).map_err(|e| UpdateError::Open(format!("failed to create pool directory '{}': {e}", at.dir.display())))?;
     let lock = at.dir.join(LOCK_FILE_NAME);
     let mut change = Some(change);
@@ -69,14 +75,17 @@ pub fn update<T>(at: PoolAt, change: impl FnOnce(&mut NucleOS) -> Result<T, Stri
     turn(at.wait, Some(&seen))?.unwrap_or(Err(UpdateError::Busy(at.wait)))
 }
 
-fn apply<T>(at: PoolAt, seen: Option<&BTreeMap<String, Vec<String>>>, change: impl FnOnce(&mut NucleOS) -> Result<T, String>) -> Result<Updated<T>, UpdateError> {
+fn apply<T>(at: PoolAt, seen: Option<&BTreeMap<String, Vec<String>>>, change: impl FnOnce(&mut NucleOS) -> Result<(T, bool), String>) -> Result<Updated<T>, UpdateError> {
     let mut os = NucleOS::open_as(at.dir, at.max_files, at.passphrase, true).map_err(UpdateError::Open)?;
     let recovery_notice = os.recovery_notice().map(str::to_string);
     let before = os.catalog.ids();
-    let value = change(&mut os).map_err(|e| {
+    let (value, changed) = change(&mut os).map_err(|e| {
         os.give_up(&format!("the command failed: {e}"));
         UpdateError::Refused(e)
     })?;
+    if !changed {
+        return Ok(Updated { value, recovery_notice });
+    }
     if let Some(seen) = seen {
         let after = os.catalog.ids();
         let touched = before.keys().chain(after.keys()).filter(|name| before.get(*name) != after.get(*name));
