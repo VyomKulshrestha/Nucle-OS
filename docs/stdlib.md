@@ -69,6 +69,7 @@ let recovered: Pool<Recovered> = consensus_vote(noisy, coverage: 10x)
 |------|-------|---------|
 | `E-CONSENSUS-INVALID-SOURCE` | error | `source` isn't a probabilistic pool binding. |
 | `E-CONSENSUS-NOOP-COVERAGE` | warning | `coverage: 1x` -- voting across a single copy doesn't reduce the error budget at all. |
+| `E-CONSENSUS-REPEATED` | warning | `source` is a consensus already. Its reads are used up, so the result has the error rate `source` has. |
 
 (`E-FUNCTION-ARITY`/`E-FUNCTION-UNDECLARED` apply too, exactly as they
 would for a miscalled user function -- see [`docs/errors.md`](errors.md).)

@@ -305,7 +305,7 @@ fn a_simulation_cleaner_than_its_pool_is_warned_of() {
     accepts("let a: Pool<Twist> = synthesise archive via Twist confirm synthesis\nlet b: Pool<Illumina> = sequence archive via Illumina confirm sequencing\n");
 }
 
-/// Pools sent through functions at random, with the rate each should have
+/// Pools sent through functions and closures at random, with the rate each should have
 /// worked out here from the measured consensus curve alone. The checker has to
 /// come to the same one for a call, whatever the functions say of themselves,
 /// and to complain of a type exactly where it says too little.
@@ -318,17 +318,19 @@ fn random_programs_come_to_the_rate_a_model_gives_them() {
         let mut rng = StableRng::seed_from_u64(seed);
         let mut source = String::from("enum How { One, Other }\n");
         // Each function votes on what it is passed, itself or by calling the
-        // one before it: (whether it takes any profile, its votes' coverage).
-        let mut functions: Vec<(bool, Vec<usize>)> = Vec::new();
+        // one before it: (whether it takes any profile, its votes' coverage,
+        // whether it is a closure, which no function sees).
+        let mut functions: Vec<(bool, Vec<usize>, bool)> = Vec::new();
         let rate = |votes: &[usize], raw: f64| votes.iter().map(|&coverage| consensus_error_rate_percent(raw, coverage)).fold(0.0, f64::max);
         let mut lies = Vec::new();
         let mut repeated = 0;
         for i in 0..1 + rng.gen_range(0..5) {
             let generic = rng.gen_range(0..2) == 0;
+            let closure = !generic && rng.gen_range(0..2) == 0;
             let (param, raw) = if generic { ("P", None) } else { ("Nanopore", Some(5.0)) };
             let mut votes = Vec::new();
             let mut arm = |rng: &mut StableRng| {
-                let callable: Vec<usize> = (0..i).filter(|&f| functions[f].0 || !generic).collect();
+                let callable: Vec<usize> = (0..i).filter(|&f| (functions[f].0 || !generic) && (closure || !functions[f].2)).collect();
                 if !callable.is_empty() && rng.gen_range(0..2) == 0 {
                     let f = callable[rng.gen_range(0..callable.len())];
                     votes.extend(&functions[f].1);
@@ -360,10 +362,14 @@ fn random_programs_come_to_the_rate_a_model_gives_them() {
                 }
                 _ => "Pool<Recovered>".to_string(),
             };
-            source += &format!("fn f{i}{}(p: Pool<{param}>) returns {returns} {{\n{body}}}\n", if generic { "<P>" } else { "" });
-            functions.push((generic, votes));
+            source += &if closure {
+                format!("let f{i}: Fn(Pool<{param}>) -> {returns} = fn(p: Pool<{param}>) -> {returns} {{\n{body}}}\n")
+            } else {
+                format!("fn f{i}{}(p: Pool<{param}>) returns {returns} {{\n{body}}}\n", if generic { "<P>" } else { "" })
+            };
+            functions.push((generic, votes, closure));
         }
-        let (last, (_, votes)) = functions.iter().enumerate().next_back().unwrap();
+        let (last, (_, votes, _)) = functions.iter().enumerate().next_back().unwrap();
         let expected = rate(votes, 5.0);
         source += &format!("let back: Pool<Recovered> = f{last}(reads)\nassert back > {} && back < {}\n", expected * 0.9999, expected * 1.0001);
         let (errors, warnings) = found(&source);
