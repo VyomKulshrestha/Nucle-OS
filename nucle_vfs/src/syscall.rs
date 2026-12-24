@@ -1330,7 +1330,8 @@ impl NucleOS {
         }
         if self.primers_used >= MOST_PRIMER_PAIRS {
             return Err(format!(
-                "the pool says it has given out {} primer pairs, and there are {MOST_PRIMER_PAIRS} for one, so a new file cannot have a pair of its own. Those that are stored can be read",
+                "the pool has given out {} primer pairs, and there are {MOST_PRIMER_PAIRS} for one, so nothing more can be written to it, a new version included. \
+                 Store in a new pool, another directory given with `--pool-dir`. The files in this one can still be read: `nucle retrieve` gets one out to store it there",
                 self.primers_used
             ));
         }

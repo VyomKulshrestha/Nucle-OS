@@ -141,7 +141,8 @@ fn a_wrong_number_is_named_with_its_file() {
     // nothing is stored in it or noted beside it.
     let mut os = opened("/primers_used".into(), json!(4_000_000_000u64));
     assert_eq!(os.dna_read("t.txt").unwrap(), content("t.txt"));
-    assert!(os.dna_write("new.txt", b"new", 1).unwrap_err().contains("4000000000 primer pairs"));
+    let err = os.dna_write("new.txt", b"new", 1).unwrap_err();
+    assert!(err.contains("4000000000 primer pairs") && err.contains("--pool-dir") && err.contains("nucle retrieve"), "{err}");
     os.persist(&dir).unwrap();
     assert!(!fs::read_to_string(dir.join("primers.json")).unwrap().contains("4000000000"));
     let _ = fs::remove_dir_all(&dir);

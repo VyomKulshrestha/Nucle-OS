@@ -76,6 +76,13 @@ default parity (the table is in
 [architecture.md](architecture.md#largest-file-per-codec)). Reed-Solomon
 parity goes up to 255 strands per stripe.
 
+Every version of every file takes a primer pair of its own, and a pool has
+65,536 of them to give out. A pair is not used again when its file is deleted,
+since the strands may still be in the tube. After the last one the pool can be
+read, and `store`, `migrate` and `extend-fountain` are refused. Go on in a new
+pool: another directory, given with `--pool-dir`. A file gets there with
+`nucle retrieve` from the old pool and `nucle store` into the new one.
+
 Fountain uses screened, deterministic rateless batches. Seed and payload
 whitening prevent binary headers or low-entropy content from defeating the DNA
 constraints; candidates must pass the persisted GC, local-GC, homopolymer,
