@@ -69,6 +69,66 @@ program, is logged below and recorded by running the test with
 
 ## Log
 
+- **25 December 2026, NucleOS v0.1.99:** names of files and tenants, encrypted
+  pools, and what a delete leaves.
+  - **Run-time fix:** `nucle restore` gives every file a file of its own on
+    the disk. Names that a disk takes for one (`a.txt` and `A.TXT` on Windows
+    and macOS, a dot or space at the end on Windows) come back as `a.txt` and
+    `a.txt-2`, with `--force` as without. With it the second was written over
+    the first and both were reported. A name Windows cannot give a file is
+    written as the nearest one it can, `ab_cd` for `ab:cd`.
+  - **Run-time fix:** `--tenant` refuses a name that is another spelling of an
+    existing tenant's: case, dots or spaces at the end, or the Unicode form of
+    its letters, on every system. On Windows `--tenant ALICE` opened alice's
+    pool and could delete from it. A new tenant's name has to be one every
+    system can give a folder. Folders that are there go on working.
+  - **Run-time fix:** a `state.json` that is not encrypted is refused in a
+    pool that is. It was opened, and its files given out, with a warning. A
+    pool whose `encrypt-pool` or `decrypt-pool` was cut off still opens with
+    its key. If a release up to v0.1.98 was cut off there, `nucle encrypt-pool
+    --finish` takes its state.
+  - A pool whose state is encrypted and whose `key.json` and
+    `key.json.previous` are both gone says that the key is missing.
+  - **Run-time fix:** the spellings of one path are one name in a pool, for
+    the commands and in a sentence for `nucle agent`: `sub/a.txt`,
+    `./sub/a.txt`, and on Windows `sub\a.txt`. They were files of their own,
+    and `retrieve` of one gave older content. A name means the file that is
+    called exactly so, else the one in the usual spelling; names that older
+    releases stored are found and stay. A path from the root or a drive is
+    stored under its last part.
+  - **Run-time fix:** `--pool-key` for a pool that is not encrypted is
+    refused, before anything is read or written; it was ignored with a note.
+    Someone may have put a plain pool in the place of the encrypted one, and
+    what was stored after that went to the disk in plain text. Leave the
+    option out, or run `nucle encrypt-pool` with it. For
+    `NUCLEOS_POOL_PASSPHRASE` it is a warning.
+  - **Run-time fix:** a file's name has at most 255 bytes, which is what the
+    archive header has room for, for `store`, `rename`, `migrate`,
+    `extend-fountain`, the agent and programs. With a longer one `bootstrap
+    export` failed for the whole pool. For a pool that has one from an older
+    release it leaves that file out, names it, writes the others and exits
+    with 1 (`names_too_long` in `--json`).
+  - The warning for a pool opened from its copy no longer says that something
+    is lost where the audit log has nothing after that copy, as after a
+    delete.
+  - **Run-time fix:** after `nucle delete` no file of the pool has the strands
+    of the deleted one. They stayed in `state.json.previous` until the next
+    save. There is no going back to the state before a delete any more, and
+    the refusal without `--confirm` says so. A `state.json.damaged` stays, and
+    `delete` names it.
+  - **Addition:** `encode`, `decode`, `fmt`, `doc`, `new`, `packages`, `tools`
+    and `serve` print JSON with `--json`; they ignored it.
+  - **Run-time fix:** a command that writes over `x` no longer deletes a file
+    called `x.tmp`: `retrieve`, `encode`, `restore`, `doc`, `bootstrap
+    export`, `block read`, `hardware order` and `export` and `decode` with an
+    output file, `fmt --write` and `package lock`. `block create` starts no
+    image, without `--force`, where another file has a name the image would
+    use.
+  - For programs that use the library: `nucle_durable::replace`,
+    `NucleOS::finish_encryption`, `may_hold_deleted` and `dna_scan_files`,
+    `crypto::key_is_gone`; `Updated` has a field `may_hold_deleted`,
+    `PoolExport` one `names_too_long`; `nucle_vfs::pool_name`,
+    `nucle_codec::bootstrap::MAX_NAME_BYTES`.
 - **25 December 2026, NucleOS v0.1.99:** `nucle agent`, which could delete a
   file it was told not to delete.
   - **`nucle agent` does what the whole sentence says, or nothing.** In every
