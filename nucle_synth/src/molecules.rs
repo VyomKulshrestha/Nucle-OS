@@ -31,6 +31,7 @@
 
 use crate::errors::MeasuredFeatures;
 use crate::strand::{ErrorCounts, SynthStrand};
+use nucle_codec::parallel::parallel_map;
 use nucle_codec::base::{DnaStrand, Nucleotide};
 use nucle_codec::stable_rng::StableRng;
 use serde::{Deserialize, Serialize};
@@ -300,22 +301,12 @@ pub fn sequence(strands: &[DnaStrand], synthesis: &Synthesis, instrument: &Instr
     let read = Prepared::new(&instrument.errors, 0x4EAD);
     let mut out = Sequenced::default();
     for (source, strand) in strands.iter().enumerate() {
-        let mut rng = StableRng::seed_from_u64(run.seed ^ (source as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-        let amount = synthesis.amounts.draw(&mut rng);
-        let whole = (-run.breaks_per_nt * strand.len() as f64).exp();
-        let molecules = poisson(run.copies * amount * whole, &mut rng);
-        out.broken += poisson(run.copies * amount * (1.0 - whole), &mut rng);
-        if molecules == 0 {
-            continue;
-        }
-        let families = Families::grow(molecules, &mut rng);
-        let bias = (PCR_BIAS * standard_normal(&mut rng) - PCR_BIAS * PCR_BIAS / 2.0).exp();
-        // Of the reads, a strand gets its part of all molecules. Where next
-        // to none are left the last ones would get every read there is.
-        let share = (families.size() / (run.copies * whole) * bias).min(MOST_READS_OVER_USUAL);
+        let (mut rng, drawn) = Drawn::of(source, strand.len(), synthesis, run);
+        out.broken += drawn.broken;
+        let Some(families) = drawn.families else { continue };
         let half_lives = run.breaks_per_nt * strand.len() as f64 / std::f64::consts::LN_2;
         let mut seen: HashMap<u64, (DnaStrand, ErrorCounts)> = HashMap::new();
-        for _ in 0..poisson(run.reads * share, &mut rng) {
+        for _ in 0..drawn.reads {
             let (molecule, made_wrong) = seen.entry(families.pick(&mut rng)).or_insert_with(|| {
                 let (mut bases, mut counts) = made.copy(strand.bases(), 1.0, &mut rng);
                 if rng.gen_f64() < synthesis.gaps {
@@ -340,6 +331,43 @@ pub fn sequence(strands: &[DnaStrand], synthesis: &Synthesis, instrument: &Instr
         }
     }
     out
+}
+
+/// How many of `strands` strands of `len` bases get no read in a run, from what
+/// [`sequence`] draws before it makes one. 100,000 take a fraction of a second.
+pub fn strands_without_a_read(strands: usize, len: usize, synthesis: &Synthesis, run: Run) -> usize {
+    const AT_ONCE: usize = 1_000;
+    let parts: Vec<usize> = (0..strands).step_by(AT_ONCE).collect();
+    let without = |from: &usize| (*from..strands.min(from + AT_ONCE)).filter(|&source| Drawn::of(source, len, synthesis, run).1.reads == 0).count();
+    parallel_map(&parts, without).into_iter().sum()
+}
+
+/// What a run makes and takes of one strand.
+struct Drawn {
+    broken: u64,
+    /// `None` if no molecule of it is there.
+    families: Option<Families>,
+    reads: u64,
+}
+
+impl Drawn {
+    fn of(source: usize, len: usize, synthesis: &Synthesis, run: Run) -> (StableRng, Self) {
+        let mut rng = StableRng::seed_from_u64(run.seed ^ (source as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let amount = synthesis.amounts.draw(&mut rng);
+        let whole = (-run.breaks_per_nt * len as f64).exp();
+        let molecules = poisson(run.copies * amount * whole, &mut rng);
+        let broken = poisson(run.copies * amount * (1.0 - whole), &mut rng);
+        if molecules == 0 {
+            return (rng, Self { broken, families: None, reads: 0 });
+        }
+        let families = Families::grow(molecules, &mut rng);
+        let bias = (PCR_BIAS * standard_normal(&mut rng) - PCR_BIAS * PCR_BIAS / 2.0).exp();
+        // Of the reads, a strand gets its part of all molecules. Where next
+        // to none are left the last ones would get every read there is.
+        let share = (families.size() / (run.copies * whole) * bias).min(MOST_READS_OVER_USUAL);
+        let reads = poisson(run.reads * share, &mut rng);
+        (rng, Self { broken, families: Some(families), reads })
+    }
 }
 
 /// The molecules PCR made of each molecule there was.

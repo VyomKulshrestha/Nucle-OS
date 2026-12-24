@@ -160,7 +160,7 @@ async fn publishes_no_diagnostics_for_a_valid_program() {
     read_message_matching(&mut client, |v| v.get("id") == Some(&json!(1))).await;
     write_message(&mut client, json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} })).await;
 
-    let valid_source = "\n        pool archive: DnaPool { codec: Ternary, redundancy: 3x, profile: Illumina }\n        simulate store \"README.md\" into archive { redundancy: 4x, coverage: 10x }\n    ";
+    let valid_source = "\n        pool archive: DnaPool { codec: Ternary, redundancy: 3x, profile: Illumina }\n        simulate store \"README.md\" into archive { redundancy: 16x, coverage: 10x }\n    ";
     write_message(
         &mut client,
         json!({

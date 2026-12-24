@@ -3,6 +3,7 @@
 //! the parity the store writes (see `nucle_synth::planning`).
 
 use crate::ast::{Codec, Profile};
+use nucle_codec::bootstrap::{FileEntry, CODEC_FOUNTAIN, CODEC_HEDGES, CODEC_TERNARY, CODEC_TERNARY_SCREENED, CODEC_YINYANG, CODEC_YINYANG_SCREENED};
 use nucle_synth::noise::SimulationConfig;
 use nucle_synth::planning::{failure_probability, parity_for, recovery_probability, strand_loss_probability, StrandOutcomes, StrandTrial, DEFAULT_LOSS_SAMPLES, RS_MAX_SYMBOLS};
 use nucle_synth::profiles::HardwareProfile;
@@ -81,11 +82,6 @@ pub(crate) fn most_data_strands(unread: f64, parity: usize, target: f64) -> Opti
 /// go unremarked, in percent.
 pub(crate) const EXPECTED_PERCENT: f64 = 95.0;
 
-/// How far under its target a forecast has to be to be worth a warning, in
-/// points. It is the least to expect: ternary and HEDGES files of which 95 in
-/// 100 were counted to come back were forecast at 84 or more.
-const RUNS_LOW: f64 = 15.0;
-
 /// How often the parity named beside a warning would lose the file: what
 /// `nucle store --channel` plans for.
 const PLANNED_LOSS: f64 = 0.001;
@@ -102,12 +98,62 @@ const STRANDS: &str = include_str!("strand_outcomes.txt");
 /// What is expected of a stored file.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Expected {
-    /// About how often it comes back at least, in percent.
+    /// How often it comes back, in percent.
     pub percent: f64,
     /// Percent of its strands that are lost or read wrong.
     pub missing: f64,
     /// Parity strands per stripe that would bring it back 99.9% of the time.
     pub parity: Option<usize>,
+}
+
+/// The size a store is looked at for when its file is not there to see.
+pub(crate) const UNSEEN_BYTES: usize = 100 * 1024;
+
+/// How many strands of data a file of `bytes` takes.
+pub(crate) fn data_strands(codec: Codec, bytes: usize) -> usize {
+    let codec = match codec {
+        Codec::Ternary => CODEC_TERNARY,
+        Codec::Fountain => CODEC_FOUNTAIN,
+        Codec::YinYang => CODEC_YINYANG,
+        Codec::Hedges => CODEC_HEDGES,
+        Codec::YinYangScreened => CODEC_YINYANG_SCREENED,
+        Codec::TernaryScreened => CODEC_TERNARY_SCREENED,
+    };
+    let size = u32::try_from(bytes).unwrap_or(u32::MAX);
+    let entry = FileEntry { name: String::new(), codec, size, version: 1, data_strands: 0, parity_strands: 0, hash_prefix: [0; 4], primer: None, rs_parity: None };
+    entry.data_strands_needed().unwrap_or(1)
+}
+
+/// The size of the largest file, of up to [`UNSEEN_BYTES`], that is expected
+/// back at least `target` percent of the time.
+pub(crate) fn most_bytes(target: f64, percent: impl Fn(usize) -> Option<f64>) -> usize {
+    let (mut comes, mut too_large) = (0, UNSEEN_BYTES + 1);
+    // The chance only falls with each strand more.
+    while too_large - comes > 1 {
+        let middle = (comes + too_large) / 2;
+        if percent(middle).is_some_and(|percent| percent >= target) {
+            comes = middle;
+        } else {
+            too_large = middle;
+        }
+    }
+    comes
+}
+
+/// A chance in a message. Close to one that a file should come back with, the
+/// first decimal says on which side of it this is.
+pub(crate) fn percent_text(percent: f64) -> String {
+    if percent < 90.0 { format!("{percent:.0}%") } else { format!("{:.1}%", (percent * 10.0).floor() / 10.0) }
+}
+
+/// A size in a message.
+pub(crate) fn size_text(bytes: usize) -> String {
+    match bytes {
+        0..1024 => format!("{bytes} bytes"),
+        1024..10_240 => format!("{:.1} KB", bytes as f64 / 1024.0),
+        10_240..10_485_760 => format!("{} KB", bytes / 1024),
+        _ => format!("{} MB", bytes / 1_048_576),
+    }
 }
 
 type Trials = BTreeMap<(String, String, usize), StrandTrial>;
@@ -126,16 +172,16 @@ fn strand_table() -> &'static Trials {
     })
 }
 
-/// How often a file of `data_strands`, or one of 1 KB, comes back from
-/// `coverage` reads per strand with `parity` parity strands per stripe. For
+/// How often a file of `data_strands` comes back from `coverage` reads per
+/// strand with `parity` parity strands per stripe. For
 /// depths between those in the table, the one below. Nothing for a Fountain
 /// file: its spare droplets make up for lost strands too, and are not counted
 /// here.
-pub(crate) fn expected(codec: Codec, profile: Profile, coverage: usize, parity: usize, data_strands: Option<usize>) -> Option<Expected> {
+pub(crate) fn expected(codec: Codec, profile: Profile, coverage: usize, parity: usize, data_strands: usize) -> Option<Expected> {
     let profile = if profile == Profile::Twist { Profile::Illumina } else { profile };
     let key = |coverage| (codec.to_string(), profile.to_string(), coverage);
     let (_, trial) = strand_table().range(key(0)..=key(coverage)).next_back()?;
-    let (data_strands, found) = (data_strands.unwrap_or(trial.data_strands), trial.as_found());
+    let found = trial.as_found();
     Some(Expected {
         percent: 100.0 * recovery_probability(data_strands, parity, &found),
         missing: 100.0 * (found.missing() + found.wrong),
@@ -147,13 +193,15 @@ impl Expected {
     /// Whether it falls short of `target`, in percent, or of what is expected
     /// of any store.
     pub(crate) fn falls_short(&self, target: Option<f64>) -> bool {
-        self.percent + RUNS_LOW < target.unwrap_or(EXPECTED_PERCENT)
+        self.percent < target.unwrap_or(EXPECTED_PERCENT)
     }
 
-    /// The parity that would do, as advice.
-    pub(crate) fn advice(&self) -> String {
+    /// The parity that would do, as advice: for the file, or for one of so many
+    /// bytes.
+    pub(crate) fn advice(&self, bytes: Option<usize>) -> String {
+        let file = bytes.map_or_else(|| "it".to_string(), |bytes| format!("one of {}", size_text(bytes)));
         match self.parity {
-            Some(parity) => format!("`redundancy: {parity}x` would bring it back 99.9% of the time"),
+            Some(parity) => format!("`redundancy: {parity}x` would bring {file} back 99.9% of the time"),
             None => "no parity would make up for that; raise `coverage`".to_string(),
         }
     }
@@ -162,6 +210,7 @@ impl Expected {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nucle_codec::parallel::parallel_map;
     use nucle_codec::stable_rng::StableRng;
     use nucle_vfs::syscall::{CodecKind, NucleOS};
 
@@ -197,27 +246,33 @@ mod tests {
         let mut rng = StableRng::seed_from_u64(1);
         let file: Vec<u8> = (0..1024).map(|_| rng.gen_u8()).collect();
         let os = NucleOS::new(4).with_noise(SimulationConfig::realistic(profile_to_hardware(profile), coverage as u32, 42));
-        let trial = os.try_strands(&file, kind, 2048).unwrap();
+        // Of Illumina reads few strands are wrong, so it takes more to count.
+        let trial = os.try_strands(&file, kind, if profile == Profile::Nanopore { 2_048 } else { 16_384 }).unwrap();
         format!("{codec} {profile} {coverage} {} {:.4} {} {} {}", trial.data_strands, trial.unread, trial.attempts, trial.undecoded, trial.wrong)
     }
 
-    /// The table is written by this test, in about 25 minutes on four cores:
+    /// The table is written by this test, in about half an hour on four cores:
     /// `NUCLE_WRITE_STRAND_TABLE=1 cargo test --release -p nucle_lang --lib strand_table`.
+    /// With how some lines start in place of the 1, such as `"Hedges Nanopore"`,
+    /// it writes those again and leaves the others.
     /// It is stale if the channel, the consensus or the sorting of reads
     /// changes what a trial finds.
     #[test]
     fn the_strand_table_is_what_a_trial_finds() {
         const DEPTHS: [usize; 12] = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 30];
-        if std::env::var_os("NUCLE_WRITE_STRAND_TABLE").is_some() {
-            let mut table = "# codec, profile, reads per strand, strands of data in 1 KB, share of strands with\n# no usable read, strands decoded, of these with nothing, of these wrong.\n# Written by the test the_strand_table_is_what_a_trial_finds.\n".to_string();
+        if let Ok(which) = std::env::var("NUCLE_WRITE_STRAND_TABLE") {
+            let mut cells: Vec<(String, Codec, Profile, usize)> = Vec::new();
             for codec in [Codec::Ternary, Codec::YinYang, Codec::Hedges, Codec::YinYangScreened, Codec::TernaryScreened] {
                 for profile in [Profile::Illumina, Profile::Nanopore, Profile::Idt] {
-                    for depth in DEPTHS {
-                        table += &(tried(codec, profile, depth) + "\n");
-                    }
+                    cells.extend(DEPTHS.map(|depth| (format!("{codec} {profile} {depth} "), codec, profile, depth)));
                 }
             }
-            std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/src/strand_outcomes.txt"), table).unwrap();
+            let rows = parallel_map(&cells, |(key, codec, profile, depth)| match STRANDS.lines().find(|line| line.starts_with(key.as_str())) {
+                Some(line) if which != "1" && !key.starts_with(&which) => line.to_string(),
+                _ => tried(*codec, *profile, *depth),
+            });
+            let head = "# codec, profile, reads per strand, strands of data in 1 KB, share of strands with\n# no read, strands decoded, of these with nothing, of these wrong.\n# Written by the test the_strand_table_is_what_a_trial_finds.\n";
+            std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/src/strand_outcomes.txt"), format!("{head}{}\n", rows.join("\n"))).unwrap();
             return;
         }
         assert_eq!(strand_table().len(), 5 * 3 * DEPTHS.len());
@@ -231,11 +286,11 @@ mod tests {
 
     #[test]
     fn a_depth_between_two_in_the_table_counts_as_the_lower() {
-        let of = |coverage| expected(Codec::Ternary, Profile::Illumina, coverage, 4, None);
+        let of = |coverage| expected(Codec::Ternary, Profile::Illumina, coverage, 4, 42);
         assert_eq!(of(7), of(6));
         assert_eq!(of(400), of(30));
         assert!(of(4).unwrap().percent < of(10).unwrap().percent);
         assert_eq!(of(0), None);
-        assert_eq!(expected(Codec::Fountain, Profile::Illumina, 10, 4, None), None);
+        assert_eq!(expected(Codec::Fountain, Profile::Illumina, 10, 4, 42), None);
     }
 }

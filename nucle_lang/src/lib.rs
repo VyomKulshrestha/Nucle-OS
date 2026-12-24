@@ -78,6 +78,12 @@ fn parse_error(err: &parser::ParseError) -> Diagnostic {
 
 /// Run lex -> parse -> typeck -> effect-check on source text.
 pub fn check_source(source: &str) -> CheckReport {
+    check_source_in(source, None)
+}
+
+/// The same for a program in `folder`, which the files it stores are looked for
+/// in: how large one is decides whether it comes back.
+pub fn check_source_in(source: &str, folder: Option<&Path>) -> CheckReport {
     let tokens = match Lexer::new(source).tokenize() {
         Ok(tokens) => tokens,
         Err(err) => {
@@ -98,7 +104,7 @@ pub fn check_source(source: &str) -> CheckReport {
         Err(errors) => return CheckReport { ok: false, diagnostics: errors.iter().map(parse_error).collect() },
     };
 
-    let report = typeck::check_program(&program);
+    let report = typeck::check_program_in(&program, folder);
     CheckReport {
         ok: !report.has_errors(),
         diagnostics: report.diagnostics,
@@ -120,6 +126,11 @@ pub struct Analysis {
 /// diagnostics (to publish) and symbols (for hover/definition/outline)
 /// from the same parse, not two independent ones that could disagree.
 pub fn analyze(source: &str) -> Analysis {
+    analyze_in(source, None)
+}
+
+/// The same for a program in `folder` (see [`check_source_in`]).
+pub fn analyze_in(source: &str, folder: Option<&Path>) -> Analysis {
     let tokens = match Lexer::new(source).tokenize() {
         Ok(tokens) => tokens,
         Err(err) => {
@@ -148,7 +159,7 @@ pub fn analyze(source: &str) -> Analysis {
         }
     };
 
-    let (report, symbols) = typeck::check_program_with_symbols(&program);
+    let (report, symbols) = typeck::check_program_with_symbols_in(&program, folder);
     Analysis {
         report: CheckReport { ok: !report.has_errors(), diagnostics: report.diagnostics },
         symbols,
@@ -170,15 +181,21 @@ pub fn check_source_file(path: impl AsRef<Path>) -> Result<CheckReport, CompileE
         path: path.display().to_string(),
         source,
     })?;
-    Ok(check_source(&source))
+    Ok(check_source_in(&source, path.parent()))
 }
 
 /// Compile source text through lexer, parser, type checker, and VFS codegen.
 #[cfg(feature = "runtime")]
 pub fn compile(source: &str) -> Result<CompiledPlan, CompileError> {
+    compile_in(source, None)
+}
+
+/// The same for a program in `folder` (see [`check_source_in`]).
+#[cfg(feature = "runtime")]
+pub fn compile_in(source: &str, folder: Option<&Path>) -> Result<CompiledPlan, CompileError> {
     let tokens = Lexer::new(source).tokenize()?;
     let program = Parser::new(tokens).parse_program()?;
-    let (report, desugared) = typeck::check_and_desugar(&program);
+    let (report, desugared) = typeck::check_and_desugar_in(&program, folder);
     if report.has_errors() {
         return Err(CompileError::Type(report));
     }
@@ -187,9 +204,14 @@ pub fn compile(source: &str) -> Result<CompiledPlan, CompileError> {
 
 /// Compile source text into a no-hardware simulation plan.
 pub fn compile_for_simulation(source: &str) -> Result<SimulationPlan, CompileError> {
+    compile_for_simulation_in(source, None)
+}
+
+/// The same for a program in `folder` (see [`check_source_in`]).
+pub fn compile_for_simulation_in(source: &str, folder: Option<&Path>) -> Result<SimulationPlan, CompileError> {
     let tokens = Lexer::new(source).tokenize()?;
     let program = Parser::new(tokens).parse_program()?;
-    let (report, desugared) = typeck::check_and_desugar(&program);
+    let (report, desugared) = typeck::check_and_desugar_in(&program, folder);
     if report.has_errors() {
         return Err(CompileError::Type(report));
     }
@@ -214,7 +236,7 @@ pub fn load_source_file(
         path: path.display().to_string(),
         source,
     })?;
-    let mut plan = compile(&source)?;
+    let mut plan = compile_in(&source, path.parent())?;
     let base_dir = path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
     Ok(move |os: &mut nucle_vfs::syscall::NucleOS| execute_program(os, &mut plan, &base_dir).map_err(CompileError::Execution))
 }

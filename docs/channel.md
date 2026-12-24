@@ -189,20 +189,20 @@ One file of 100 KB, random bytes, at 10 reads per strand on four cores:
 
 | Reads | Codec | Parity | Came back | Took |
 |---|---|---:|---|---:|
-| Illumina | ternary | 16 | yes | 2.3 s |
-| Illumina | Yin-Yang | 16 | yes | 6.2 s |
-| Illumina | HEDGES | 16 | yes | 1.6 s |
-| Illumina | Fountain | 4 | yes | 16 s |
+| Illumina | ternary | 16 | yes | 1.0 s |
+| Illumina | Yin-Yang | 16 | yes | 3.5 s |
+| Illumina | HEDGES | 16 | yes | 1.0 s |
+| Illumina | Fountain | 4 | yes | 9.7 s |
 | Nanopore | HEDGES | 40 | yes | 30 s |
-| Nanopore | ternary | 56, 72 | yes | 15 s, 17 s |
-| Nanopore | ternary | 48, 40 | yes | 205 s, 284 s |
-| Nanopore | ternary | 16 | no | 383 s |
+| Nanopore | ternary | 56 | yes | 12 s |
+| Nanopore | ternary | 48, 40 | yes | 51 s, 47 s |
+| Nanopore | ternary | 16 | no | 64 s |
 
 With enough parity the first way does it. For ternary at that depth that was 56
 parity strands a stripe. With less, the second has to compare the reads with each
-other, which takes minutes, and it takes the longest to find that none is
-enough. `nucle parity` plans to be safe, for one loss in 1,000: 124 a stripe for
-that ternary file, and 28 for the same file with HEDGES.
+other, which takes several times as long, and it takes the longest to find that
+none is enough. `nucle parity` plans to be safe, for one loss in 1,000: 123 a
+stripe for that ternary file, and 27 for the same file with HEDGES.
 
 **A Fountain file cannot use its parity once a droplet is lost.** Nothing says
 which one it was, so the places of the others are unknown, and the parity goes by
@@ -344,43 +344,62 @@ where the simulation gives 56.
 ### What a program is told
 
 `nucle check` and `nucle run` say when a store may not bring its file back
-(`E-STORE-UNLIKELY-RECOVERY` in [errors.md](errors.md)). They look up how the
-strands of a 1 KB file fare at that depth, in a table that the planner's trial
-fills (`nucle_lang/src/strand_outcomes.txt`), at 1,000 copies. The forecast
-counts one parity strand for each strand that is lost or wrong, which reading a
-file with a known hash can correct. Against files that were counted, 60 for each
-row:
+(`E-STORE-UNLIKELY-RECOVERY` in [errors.md](errors.md)): less often than it asks
+for, or than 95% of the time. They look up how strands fare at that depth, in a
+table that the planner's trial fills (`nucle_lang/src/strand_outcomes.txt`), at
+1,000 copies, and count one parity strand for each strand that is lost or wrong.
 
-| Reads | Per strand | Codec | Parity | Copies | Forecast | Came back |
-|---|---:|---|---:|---:|---:|---:|
-| Illumina | 4 | ternary | 4 | 1,000 | 53% | 75% |
-| Illumina | 4 | ternary | 8 | 1,000 | 96% | 100% |
-| Illumina | 4 | ternary | 4 | 10 | 31% | 48% |
-| Illumina | 10 | ternary | 0 | 1,000 | 67% | 73% |
-| Illumina | 10 | ternary | 1 | 1,000 | 84% | 95% |
-| Illumina | 10 | ternary | 3 | 1,000 | 99% | 100% |
-| Nanopore | 10 | ternary | 4 | 1,000 | 14% | 37% |
-| Nanopore | 10 | ternary | 6 | 1,000 | 40% | 62% |
-| Nanopore | 10 | ternary | 12 | 1,000 | 96% | 95% |
-| Nanopore | 10 | ternary | 6 | 10 | 10% | 37% |
-| Nanopore | 10 | ternary | 12 | 10 | 72% | 83% |
-| Nanopore | 6 | ternary | 8 | 1,000 | 0% | 2% |
-| Nanopore | 6 | ternary | 16 | 1,000 | 14% | 20% |
-| Nanopore | 10 | Yin-Yang | 4 | 1,000 | 0% | 3% |
-| Nanopore | 10 | Yin-Yang | 6 | 1,000 | 3% | 25% |
-| Nanopore | 10 | Yin-Yang | 12 | 1,000 | 43% | 97% |
-| Illumina | 4 | Yin-Yang | 4 | 1,000 | 84% | 90% |
-| Nanopore | 5 | HEDGES | 8 | 1,000 | 22% | 87% |
-| Nanopore | 5 | HEDGES | 16 | 1,000 | 91% | 100% |
-| Illumina | 4 | HEDGES | 4 | 1,000 | 76% | 73% |
-| `array-lofi` | 10 | ternary | 16 | 10 | 3% | 53% |
+A file is lost if one of its stripes is, so a large one is lost more often than a
+small one at the same parity. The run knows the file. The checker, and with it the
+editor, looks how large it is if the program names it by a path that goes on from
+the program's own folder. Where it finds none, it says up to which size a file
+comes back, and warns if one of 100 KB does not.
 
-It is about the least to expect, and the message says "at least". More files come
-back, mostly by 5 to 25 in 100. A strand with one wrong base is right in all its
-other places, and Reed-Solomon corrects each place by itself; and where the first
-way of sorting the reads fails, `dna_read` has a second. It is far too low where a
-quarter of the strands are wrong, and for HEDGES at 5 Nanopore reads.
+Files of random bytes that were counted, 100 for each row:
 
-Files of which 95 in 100 came back were forecast at 84% and up, but for one row.
-So the warning is given when the forecast is more than 15 points below what the
-store asks for, or below 95% if it asks for nothing.
+| File | Reads | Per strand | Codec | Parity | Expected | Came back |
+|---|---|---:|---|---:|---:|---:|
+| 1 KB | Illumina | 3 | HEDGES | 12 | 99% | 100% |
+| 1 KB | Illumina | 3 | ternary | 8 | 81% | 86% |
+| 1 KB | Illumina | 5 | HEDGES | 4 | 95% | 94% |
+| 1 KB | Illumina | 5 | ternary | 8 | 100% | 100% |
+| 1 KB | Illumina | 5 | Yin-Yang | 4 | 98% | 97% |
+| 1 KB | Illumina | 10 | HEDGES | 2 | 98% | 97% |
+| 1 KB | Illumina | 10 | ternary | 2 | 98% | 97% |
+| 1 KB | Illumina | 10 | Yin-Yang | 2 | 99% | 99% |
+| 1 KB | Nanopore | 10 | HEDGES | 6 | 100% | 100% |
+| 1 KB | Nanopore | 10 | ternary | 12 | 99% | 100% |
+| 1 KB | Nanopore | 10 | Yin-Yang | 14 | 99% | 100% |
+| 1 KB | Nanopore | 15 | ternary | 8 | 100% | 100% |
+| 1 KB | Nanopore | 15 | Yin-Yang | 10 | 100% | 100% |
+| 4 KB | Illumina | 3 | ternary | 16 | 6% | 23% |
+| 4 KB | Illumina | 4 | HEDGES | 20 | 99% | 100% |
+| 4 KB | Illumina | 5 | HEDGES | 12 | 96% | 95% |
+| 4 KB | Illumina | 5 | ternary | 12 | 91% | 98% |
+| 4 KB | Illumina | 5 | Yin-Yang | 9 | 92% | 93% |
+| 4 KB | Illumina | 5 | Yin-Yang | 12 | 99% | 99% |
+| 4 KB | Illumina | 10 | HEDGES | 4 | 91% | 90% |
+| 4 KB | Illumina | 10 | ternary | 4 | 94% | 89% |
+| 4 KB | Illumina | 10 | ternary | 5 | 98% | 97% |
+| 4 KB | Illumina | 10 | Yin-Yang | 4 | 98% | 99% |
+| 4 KB | Nanopore | 10 | HEDGES | 12 | 98% | 100% |
+| 4 KB | Nanopore | 20 | ternary | 12 | 100% | 100% |
+| 8 KB | Illumina | 10 | ternary | 4 | 77% | 79% |
+| 20 KB | Illumina | 5 | ternary | 16 | 67% | 94% |
+| 20 KB | Illumina | 10 | HEDGES | 6 | 95% | 97% |
+| 20 KB | Illumina | 10 | HEDGES | 8 | 100% | 100% |
+| 20 KB | Illumina | 10 | ternary | 4 | 46% | 54% |
+| 20 KB | Illumina | 10 | ternary | 6 | 86% | 89% |
+| 20 KB | Illumina | 10 | ternary | 8 | 98% | 99% |
+| 20 KB | Illumina | 10 | Yin-Yang | 8 | 99% | 99% |
+| 20 KB | Nanopore | 10 | HEDGES | 12 | 90% | 100% |
+| 100 KB | Illumina | 10 | HEDGES | 7 | 93% | 97% |
+| 100 KB | Illumina | 10 | HEDGES | 10 | 100% | 100% |
+| 100 KB | Illumina | 10 | ternary | 10 | 99% | 100% |
+| 100 KB | Illumina | 10 | Yin-Yang | 7 | 81% | 86% |
+| 100 KB | Illumina | 10 | Yin-Yang | 10 | 99% | 99% |
+
+In 34 of the 39 rows the two are within 5 of each other. In the others more came
+back than expected, by up to 27: reading tries further ways to sort the reads,
+which can find a strand that the first did not. Every row where fewer than 95 came
+back has a warning, and so do four where 95 or more did.

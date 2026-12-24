@@ -224,3 +224,24 @@ fn a_sequencer_gives_reads_with_what_the_library_put_on_them() {
     let longer = raw.iter().filter(|r| r.len() > 130).count() as f64 / raw.len() as f64;
     assert!(longer > 0.97, "{longer} have adapters");
 }
+
+/// A plan took the share of strands without a read from 4,000 simulated ones.
+/// At 10 reads per strand that is 35 of them give or take 6, and the seed the
+/// warning of a store uses gave 24: 0.6% where 0.9% are lost.
+#[test]
+fn the_share_without_a_read_is_what_many_simulated_strands_show() {
+    use nucle_synth::planning::share_without_a_read;
+    let strands: Vec<DnaStrand> = vec![DnaStrand::from_str("ACGTTGCAAC").unwrap(); 60_000];
+    for (profile, reads, copies) in [(HardwareProfile::Illumina, 10, 1_000.0), (HardwareProfile::Illumina, 3, 1_000.0), (HardwareProfile::OxfordNanopore, 10, 10.0)] {
+        let config = SimulationConfig::realistic(profile, reads, 7).with_copies(copies);
+        let read: std::collections::HashSet<usize> = NoiseEngine::new(config.clone()).simulate(&StrandCollection::from_strands(strands.clone(), 0)).pool.strands.iter().map(|read| read.source).collect();
+        let simulated = 1.0 - read.len() as f64 / strands.len() as f64;
+        for seed in [7, 42, 99] {
+            let drawn = share_without_a_read(&SimulationConfig { seed, ..config.clone() }, 10).unwrap();
+            // Four standard deviations of the two together.
+            let within = 4.0 * (simulated * (1.0 / 60_000.0 + 1.0 / 100_000.0)).sqrt();
+            assert!((drawn - simulated).abs() < within, "{profile:?} {reads}x, {copies} copies: {drawn} and {simulated}");
+        }
+    }
+    assert_eq!(share_without_a_read(&SimulationConfig::independent_copies(HardwareProfile::Illumina, 10, 7), 10), None);
+}

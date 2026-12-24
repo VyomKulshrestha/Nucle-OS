@@ -7,6 +7,7 @@
 //! would be a bug in this file's conversion, not a second source of truth.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use std::sync::Arc;
 
 use tokio::sync::Mutex;
@@ -16,7 +17,7 @@ use tower_lsp::{Client, LanguageServer};
 
 use nucle_lang::ast::{Span, TypeExpr};
 use nucle_lang::{
-    analyze, Diagnostic as NucleDiagnostic, DiagnosticLevel, Lexer, SymbolTable, Token, TokenKind,
+    analyze, analyze_in, Diagnostic as NucleDiagnostic, DiagnosticLevel, Lexer, SymbolTable, Token, TokenKind,
 };
 
 const KEYWORDS: &[&str] = &[
@@ -110,7 +111,8 @@ impl Backend {
     }
 
     async fn on_change(&self, uri: Url, text: String) {
-        let analysis = analyze(&text);
+        let program = uri.to_file_path().ok();
+        let analysis = analyze_in(&text, program.as_deref().and_then(Path::parent));
         let diagnostics = analysis
             .report
             .diagnostics

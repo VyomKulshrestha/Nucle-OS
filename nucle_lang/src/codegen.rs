@@ -808,7 +808,7 @@ fn store_file_here(source: &Source, pool: &str, settings: &StoreSettings, os: &m
         let unread = recovery::unread(settings.profile, settings.coverage);
         (target, unread, recovery::chance_percent(unread, redundancy, result.data_strand_count))
     });
-    let expected = settings.read.then(|| recovery::expected(settings.codec, settings.profile, settings.coverage, redundancy, Some(result.data_strand_count))).flatten();
+    let expected = settings.read.then(|| recovery::expected(settings.codec, settings.profile, settings.coverage, redundancy, result.data_strand_count)).flatten();
     if let Some((target, unread, chance)) = at_most.filter(|&(target, _, chance)| chance <= target) {
         steps.push(format!(
             "⚠ {path}: expect recovery > {target}% is not met at {}x coverage, where {:.1}% of the strands get no read: the file comes back {:.1}% of the time at most",
@@ -818,11 +818,11 @@ fn store_file_here(source: &Source, pool: &str, settings: &StoreSettings, os: &m
         ));
     } else if let Some(expected) = expected.filter(|expected| expected.falls_short(settings.expect)) {
         steps.push(format!(
-            "⚠ {path}: may not come back: at {}x coverage about {:.0}% of the strands are lost or read wrong, and it has {redundancy} parity strands a stripe. It does at least {:.0}% of the time; {}",
+            "⚠ {path}: may not come back: at {}x coverage about {:.0}% of the strands are lost or read wrong, and it has {redundancy} parity strands a stripe. A file of its size does about {} of the time; {}",
             settings.coverage,
             expected.missing,
-            expected.percent,
-            expected.advice()
+            recovery::percent_text(expected.percent),
+            expected.advice(None)
         ));
     }
     if let Some((years, storage)) = &settings.retain {

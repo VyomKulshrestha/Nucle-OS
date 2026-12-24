@@ -14,6 +14,7 @@ use nucle_codec::constraints::{ConstraintConfig, ConstraintValidator};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
+use std::path::{Component, Path};
 use std::rc::Rc;
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -102,7 +103,13 @@ impl fmt::Display for DiagnosticLevel {
 }
 
 pub fn check_program(program: &Program) -> TypeReport {
-    check_and_desugar(program).0
+    check_program_in(program, None)
+}
+
+/// The same for a program in `folder`, where the files it stores are looked
+/// for.
+pub fn check_program_in(program: &Program, folder: Option<&Path>) -> TypeReport {
+    check_and_desugar_in(program, folder).0
 }
 
 /// Type-checks `program` and resolves every `if`/`for` away, producing a
@@ -112,7 +119,11 @@ pub fn check_program(program: &Program) -> TypeReport {
 /// `ForDecl`'s doc comments in `ast.rs` for why this is a compile-time
 /// desugaring pass rather than runtime branching.
 pub fn check_and_desugar(program: &Program) -> (TypeReport, Program) {
-    let mut checker = TypeChecker::default();
+    check_and_desugar_in(program, None)
+}
+
+pub(crate) fn check_and_desugar_in(program: &Program, folder: Option<&Path>) -> (TypeReport, Program) {
+    let mut checker = TypeChecker { folder: folder.map(Rc::from), ..TypeChecker::default() };
     let desugared = checker.check(program);
     (checker.report, desugared)
 }
@@ -126,7 +137,11 @@ pub fn check_and_desugar(program: &Program) -> (TypeReport, Program) {
 /// covers the common "jump to this pool/function/strand/sequence" case
 /// without a second, per-scope symbol table design.
 pub fn check_program_with_symbols(program: &Program) -> (TypeReport, SymbolTable) {
-    let mut checker = TypeChecker::default();
+    check_program_with_symbols_in(program, None)
+}
+
+pub(crate) fn check_program_with_symbols_in(program: &Program, folder: Option<&Path>) -> (TypeReport, SymbolTable) {
+    let mut checker = TypeChecker { folder: folder.map(Rc::from), ..TypeChecker::default() };
     let _ = checker.check(program);
     let symbols = SymbolTable {
         pools: checker.pools.written(),
@@ -259,6 +274,8 @@ struct TypeChecker {
     program_enums: Rc<HashSet<String>>,
     /// Where each pool the program declares is, in the same way.
     program_pools: Rc<HashMap<String, Span>>,
+    /// The program's folder, if it is in one.
+    folder: Option<Rc<Path>>,
     /// What the function called last gives back, with the error rate its body
     /// comes to: `infer_expr` only gives back a pool, and this is for a
     /// `Result` that has one in it.
@@ -1120,6 +1137,7 @@ impl TypeChecker {
             functions_predeclared: _,
             program_enums: _,
             program_pools: _,
+            folder: _,
             enclosing_result_return: _,
             instances: _,
             rates: _,
@@ -2176,7 +2194,7 @@ impl TypeChecker {
     /// name (`is_second_name`); a body's may hold more bodies, which would be
     /// copied once for each one around them.
     fn as_bound(&self, binding: &LetDecl) -> LetDecl {
-        if self.in_callable && !matches!(binding.expr, Expr::Variable(_)) {
+        if self.in_callable && !matches!(binding.expr, Expr::Variable(_) | Expr::StringLiteral(_)) {
             LetDecl { name: binding.name.clone(), annotation: binding.annotation.clone(), expr: Expr::Variable(binding.name.clone()), span: binding.span }
         } else {
             binding.clone()
@@ -4220,6 +4238,7 @@ impl TypeChecker {
             voids: self.voids.clone(),
             program_enums: self.program_enums.clone(),
             program_pools: self.program_pools.clone(),
+            folder: self.folder.clone(),
             in_callable: true,
             ..Default::default()
         }
@@ -4252,6 +4271,7 @@ impl TypeChecker {
             voids: self.voids.clone(),
             program_enums: self.program_enums.clone(),
             program_pools: self.program_pools.clone(),
+            folder: self.folder.clone(),
             any_profile: self.any_profile,
             type_substitution: self.type_substitution.clone(),
             nested_functions: self.nested_functions.clone(),
@@ -4826,20 +4846,70 @@ impl TypeChecker {
     }
 
     /// Warns of a store that is not expected to bring its file back: as often
-    /// as it asks for, or 95% of the time. How large the file is shows when it
-    /// is stored, so this is said of one of 1 KB. A store that is not simulated
-    /// says how often it is read only with a `coverage` of its own.
+    /// as it asks for, or 95% of the time. That hangs on how large the file is.
+    /// If it is not there to see, the warning says up to which size one comes
+    /// back. A store that is not simulated says how often it is read only with
+    /// a `coverage` of its own.
     fn check_expected_recovery(&mut self, store: &StoreOp, pool: &PoolDecl, redundancy: usize) {
         let Some(coverage) = store.options.coverage.or(store.simulate.then_some(redundancy)) else { return };
         let parity = redundancy_written(pool.profile, coverage, redundancy);
-        let Some(expected) = recovery::expected(pool.codec, pool.profile, coverage, parity, None) else { return };
-        if !expected.falls_short(store.options.expect_recovery_gt) {
+        let of = |bytes: usize| recovery::expected(pool.codec, pool.profile, coverage, parity, recovery::data_strands(pool.codec, bytes));
+        let size = self.size_of(&store.file);
+        let bytes = size.unwrap_or(recovery::UNSEEN_BYTES);
+        let Some(expected) = of(bytes) else { return };
+        let target = store.options.expect_recovery_gt.unwrap_or(recovery::EXPECTED_PERCENT);
+        if expected.percent >= target {
             return;
         }
+        let back = match size {
+            Some(_) => format!("A file of its size, {}, comes back about {} of the time", recovery::size_text(bytes), recovery::percent_text(expected.percent)),
+            None => {
+                let most = recovery::most_bytes(target, |bytes| Some(of(bytes)?.percent));
+                let up_to = if most == 0 { format!("none comes back {target}% of the time") } else { format!("up to about {} it comes back {target}% of the time", recovery::size_text(most)) };
+                format!("The file is not here to see how large it is: {up_to}, and at {} about {}", recovery::size_text(bytes), recovery::percent_text(expected.percent))
+            }
+        };
         self.report.warning(store.span, "E-STORE-UNLIKELY-RECOVERY", format!(
-            "'{}' may not give this file back: at {coverage}x coverage ({}) about {:.0}% of the strands are lost or read wrong, and it gets {parity} parity strands a stripe. Of files of 1 KB at least {:.0}% come back; {}",
-            store.pool, pool.profile, expected.missing, expected.percent, expected.advice()
+            "'{}' may not give '{}' back: at {coverage}x coverage ({}) about {:.0}% of the strands are lost or read wrong, and it gets {parity} parity strands a stripe. {back}; {}",
+            store.pool, store.file, pool.profile, expected.missing, expected.advice(size.is_none().then_some(bytes))
         ));
+    }
+
+    /// How many bytes the file has that a store names, if the program says
+    /// outright which it is and it lies where the run would look. Only a path
+    /// that goes on from the program's folder is looked at: an editor checks a
+    /// program that it only opens, and another one can lead to any machine.
+    fn size_of(&self, file: &FileArg) -> Option<usize> {
+        let path = match file {
+            FileArg::Quoted(path) => path,
+            FileArg::Name(name) => self.path_in(name)?,
+        };
+        let path = Path::new(path);
+        if path.components().any(|part| matches!(part, Component::Prefix(_) | Component::RootDir)) {
+            return None;
+        }
+        let found = std::fs::metadata(self.folder.as_ref()?.join(path)).ok().filter(std::fs::Metadata::is_file)?;
+        usize::try_from(found.len()).ok()
+    }
+
+    /// The path that the variable `name` holds, if it was given one as text or
+    /// is another name for one that was. What a parameter holds is not known.
+    fn path_in(&self, name: &str) -> Option<&str> {
+        /// Names that one can be another of, and no further.
+        const MOST_NAMES: usize = 16;
+        let mut name = name;
+        for _ in 0..MOST_NAMES {
+            name = match &self.bindings.get(name)?.expr {
+                Expr::StringLiteral(path) => return Some(path),
+                Expr::Variable(other) if other != name => other,
+                Expr::FunctionCall { name, args, .. } if BuiltIn::named(name) == Some(BuiltIn::Protect) => match args.first()? {
+                    Expr::Variable(data) => data,
+                    _ => return None,
+                },
+                _ => return None,
+            };
+        }
+        None
     }
 
     /// Warns of a store whose reads leave more errors than the guarantee its

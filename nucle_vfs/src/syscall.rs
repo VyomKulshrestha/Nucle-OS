@@ -34,12 +34,11 @@ use nucle_ecc::realdata::edit_distance;
 use nucle_ecc::pipeline::{
     pack_bases, retry_decode_within, Place, vote_groups_of_lengths, ObservedErrors, Recovered, RecoveryManifest, RetryLimit, Slot, StrandLayout, RETRY_WORK,
 };
-use nucle_index::locate::PrimerSearch;
 use nucle_index::primer::{PrimerLibrary, PrimerPair};
 use nucle_index::crispr_sim::{CrisprSimulator, CrisprConfig};
 use nucle_index::search::{SearchEngine, FileMeta, SearchResult};
 use nucle_synth::noise::{Channel, NoiseEngine, SimulationConfig};
-use nucle_synth::planning::{ParityPlan, StrandOutcomes, StrandTrial, DEFAULT_LOSS_SAMPLES};
+use nucle_synth::planning::{share_without_a_read, unread_share, ParityPlan, StrandOutcomes, StrandTrial, DEFAULT_LOSS_SAMPLES};
 use nucle_synth::strand::SynthStrand;
 use crate::screened::Screened;
 use serde::{Serialize, Deserialize};
@@ -1107,7 +1106,9 @@ impl NucleOS {
         if !(max_failure > 0.0 && max_failure < 1.0) {
             return Err(format!("failure target must be between 0 and 1, got {}", max_failure));
         }
-        let trial = self.try_strands(data, codec_kind, PLAN_DECODE_SAMPLES)?;
+        // Of HEDGES, a strand whose number is misread counts as lost here. That
+        // errs on the safe side, and saves decoding every read.
+        let trial = self.trial(data, codec_kind, PLAN_DECODE_SAMPLES, false)?;
         let outcomes = if self.simulate_noise { trial.at_worst() } else { StrandOutcomes::default() };
         ParityPlan::new(trial.data_strands, outcomes, max_failure).ok_or_else(|| {
             format!(
@@ -1121,16 +1122,17 @@ impl NucleOS {
 
     /// How the strands of `data` fare through this pool's noise channel.
     ///
-    /// The file's own strands, tagged with a primer pair and repeated up to
-    /// [`DEFAULT_LOSS_SAMPLES`], go through the configured noise to find the
-    /// share that get no read [`Self::dna_read`] can find a strand in. Whole
-    /// noisy copies of the file, of `decoded` strands or more in all, then go
-    /// through its sorting and through the decoder it uses for each strand
-    /// (HEDGES per read or per consensus, the other codecs' consensus vote) to
-    /// find how often a strand that was read still comes back missing or
-    /// wrong. The parity strands of `ternary-screened` are written in another
+    /// The channel says how many strands get no read. Whole noisy copies of the
+    /// file, of `decoded` strands or more in all, then go through the sorting of
+    /// [`Self::dna_read`] and the decoder it uses for each strand (HEDGES per
+    /// read or per consensus, the other codecs' consensus vote) to find how
+    /// often a strand that was read still comes back missing or wrong. The parity strands of `ternary-screened` are written in another
     /// way than its data, so some of those take part.
     pub fn try_strands(&self, data: &[u8], codec_kind: CodecKind, decoded: usize) -> Result<StrandTrial, String> {
+        self.trial(data, codec_kind, decoded, true)
+    }
+
+    fn trial(&self, data: &[u8], codec_kind: CodecKind, decoded: usize, decode_reads: bool) -> Result<StrandTrial, String> {
         let fountain_config = (codec_kind == CodecKind::Fountain).then(FountainConfig::default);
         let pair = self.primers.assign_next(0).ok_or("the pool has no primer pair to plan with")?;
         let codec = codec_kind.to_boxed(fountain_config.clone(), data.len(), 0, pair);
@@ -1153,7 +1155,6 @@ impl NucleOS {
         let trial = match self.primers.assign_next(0) {
             Some(pair) if self.simulate_noise && !strands.is_empty() => {
                 let tagged: Vec<DnaStrand> = strands.iter().map(|s| pair.tag_strand(s)).collect();
-                let search = PrimerSearch::new([pair]).of_lengths(vec![strands.iter().map(DnaStrand::len).collect()]);
                 let entry = FileEntry {
                     name: String::new(),
                     codec: codec_id(codec.name()),
@@ -1168,18 +1169,12 @@ impl NucleOS {
                 let raw = !self.labelled_reads && self.noise_config.gives_raw_reads();
                 let of = |read: &SynthStrand| [Some(read.source), read.joined_to].into_iter().flatten();
 
-                let samples: Vec<DnaStrand> = tagged.iter().cycle().take(DEFAULT_LOSS_SAMPLES).cloned().collect();
-                let mut config = self.noise_config.clone();
-                config.seed ^= 0x9E37_79B9_7F4A_7C15;
-                let reads = simulated_reads(&config, raw, &samples);
-                let found = parallel_map(&reads, |read| if raw { search.locate(&read.sequence).len() } else { usize::from(pair.untag_strand(&read.sequence).is_some()) });
-                let mut was_read = vec![false; samples.len()];
-                for (read, found) in reads.iter().zip(found) {
-                    if found >= of(read).count() {
-                        of(read).for_each(|strand| was_read[strand] = true);
-                    }
-                }
-                let unread = was_read.iter().filter(|&&r| !r).count() as f64 / samples.len() as f64;
+                // A strand whose reads are of no use counts below as one that
+                // did not decode, so here it is only those without one.
+                let unread = share_without_a_read(&self.noise_config, tagged[0].len()).filter(|_| raw).unwrap_or_else(|| {
+                    let samples: Vec<DnaStrand> = tagged.iter().cycle().take(DEFAULT_LOSS_SAMPLES).cloned().collect();
+                    unread_share(&self.noise_config, &samples, |read| pair.untag_strand(read).is_some())
+                });
 
                 // Decode trial: whole noisy copies of the file through the
                 // read path's sorting and per-strand step, each strand
@@ -1198,7 +1193,7 @@ impl NucleOS {
                         // one that did not decode.
                         reads.iter().flat_map(of).for_each(|strand| had_reads[strand] = true);
                         let reads: Vec<DnaStrand> = reads.into_iter().map(|read| read.sequence).collect();
-                        groups = PoolReads::find(&reads, pair, &entry, fountain_config.as_ref(), true).as_a_read_sorts(strands);
+                        groups = PoolReads::find(&reads, pair, &entry, fountain_config.as_ref(), true).as_a_read_sorts(strands, decode_reads);
                     } else {
                         for read in reads {
                             if let Some(untagged) = pair.untag_strand(&read.sequence) {

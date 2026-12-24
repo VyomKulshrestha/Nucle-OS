@@ -1850,12 +1850,15 @@ impl<'a> PoolReads<'a> {
 
     /// The reads of each of the data strands that a trial has `written`, as a
     /// read of the pool sorts them: by their start, or else by likeness, each
-    /// cluster told by its consensus.
-    pub(crate) fn as_a_read_sorts(&self, written: &[DnaStrand]) -> Vec<Vec<DnaStrand>> {
-        if let Some(sorted) = self.by_start() {
+    /// cluster told by its consensus. If they are to be `decoded`, those of HEDGES
+    /// are, which a read comes to if the starts are not enough: it finds the
+    /// strands whose number was misread, and takes some four times as long.
+    pub(crate) fn as_a_read_sorts(&self, written: &[DnaStrand], decoded: bool) -> Vec<Vec<DnaStrand>> {
+        let found = &self.reads;
+        let by_start = if decoded && self.entry.codec == CODEC_HEDGES { None } else { self.by_start() };
+        if let Some(sorted) = by_start {
             return sorted.data;
         }
-        let found = &self.reads;
         if self.entry.codec == CODEC_HEDGES {
             let strands = strand_count(self.entry);
             let codec = hedges_codec_for(written.len(), strands - written.len());

@@ -25,6 +25,25 @@ TEXT = "docs/examples/fixtures/small_text.txt"
 PAYLOAD = "payload_1k.bin"
 
 RECOVERY = ["recovery", "--size", "1024"]
+# Bytes, channel, reads per strand, and the codecs with their parity.
+EXPECTED = [
+    (1024, "illumina", 3, "hedges:12 ternary:8"),
+    (1024, "illumina", 5, "hedges:4 ternary:8 yin-yang:4"),
+    (1024, "illumina", 10, "hedges:2 ternary:2 yin-yang:2"),
+    (1024, "nanopore", 10, "hedges:6 ternary:12 yin-yang:14"),
+    (1024, "nanopore", 15, "ternary:8 yin-yang:10"),
+    (4096, "illumina", 3, "ternary:16"),
+    (4096, "illumina", 4, "hedges:20"),
+    (4096, "illumina", 5, "hedges:12 ternary:12 yin-yang:9 yin-yang:12"),
+    (4096, "illumina", 10, "hedges:4 ternary:4 ternary:5 yin-yang:4"),
+    (4096, "nanopore", 10, "hedges:12"),
+    (4096, "nanopore", 20, "ternary:12"),
+    (8192, "illumina", 10, "ternary:4"),
+    (20480, "illumina", 5, "ternary:16"),
+    (20480, "illumina", 10, "hedges:6 hedges:8 ternary:4 ternary:6 ternary:8 yin-yang:8"),
+    (20480, "nanopore", 10, "hedges:12"),
+    (102400, "illumina", 10, "hedges:7 hedges:10 ternary:10 yin-yang:7 yin-yang:10"),
+]
 FOUNTAIN_SIZES = [
     *(("illumina", 5, size) for size in (1024, 5120, 10240, 20480)),
     *(("nanopore", 10, size) for size in (1024, 2048, 5120, 10240, 20480)),
@@ -65,6 +84,11 @@ FIGURES = [
         (f"fountain_{channel}_{reads}_{size}", "channel.md, How reads are sorted, Fountain by size", ["recovery", "--codec", "fountain", "--channel", channel, "--reads", str(reads), "--parity", "4", "--copies", "1000", "--size", str(size), "--runs", "20"])
         for channel, reads, size in FOUNTAIN_SIZES
     ),
+    *(
+        (f"expected_{size}_{channel}_{reads}_{codec}_{parity}", "channel.md, What a program is told", ["recovery", "--size", str(size), "--codec", codec, "--channel", channel, "--reads", str(reads), "--parity", parity, "--copies", "1000", "--runs", "100"])
+        for size, channel, reads, stores in EXPECTED
+        for codec, parity in (store.split(":") for store in stores.split())
+    ),
     ("order_codecs", "hardware-providers.md, files of 1,000 random bytes in the codecs of an order", ["recovery", "--size", "1000", "--codec", "yin-yang-screened,ternary-screened,hedges,yin-yang,ternary", "--channel", "nanopore,illumina", "--reads", "10", "--parity", "4,8,16", "--copies", "10", "--runs", "100"]),
 ]
 # Measurements that are tests: package, arguments, and what the environment
@@ -94,7 +118,7 @@ def main():
 
     def program(name):
         if args.bin:
-            return [str(next(args.bin.glob(f"{name}*")))]
+            return [str(next(args.bin.resolve().glob(f"{name}*")))]
         where = ["-p", "nucle-cli"] if name == "nucle-cli" else ["-p", "nucle_vfs", "--example", name]
         return ["cargo", "run", "--release", "-q", *where, "--"]
 
@@ -104,6 +128,9 @@ def main():
         built = ["--program", program("channel_check")[0]] if args.bin else []
         for name, where, script in FROM_POOLS:
             jobs.append((name, where, {}, [sys.executable, str(ROOT / "scripts" / "channel" / script), "--data", str(args.data), *built], script))
+    unknown = set(args.only or []) - {job[0] for job in jobs}
+    if unknown:
+        sys.exit(f"no such figure: {', '.join(sorted(unknown))}. There are: {', '.join(job[0] for job in jobs)}")
     failed = []
     for name, where, env, command, shown in jobs:
         if args.only and name not in args.only:

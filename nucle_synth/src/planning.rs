@@ -33,6 +33,19 @@ pub const RS_MAX_SYMBOLS: usize = 256;
 /// a fifth within about a percentage point.
 pub const DEFAULT_LOSS_SAMPLES: usize = 4000;
 
+/// Strands drawn where the channel says how many reads each gets without making
+/// them. At 10 reads per strand 0.9 in 100 have none, and 4,000 strands give
+/// anything from 0.6 to 1.2.
+const LOSS_DRAWS: usize = 100_000;
+
+/// The share of strands of `len` bases that get no read through `config`,
+/// seeded independently of it as [`unread_share`] is. `None` for a channel that
+/// only a simulation can tell it of.
+pub fn share_without_a_read(config: &SimulationConfig, len: usize) -> Option<f64> {
+    let probe = SimulationConfig { seed: config.seed ^ 0x9E37_79B9_7F4A_7C15, ..config.clone() };
+    probe.share_without_a_read(len, LOSS_DRAWS)
+}
+
 /// The share of `strands` that get no read `usable` accepts after passing
 /// through `config`, its coverage included. Seeded independently of
 /// `config`, so planning never shifts the noise a later write or read sees.
@@ -53,8 +66,11 @@ pub fn unread_share(config: &SimulationConfig, strands: &[DnaStrand], usable: im
 }
 
 /// The chance that a random strand of `strand_len` nucleotides gets no
-/// intact read through `config`, from `samples` strands.
+/// intact read through `config`, from `samples` strands or more.
 pub fn strand_loss_probability(config: &SimulationConfig, strand_len: usize, samples: usize) -> f64 {
+    if let Some(share) = share_without_a_read(config, strand_len) {
+        return share;
+    }
     let mut rng = StableRng::seed_from_u64(0x0D15_EA5E ^ strand_len as u64);
     let strands: Vec<DnaStrand> = (0..samples)
         .map(|_| DnaStrand::new((0..strand_len).map(|_| Nucleotide::ALL[rng.gen_range(0..4)]).collect()))
@@ -169,41 +185,32 @@ fn stripe_survival(n: usize, parity: usize, outcomes: &StrandOutcomes) -> f64 {
         .min(1.0)
 }
 
-/// The stripe sizes (data strands per stripe) Reed-Solomon uses for
-/// `data_strands` at `parity` parity strands per stripe.
-fn stripes(data_strands: usize, parity: usize) -> impl Iterator<Item = usize> {
+/// The chance that all stripes of `data_strands` strands come out, at `parity`
+/// parity strands for each and the chance `of_stripe` for one with so many
+/// strands, parity included.
+fn all_stripes(data_strands: usize, parity: usize, of_stripe: impl Fn(usize) -> f64) -> f64 {
     let per_stripe = RS_MAX_SYMBOLS.saturating_sub(parity).max(1);
-    let full = data_strands / per_stripe;
-    let rest = data_strands % per_stripe;
-    std::iter::repeat_n(per_stripe, full).chain((rest > 0).then_some(rest))
+    let (full, rest) = (data_strands / per_stripe, data_strands % per_stripe);
+    let of_full = if full > 0 { of_stripe(per_stripe + parity).powf(full as f64) } else { 1.0 };
+    of_full * if rest > 0 { of_stripe(rest + parity) } else { 1.0 }
 }
 
 /// The chance a file of `data_strands` strands with `parity` parity strands
 /// per stripe cannot be rebuilt when its strands fare as `outcomes` says,
 /// independently.
 pub fn failure_probability(data_strands: usize, parity: usize, outcomes: &StrandOutcomes) -> f64 {
-    let survive: f64 = stripes(data_strands, parity).map(|k| stripe_survival(k + parity, parity, outcomes)).product();
+    let survive = all_stripes(data_strands, parity, |n| stripe_survival(n, parity, outcomes));
     (1.0 - survive).max(0.0)
 }
 
-/// About the least chance that a file comes back, for saying so and not for
-/// planning with. Reading a file whose hash is known tries again without the
-/// strands that seem wrong, and corrects up to one wrong strand less than the
-/// parity that lost strands leave. [`failure_probability`] counts only on
-/// half. Of files that were counted more came back, mostly by 5 to 25 in 100
-/// (`docs/channel.md`): a strand with one wrong base is right in all its other
-/// places, and Reed-Solomon corrects each place by itself.
+/// The chance that a file comes back, for saying so and not for planning with.
+/// Reading a file whose hash is known tries again without the strands that seem
+/// wrong, so a wrong one mostly costs one parity strand, as a lost one does.
+/// [`failure_probability`] counts two, which holds for certain. Files that were
+/// counted are beside it in `docs/channel.md`.
 pub fn recovery_probability(data_strands: usize, parity: usize, outcomes: &StrandOutcomes) -> f64 {
-    let (missing, wrong) = (outcomes.missing(), outcomes.wrong.min(1.0));
-    let missing_given_right = if wrong < 1.0 { (missing / (1.0 - wrong)).min(1.0) } else { 0.0 };
-    let stripe = |n: usize| -> f64 {
-        let with_wrong = |e: usize| {
-            let lost = parity.checked_sub(if e == 0 { 0 } else { (2 * e).min(e + 1) })?;
-            Some(binomial_pmf(n, e, wrong) * binomial_cdf(n - e, lost, missing_given_right))
-        };
-        (0..=n).map_while(with_wrong).sum::<f64>().min(1.0)
-    };
-    stripes(data_strands, parity).map(|k| stripe(k + parity)).product()
+    let lost = (outcomes.missing() + outcomes.wrong).min(1.0);
+    all_stripes(data_strands, parity, |n| binomial_cdf(n, parity, lost))
 }
 
 /// The smallest parity per stripe that keeps [`failure_probability`] at or
@@ -248,20 +255,14 @@ mod tests {
     use crate::profiles::HardwareProfile;
 
     #[test]
-    fn a_wrong_strand_costs_one_parity_strand_and_the_last_none() {
-        let certain = |missing: f64, wrong: f64| StrandOutcomes { unread: missing, undecoded: 0.0, wrong };
-        // Nothing lost, nothing wrong.
-        assert_eq!(recovery_probability(40, 0, &certain(0.0, 0.0)), 1.0);
+    fn a_wrong_strand_costs_as_much_as_a_lost_one_in_what_is_expected() {
+        let of = |unread: f64, wrong: f64| StrandOutcomes { unread, wrong, ..StrandOutcomes::default() };
+        assert_eq!(recovery_probability(40, 0, &of(0.0, 0.0)), 1.0);
         // Lost strands alone are as `failure_probability` has them.
-        let lost = certain(0.05, 0.0);
-        assert!((recovery_probability(300, 8, &lost) + failure_probability(300, 8, &lost) - 1.0).abs() < 1e-9);
-        // Of 2 strands and 2 parity: right with none or one wrong, not two.
-        let (right, one) = (0.9f64.powi(4), 4.0 * 0.1 * 0.9f64.powi(3));
-        assert!((recovery_probability(2, 2, &certain(0.0, 0.1)) - right - one).abs() < 1e-12);
-        // Of 2 and 4: up to three wrong, where half the parity is two.
-        assert!((recovery_probability(2, 4, &certain(0.0, 0.1)) - (0..4).map(|e| binomial_pmf(6, e, 0.1)).sum::<f64>()).abs() < 1e-12);
-        // One parity strand corrects no wrong one.
-        assert!((recovery_probability(2, 1, &certain(0.0, 0.1)) - 0.9f64.powi(3)).abs() < 1e-12);
+        assert!((recovery_probability(600, 8, &of(0.05, 0.0)) + failure_probability(600, 8, &of(0.05, 0.0)) - 1.0).abs() < 1e-9);
+        assert!((recovery_probability(40, 8, &of(0.02, 0.03)) - recovery_probability(40, 8, &of(0.05, 0.0))).abs() < 1e-12);
+        // Planning counts two for a wrong one.
+        assert!(1.0 - failure_probability(40, 8, &of(0.02, 0.03)) < recovery_probability(40, 8, &of(0.02, 0.03)));
     }
 
     #[test]
@@ -323,8 +324,11 @@ mod tests {
 
     #[test]
     fn large_files_split_into_stripes_like_reed_solomon() {
-        assert_eq!(stripes(600, 56).collect::<Vec<_>>(), vec![200, 200, 200]);
-        assert_eq!(stripes(64, 16).collect::<Vec<_>>(), vec![64]);
+        // Three full stripes, one that is not full, and two and a part.
+        let half_if = |strands: usize| move |n: usize| if n == strands { 0.5 } else { 0.0 };
+        assert_eq!(all_stripes(600, 56, half_if(256)), 0.125);
+        assert_eq!(all_stripes(64, 16, half_if(80)), 0.5);
+        assert_eq!(all_stripes(2 * (RS_MAX_SYMBOLS - 16) + 5, 16, |n| if n == RS_MAX_SYMBOLS { 0.5 } else { n as f64 }), 0.25 * 21.0);
         // More stripes, each a chance to fail.
         let tenth = StrandOutcomes::unread_only(0.1);
         assert!(failure_probability(600, 40, &tenth) > failure_probability(150, 40, &tenth));

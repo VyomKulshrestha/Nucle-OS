@@ -2867,7 +2867,7 @@ fn cmd_plan(source: &str, json: bool) {
             fail!("Error reading '{}': {}", source, e);
         }
     };
-    let plan = nucle_lang::compile_for_simulation(&text).unwrap_or_else(|e| did_not_compile(source, &e, json));
+    let plan = nucle_lang::compile_for_simulation_in(&text, std::path::Path::new(source).parent()).unwrap_or_else(|e| did_not_compile(source, &e, json));
     if !json {
         println!("{plan}");
         return;
@@ -3089,8 +3089,8 @@ struct Compiled {
 /// the batch leaves out goes to stderr.
 fn compile_source(source: &str, pool: &order_cli::PoolArgs, passphrase: Option<&str>) -> Result<Compiled, String> {
     let content = nucle_vfs::input::read_to_string(source).map_err(|e| format!("Error reading source file '{}': {}", source, e))?;
-    let mut plan = nucle_lang::compile(&content).map_err(|e| format!("NucleScript {}", e))?;
     let base_dir = std::path::Path::new(source).parent().unwrap_or_else(|| std::path::Path::new("."));
+    let mut plan = nucle_lang::compile_in(&content, Some(base_dir)).map_err(|e| format!("NucleScript {}", e))?;
     let batch = nucle_lang::hardware::requests_of_program(&mut plan, base_dir)?;
     let mut requests = batch.requests;
     let strands = export_strands::add_strands(&mut requests, source, pool, passphrase)?;

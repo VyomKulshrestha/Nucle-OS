@@ -190,6 +190,30 @@ impl SimulationConfig {
         self.channel == Channel::Molecules && self.sequencing_profile != HardwareProfile::Pristine
     }
 
+    /// What the molecules go through, as [`molecules::sequence`] takes it.
+    fn run(&self) -> Run {
+        let breaks_per_nt = if self.simulate_decay { (self.decay_rate * self.storage_time).max(0.0) } else { 0.0 };
+        Run { seed: self.seed, reads: f64::from(self.coverage_depth), copies: self.copies, breaks_per_nt }
+    }
+
+    fn changes_nothing(&self) -> bool {
+        [self.synthesis_profile, self.sequencing_profile] == [HardwareProfile::Pristine; 2] && self.run().breaks_per_nt == 0.0
+    }
+
+    /// The share of strands of `len` bases that get no read, from what the
+    /// channel draws for `draws` of them. `None` for a channel that settles it
+    /// with each read it makes.
+    pub fn share_without_a_read(&self, len: usize, draws: usize) -> Option<f64> {
+        if self.channel != Channel::Molecules {
+            return None;
+        }
+        if self.changes_nothing() {
+            return Some(0.0);
+        }
+        let without = molecules::strands_without_a_read(draws, len, &self.synthesis_profile.synthesis(), self.run());
+        Some(without as f64 / draws.max(1) as f64)
+    }
+
     /// Age the pool for `years` in `medium` at `celsius` before sequencing,
     /// using that medium's published Arrhenius kinetics.
     pub fn with_storage(mut self, medium: crate::decay::StorageMedium, celsius: f64, years: f64) -> Self {
@@ -368,16 +392,14 @@ impl NoiseEngine {
 
     fn simulate_molecules(&self, collection: &StrandCollection) -> SimulationResult {
         let config = &self.config;
-        let stored = if config.simulate_decay { (config.decay_rate * config.storage_time).max(0.0) } else { 0.0 };
-        let all_pristine = [config.synthesis_profile, config.sequencing_profile] == [HardwareProfile::Pristine; 2];
-        let (reads, broken) = if all_pristine && stored == 0.0 {
+        let (reads, broken) = if config.changes_nothing() {
             let copies = (0..config.coverage_depth.max(1)).map(|_| ());
             let reads = collection.strands.iter().enumerate().flat_map(|(source, strand)| {
                 copies.clone().map(move |()| SynthStrand { source, ..SynthStrand::pristine(strand.clone(), 0) })
             });
             (reads.enumerate().map(|(id, read)| SynthStrand { strand_id: id as u64, ..read }).collect(), 0)
         } else {
-            let run = Run { seed: config.seed, reads: f64::from(config.coverage_depth), copies: config.copies, breaks_per_nt: stored };
+            let run = config.run();
             let out = molecules::sequence(&collection.strands, &config.synthesis_profile.synthesis(), &config.sequencing_profile.instrument(), run);
             (out.reads, out.broken as usize)
         };

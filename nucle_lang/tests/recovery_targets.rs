@@ -2,7 +2,7 @@
 //! program asks for is compared with what it does.
 
 use nucle_lang::typeck::DiagnosticLevel;
-use nucle_lang::{check_source, compile, execute_program};
+use nucle_lang::{check_source, check_source_in, compile, compile_in, execute_program};
 use nucle_vfs::syscall::NucleOS;
 
 const POOLS: &str = "pool lit: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }
@@ -77,17 +77,67 @@ fn unlikely(source: &str) -> Vec<String> {
     warnings(source, "E-STORE-UNLIKELY-RECOVERY")
 }
 
+/// A file is lost if one of its stripes is, and a full stripe more often than
+/// the 42 strands of 1 KB. The warning took every file for one of 1 KB: at 10x
+/// and 4 parity strands 21 of 100 files of 8 KB were lost, and nothing was said.
+#[test]
+fn how_large_the_file_is_decides_whether_it_comes_back() {
+    let folder = std::env::temp_dir().join(format!("nucle-recovery-size-{}", std::process::id()));
+    std::fs::create_dir_all(folder.join("in")).unwrap();
+    for (name, bytes) in [("small.bin", 1_000), ("large.bin", 8 * 1024), ("in/huge.bin", 300 * 1024)] {
+        std::fs::write(folder.join(name), vec![7u8; bytes]).unwrap();
+    }
+    let unlikely = |source: &str| -> Vec<String> {
+        let found = check_source_in(&format!("{POOLS}{source}"), Some(&folder)).diagnostics;
+        found.into_iter().filter(|d| d.code == "E-STORE-UNLIKELY-RECOVERY").map(|d| d.message).collect()
+    };
+    let store = |file: &str, options: &str| unlikely(&format!("simulate store {file} into lit {{ coverage: 10x{options} }}\n"));
+    let says = |found: &[String], what: &str| matches!(found, [one] if one.contains(what));
+
+    assert_eq!(store("\"small.bin\"", ""), Vec::<String>::new());
+    assert!(says(&store("\"large.bin\"", ""), "A file of its size, 8.0 KB, comes back about "), "{:?}", store("\"large.bin\"", ""));
+    assert!(says(&store("\"in/huge.bin\"", ""), "300 KB"));
+    // The parity it names is for that size.
+    for file in ["\"large.bin\"", "\"in/huge.bin\""] {
+        let parity: String = store(file, "")[0].split("`redundancy: ").nth(1).unwrap().chars().take_while(char::is_ascii_digit).collect();
+        assert_eq!(store(file, &format!(", redundancy: {parity}x")), Vec::<String>::new());
+    }
+    // By another name, at the top and in a function.
+    assert!(says(&unlikely("let big: File = \"large.bin\"\nsimulate store big into lit { coverage: 10x }\n"), "8.0 KB"));
+    assert!(says(&unlikely("let big: File = \"large.bin\"\nlet plan: DnaFile = protect big for well\nsimulate store plan into lit { coverage: 10x }\n"), "8.0 KB"));
+    assert!(says(&unlikely("fn f() returns Void {\n    let big: Str = \"large.bin\"\n    simulate store big into lit { coverage: 10x }\n}\n"), "8.0 KB"));
+
+    // Where it cannot be seen, the warning says up to which size one comes back.
+    let not_here = "The file is not here to see how large it is: up to about ";
+    assert!(says(&store("\"gone.bin\"", ""), not_here));
+    assert!(says(&unlikely("let big: Str = \"small.bin\"\nfn f(big: Str) returns Void { simulate store big into lit { coverage: 10x } }\n"), not_here));
+    // Nor is it looked for outside of the program's folder by a path of its own.
+    let whole = folder.join("large.bin").display().to_string().replace('\\', "/");
+    assert!(says(&store(&format!("\"{whole}\""), ""), not_here));
+    // A program that is in no folder.
+    let nowhere = warnings("simulate store \"large.bin\" into lit { coverage: 10x }\n", "E-STORE-UNLIKELY-RECOVERY");
+    assert!(says(&nowhere, not_here), "{nowhere:?}");
+
+    // The run knows the file.
+    let ran = |file: &str| {
+        let mut plan = compile_in(&format!("{POOLS}simulate store \"{file}\" into lit {{ coverage: 10x }}\n"), Some(&folder)).unwrap();
+        execute_program(&mut NucleOS::new(4), &mut plan, &folder).unwrap().steps.join("\n").contains("may not come back")
+    };
+    assert_eq!((ran("small.bin"), ran("large.bin")), (false, true));
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// The least parity a store gets was written whatever the channel lost, and
 /// nothing said that a file stored so often does not come back.
 #[test]
 fn a_store_that_is_not_expected_to_come_back_is_warned_of() {
     let found = unlikely("simulate store \"a.txt\" into nano { coverage: 10x }\n");
-    assert!(matches!(&found[..], [one] if one.contains("10x coverage") && one.contains("6 parity strands a stripe") && one.contains("at least") && one.contains("`redundancy: ")), "{found:?}");
+    assert!(matches!(&found[..], [one] if one.contains("10x coverage") && one.contains("6 parity strands a stripe") && one.contains("at 100 KB") && one.contains("`redundancy: ")), "{found:?}");
     assert_eq!(unlikely("store \"a.txt\" into lit { coverage: 4x }\n").len(), 1);
     // The parity it names is enough.
     let parity: String = found[0].split("`redundancy: ").nth(1).unwrap().chars().take_while(char::is_ascii_digit).collect();
     assert_eq!(unlikely(&format!("simulate store \"a.txt\" into nano {{ coverage: 10x, redundancy: {parity}x }}\n")), Vec::<String>::new());
-    assert_eq!(unlikely("store \"a.txt\" into lit { coverage: 10x }\n"), Vec::<String>::new());
+    assert_eq!(unlikely("store \"a.txt\" into lit { coverage: 10x, redundancy: 16x }\n"), Vec::<String>::new());
     // A real store that does not say how often it is read is not judged by it.
     assert_eq!(unlikely("store \"a.txt\" into nano\n"), Vec::<String>::new());
     // Fountain's spare droplets are not counted, so nothing is said of it.

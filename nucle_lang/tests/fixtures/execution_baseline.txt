@@ -39,7 +39,7 @@ NucleScript diagnostics:
 ║ Encrypted:          no               ║
 ╟──────────────────────────────────────╢
 ║ Files:                               ║
-║   archive/sample_a.txt (ID: archive-abcf, 30 B, 2d+4p strands, 3.0×)
+║   archive/sample_a.txt (ID: archive-795c, 30 B, 2d+4p strands, 3.0×)
 ╚══════════════════════════════════════╝
 
 
@@ -65,7 +65,7 @@ NucleScript diagnostics:
 ║ Encrypted:          no               ║
 ╟──────────────────────────────────────╢
 ║ Files:                               ║
-║   archive/sample_a.txt (ID: archive-abcf, 30 B, 2d+4p strands, 3.0×)
+║   archive/sample_a.txt (ID: archive-795c, 30 B, 2d+4p strands, 3.0×)
 ╚══════════════════════════════════════╝
 
 
@@ -90,7 +90,7 @@ execution failed: file 'archive/old_archive.bin' not found
 ║ Encrypted:          no               ║
 ╟──────────────────────────────────────╢
 ║ Files:                               ║
-║   medical_archive/patient_records_2026.csv (ID: archive-8361, 109 B, 4d+4p strands, 2.0×)
+║   medical_archive/patient_records_2026.csv (ID: archive-0b97, 109 B, 4d+4p strands, 2.0×)
 ╚══════════════════════════════════════╝
 
 --- Recovery Manifest: medical_archive/patient_records_2026.csv ---
@@ -124,7 +124,7 @@ NucleScript diagnostics:
 ║ Encrypted:          no               ║
 ╟──────────────────────────────────────╢
 ║ Files:                               ║
-║   archive/sample_a.txt (ID: archive-abcf, 30 B, 2d+4p strands, 3.0×)
+║   archive/sample_a.txt (ID: archive-795c, 30 B, 2d+4p strands, 3.0×)
 ╚══════════════════════════════════════╝
 
 
@@ -151,8 +151,8 @@ NucleScript diagnostics:
 ║ Encrypted:          no               ║
 ╟──────────────────────────────────────╢
 ║ Files:                               ║
-║   archive/sample_a.txt (ID: archive-abcf, 30 B, 2d+4p strands, 3.0×)
-║   archive/sample_b.txt (ID: archive-e03d, 30 B, 2d+4p strands, 3.0×)
+║   archive/sample_a.txt (ID: archive-795c, 30 B, 2d+4p strands, 3.0×)
+║   archive/sample_b.txt (ID: archive-63e8, 30 B, 2d+4p strands, 3.0×)
 ╚══════════════════════════════════════╝
 
 
@@ -160,11 +160,11 @@ NucleScript diagnostics:
 === nanopore_recovery_warning.nsl === OK
 NucleScript diagnostics:
 2:1: warning [E-POOL-LOW-REDUNDANCY]: pool 'field_pool' has 1x redundancy; critical files should use at least 2x
-8:1: warning [E-STORE-UNSATISFIABLE-RECOVERY]: expect recovery > 99.9% cannot be met for a file of more than about 1 strands of data: at 1x coverage about 39.6% of the strands of 'field_pool' (Nanopore) get no read, and it has 8 parity strands a stripe to make up for them. Errors in the reads come on top of that, so a smaller file can fall short too. Raise `coverage`, or plan the parity with `nucle parity`
+8:1: warning [E-STORE-UNSATISFIABLE-RECOVERY]: expect recovery > 99.9% cannot be met for a file of more than about 1 strands of data: at 1x coverage about 39.0% of the strands of 'field_pool' (Nanopore) get no read, and it has 8 parity strands a stripe to make up for them. Errors in the reads come on top of that, so a smaller file can fall short too. Raise `coverage`, or plan the parity with `nucle parity`
 
 ✓ simulate store into field_pool: Stored 'field_pool/sample_a.txt' (30 bytes → 2 data + 8 parity = 10 strands, 5.00× redundancy, primer=P0000, version=1)
   simulated with 1 read per strand: 'field_pool/sample_a.txt' did not come back (no data strands after ECC decode; Reed-Solomon stripe 1 of 1 (data strands 0 to 1, from 0) could not be corrected: 7 of its strands are missing (data 0, 1; 5 of parity) and more than 0 of the others are wrong with 8 parity strands), and no real strand was written
-⚠ field_pool/sample_a.txt: expect recovery > 99.9% is not met at 1x coverage, where 39.6% of the strands get no read: the file comes back 99.8% of the time at most
+⚠ field_pool/sample_a.txt: expect recovery > 99.9% is not met at 1x coverage, where 39.0% of the strands get no read: the file comes back 99.9% of the time at most
 
 ╔══════════════════════════════════════╗
 ║         NucleOS Pool Status          ║
@@ -201,7 +201,7 @@ Only simulated, and not in the pool: field_pool/sample_a.txt
 ║ Encrypted:          no               ║
 ╟──────────────────────────────────────╢
 ║ Files:                               ║
-║   archive/sample_a.txt (ID: archive-abcf, 30 B, 2d+4p strands, 3.0×)
+║   archive/sample_a.txt (ID: archive-795c, 30 B, 2d+4p strands, 3.0×)
 ╚══════════════════════════════════════╝
 
 --- Recovery Manifest: archive/sample_a.txt ---
@@ -273,7 +273,7 @@ NucleScript diagnostics:
 ║ Encrypted:          no               ║
 ╟──────────────────────────────────────╢
 ║ Files:                               ║
-║   archive/sample_a.txt (ID: archive-abcf, 30 B, 2d+4p strands, 3.0×)
+║   archive/sample_a.txt (ID: archive-795c, 30 B, 2d+4p strands, 3.0×)
 ╚══════════════════════════════════════╝
 
 
@@ -299,7 +299,7 @@ NucleScript diagnostics:
 === END sequence_literals.nsl ===
 === simulate_store.nsl === OK
 NucleScript diagnostics:
-8:1: warning [E-STORE-UNSATISFIABLE-RECOVERY]: expect recovery > 99.5% cannot be met for a file of more than about 177 strands of data: at 10x coverage about 0.6% of the strands of 'archive' (Illumina) get no read, and it has 4 parity strands a stripe to make up for them. Errors in the reads come on top of that, so a smaller file can fall short too. Raise `coverage`, or plan the parity with `nucle parity`
+8:1: warning [E-STORE-UNSATISFIABLE-RECOVERY]: expect recovery > 99.5% cannot be met for a file of more than about 115 strands of data: at 10x coverage about 0.9% of the strands of 'archive' (Illumina) get no read, and it has 4 parity strands a stripe to make up for them. Errors in the reads come on top of that, so a smaller file can fall short too. Raise `coverage`, or plan the parity with `nucle parity`
 
 ✓ simulate store into archive: Stored 'archive/sample_a.txt' (30 bytes → 2 data + 4 parity = 6 strands, 3.00× redundancy, primer=P0000, version=1)
   simulated with 10 reads per strand: 'archive/sample_a.txt' came back, and no real strand was written
@@ -341,7 +341,7 @@ NucleScript diagnostics:
 ║ Encrypted:          no               ║
 ╟──────────────────────────────────────╢
 ║ Files:                               ║
-║   archive/sample_a.txt (ID: archive-abcf, 30 B, 2d+4p strands, 3.0×)
+║   archive/sample_a.txt (ID: archive-795c, 30 B, 2d+4p strands, 3.0×)
 ╚══════════════════════════════════════╝
 
 
@@ -512,7 +512,7 @@ NucleScript diagnostics:
 ║ Encrypted:          no               ║
 ╟──────────────────────────────────────╢
 ║ Files:                               ║
-║   archive/sample_a.txt (ID: archive-78be, 30 B, 1d+3p strands, 4.0×)
+║   archive/sample_a.txt (ID: archive-0975, 30 B, 1d+3p strands, 4.0×)
 ╚══════════════════════════════════════╝
 
 
