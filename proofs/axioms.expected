@@ -4,6 +4,7 @@
 'NucleScript.program_ceilings_sound' depends on axioms: [propext, Quot.sound]
 'NucleScript.program_confirmed' depends on axioms: [propext, Quot.sound]
 'NucleScript.program_shapes_sound' depends on axioms: [propext, Quot.sound]
+'NucleScript.program_returns_sound' depends on axioms: [propext, Quot.sound]
 'NucleScript.interp_means' depends on axioms: [propext, Quot.sound]
 'NucleScript.interp_more_fuel' depends on axioms: [propext, Quot.sound]
 'NucleScript.interp_ended_iff' depends on axioms: [propext, Quot.sound]

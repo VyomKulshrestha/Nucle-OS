@@ -7,15 +7,15 @@ A core of NucleScript with the parts its effect rules are about:
   a `match`: either side may run), and loops over a pool's files (zero or
   more passes);
 * named functions and closures, which take values of any type, closures with
-  or without an effect ceiling included; a closure can call itself, and have
-  other names;
-* closures the checker cannot see into, such as one returned by a function;
+  or without an effect ceiling included, and return one; a closure can call
+  itself, and have other names;
 * values that hold others: a `Result`, taken apart by `?` and `match`, and an
   enum's variants, taken apart by `match`, which may hold closures under a
   ceiling;
 * declared pools, passed to functions concrete or generic over their profile;
 * early ends: a `?` that meets an `Err`, or anything that fails, ends the
-  function or closure it is in.
+  function or closure it is in. Its caller gets an `Err` and may go on, if a
+  `Result` is what it returns, and fails too otherwise.
 
 The static rules give a statement two things: `R`, the effects it may have
 itself, and `U`, the parameters without a ceiling whose closures it may run.
@@ -37,8 +37,9 @@ program whose functions they accept:
 
 A fourth, `program_shapes_sound`, says a shaped program never reaches a
 call it cannot make, a value that breaks its declared type, or a `?` or
-`match` meeting a value it cannot take. `Interpreter.lean` shows that this
-list of failures is complete for the core's rules.
+`match` meeting a value it cannot take, and `program_returns_sound` that what
+its functions give back is of the type they return. `Interpreter.lean` shows
+that this list of failures is complete for the core's rules.
 -/
 
 namespace NucleScript
@@ -134,12 +135,12 @@ inductive PTy where
   | var (v : Name)
   deriving DecidableEq, Repr
 
-/-- A type. A closure's says which ceiling it is under, if any, and the types
-of what it takes. A `Result`'s and an enum's list the variants the value may
+/-- A type. A closure's says which ceiling it is under, if any, the types of
+what it takes, and the type of what it returns. A `Result`'s and an enum's list the variants the value may
 still be: all of them as declared, fewer in the arms of a `match` after those
 that did not match. -/
 inductive Ty where
-  | fn (k : Option Ceiling) (ps : List Ty)
+  | fn (k : Option Ceiling) (ps : List Ty) (r : Ty)
   | pool (p : PTy)
   /-- `Str`, `DnaFile`, `Void`: values with nothing inside. -/
   | base (b : Name)
@@ -149,6 +150,9 @@ inductive Ty where
 
 /-- `Result<t, e>` as written. -/
 def Ty.res (t e : Ty) : Ty := .result t e ["Ok", "Err"]
+
+/-- What a function that returns nothing is declared to return. -/
+def Ty.void : Ty := .base "Void"
 
 /-- What a type says about closures, which is all the effect rules see of it. -/
 inductive Kind where
@@ -163,7 +167,7 @@ inductive Kind where
   deriving DecidableEq, Repr
 
 def Ty.kind : Ty → Kind
-  | .fn k _ => .closure k
+  | .fn k _ _ => .closure k
   | .pool _ => .plain
   | .base _ => .plain
   | .result t e _ => .result t.kind e.kind
@@ -173,9 +177,13 @@ def Kind.isClosure : Kind → Bool
   | .closure _ => true
   | _ => false
 
+def Kind.isResult : Kind → Bool
+  | .result _ _ => true
+  | _ => false
+
 /-- The ceiling a slot of this type puts on a closure bound into it. -/
 def Ty.ceiling : Ty → Option Ceiling
-  | .fn k _ => k
+  | .fn k _ _ => k
   | _ => none
 
 def PTy.agree : PTy → PTy → Bool
@@ -186,7 +194,7 @@ mutual
 /-- The same type, as far as a run can tell: it no longer knows what a type
 parameter stood for. -/
 def Ty.agree : Ty → Ty → Bool
-  | .fn k ts, .fn k' ts' => decide (k = k') && agrees ts ts'
+  | .fn k ts r, .fn k' ts' r' => decide (k = k') && agrees ts ts' && r.agree r'
   | .pool p, .pool q => p.agree q
   | .base b, .base c => decide (b = c)
   | .result t e _, .result t' e' _ => t.agree t' && e.agree e'
@@ -209,9 +217,8 @@ def Params.types (ps : Params) : List Ty := ps.map Prod.snd
 inductive VExpr where
   /-- A declared pool of profile `p`. -/
   | pool (p : Name)
-  /-- What a `store` or `delete` gives back, or a function returning a
-  `Result`: a `Result<b, Str>`. The operation or the call itself is the
-  statement before. -/
+  /-- What a `store` or `delete` gives back: a `Result<b, Str>`. The operation
+  itself is the statement before. -/
   | outcome (b : Name)
   /-- A value of base type `b` written out: a string, a file's name. -/
   | lit (b : Name)
@@ -227,27 +234,25 @@ inductive Stmt where
   | seq (s₁ s₂ : Stmt)
   /-- An `if` or `match`: either side may run. -/
   | choice (s₁ s₂ : Stmt)
-  /-- `let x: Fn(...) -> Void [confirm k] = fn(p₁: T₁, ...) -> Void { body }`,
-  then `rest`. The closure can call itself: in `body`, `x` is the closure,
-  unless a parameter has the name. -/
-  | letClosure (x : Name) (k : Option Ceiling) (ps : Params) (body rest : Stmt)
+  /-- `let x: Fn(...) -> r [confirm k] = fn(p₁: T₁, ...) -> r { body }`, then
+  `rest`. The closure can call itself: in `body`, `x` is the closure, unless a
+  parameter has the name. -/
+  | letClosure (x : Name) (k : Option Ceiling) (ps : Params) (r : Ty) (body rest : Stmt)
   /-- `let x: T [confirm k] = y`, then `rest`: another name for a value. A
   closure takes on the ceiling its new name has. -/
   | letAlias (x : Name) (k : Option Ceiling) (y : Name) (rest : Stmt)
-  /-- A closure the checker cannot see into, such as one returned by a
-  function: `body` is what it does, which the rules do not look at. -/
-  | letOpaque (x : Name) (k : Option Ceiling) (ps : Params) (body rest : Stmt)
-  /-- `x(a₁, ...)`: a call to a closure. `ts` are the types of what it takes,
-  as its type gives them; a run checks that the closure it finds has them. -/
-  | callClosure (x : Name) (args : List Name) (ts : List Ty)
-  /-- `f(a₁, ...)`: `inst` are the profiles the checker inferred for the
-  function's type parameters, if it has any. -/
-  | callFun (f : Name) (args : List Name) (inst : List (Name × PTy))
+  /-- `let x = g(a₁, ...)`, then `rest`: a call to a closure. `ts` are the
+  types of what it takes and `r` of what it returns, as its type gives them; a
+  run checks that the closure it finds has them. -/
+  | callClosure (x g : Name) (args : List Name) (ts : List Ty) (r : Ty) (rest : Stmt)
+  /-- `let x = f(a₁, ...)`, then `rest`: `inst` are the profiles the checker
+  inferred for the function's type parameters, if it has any. -/
+  | callFun (x f : Name) (args : List Name) (inst : List (Name × PTy)) (rest : Stmt)
   /-- `for f in files of pool { body }`: the body runs zero or more times. -/
   | loop (body : Stmt)
-  /-- A `?` meeting an `Err`: the enclosing function or closure returns
-  here, and nothing after it in that function or closure runs. -/
-  | stop
+  /-- The end of a function or closure that returns a `t`: it gives back what
+  `a` holds, its last `let`. For a `Result` that may be what its `Ok` holds. -/
+  | ret (t : Ty) (a : Name)
   /-- `let x: T = v`, then `rest`, for a value that is not a closure. -/
   | letVal (x : Name) (v : VExpr) (rest : Stmt)
   /-- `let x: t = y?`, then `rest`: an `Err` in `y` ends the function here. -/
@@ -259,10 +264,11 @@ inductive Stmt where
   /-- The end of a `match` without a wildcard arm: no arm matched. -/
   | noMatch (y : Name)
 
-/-- A named function: its parameters and its body. Named functions capture
-nothing. -/
+/-- A named function: its parameters, what it returns, and its body. Named
+functions capture nothing. -/
 structure FunDecl where
   params : Params
+  ret : Ty
   body : Stmt
 
 /-- A program's declarations: its functions, and its enums, each with its
@@ -278,7 +284,7 @@ def PTy.subst (θ : Name → PTy) : PTy → PTy
 /-- A type with each type parameter replaced by what `θ` says it stands
 for. -/
 def Ty.subst (θ : Name → PTy) : Ty → Ty
-  | .fn k ts => .fn k (ts.map (Ty.subst θ))
+  | .fn k ts r => .fn k (ts.map (Ty.subst θ)) (r.subst θ)
   | .pool p => .pool (p.subst θ)
   | .base b => .base b
   | .result t e rem => .result (t.subst θ) (e.subst θ) rem
@@ -298,10 +304,11 @@ def Program.payload (P : Program) (e tag : Name) : Option Ty :=
 /-! ## Running a statement -/
 
 /-- A value. A closure has the name it can call itself by, if it has one, its
-own parameters, its body, the environment it captured, and the ceilings of
-the slots it was bound into. -/
+own parameters, the type it returns, its body, the environment it captured,
+and the ceilings of the slots it was bound into. -/
 inductive Val where
-  | closure (own : Option Name) (ps : Params) (body : Stmt) (env : List (Name × Val)) (ceilings : List Ceiling)
+  | closure (own : Option Name) (ps : Params) (r : Ty) (body : Stmt) (env : List (Name × Val))
+    (ceilings : List Ceiling)
   | pool (p : Name)
   | base (b : Name)
   | ok (v : Val)
@@ -315,7 +322,7 @@ on. -/
 def Val.underCeiling (v : Val) : Option Ceiling → Val
   | none => v
   | some c => match v with
-    | .closure own ps body env ks => .closure own ps body env (c :: ks)
+    | .closure own ps r body env ks => .closure own ps r body env (c :: ks)
     | v => v
 
 /-- The variant a value is, with what it carries; `Ok` and `Err` for a
@@ -332,11 +339,11 @@ def selfEnv : Option Name → Val → Env
   | some x, v => [(x, v)]
 
 /-- What a run checks a value against where a type is declared: what a
-closure takes, a pool's profile (any pool for a type parameter, which a run
-no longer knows), a `Result`'s or an enum's variant. A closure's own ceiling
+closure takes and returns, a pool's profile (any pool for a type parameter,
+which a run no longer knows), a `Result`'s or an enum's variant. A closure's own ceiling
 is the effect rules' business. -/
 def Conforms : Ty → Val → Prop
-  | .fn _ ts, .closure _ ps _ _ _ => agrees ts ps.types = true
+  | .fn _ ts r, .closure _ ps r' _ _ _ => agrees ts ps.types = true ∧ r.agree r' = true
   | .pool (.prof p), .pool q => p = q
   | .pool (.var _), .pool _ => True
   | .base b, .base c => b = c
@@ -377,87 +384,122 @@ inductive BindArgs (ρ : Env) : Params → List Name → Env → Prop
       lookup ρ a = some v → BindArgs ρ ps as ρf →
       BindArgs ρ ((p, t) :: ps) (a :: as) ((p, v.underCeiling t.ceiling) :: ρf)
 
-/-- `Eval P ρ cs s t b`: in environment `ρ`, under the ceilings `cs` of the
-closure calls in progress, `s` can run and perform the events `t`; `b` says
-whether it ended early, at a `?` or a failure, so that what follows in the
-same function or closure does not run. A call returns normally either way:
-what it returned is the value a later `letVal` binds, an `Err` included. -/
-inductive Eval (P : Program) : Env → List Ceiling → Stmt → List Event → Bool → Prop
+/-- How a statement ended: with what follows it still to run; early, at a `?`
+or a failure, so that nothing after it in the same function or closure runs;
+or giving back what the function or closure returns. -/
+inductive End where
+  | went
+  | failed
+  | gave (v : Val)
+
+/-- A value given back by something that returns a `t`: for a `Result`, one
+that is none yet is an `Ok`. -/
+def Ty.wrap : Ty → Val → Val
+  | .result _ _ _, .ok v => .ok v
+  | .result _ _ _, .err v => .err v
+  | .result _ _ _, v => .ok v
+  | _, v => v
+
+/-- What a call gets from a body that returns a `t`, given how the body ended.
+A failure becomes the `Err` of a `Result`. Without one to put it in, the call
+fails too. -/
+def End.value : End → Ty → Option Val
+  | .gave v, _ => some v
+  | .went, _ => some (.base "Void")
+  | .failed, .result _ _ _ => some (.err (.base "Str"))
+  | .failed, _ => none
+
+/-- `Eval P ρ cs s t e`: in environment `ρ`, under the ceilings `cs` of the
+closure calls in progress, `s` can run and perform the events `t`, and end as
+`e` says. -/
+inductive Eval (P : Program) : Env → List Ceiling → Stmt → List Event → End → Prop
   | opEffect {ρ cs o e} : o.effect = some e →
-      Eval P ρ cs (.op o) [⟨e, o.confirmed, cs⟩] false
+      Eval P ρ cs (.op o) [⟨e, o.confirmed, cs⟩] .went
   /-- An operation without an effect, or one that failed before it had any: a
   file that is not there, a pool that holds none. -/
-  | opNothing {ρ cs o} : Eval P ρ cs (.op o) [] false
-  /-- The function may fail at any statement it comes to, for a reason the
-  rules do not see: a call refused because too many are in progress, a
-  statement whose operation did not work, a failure on its way up from a
-  function called just before. Nothing in the function can catch it. The
-  caller gets it as an `Err`, and may go on or fail in its turn. -/
-  | fail {ρ cs s} : Eval P ρ cs s [] true
-  | stop {ρ cs} : Eval P ρ cs .stop [] true
-  | seq {ρ cs s₁ s₂ t₁ t₂ b} : Eval P ρ cs s₁ t₁ false → Eval P ρ cs s₂ t₂ b →
-      Eval P ρ cs (.seq s₁ s₂) (t₁ ++ t₂) b
-  | seqStop {ρ cs s₁ s₂ t₁} : Eval P ρ cs s₁ t₁ true → Eval P ρ cs (.seq s₁ s₂) t₁ true
-  | choiceLeft {ρ cs s₁ s₂ t b} : Eval P ρ cs s₁ t b → Eval P ρ cs (.choice s₁ s₂) t b
-  | choiceRight {ρ cs s₁ s₂ t b} : Eval P ρ cs s₂ t b → Eval P ρ cs (.choice s₁ s₂) t b
-  | letClosure {ρ cs x k ps body rest t b} :
-      Eval P ((x, .closure (some x) ps body ρ k.toList) :: ρ) cs rest t b →
-      Eval P ρ cs (.letClosure x k ps body rest) t b
-  | letAlias {ρ cs x k y rest v t b} : lookup ρ y = some v →
-      Eval P ((x, v.underCeiling k) :: ρ) cs rest t b → Eval P ρ cs (.letAlias x k y rest) t b
-  | letOpaque {ρ cs x k ps body rest t b} :
-      Eval P ((x, .closure none ps body ρ k.toList) :: ρ) cs rest t b →
-      Eval P ρ cs (.letOpaque x k ps body rest) t b
+  | opNothing {ρ cs o} : Eval P ρ cs (.op o) [] .went
+  /-- A function may fail at any statement it comes to, for a reason the rules
+  do not see: a call refused because too many are in progress, or a statement
+  whose operation, the one before it here, did not work. Nothing in the
+  function can catch it. -/
+  | fail {ρ cs s} : Eval P ρ cs s [] .failed
+  | seq {ρ cs s₁ s₂ t₁ t₂ e} : Eval P ρ cs s₁ t₁ .went → Eval P ρ cs s₂ t₂ e →
+      Eval P ρ cs (.seq s₁ s₂) (t₁ ++ t₂) e
+  | seqStop {ρ cs s₁ s₂ t₁ e} : Eval P ρ cs s₁ t₁ e → e ≠ .went → Eval P ρ cs (.seq s₁ s₂) t₁ e
+  | choiceLeft {ρ cs s₁ s₂ t e} : Eval P ρ cs s₁ t e → Eval P ρ cs (.choice s₁ s₂) t e
+  | choiceRight {ρ cs s₁ s₂ t e} : Eval P ρ cs s₂ t e → Eval P ρ cs (.choice s₁ s₂) t e
+  | letClosure {ρ cs x k ps r body rest t e} :
+      Eval P ((x, .closure (some x) ps r body ρ k.toList) :: ρ) cs rest t e →
+      Eval P ρ cs (.letClosure x k ps r body rest) t e
+  | letAlias {ρ cs x k y rest v t e} : lookup ρ y = some v →
+      Eval P ((x, v.underCeiling k) :: ρ) cs rest t e → Eval P ρ cs (.letAlias x k y rest) t e
   /-- The closure runs in the environment it captured, with its own name, if
   it has one, bound to it, and its own parameters to the arguments, each
-  taking on its parameter's ceiling. -/
-  | callClosure {ρ cs x args ts own ps body ρ' ks ρa t b} :
-      lookup ρ x = some (.closure own ps body ρ' ks) → agrees ts ps.types = true →
+  taking on its parameter's ceiling. What it returns is checked against the
+  type it returns. -/
+  | callClosure {ρ cs x g args ts r rest own ps r' body ρ' ks ρa t₁ e v t₂ e'} :
+      lookup ρ g = some (.closure own ps r' body ρ' ks) → agrees ts ps.types = true → r.agree r' = true →
       ArgsConform ρ ts args → BindArgs ρ ps args ρa →
-      Eval P (ρa ++ (selfEnv own (.closure own ps body ρ' ks) ++ ρ')) (ks ++ cs) body t b →
-      Eval P ρ cs (.callClosure x args ts) t false
+      Eval P (ρa ++ (selfEnv own (.closure own ps r' body ρ' ks) ++ ρ')) (ks ++ cs) body t₁ e →
+      e.value r' = some v → Conforms r' v → Eval P ((x, v.underCeiling r.ceiling) :: ρ) cs rest t₂ e' →
+      Eval P ρ cs (.callClosure x g args ts r rest) (t₁ ++ t₂) e'
+  /-- The body failed and returns no `Result` to say so in. -/
+  | callClosureFails {ρ cs x g args ts r rest own ps r' body ρ' ks ρa t e} :
+      lookup ρ g = some (.closure own ps r' body ρ' ks) → agrees ts ps.types = true → r.agree r' = true →
+      ArgsConform ρ ts args → BindArgs ρ ps args ρa →
+      Eval P (ρa ++ (selfEnv own (.closure own ps r' body ρ' ks) ++ ρ')) (ks ++ cs) body t e →
+      e.value r' = none → Eval P ρ cs (.callClosure x g args ts r rest) t .failed
   /-- A function's arguments are checked against its parameters' types. -/
-  | callFun {ρ cs f args inst d ρf t b} : P.fns f = some d →
+  | callFun {ρ cs x f args inst rest d ρf t₁ e v t₂ e'} : P.fns f = some d →
       ArgsConform ρ d.params.types args → BindArgs ρ d.params args ρf →
-      Eval P ρf cs d.body t b → Eval P ρ cs (.callFun f args inst) t false
-  | loopDone {ρ cs body} : Eval P ρ cs (.loop body) [] false
-  | loopStep {ρ cs body t₁ t₂ b} : Eval P ρ cs body t₁ false → Eval P ρ cs (.loop body) t₂ b →
-      Eval P ρ cs (.loop body) (t₁ ++ t₂) b
-  | loopStop {ρ cs body t} : Eval P ρ cs body t true → Eval P ρ cs (.loop body) t true
-  | letVal {ρ cs x ex rest v t b} : EvalV P ρ ex v → Eval P ((x, v) :: ρ) cs rest t b →
-      Eval P ρ cs (.letVal x ex rest) t b
+      Eval P ρf cs d.body t₁ e → e.value d.ret = some v → Conforms d.ret v →
+      Eval P ((x, v.underCeiling d.ret.ceiling) :: ρ) cs rest t₂ e' →
+      Eval P ρ cs (.callFun x f args inst rest) (t₁ ++ t₂) e'
+  | callFunFails {ρ cs x f args inst rest d ρf t e} : P.fns f = some d →
+      ArgsConform ρ d.params.types args → BindArgs ρ d.params args ρf →
+      Eval P ρf cs d.body t e → e.value d.ret = none → Eval P ρ cs (.callFun x f args inst rest) t .failed
+  | ret {ρ cs T a v} : lookup ρ a = some v → Eval P ρ cs (.ret T a) [] (.gave (T.wrap v))
+  | loopDone {ρ cs body} : Eval P ρ cs (.loop body) [] .went
+  | loopStep {ρ cs body t₁ t₂ e} : Eval P ρ cs body t₁ .went → Eval P ρ cs (.loop body) t₂ e →
+      Eval P ρ cs (.loop body) (t₁ ++ t₂) e
+  | loopStop {ρ cs body t e} : Eval P ρ cs body t e → e ≠ .went → Eval P ρ cs (.loop body) t e
+  | letVal {ρ cs x ex rest v t e} : EvalV P ρ ex v → Eval P ((x, v) :: ρ) cs rest t e →
+      Eval P ρ cs (.letVal x ex rest) t e
   /-- `?` on an `Ok` binds what it holds, checked against the declared type. -/
-  | tryOk {ρ cs x ty y rest v t b} : lookup ρ y = some (.ok v) → Conforms ty v →
-      Eval P ((x, v.underCeiling ty.ceiling) :: ρ) cs rest t b → Eval P ρ cs (.tryOk x ty y rest) t b
+  | tryOk {ρ cs x ty y rest v t e} : lookup ρ y = some (.ok v) → Conforms ty v →
+      Eval P ((x, v.underCeiling ty.ceiling) :: ρ) cs rest t e → Eval P ρ cs (.tryOk x ty y rest) t e
   /-- `?` on an `Err` returns from the function. -/
   | tryErr {ρ cs x ty y rest v} : lookup ρ y = some (.err v) →
-      Eval P ρ cs (.tryOk x ty y rest) [] true
-  | matchThen {ρ cs y tag z s₁ s₂ v pv t b} : lookup ρ y = some v → v.tagOf = some (tag, pv) →
-      Eval P ((z, pv) :: ρ) cs s₁ t b → Eval P ρ cs (.matchTag y tag z s₁ s₂) t b
+      Eval P ρ cs (.tryOk x ty y rest) [] .failed
+  | matchThen {ρ cs y tag z s₁ s₂ v pv t e} : lookup ρ y = some v → v.tagOf = some (tag, pv) →
+      Eval P ((z, pv) :: ρ) cs s₁ t e → Eval P ρ cs (.matchTag y tag z s₁ s₂) t e
   /-- The arms after this one see `y` again, a value that is not `tag`. -/
-  | matchElse {ρ cs y tag z s₁ s₂ v tag' pv t b} : lookup ρ y = some v →
+  | matchElse {ρ cs y tag z s₁ s₂ v tag' pv t e} : lookup ρ y = some v →
       v.tagOf = some (tag', pv) → tag' ≠ tag →
-      Eval P ((y, v) :: ρ) cs s₂ t b → Eval P ρ cs (.matchTag y tag z s₁ s₂) t b
+      Eval P ((y, v) :: ρ) cs s₂ t e → Eval P ρ cs (.matchTag y tag z s₁ s₂) t e
 
 /-! ## A run so far
 
 `Eval` holds only of a run that ended. A function that deletes a file and
-calls itself never ends, so nothing said about its `Eval`s says anything
-about what it deleted. `Run` has the same rules and one more: a run may be
-cut before any statement it comes to. -/
+calls itself never ends, unless a call fails, so nothing said about its
+`Eval`s says anything about what it deleted. `Run` has the same rules and one
+more: a run may be cut before any statement it comes to. -/
 
-/-- How a run stands: it ended, early or not as in `Eval`, or it was cut with
-more to do. -/
+/-- How a run stands: it ended, as in `Eval`, or it was cut with more to do. -/
 inductive Status where
-  | ended (b : Bool)
+  | ended (e : End)
   | cut
-  deriving DecidableEq, Repr
 
-/-- How a call stands, given how the body it runs does: a body that ended
-early still returns to the caller. -/
-def Status.ofCall : Status → Status
-  | .ended _ => .ended false
-  | .cut => .cut
+theorem Status.cut_ne {e : End} : Status.cut ≠ .ended e := fun h => by cases h
+
+theorem Status.ended_ne {e : End} (h : e ≠ .went) : Status.ended e ≠ .ended .went :=
+  fun h' => h (by cases h'; rfl)
+
+/-- Whether a call goes no further, given how the body it runs stands and the
+type it returns: it was cut inside, or got back what is not of that type. -/
+def Status.halts (T : Ty) : Status → Prop
+  | .cut => True
+  | .ended e => ∃ v, e.value T = some v ∧ ¬ Conforms T v
 
 /-- `Run P ρ cs s n t st`: in environment `ρ`, under the ceilings `cs` of the
 closure calls in progress, `s` can begin `n` statements, itself and those it
@@ -467,44 +509,61 @@ what gives "still running" a meaning: a statement that can do nothing has no
 inductive Run (P : Program) : Env → List Ceiling → Stmt → Nat → List Event → Status → Prop
   | cut {ρ cs s} : Run P ρ cs s 0 [] .cut
   | opEffect {ρ cs o e} : o.effect = some e →
-      Run P ρ cs (.op o) 1 [⟨e, o.confirmed, cs⟩] (.ended false)
-  | opNothing {ρ cs o} : Run P ρ cs (.op o) 1 [] (.ended false)
-  | fail {ρ cs s} : Run P ρ cs s 1 [] (.ended true)
-  | stop {ρ cs} : Run P ρ cs .stop 1 [] (.ended true)
-  | seq {ρ cs s₁ s₂ n₁ n₂ t₁ t₂ st} : Run P ρ cs s₁ n₁ t₁ (.ended false) → Run P ρ cs s₂ n₂ t₂ st →
+      Run P ρ cs (.op o) 1 [⟨e, o.confirmed, cs⟩] (.ended .went)
+  | opNothing {ρ cs o} : Run P ρ cs (.op o) 1 [] (.ended .went)
+  | fail {ρ cs s} : Run P ρ cs s 1 [] (.ended .failed)
+  | seq {ρ cs s₁ s₂ n₁ n₂ t₁ t₂ st} : Run P ρ cs s₁ n₁ t₁ (.ended .went) → Run P ρ cs s₂ n₂ t₂ st →
       Run P ρ cs (.seq s₁ s₂) (n₁ + n₂ + 1) (t₁ ++ t₂) st
   /-- The first statement ended early, or the run was cut inside it. -/
-  | seqStop {ρ cs s₁ s₂ n t st} : Run P ρ cs s₁ n t st → st ≠ .ended false →
+  | seqStop {ρ cs s₁ s₂ n t st} : Run P ρ cs s₁ n t st → st ≠ .ended .went →
       Run P ρ cs (.seq s₁ s₂) (n + 1) t st
   | choiceLeft {ρ cs s₁ s₂ n t st} : Run P ρ cs s₁ n t st → Run P ρ cs (.choice s₁ s₂) (n + 1) t st
   | choiceRight {ρ cs s₁ s₂ n t st} : Run P ρ cs s₂ n t st → Run P ρ cs (.choice s₁ s₂) (n + 1) t st
-  | letClosure {ρ cs x k ps body rest n t st} :
-      Run P ((x, .closure (some x) ps body ρ k.toList) :: ρ) cs rest n t st →
-      Run P ρ cs (.letClosure x k ps body rest) (n + 1) t st
+  | letClosure {ρ cs x k ps r body rest n t st} :
+      Run P ((x, .closure (some x) ps r body ρ k.toList) :: ρ) cs rest n t st →
+      Run P ρ cs (.letClosure x k ps r body rest) (n + 1) t st
   | letAlias {ρ cs x k y rest v n t st} : lookup ρ y = some v →
       Run P ((x, v.underCeiling k) :: ρ) cs rest n t st → Run P ρ cs (.letAlias x k y rest) (n + 1) t st
-  | letOpaque {ρ cs x k ps body rest n t st} :
-      Run P ((x, .closure none ps body ρ k.toList) :: ρ) cs rest n t st →
-      Run P ρ cs (.letOpaque x k ps body rest) (n + 1) t st
-  | callClosure {ρ cs x args ts own ps body ρ' ks ρa n t st} :
-      lookup ρ x = some (.closure own ps body ρ' ks) → agrees ts ps.types = true →
+  | callClosure {ρ cs x g args ts r rest own ps r' body ρ' ks ρa n₁ t₁ e v n₂ t₂ st} :
+      lookup ρ g = some (.closure own ps r' body ρ' ks) → agrees ts ps.types = true → r.agree r' = true →
       ArgsConform ρ ts args → BindArgs ρ ps args ρa →
-      Run P (ρa ++ (selfEnv own (.closure own ps body ρ' ks) ++ ρ')) (ks ++ cs) body n t st →
-      Run P ρ cs (.callClosure x args ts) (n + 1) t st.ofCall
-  | callFun {ρ cs f args inst d ρf n t st} : P.fns f = some d →
+      Run P (ρa ++ (selfEnv own (.closure own ps r' body ρ' ks) ++ ρ')) (ks ++ cs) body n₁ t₁ (.ended e) →
+      e.value r' = some v → Conforms r' v → Run P ((x, v.underCeiling r.ceiling) :: ρ) cs rest n₂ t₂ st →
+      Run P ρ cs (.callClosure x g args ts r rest) (n₁ + n₂ + 1) (t₁ ++ t₂) st
+  | callClosureFails {ρ cs x g args ts r rest own ps r' body ρ' ks ρa n t e} :
+      lookup ρ g = some (.closure own ps r' body ρ' ks) → agrees ts ps.types = true → r.agree r' = true →
+      ArgsConform ρ ts args → BindArgs ρ ps args ρa →
+      Run P (ρa ++ (selfEnv own (.closure own ps r' body ρ' ks) ++ ρ')) (ks ++ cs) body n t (.ended e) →
+      e.value r' = none → Run P ρ cs (.callClosure x g args ts r rest) (n + 1) t (.ended .failed)
+  | callClosureCut {ρ cs x g args ts r rest own ps r' body ρ' ks ρa n t st} :
+      lookup ρ g = some (.closure own ps r' body ρ' ks) → agrees ts ps.types = true → r.agree r' = true →
+      ArgsConform ρ ts args → BindArgs ρ ps args ρa →
+      Run P (ρa ++ (selfEnv own (.closure own ps r' body ρ' ks) ++ ρ')) (ks ++ cs) body n t st → st.halts r' →
+      Run P ρ cs (.callClosure x g args ts r rest) (n + 1) t .cut
+  | callFun {ρ cs x f args inst rest d ρf n₁ t₁ e v n₂ t₂ st} : P.fns f = some d →
       ArgsConform ρ d.params.types args → BindArgs ρ d.params args ρf →
-      Run P ρf cs d.body n t st → Run P ρ cs (.callFun f args inst) (n + 1) t st.ofCall
-  | loopDone {ρ cs body} : Run P ρ cs (.loop body) 1 [] (.ended false)
-  | loopStep {ρ cs body n₁ n₂ t₁ t₂ st} : Run P ρ cs body n₁ t₁ (.ended false) →
+      Run P ρf cs d.body n₁ t₁ (.ended e) → e.value d.ret = some v → Conforms d.ret v →
+      Run P ((x, v.underCeiling d.ret.ceiling) :: ρ) cs rest n₂ t₂ st →
+      Run P ρ cs (.callFun x f args inst rest) (n₁ + n₂ + 1) (t₁ ++ t₂) st
+  | callFunFails {ρ cs x f args inst rest d ρf n t e} : P.fns f = some d →
+      ArgsConform ρ d.params.types args → BindArgs ρ d.params args ρf →
+      Run P ρf cs d.body n t (.ended e) → e.value d.ret = none →
+      Run P ρ cs (.callFun x f args inst rest) (n + 1) t (.ended .failed)
+  | callFunCut {ρ cs x f args inst rest d ρf n t st} : P.fns f = some d →
+      ArgsConform ρ d.params.types args → BindArgs ρ d.params args ρf →
+      Run P ρf cs d.body n t st → st.halts d.ret → Run P ρ cs (.callFun x f args inst rest) (n + 1) t .cut
+  | ret {ρ cs T a v} : lookup ρ a = some v → Run P ρ cs (.ret T a) 1 [] (.ended (.gave (T.wrap v)))
+  | loopDone {ρ cs body} : Run P ρ cs (.loop body) 1 [] (.ended .went)
+  | loopStep {ρ cs body n₁ n₂ t₁ t₂ st} : Run P ρ cs body n₁ t₁ (.ended .went) →
       Run P ρ cs (.loop body) n₂ t₂ st → Run P ρ cs (.loop body) (n₁ + n₂ + 1) (t₁ ++ t₂) st
-  | loopStop {ρ cs body n t st} : Run P ρ cs body n t st → st ≠ .ended false →
+  | loopStop {ρ cs body n t st} : Run P ρ cs body n t st → st ≠ .ended .went →
       Run P ρ cs (.loop body) (n + 1) t st
   | letVal {ρ cs x ex rest v n t st} : EvalV P ρ ex v → Run P ((x, v) :: ρ) cs rest n t st →
       Run P ρ cs (.letVal x ex rest) (n + 1) t st
   | tryOk {ρ cs x ty y rest v n t st} : lookup ρ y = some (.ok v) → Conforms ty v →
       Run P ((x, v.underCeiling ty.ceiling) :: ρ) cs rest n t st → Run P ρ cs (.tryOk x ty y rest) (n + 1) t st
   | tryErr {ρ cs x ty y rest v} : lookup ρ y = some (.err v) →
-      Run P ρ cs (.tryOk x ty y rest) 1 [] (.ended true)
+      Run P ρ cs (.tryOk x ty y rest) 1 [] (.ended .failed)
   | matchThen {ρ cs y tag z s₁ s₂ v pv n t st} : lookup ρ y = some v → v.tagOf = some (tag, pv) →
       Run P ((z, pv) :: ρ) cs s₁ n t st → Run P ρ cs (.matchTag y tag z s₁ s₂) (n + 1) t st
   | matchElse {ρ cs y tag z s₁ s₂ v tag' pv n t st} : lookup ρ y = some v →
@@ -513,227 +572,208 @@ inductive Run (P : Program) : Env → List Ceiling → Stmt → Nat → List Eve
 
 /-- Every run that ended is a `Run`, so whatever holds of each `Run` holds
 of each `Eval`. -/
-theorem Eval.run {P ρ cs s t b} (h : Eval P ρ cs s t b) : ∃ n, Run P ρ cs s n t (.ended b) := by
+theorem Eval.run {P ρ cs s t e} (h : Eval P ρ cs s t e) : ∃ n, Run P ρ cs s n t (.ended e) := by
   induction h with
   | opEffect he => exact ⟨_, .opEffect he⟩
   | opNothing => exact ⟨_, .opNothing⟩
   | fail => exact ⟨_, .fail⟩
-  | stop => exact ⟨_, .stop⟩
   | seq _ _ ih₁ ih₂ =>
     obtain ⟨_, h₁⟩ := ih₁
     obtain ⟨_, h₂⟩ := ih₂
     exact ⟨_, .seq h₁ h₂⟩
-  | seqStop _ ih =>
+  | seqStop _ hne ih => obtain ⟨_, h⟩ := ih; exact ⟨_, .seqStop h (Status.ended_ne hne)⟩
+  | choiceLeft _ ih => obtain ⟨_, h⟩ := ih; exact ⟨_, .choiceLeft h⟩
+  | choiceRight _ ih => obtain ⟨_, h⟩ := ih; exact ⟨_, .choiceRight h⟩
+  | letClosure _ ih => obtain ⟨_, h⟩ := ih; exact ⟨_, .letClosure h⟩
+  | letAlias hl _ ih => obtain ⟨_, h⟩ := ih; exact ⟨_, .letAlias hl h⟩
+  | callClosure hl hts hr hconf hbind _ hv hc _ ih₁ ih₂ =>
+    obtain ⟨_, h₁⟩ := ih₁
+    obtain ⟨_, h₂⟩ := ih₂
+    exact ⟨_, .callClosure hl hts hr hconf hbind h₁ hv hc h₂⟩
+  | callClosureFails hl hts hr hconf hbind _ hv ih =>
     obtain ⟨_, h⟩ := ih
-    exact ⟨_, .seqStop h (by decide)⟩
-  | choiceLeft _ ih =>
+    exact ⟨_, .callClosureFails hl hts hr hconf hbind h hv⟩
+  | callFun hf hconf hbind _ hv hc _ ih₁ ih₂ =>
+    obtain ⟨_, h₁⟩ := ih₁
+    obtain ⟨_, h₂⟩ := ih₂
+    exact ⟨_, .callFun hf hconf hbind h₁ hv hc h₂⟩
+  | callFunFails hf hconf hbind _ hv ih =>
     obtain ⟨_, h⟩ := ih
-    exact ⟨_, .choiceLeft h⟩
-  | choiceRight _ ih =>
-    obtain ⟨_, h⟩ := ih
-    exact ⟨_, .choiceRight h⟩
-  | letClosure _ ih =>
-    obtain ⟨_, h⟩ := ih
-    exact ⟨_, .letClosure h⟩
-  | letAlias hl _ ih =>
-    obtain ⟨_, h⟩ := ih
-    exact ⟨_, .letAlias hl h⟩
-  | letOpaque _ ih =>
-    obtain ⟨_, h⟩ := ih
-    exact ⟨_, .letOpaque h⟩
-  | callClosure hl hpks hconf hbind _ ih =>
-    obtain ⟨_, h⟩ := ih
-    exact ⟨_, .callClosure hl hpks hconf hbind h⟩
-  | callFun hf hconf hbind _ ih =>
-    obtain ⟨_, h⟩ := ih
-    exact ⟨_, .callFun hf hconf hbind h⟩
+    exact ⟨_, .callFunFails hf hconf hbind h hv⟩
+  | ret hl => exact ⟨_, .ret hl⟩
   | loopDone => exact ⟨_, .loopDone⟩
   | loopStep _ _ ih₁ ih₂ =>
     obtain ⟨_, h₁⟩ := ih₁
     obtain ⟨_, h₂⟩ := ih₂
     exact ⟨_, .loopStep h₁ h₂⟩
-  | loopStop _ ih =>
-    obtain ⟨_, h⟩ := ih
-    exact ⟨_, .loopStop h (by decide)⟩
-  | letVal hv _ ih =>
-    obtain ⟨_, h⟩ := ih
-    exact ⟨_, .letVal hv h⟩
-  | tryOk hl hc _ ih =>
-    obtain ⟨_, h⟩ := ih
-    exact ⟨_, .tryOk hl hc h⟩
+  | loopStop _ hne ih => obtain ⟨_, h⟩ := ih; exact ⟨_, .loopStop h (Status.ended_ne hne)⟩
+  | letVal hv _ ih => obtain ⟨_, h⟩ := ih; exact ⟨_, .letVal hv h⟩
+  | tryOk hl hc _ ih => obtain ⟨_, h⟩ := ih; exact ⟨_, .tryOk hl hc h⟩
   | tryErr hl => exact ⟨_, .tryErr hl⟩
-  | matchThen hl ht _ ih =>
-    obtain ⟨_, h⟩ := ih
-    exact ⟨_, .matchThen hl ht h⟩
-  | matchElse hl ht hne _ ih =>
-    obtain ⟨_, h⟩ := ih
-    exact ⟨_, .matchElse hl ht hne h⟩
+  | matchThen hl ht _ ih => obtain ⟨_, h⟩ := ih; exact ⟨_, .matchThen hl ht h⟩
+  | matchElse hl ht hne _ ih => obtain ⟨_, h⟩ := ih; exact ⟨_, .matchElse hl ht hne h⟩
 
 theorem Run.eval_of {P ρ cs s n t st} (h : Run P ρ cs s n t st) :
-    ∀ b, st = .ended b → Eval P ρ cs s t b := by
+    ∀ e, st = .ended e → Eval P ρ cs s t e := by
   induction h with
-  | cut => intro b hb; cases hb
-  | opEffect he => intro b hb; cases hb; exact .opEffect he
-  | opNothing => intro b hb; cases hb; exact .opNothing
-  | fail => intro b hb; cases hb; exact .fail
-  | stop => intro b hb; cases hb; exact .stop
-  | seq _ _ ih₁ ih₂ => intro b hb; exact .seq (ih₁ false rfl) (ih₂ b hb)
-  | seqStop _ hne ih =>
-    intro b hb
-    cases b with
-    | false => exact absurd hb hne
-    | true => exact .seqStop (ih true hb)
-  | choiceLeft _ ih => intro b hb; exact .choiceLeft (ih b hb)
-  | choiceRight _ ih => intro b hb; exact .choiceRight (ih b hb)
-  | letClosure _ ih => intro b hb; exact .letClosure (ih b hb)
-  | letAlias hl _ ih => intro b hb; exact .letAlias hl (ih b hb)
-  | letOpaque _ ih => intro b hb; exact .letOpaque (ih b hb)
-  | @callClosure _ _ _ _ _ _ _ _ _ _ _ _ _ st hl hpks hconf hbind _ ih =>
-    intro b hb
-    cases st with
-    | cut => cases hb
-    | ended b' => cases hb; exact .callClosure hl hpks hconf hbind (ih b' rfl)
-  | @callFun _ _ _ _ _ _ _ _ _ st hf hconf hbind _ ih =>
-    intro b hb
-    cases st with
-    | cut => cases hb
-    | ended b' => cases hb; exact .callFun hf hconf hbind (ih b' rfl)
-  | loopDone => intro b hb; cases hb; exact .loopDone
-  | loopStep _ _ ih₁ ih₂ => intro b hb; exact .loopStep (ih₁ false rfl) (ih₂ b hb)
-  | loopStop _ hne ih =>
-    intro b hb
-    cases b with
-    | false => exact absurd hb hne
-    | true => exact .loopStop (ih true hb)
-  | letVal hv _ ih => intro b hb; exact .letVal hv (ih b hb)
-  | tryOk hl hc _ ih => intro b hb; exact .tryOk hl hc (ih b hb)
-  | tryErr hl => intro b hb; cases hb; exact .tryErr hl
-  | matchThen hl ht _ ih => intro b hb; exact .matchThen hl ht (ih b hb)
-  | matchElse hl ht hne _ ih => intro b hb; exact .matchElse hl ht hne (ih b hb)
+  | cut => intro e he; cases he
+  | opEffect ho => intro e he; cases he; exact .opEffect ho
+  | opNothing => intro e he; cases he; exact .opNothing
+  | fail => intro e he; cases he; exact .fail
+  | seq _ _ ih₁ ih₂ => intro e he; exact .seq (ih₁ _ rfl) (ih₂ e he)
+  | seqStop _ hne ih => intro e he; subst he; exact .seqStop (ih e rfl) fun h => hne (by rw [h])
+  | choiceLeft _ ih => intro e he; exact .choiceLeft (ih e he)
+  | choiceRight _ ih => intro e he; exact .choiceRight (ih e he)
+  | letClosure _ ih => intro e he; exact .letClosure (ih e he)
+  | letAlias hl _ ih => intro e he; exact .letAlias hl (ih e he)
+  | callClosure hl hts hr hconf hbind _ hv hc _ ih₁ ih₂ =>
+    intro e he
+    exact .callClosure hl hts hr hconf hbind (ih₁ _ rfl) hv hc (ih₂ e he)
+  | callClosureFails hl hts hr hconf hbind _ hv ih =>
+    intro e he
+    cases he
+    exact .callClosureFails hl hts hr hconf hbind (ih _ rfl) hv
+  | callClosureCut => intro e he; cases he
+  | callFun hf hconf hbind _ hv hc _ ih₁ ih₂ =>
+    intro e he
+    exact .callFun hf hconf hbind (ih₁ _ rfl) hv hc (ih₂ e he)
+  | callFunFails hf hconf hbind _ hv ih =>
+    intro e he
+    cases he
+    exact .callFunFails hf hconf hbind (ih _ rfl) hv
+  | callFunCut => intro e he; cases he
+  | ret hl => intro e he; cases he; exact .ret hl
+  | loopDone => intro e he; cases he; exact .loopDone
+  | loopStep _ _ ih₁ ih₂ => intro e he; exact .loopStep (ih₁ _ rfl) (ih₂ e he)
+  | loopStop _ hne ih => intro e he; subst he; exact .loopStop (ih e rfl) fun h => hne (by rw [h])
+  | letVal hv _ ih => intro e he; exact .letVal hv (ih e he)
+  | tryOk hl hc _ ih => intro e he; exact .tryOk hl hc (ih e he)
+  | tryErr hl => intro e he; cases he; exact .tryErr hl
+  | matchThen hl ht _ ih => intro e he; exact .matchThen hl ht (ih e he)
+  | matchElse hl ht hne _ ih => intro e he; exact .matchElse hl ht hne (ih e he)
 
 /-- `Eval` is exactly a `Run` that ended: `Run` adds the cut runs and
 nothing else. -/
-theorem eval_iff_run {P ρ cs s t b} : Eval P ρ cs s t b ↔ ∃ n, Run P ρ cs s n t (.ended b) :=
-  ⟨Eval.run, fun ⟨_, h⟩ => h.eval_of b rfl⟩
+theorem eval_iff_run {P ρ cs s t e} : Eval P ρ cs s t e ↔ ∃ n, Run P ρ cs s n t (.ended e) :=
+  ⟨Eval.run, fun ⟨_, h⟩ => h.eval_of e rfl⟩
 
-/-- Whatever events a run has performed, each prefix of them is what some run
-of the same statement performed, ended or cut, beginning no more
-statements. -/
+/-- A list in two parts with an event singled out: it is in the first part or
+in the second. -/
+theorem append_split {ta tb t₁ t₂ : List Event} {ev : Event} (h : ta ++ tb = t₁ ++ ev :: t₂) :
+    (∃ u, ta = t₁ ++ ev :: u) ∨ ∃ u, t₁ = ta ++ u ∧ tb = u ++ ev :: t₂ := by
+  rcases List.append_eq_append_iff.mp h with ⟨u, hu, hu'⟩ | ⟨u, hu, hu'⟩
+  · exact Or.inr ⟨u, hu, hu'⟩
+  · cases u with
+    | nil => exact Or.inr ⟨[], by rw [hu, List.append_nil, List.append_nil], hu'.symm⟩
+    | cons e u =>
+      cases hu'
+      exact Or.inl ⟨u, hu⟩
+
+/-- A run can be cut before any of the operations it performed: what it had
+performed until then is what a cut run of the same statement performs, one
+that has begun fewer statements. -/
 theorem Run.of_prefix {P ρ cs s n t st} (h : Run P ρ cs s n t st) :
-    ∀ {t₁ t₂}, t = t₁ ++ t₂ → ∃ m st', m ≤ n ∧ Run P ρ cs s m t₁ st' := by
-  have one : ∀ {ρ cs s n ev st}, Run P ρ cs s n [ev] st → ∀ {t₁ t₂}, [ev] = t₁ ++ t₂ →
-      ∃ m st', m ≤ n ∧ Run P ρ cs s m t₁ st' := by
-    intro ρ cs s n ev st h t₁ t₂ ht
-    cases t₁ with
-    | nil => exact ⟨0, _, Nat.zero_le _, .cut⟩
-    | cons e t₁ =>
-      cases t₁ with
-      | nil =>
-        cases ht
-        exact ⟨n, _, Nat.le_refl _, h⟩
-      | cons _ _ => cases ht
-  have none : ∀ {ρ cs s n t₁ t₂}, ([] : List Event) = t₁ ++ t₂ →
-      ∃ m st', m ≤ n ∧ Run P ρ cs s m t₁ st' := by
-    intro ρ cs s n t₁ t₂ ht
-    cases t₁ with
-    | nil => exact ⟨0, _, Nat.zero_le _, .cut⟩
-    | cons _ _ => cases ht
-  -- Two statements in a row: the prefix ends inside the first, or takes all
-  -- of it and a prefix of the second.
-  have two : ∀ {ρ cs s₁ s₂ s n₁ n₂ ta tb},
-      (∀ {t₁ t₂}, ta = t₁ ++ t₂ → ∃ m st', m ≤ n₁ ∧ Run P ρ cs s₁ m t₁ st') →
-      (∀ {t₁ t₂}, tb = t₁ ++ t₂ → ∃ m st', m ≤ n₂ ∧ Run P ρ cs s₂ m t₁ st') →
-      Run P ρ cs s₁ n₁ ta (.ended false) →
-      (∀ {m₁ m₂ u₁ u₂ st}, Run P ρ cs s₁ m₁ u₁ (.ended false) → Run P ρ cs s₂ m₂ u₂ st →
-        Run P ρ cs s (m₁ + m₂ + 1) (u₁ ++ u₂) st) →
-      (∀ {m u st}, Run P ρ cs s₁ m u st → st ≠ .ended false → Run P ρ cs s (m + 1) u st) →
-      ∀ {t₁ t₂}, ta ++ tb = t₁ ++ t₂ → ∃ m st', m ≤ n₁ + n₂ + 1 ∧ Run P ρ cs s m t₁ st' := by
-    intro ρ cs s₁ s₂ s n₁ n₂ ta tb ih₁ ih₂ h₁ hseq hstop t₁ t₂ ht
-    rcases List.append_eq_append_iff.mp ht with ⟨u, hu, hu'⟩ | ⟨u, hu, _⟩
-    · obtain ⟨m, st', hm, hr⟩ := ih₂ hu'
-      subst hu
-      exact ⟨_, _, by omega, hseq h₁ hr⟩
-    · obtain ⟨m, st', hm, hr⟩ := ih₁ hu
-      by_cases hst : st' = .ended false
-      · subst hst
-        have := hseq hr .cut
-        rw [List.append_nil] at this
-        exact ⟨_, _, by omega, this⟩
-      · exact ⟨_, _, by omega, hstop hr hst⟩
+    ∀ {t₁ ev t₂}, t = t₁ ++ ev :: t₂ → ∃ m, m < n ∧ Run P ρ cs s m t₁ .cut := by
+  have none : ∀ {ρ cs s n t₁ ev t₂}, ([] : List Event) = t₁ ++ ev :: t₂ →
+      ∃ m, m < n ∧ Run P ρ cs s m t₁ .cut := by
+    intro ρ cs s n t₁ ev t₂ ht
+    cases t₁ <;> cases ht
   induction h with
   | cut => exact none
-  | opEffect he => exact one (.opEffect he)
+  | opEffect _ =>
+    intro t₁ ev t₂ ht
+    cases t₁ with
+    | nil => exact ⟨0, Nat.one_pos, .cut⟩
+    | cons _ t₁ => cases t₁ <;> cases ht
   | opNothing => exact none
   | fail => exact none
-  | stop => exact none
-  | seq h₁ _ ih₁ ih₂ => exact two ih₁ ih₂ h₁ .seq .seqStop
-  | @seqStop _ _ _ s₂ _ _ _ _ _ ih =>
-    intro t₁ t₂ ht
-    obtain ⟨m, st', hm, hr⟩ := ih ht
-    by_cases hst : st' = .ended false
-    · subst hst
-      -- The first statement could end here; the run is cut before the
-      -- second.
-      have := Run.seq (s₂ := s₂) hr .cut
-      rw [List.append_nil] at this
-      exact ⟨_, _, Nat.succ_le_succ hm, this⟩
-    · exact ⟨_, _, Nat.succ_le_succ hm, .seqStop hr hst⟩
-  | choiceLeft _ ih =>
-    intro t₁ t₂ ht
-    obtain ⟨m, st', hm, hr⟩ := ih ht
-    exact ⟨_, _, Nat.succ_le_succ hm, .choiceLeft hr⟩
-  | choiceRight _ ih =>
-    intro t₁ t₂ ht
-    obtain ⟨m, st', hm, hr⟩ := ih ht
-    exact ⟨_, _, Nat.succ_le_succ hm, .choiceRight hr⟩
-  | letClosure _ ih =>
-    intro t₁ t₂ ht
-    obtain ⟨m, st', hm, hr⟩ := ih ht
-    exact ⟨_, _, Nat.succ_le_succ hm, .letClosure hr⟩
-  | letAlias hl _ ih =>
-    intro t₁ t₂ ht
-    obtain ⟨m, st', hm, hr⟩ := ih ht
-    exact ⟨_, _, Nat.succ_le_succ hm, .letAlias hl hr⟩
-  | letOpaque _ ih =>
-    intro t₁ t₂ ht
-    obtain ⟨m, st', hm, hr⟩ := ih ht
-    exact ⟨_, _, Nat.succ_le_succ hm, .letOpaque hr⟩
-  | callClosure hl hpks hconf hbind _ ih =>
-    intro t₁ t₂ ht
-    obtain ⟨m, st', hm, hr⟩ := ih ht
-    exact ⟨_, _, Nat.succ_le_succ hm, .callClosure hl hpks hconf hbind hr⟩
-  | callFun hf hconf hbind _ ih =>
-    intro t₁ t₂ ht
-    obtain ⟨m, st', hm, hr⟩ := ih ht
-    exact ⟨_, _, Nat.succ_le_succ hm, .callFun hf hconf hbind hr⟩
-  | loopDone => exact none
-  | loopStep h₁ _ ih₁ ih₂ => exact two ih₁ ih₂ h₁ .loopStep .loopStop
-  | loopStop _ _ ih =>
-    intro t₁ t₂ ht
-    obtain ⟨m, st', hm, hr⟩ := ih ht
-    by_cases hst : st' = .ended false
-    · subst hst
-      have := Run.loopStep hr .cut
-      rw [List.append_nil] at this
-      exact ⟨_, _, Nat.succ_le_succ hm, this⟩
-    · exact ⟨_, _, Nat.succ_le_succ hm, .loopStop hr hst⟩
-  | letVal hv _ ih =>
-    intro t₁ t₂ ht
-    obtain ⟨m, st', hm, hr⟩ := ih ht
-    exact ⟨_, _, Nat.succ_le_succ hm, .letVal hv hr⟩
-  | tryOk hl hc _ ih =>
-    intro t₁ t₂ ht
-    obtain ⟨m, st', hm, hr⟩ := ih ht
-    exact ⟨_, _, Nat.succ_le_succ hm, .tryOk hl hc hr⟩
+  | ret _ => exact none
   | tryErr _ => exact none
+  | loopDone => exact none
+  | seq h₁ _ ih₁ ih₂ =>
+    intro t₁ ev t₂ ht
+    rcases append_split ht with ⟨_, h₁'⟩ | ⟨_, rfl, h₂'⟩
+    · obtain ⟨m, hm, hr⟩ := ih₁ h₁'
+      exact ⟨m + 1, by omega, .seqStop hr Status.cut_ne⟩
+    · obtain ⟨m, hm, hr⟩ := ih₂ h₂'
+      exact ⟨_, by omega, .seq h₁ hr⟩
+  | loopStep h₁ _ ih₁ ih₂ =>
+    intro t₁ ev t₂ ht
+    rcases append_split ht with ⟨_, h₁'⟩ | ⟨_, rfl, h₂'⟩
+    · obtain ⟨m, hm, hr⟩ := ih₁ h₁'
+      exact ⟨m + 1, by omega, .loopStop hr Status.cut_ne⟩
+    · obtain ⟨m, hm, hr⟩ := ih₂ h₂'
+      exact ⟨_, by omega, .loopStep h₁ hr⟩
+  | callClosure hl hts hr' hconf hbind h₁ hv hc _ ih₁ ih₂ =>
+    intro t₁ ev t₂ ht
+    rcases append_split ht with ⟨_, h₁'⟩ | ⟨_, rfl, h₂'⟩
+    · obtain ⟨m, hm, hr⟩ := ih₁ h₁'
+      exact ⟨m + 1, by omega, .callClosureCut hl hts hr' hconf hbind hr trivial⟩
+    · obtain ⟨m, hm, hr⟩ := ih₂ h₂'
+      exact ⟨_, by omega, .callClosure hl hts hr' hconf hbind h₁ hv hc hr⟩
+  | callFun hf hconf hbind h₁ hv hc _ ih₁ ih₂ =>
+    intro t₁ ev t₂ ht
+    rcases append_split ht with ⟨_, h₁'⟩ | ⟨_, rfl, h₂'⟩
+    · obtain ⟨m, hm, hr⟩ := ih₁ h₁'
+      exact ⟨m + 1, by omega, .callFunCut hf hconf hbind hr trivial⟩
+    · obtain ⟨m, hm, hr⟩ := ih₂ h₂'
+      exact ⟨_, by omega, .callFun hf hconf hbind h₁ hv hc hr⟩
+  | seqStop _ _ ih =>
+    intro t₁ ev t₂ ht
+    obtain ⟨m, hm, hr⟩ := ih ht
+    exact ⟨_, Nat.succ_lt_succ hm, .seqStop hr Status.cut_ne⟩
+  | loopStop _ _ ih =>
+    intro t₁ ev t₂ ht
+    obtain ⟨m, hm, hr⟩ := ih ht
+    exact ⟨_, Nat.succ_lt_succ hm, .loopStop hr Status.cut_ne⟩
+  | choiceLeft _ ih =>
+    intro t₁ ev t₂ ht
+    obtain ⟨m, hm, hr⟩ := ih ht
+    exact ⟨_, Nat.succ_lt_succ hm, .choiceLeft hr⟩
+  | choiceRight _ ih =>
+    intro t₁ ev t₂ ht
+    obtain ⟨m, hm, hr⟩ := ih ht
+    exact ⟨_, Nat.succ_lt_succ hm, .choiceRight hr⟩
+  | letClosure _ ih =>
+    intro t₁ ev t₂ ht
+    obtain ⟨m, hm, hr⟩ := ih ht
+    exact ⟨_, Nat.succ_lt_succ hm, .letClosure hr⟩
+  | letAlias hl _ ih =>
+    intro t₁ ev t₂ ht
+    obtain ⟨m, hm, hr⟩ := ih ht
+    exact ⟨_, Nat.succ_lt_succ hm, .letAlias hl hr⟩
+  | letVal hv _ ih =>
+    intro t₁ ev t₂ ht
+    obtain ⟨m, hm, hr⟩ := ih ht
+    exact ⟨_, Nat.succ_lt_succ hm, .letVal hv hr⟩
+  | tryOk hl hc _ ih =>
+    intro t₁ ev t₂ ht
+    obtain ⟨m, hm, hr⟩ := ih ht
+    exact ⟨_, Nat.succ_lt_succ hm, .tryOk hl hc hr⟩
   | matchThen hl htag _ ih =>
-    intro t₁ t₂ ht
-    obtain ⟨m, st', hm, hr⟩ := ih ht
-    exact ⟨_, _, Nat.succ_le_succ hm, .matchThen hl htag hr⟩
+    intro t₁ ev t₂ ht
+    obtain ⟨m, hm, hr⟩ := ih ht
+    exact ⟨_, Nat.succ_lt_succ hm, .matchThen hl htag hr⟩
   | matchElse hl htag hne _ ih =>
-    intro t₁ t₂ ht
-    obtain ⟨m, st', hm, hr⟩ := ih ht
-    exact ⟨_, _, Nat.succ_le_succ hm, .matchElse hl htag hne hr⟩
+    intro t₁ ev t₂ ht
+    obtain ⟨m, hm, hr⟩ := ih ht
+    exact ⟨_, Nat.succ_lt_succ hm, .matchElse hl htag hne hr⟩
+  | callClosureFails hl hts hr' hconf hbind _ _ ih =>
+    intro t₁ ev t₂ ht
+    obtain ⟨m, hm, hr⟩ := ih ht
+    exact ⟨_, Nat.succ_lt_succ hm, .callClosureCut hl hts hr' hconf hbind hr trivial⟩
+  | callClosureCut hl hts hr' hconf hbind _ _ ih =>
+    intro t₁ ev t₂ ht
+    obtain ⟨m, hm, hr⟩ := ih ht
+    exact ⟨_, Nat.succ_lt_succ hm, .callClosureCut hl hts hr' hconf hbind hr trivial⟩
+  | callFunFails hf hconf hbind _ _ ih =>
+    intro t₁ ev t₂ ht
+    obtain ⟨m, hm, hr⟩ := ih ht
+    exact ⟨_, Nat.succ_lt_succ hm, .callFunCut hf hconf hbind hr trivial⟩
+  | callFunCut hf hconf hbind _ _ ih =>
+    intro t₁ ev t₂ ht
+    obtain ⟨m, hm, hr⟩ := ih ht
+    exact ⟨_, Nat.succ_lt_succ hm, .callFunCut hf hconf hbind hr trivial⟩
 
 /-! ## The rules -/
 
@@ -879,6 +919,14 @@ def VExpr.kind : VExpr → Kind
   | .err t e _ => .result t.kind e.kind
   | .variant e _ _ => .enum e
 
+/-- What a function or closure that returns a `T` gives back fits `T`, or what
+its `Ok` holds. (A `Result` in a `Result` has to be written out: a run takes
+any `Result` for the one that is returned.) -/
+inductive ReturnOk (Γ : Ctx) : Ty → Name → Prop
+  | same {T a R U} : ArgsOk Γ false [T] [a] R U → ReturnOk Γ T a
+  | wrapped {t e rem a R U} : t.kind.isResult = false → ArgsOk Γ false [t] [a] R U →
+      ReturnOk Γ (.result t e rem) a
+
 /-- What a value is made from fits the type it goes in under. Making one runs
 nothing, so a closure put into it adds no effects here: what takes it out
 again counts them. -/
@@ -901,55 +949,54 @@ def selfCtx : Option Name → Binding → Ctx
   | none, _ => []
   | some x, b => [(x, b)]
 
-/-- `Typed P Φ Γ s R U`: `s` may have the effects `R` and run the closures
-of the parameters `U`. `Φ f` is the effect of calling `f`, its own body's
-`R`. -/
-inductive Typed (P : Program) (Φ : Name → Effs) : Ctx → Stmt → Effs → List Param → Prop
-  | op {Γ o} : Typed P Φ Γ (.op o) o.effs []
-  | seq {Γ s₁ s₂ R₁ R₂ U₁ U₂} : Typed P Φ Γ s₁ R₁ U₁ → Typed P Φ Γ s₂ R₂ U₂ →
-      Typed P Φ Γ (.seq s₁ s₂) (Effs.union R₁ R₂) (U₁ ++ U₂)
-  | choice {Γ s₁ s₂ R₁ R₂ U₁ U₂} : Typed P Φ Γ s₁ R₁ U₁ → Typed P Φ Γ s₂ R₂ U₂ →
-      Typed P Φ Γ (.choice s₁ s₂) (Effs.union R₁ R₂) (U₁ ++ U₂)
+/-- `Typed P Φ T Γ s R U`: in a body that returns a `T`, `s` may have the
+effects `R` and run the closures of the parameters `U`. `Φ f` is the effect
+of calling `f`, its own body's `R`. -/
+inductive Typed (P : Program) (Φ : Name → Effs) : Ty → Ctx → Stmt → Effs → List Param → Prop
+  | op {T Γ o} : Typed P Φ T Γ (.op o) o.effs []
+  | seq {T Γ s₁ s₂ R₁ R₂ U₁ U₂} : Typed P Φ T Γ s₁ R₁ U₁ → Typed P Φ T Γ s₂ R₂ U₂ →
+      Typed P Φ T Γ (.seq s₁ s₂) (Effs.union R₁ R₂) (U₁ ++ U₂)
+  | choice {T Γ s₁ s₂ R₁ R₂ U₁ U₂} : Typed P Φ T Γ s₁ R₁ U₁ → Typed P Φ T Γ s₂ R₂ U₂ →
+      Typed P Φ T Γ (.choice s₁ s₂) (Effs.union R₁ R₂) (U₁ ++ U₂)
   /-- The closure does what its body does, `Rs` and `Us`, where a call to
   itself in the body does that too. Its parameters get a number of their
   own, `i`. -/
-  | letClosure {Γ x k ps body rest i Rb Ub Rs Us R U} : Fresh (owns i ps) Γ →
-      Typed P Φ (paramCtx i ps ++ (selfCtx (some x) (.known Rs Us (owns i ps)) ++ Γ)) body Rb Ub →
+  | letClosure {T Γ x k ps r body rest i Rb Ub Rs Us R U} : Fresh (owns i ps) Γ →
+      Typed P Φ r (paramCtx i ps ++ (selfCtx (some x) (.known Rs Us (owns i ps)) ++ Γ)) body Rb Ub →
       Effs.Sub Rb Rs → (∀ q, q ∈ Ub → q ∈ Us) → Fits k Rs Us →
-      Typed P Φ ((x, .known Rs Us (owns i ps)) :: Γ) rest R U →
-      Typed P Φ Γ (.letClosure x k ps body rest) R U
-  | letAlias {Γ x k y rest b R U} : lookup Γ y = some b → Fits k b.R b.U →
-      Typed P Φ ((x, b) :: Γ) rest R U → Typed P Φ Γ (.letAlias x k y rest) R U
-  | letOpaque {Γ x k ps body rest i Rb Ub R U} : Fresh (owns i ps) Γ →
-      Typed P Φ (paramCtx i ps ++ Γ) body Rb Ub → Fits k Rb Ub →
-      Typed P Φ ((x, ofKind (.closure k)) :: Γ) rest R U →
-      Typed P Φ Γ (.letOpaque x k ps body rest) R U
+      Typed P Φ T ((x, .known Rs Us (owns i ps)) :: Γ) rest R U →
+      Typed P Φ T Γ (.letClosure x k ps r body rest) R U
+  | letAlias {T Γ x k y rest b R U} : lookup Γ y = some b → Fits k b.R b.U →
+      Typed P Φ T ((x, b) :: Γ) rest R U → Typed P Φ T Γ (.letAlias x k y rest) R U
   /-- A call may do what the closure does, and what the closures passed to
-  it do if it may call them. -/
-  | callClosure {Γ x args ts b R U} : lookup Γ x = some b → ArgsOk Γ b.addsAll ts args R U →
-      Typed P Φ Γ (.callClosure x args ts) (Effs.union b.R (argEffs b R)) (b.outer ++ argUses b U)
-  | callFun {Γ f args inst d R U} : P.fns f = some d → ArgsOk Γ false d.params.types args R U →
-      Typed P Φ Γ (.callFun f args inst) (Effs.union (Φ f) R) U
+  it do if it may call them. Of what it returns only the type is known. -/
+  | callClosure {T Γ x g args ts r rest b R U R₂ U₂} : lookup Γ g = some b → ArgsOk Γ b.addsAll ts args R U →
+      Typed P Φ T ((x, ofKind r.kind) :: Γ) rest R₂ U₂ →
+      Typed P Φ T Γ (.callClosure x g args ts r rest)
+        (Effs.union (Effs.union b.R (argEffs b R)) R₂) ((b.outer ++ argUses b U) ++ U₂)
+  | callFun {T Γ x f args inst rest d R U R₂ U₂} : P.fns f = some d → ArgsOk Γ false d.params.types args R U →
+      Typed P Φ T ((x, ofKind d.ret.kind) :: Γ) rest R₂ U₂ →
+      Typed P Φ T Γ (.callFun x f args inst rest) (Effs.union (Effs.union (Φ f) R) R₂) (U ++ U₂)
+  | ret {T Γ a} : ReturnOk Γ T a → Typed P Φ T Γ (.ret T a) Effs.none []
   /-- A loop may do whatever its body does, any number of times. -/
-  | loop {Γ body R U} : Typed P Φ Γ body R U → Typed P Φ Γ (.loop body) R U
-  | stop {Γ} : Typed P Φ Γ .stop Effs.none []
-  | letVal {Γ x ex rest R U} : ValueOk P Γ ex → Typed P Φ ((x, .data ex.kind) :: Γ) rest R U →
-      Typed P Φ Γ (.letVal x ex rest) R U
+  | loop {T Γ body R U} : Typed P Φ T Γ body R U → Typed P Φ T Γ (.loop body) R U
+  | letVal {T Γ x ex rest R U} : ValueOk P Γ ex → Typed P Φ T ((x, .data ex.kind) :: Γ) rest R U →
+      Typed P Φ T Γ (.letVal x ex rest) R U
   /-- What `?` takes out is held to the ceiling of the type it is given, and
   stands for what it was. -/
-  | tryOk {Γ x ty y rest b R U} : lookup Γ y = some b →
+  | tryOk {T Γ x ty y rest b R U} : lookup Γ y = some b →
       Fits ty.ceiling (b.payload P "Ok").R (b.payload P "Ok").U →
-      Typed P Φ ((x, b.payload P "Ok") :: Γ) rest R U → Typed P Φ Γ (.tryOk x ty y rest) R U
+      Typed P Φ T ((x, b.payload P "Ok") :: Γ) rest R U → Typed P Φ T Γ (.tryOk x ty y rest) R U
   /-- The arm or the arms after it may run. -/
-  | matchTag {Γ y tag z s₁ s₂ b R₁ R₂ U₁ U₂} : lookup Γ y = some b →
-      Typed P Φ ((z, b.payload P tag) :: Γ) s₁ R₁ U₁ → Typed P Φ ((y, b) :: Γ) s₂ R₂ U₂ →
-      Typed P Φ Γ (.matchTag y tag z s₁ s₂) (Effs.union R₁ R₂) (U₁ ++ U₂)
-  | noMatch {Γ y} : Typed P Φ Γ (.noMatch y) Effs.none []
+  | matchTag {T Γ y tag z s₁ s₂ b R₁ R₂ U₁ U₂} : lookup Γ y = some b →
+      Typed P Φ T ((z, b.payload P tag) :: Γ) s₁ R₁ U₁ → Typed P Φ T ((y, b) :: Γ) s₂ R₂ U₂ →
+      Typed P Φ T Γ (.matchTag y tag z s₁ s₂) (Effs.union R₁ R₂) (U₁ ++ U₂)
+  | noMatch {T Γ y} : Typed P Φ T Γ (.noMatch y) Effs.none []
 
 /-- Every function's body is accepted, with its effect within its
 signature. -/
 def ProgramOk (P : Program) (Φ : Name → Effs) : Prop :=
-  ∀ f d, P.fns f = some d → ∃ R U, Typed P Φ (paramCtx 0 d.params) d.body R U ∧ Effs.Sub R (Φ f)
+  ∀ f d, P.fns f = some d → ∃ R U, Typed P Φ d.ret (paramCtx 0 d.params) d.body R U ∧ Effs.Sub R (Φ f)
 
 /-! ## What a value may do -/
 
@@ -979,14 +1026,14 @@ mutual
 calls none of them and does only what the ceiling allows. What a value holds
 keeps the claim of the type it is held under. -/
 inductive ValOk (P : Program) (Φ : Name → Effs) : Claim → Val → Prop
-  | closure {B o Γ σ own i ps body env ks Rb Ub R U} :
+  | closure {B o Γ σ own i ps r body env ks Rb Ub R U} :
       Fresh (owns i ps) Γ →
-      Typed P Φ (paramCtx i ps ++ (selfCtx own (.known R U (owns i ps)) ++ Γ)) body Rb Ub →
+      Typed P Φ r (paramCtx i ps ++ (selfCtx own (.known R U (owns i ps)) ++ Γ)) body Rb Ub →
       Effs.Sub Rb R → (∀ q, q ∈ Ub → q ∈ U) → EnvOk P Φ Γ env σ →
       Effs.Sub (Effs.union R (bigU σ (outerOf U (owns i ps)))) B →
       (o = false → ∀ q, q ∈ U → q ∉ owns i ps) →
       (∀ c, c ∈ ks → (∀ q, q ∈ U → q ∉ owns i ps) ∧ Effs.Sub (Effs.union R (bigU σ U)) c.allows) →
-      ValOk P Φ (.runs B o) (.closure own ps body env ks)
+      ValOk P Φ (.runs B o) (.closure own ps r body env ks)
   | pool {p} : ValOk P Φ (.holds .plain) (.pool p)
   | base {b} : ValOk P Φ (.holds .plain) (.base b)
   | ok {t e v} : ValOk P Φ t.claim v → ValOk P Φ (.holds (.result t e)) (.ok v)
@@ -1111,7 +1158,7 @@ theorem ValOk.underCeiling {P Φ} {σ : Param → Effs} {b : Binding} {v k} (h :
   | some c =>
     obtain ⟨hU, hR⟩ := hfit c rfl
     cases v with
-    | closure own ps body env ks =>
+    | closure own ps r body env ks =>
       have hc : b.isClosure = true := by
         cases b with
         | known => rfl
@@ -1157,7 +1204,7 @@ theorem ofKind_data {k : Kind} (h : k.isClosure = false) : ofKind k = .data k :=
 
 theorem Ty.ceiling_of_kind {t : Ty} {c : Option Ceiling} (h : t.kind = .closure c) : t.ceiling = c := by
   cases t with
-  | fn k ts => simpa [Ty.kind, Ty.ceiling] using h
+  | fn k ts r => simpa [Ty.kind, Ty.ceiling] using h
   | pool => simp [Ty.kind] at h
   | base => simp [Ty.kind] at h
   | result => simp [Ty.kind] at h
@@ -1323,11 +1370,11 @@ theorem sub_addIf (add : Bool) (A R : Effs) : Effs.Sub R (addIf add A R) := by
 
 /-- Types a run cannot tell apart say the same about closures. -/
 theorem Ty.kind_of_agree : ∀ {t u : Ty}, t.agree u = true → t.kind = u.kind
-  | .fn k ts, u, h => by
+  | .fn k ts r, u, h => by
     cases u with
-    | fn k' ts' =>
+    | fn k' ts' r' =>
       simp only [Ty.agree, Bool.and_eq_true, decide_eq_true_eq] at h
-      simp only [Ty.kind, h.1]
+      simp only [Ty.kind, h.1.1]
     | _ => simp [Ty.agree] at h
   | .pool _, u, h => by cases u <;> first | rfl | simp [Ty.agree] at h
   | .base _, u, h => by cases u <;> first | rfl | simp [Ty.agree] at h
@@ -1346,7 +1393,7 @@ theorem Ty.kind_of_agree : ∀ {t u : Ty}, t.agree u = true → t.kind = u.kind
 
 mutual
 theorem Ty.agree_refl : ∀ t : Ty, t.agree t = true
-  | .fn k ts => by simp only [Ty.agree, decide_true, agrees_refl ts, Bool.and_self]
+  | .fn k ts r => by simp only [Ty.agree, decide_true, agrees_refl ts, Ty.agree_refl r, Bool.and_self]
   | .pool (.prof _) => by simp only [Ty.agree, PTy.agree, decide_true]
   | .pool (.var _) => rfl
   | .base _ => by simp only [Ty.agree, decide_true]
@@ -1428,240 +1475,358 @@ theorem bindArgs_ok {P Φ Γ ρ σ σ'' A i} (henv : EnvOk P Φ Γ ρ σ) :
 
 /-! ## Soundness -/
 
-/-- Every event a statement has performed, whether or not its run ended, is
-within its rules' effects (with the parameters' closures bounded by `σ`) and
-allowed by every ceiling in force that the statement itself did not
-inherit. -/
+/-- A value with nothing in it that conforms to a type keeps its claim. -/
+theorem ValOk.base_conforms {P Φ b} : ∀ {T : Ty}, Conforms T (.base b) → ValOk P Φ T.kind.claim (.base b)
+  | .base _, _ => ValOk.base
+  | .fn _ _ _, h => by simp [Conforms] at h
+  | .pool p, h => by cases p <;> simp [Conforms] at h
+  | .result _ _ _, h => by simp [Conforms] at h
+  | .enum _ _, h => by simp [Conforms] at h
+
+/-- What a call gets keeps the claim of the type that is returned. -/
+theorem End.value_ok {P Φ} {e : End} {T : Ty} {v : Val} (hv : e.value T = some v) (hc : Conforms T v)
+    (hg : ∀ w, e = .gave w → ValOk P Φ T.kind.claim w) : ValOk P Φ T.kind.claim v := by
+  cases e with
+  | gave w =>
+    cases hv
+    exact hg _ rfl
+  | went =>
+    cases hv
+    exact ValOk.base_conforms hc
+  | failed =>
+    cases T with
+    | result t e rem =>
+      cases hv
+      exact ValOk.err (ValOk.base_conforms hc.2)
+    | fn => cases hv
+    | pool => cases hv
+    | base => cases hv
+    | enum => cases hv
+
+/-- Bound to a name, a returned value is what its type's binding claims. -/
+theorem ValOk.returned {P Φ σ} {T : Ty} {v : Val} (h : ValOk P Φ T.kind.claim v) :
+    ValOk P Φ ((ofKind T.kind).claim σ) (v.underCeiling T.ceiling) := by
+  cases hk : T.kind.isClosure with
+  | false => rw [Ty.ceiling_data hk]; exact ofKind_ok h
+  | true =>
+    cases hT : T.kind with
+    | closure c =>
+      rw [hT] at h
+      rw [Ty.ceiling_of_kind hT]
+      refine (ofKind_ok h).underCeiling ?_
+      intro c' hc'
+      subst hc'
+      exact ⟨rfl, Effs.Sub.refl _⟩
+    | _ => rw [hT] at hk; cases hk
+
+/-- What a body gives back keeps the claim of the type it returns. -/
+theorem ReturnOk.value {P Φ Γ} {σ : Param → Effs} {T a v} (h : ReturnOk Γ T a)
+    (hv : ∀ b, lookup Γ a = some b → ValOk P Φ (b.claim σ) v) : ValOk P Φ T.kind.claim (T.wrap v) := by
+  cases h with
+  | same h =>
+    have h := (h.value hv).1
+    cases T with
+    | result t e rem =>
+      -- A value of a `Result`'s kind is an `Ok` or an `Err` already.
+      simp only [Ty.kind, Kind.claim] at h ⊢
+      cases h with
+      | ok h => exact ValOk.ok h
+      | err h => exact ValOk.err h
+    | _ => exact h
+  | @wrapped t e rem _ _ _ hr h =>
+    have h := (h.value hv).1
+    have hw : (Ty.result t e rem).wrap v = .ok v := by
+      cases v with
+      | ok w => cases hk : t.kind <;> rw [hk] at h hr <;> first | cases hr | skip
+                all_goals first | cases h | (rename_i c; cases c <;> cases h)
+      | err w => cases hk : t.kind <;> rw [hk] at h hr <;> first | cases hr | skip
+                 all_goals first | cases h | (rename_i c; cases c <;> cases h)
+      | _ => rfl
+    rw [hw]
+    exact ValOk.ok h
+
+/-- What a statement run in a body that returns a `T` has done, and gives
+back, is within its rules: every event is within its effects (with the
+parameters' closures bounded by `σ`) and allowed by every ceiling in force
+that the statement itself did not inherit. -/
+def Within (P : Program) (Φ : Name → Effs) (T : Ty) (cs : List Ceiling) (σ : Param → Effs) (R : Effs)
+    (U : List Param) (t : List Event) (st : Status) : Prop :=
+  (∀ ev, ev ∈ t → (Effs.union R (bigU σ U)) ev.effect ∧ (∀ c, c ∈ ev.ceilings → c ∈ cs ∨ c.allows ev.effect)) ∧
+  ∀ v, st = .ended (.gave v) → ValOk P Φ T.kind.claim v
+
+/-- The environment a closure's body runs in is what its rules say it is, where
+its own parameters hold what the call passed. -/
+theorem closure_env {P Φ Γ ρ σ σc A ts args R U add own i ps r body ρ' ks ρa Γc Rb Ub Rs Us}
+    (henv : EnvOk P Φ Γ ρ σ) (hbind : BindArgs ρ ps args ρa) (hargs : ArgsOk Γ add ts args R U)
+    (hts : agrees ts ps.types = true) (hA : Effs.Sub (Effs.union R (bigU σ U)) A)
+    (hfresh : Fresh (owns i ps) Γc)
+    (htb : Typed P Φ r (paramCtx i ps ++ (selfCtx own (.known Rs Us (owns i ps)) ++ Γc)) body Rb Ub)
+    (hR : Effs.Sub Rb Rs) (hU : ∀ q, q ∈ Ub → q ∈ Us) (henvc : EnvOk P Φ Γc ρ' σc)
+    (hceil : ∀ c, c ∈ ks → (∀ q, q ∈ Us → q ∉ owns i ps) ∧ Effs.Sub (Effs.union Rs (bigU σc Us)) c.allows) :
+    ∃ σ'' : Param → Effs, (∀ q, q ∈ owns i ps → σ'' q = A) ∧ (∀ q, q ∉ owns i ps → σ'' q = σc q) ∧
+      EnvOk P Φ (paramCtx i ps ++ (selfCtx own (.known Rs Us (owns i ps)) ++ Γc))
+        (ρa ++ (selfEnv own (.closure own ps r body ρ' ks) ++ ρ')) σ'' := by
+  -- The closure's own parameters hold the arguments; everything it captured
+  -- keeps its meaning, since nothing in it uses a parameter with their number.
+  obtain ⟨σ'', hin, hout⟩ : ∃ σ'' : Param → Effs,
+      (∀ q, q ∈ owns i ps → σ'' q = A) ∧ (∀ q, q ∉ owns i ps → σ'' q = σc q) :=
+    ⟨fun q => if q ∈ owns i ps then A else σc q, fun q h => by simp [h], fun q h => by simp [h]⟩
+  refine ⟨σ'', hin, hout, ?_⟩
+  have henva : EnvOk P Φ (paramCtx i ps) ρa σ'' := by
+    refine bindArgs_ok henv hbind ?_ hargs hts hA
+    intro p hp
+    rw [hin p hp]
+    exact Effs.Sub.refl _
+  refine EnvOk.append (EnvOk.append (henvc.congr fun y b' hyb q hq => hout q (hfresh y b' hyb q hq)) ?_) henva
+  -- Its own name, if it has one, holds the closure itself.
+  cases own with
+  | none => exact EnvOk.nil
+  | some x =>
+    refine EnvOk.cons ?_ EnvOk.nil
+    refine ValOk.closure hfresh htb hR hU henvc ?_ (fun h => callsOwn_false h) hceil
+    intro e he
+    rcases he with h₁ | ⟨q, hq, hqe⟩
+    · exact Or.inl h₁
+    · refine Or.inr ⟨q, hq, ?_⟩
+      rw [hout q (mem_outerOf.mp hq).2]
+      exact hqe
+
+/-- What a call to a closure does, given what its body did in the environment
+above, is within what the rules add for the call; and what is given back
+keeps the claim of the type the closure returns. -/
+theorem closure_call {P Φ Γ ρ σ cs x bx args ts R U own ps r body ρ' ks ρa t st}
+    (henv : EnvOk P Φ Γ ρ σ) (hl : lookup ρ x = some (.closure own ps r body ρ' ks))
+    (hlb : lookup Γ x = some bx) (hbind : BindArgs ρ ps args ρa) (hargs : ArgsOk Γ bx.addsAll ts args R U)
+    (hts : agrees ts ps.types = true)
+    (ih : ∀ {Γ' R' U' σ'}, Typed P Φ r Γ' body R' U' →
+      EnvOk P Φ Γ' (ρa ++ (selfEnv own (.closure own ps r body ρ' ks) ++ ρ')) σ' →
+      Within P Φ r (ks ++ cs) σ' R' U' t st) :
+    Within P Φ r cs σ (Effs.union bx.R (argEffs bx R)) (bx.outer ++ argUses bx U) t st := by
+  have hv := henv.at hl hlb
+  have hcl : bx.isClosure = true := by
+    cases bx with
+    | known => rfl
+    | param => rfl
+    | data k => cases hv
+  rw [claim_of_isClosure hcl] at hv
+  cases hv with
+  | @closure _ _ Γc σc _ i _ _ _ _ _ Rb Ub Rs Us hfresh htb hR hU henvc hbound hown hceil =>
+    obtain ⟨σ'', hin, hout, henv''⟩ :=
+      closure_env henv hbind hargs hts (Effs.Sub.refl _) hfresh htb hR hU henvc hceil
+    obtain ⟨hevs, hgave⟩ := ih htb henv''
+    refine ⟨fun ev hev => ?_, hgave⟩
+    obtain ⟨he, hc⟩ := hevs ev hev
+    have he : Effs.union Rs (bigU σ'' Us) ev.effect := by
+      rcases he with h₁ | h₂
+      · exact Or.inl (hR _ h₁)
+      · exact Or.inr (bigU_mono hU _ h₂)
+    have lift : ∀ e, Effs.union Rs (bigU σc (outerOf Us (owns i ps))) e →
+        Effs.union (Effs.union bx.R (argEffs bx R)) (bigU σ (bx.outer ++ argUses bx U)) e := by
+      intro e h'
+      rcases hbound e h' with hR | hU
+      · exact Or.inl (Or.inl hR)
+      · exact Or.inr (bigU_append_left σ _ _ e hU)
+    refine ⟨?_, ?_⟩
+    · rcases he with hR | ⟨q, hq, hqe⟩
+      · exact lift _ (Or.inl hR)
+      · by_cases hqp : q ∈ owns i ps
+        · -- A use of its own parameter: the callee may call its arguments, so
+          -- the call counts them.
+          cases hm : bx.mayCallArgs with
+          | false =>
+            have hco : bx.callsOwn = false := by
+              cases bx with
+              | known R' U' ps' =>
+                simp only [Binding.mayCallArgs, Bool.not_eq_false', List.isEmpty_iff] at hm
+                subst hm
+                simp [Binding.callsOwn]
+              | param p => simp [Binding.mayCallArgs] at hm
+              | data k => rfl
+            exact absurd hqp (hown hco q hq)
+          | true =>
+            rw [hin q hqp] at hqe
+            rcases hqe with hR | hU
+            · exact Or.inl (Or.inr (by simp [argEffs, hm]; exact hR))
+            · exact Or.inr (bigU_append_right σ _ _ _ (by simp only [argUses, hm, ite_true]; exact hU))
+        · rw [hout q hqp] at hqe
+          exact lift _ (Or.inr ⟨q, mem_outerOf.mpr ⟨hq, hqp⟩, hqe⟩)
+    · intro c hcin
+      rcases hc c hcin with hks | hall
+      · rcases List.mem_append.mp hks with hk | hcs
+        · obtain ⟨hno, hsub⟩ := hceil c hk
+          refine Or.inr (hsub _ ?_)
+          rcases he with hR | ⟨q, hq, hqe⟩
+          · exact Or.inl hR
+          · rw [hout q (hno q hq)] at hqe
+            exact Or.inr ⟨q, hq, hqe⟩
+        · exact Or.inl hcs
+      · exact Or.inr hall
+
+/-- The same for a function. -/
+theorem fun_call {P Φ Γ ρ σ cs f d args R U ρf t st} (hP : ProgramOk P Φ)
+    (henv : EnvOk P Φ Γ ρ σ) (hf : P.fns f = some d) (hbind : BindArgs ρ d.params args ρf)
+    (hargs : ArgsOk Γ false d.params.types args R U)
+    (ih : ∀ {Γ' R' U' σ'}, Typed P Φ d.ret Γ' d.body R' U' → EnvOk P Φ Γ' ρf σ' →
+      Within P Φ d.ret cs σ' R' U' t st) :
+    Within P Φ d.ret cs σ (Effs.union (Φ f) R) U t st := by
+  obtain ⟨Rb, Ub, htb, hsig⟩ := hP f d hf
+  have henvf := bindArgs_ok (i := 0) (σ'' := fun _ => Effs.union R (bigU σ U)) henv hbind
+    (fun _ _ => Effs.Sub.refl _) hargs (agrees_refl _) (Effs.Sub.refl _)
+  obtain ⟨hevs, hgave⟩ := ih htb henvf
+  refine ⟨fun ev hev => ?_, hgave⟩
+  obtain ⟨he, hc⟩ := hevs ev hev
+  refine ⟨?_, hc⟩
+  rcases he with hR | hU
+  · exact Or.inl (Or.inl (hsig _ hR))
+  · rcases bigU_const _ Ub _ hU with hR' | hU'
+    · exact Or.inl (Or.inr hR')
+    · exact Or.inr hU'
+
+/-- Whatever a statement has done, whether or not its run ended, is within
+its rules. -/
 theorem run_sound {P Φ} (hP : ProgramOk P Φ) :
     ∀ {ρ cs s n t st}, Run P ρ cs s n t st →
-    ∀ {Γ R U σ}, Typed P Φ Γ s R U → EnvOk P Φ Γ ρ σ →
-    ∀ ev, ev ∈ t →
-      (Effs.union R (bigU σ U)) ev.effect ∧ (∀ c, c ∈ ev.ceilings → c ∈ cs ∨ c.allows ev.effect) := by
+    ∀ {T Γ R U σ}, Typed P Φ T Γ s R U → EnvOk P Φ Γ ρ σ → Within P Φ T cs σ R U t st := by
   intro ρ cs s n t st h
   -- One of two statements ran: what it did is within what both may do.
-  have left : ∀ {R₁ R₂ : Effs} {U₁ U₂ σ e}, Effs.union R₁ (bigU σ U₁) e →
-      Effs.union (Effs.union R₁ R₂) (bigU σ (U₁ ++ U₂)) e := by
-    intro R₁ R₂ U₁ U₂ σ e he
-    rcases he with hR | hU
+  have left : ∀ {T cs σ R₁ R₂ U₁ U₂ t st}, Within P Φ T cs σ R₁ U₁ t st →
+      Within P Φ T cs σ (Effs.union R₁ R₂) (U₁ ++ U₂) t st := by
+    intro T cs σ R₁ R₂ U₁ U₂ t st h
+    refine ⟨fun ev hev => ⟨?_, (h.1 ev hev).2⟩, h.2⟩
+    rcases (h.1 ev hev).1 with hR | hU
     · exact Or.inl (Or.inl hR)
     · exact Or.inr (bigU_append_left σ _ _ _ hU)
-  have right : ∀ {R₁ R₂ : Effs} {U₁ U₂ σ e}, Effs.union R₂ (bigU σ U₂) e →
-      Effs.union (Effs.union R₁ R₂) (bigU σ (U₁ ++ U₂)) e := by
-    intro R₁ R₂ U₁ U₂ σ e he
-    rcases he with hR | hU
+  have right : ∀ {T cs σ R₁ R₂ U₁ U₂ t st}, Within P Φ T cs σ R₂ U₂ t st →
+      Within P Φ T cs σ (Effs.union R₁ R₂) (U₁ ++ U₂) t st := by
+    intro T cs σ R₁ R₂ U₁ U₂ t st h
+    refine ⟨fun ev hev => ⟨?_, (h.1 ev hev).2⟩, h.2⟩
+    rcases (h.1 ev hev).1 with hR | hU
     · exact Or.inl (Or.inr hR)
     · exact Or.inr (bigU_append_right σ _ _ _ hU)
+  -- Both ran, one after the other.
+  have both : ∀ {T T' cs σ R U t₁ t₂ st st'}, Within P Φ T' cs σ R U t₁ st' → Within P Φ T cs σ R U t₂ st →
+      Within P Φ T cs σ R U (t₁ ++ t₂) st := fun h₁ h₂ =>
+    ⟨fun ev hev => (List.mem_append.mp hev).elim (h₁.1 ev) (h₂.1 ev), h₂.2⟩
+  -- Nothing was done and nothing given back.
+  have idle : ∀ {T cs σ R U st}, (∀ v, st ≠ .ended (.gave v)) → Within P Φ T cs σ R U [] st :=
+    fun hne => ⟨fun _ hev => (by cases hev), fun v hv => absurd hv (hne v)⟩
+  -- What the caller of a body that ended without giving it a value has.
+  have over : ∀ {T T' cs σ R U t st st'}, Within P Φ T' cs σ R U t st' → (∀ v, st ≠ .ended (.gave v)) →
+      Within P Φ T cs σ R U t st := fun h hne => ⟨h.1, fun v hv => absurd hv (hne v)⟩
   induction h with
-  | cut => intro _ _ _ _ _ _ ev hev; cases hev
-  | stop => intro _ _ _ _ _ _ ev hev; cases hev
-  | opNothing => intro _ _ _ _ _ _ ev hev; cases hev
-  | fail => intro _ _ _ _ _ _ ev hev; cases hev
-  | loopDone => intro _ _ _ _ _ _ ev hev; cases hev
-  | tryErr _ => intro _ _ _ _ _ _ ev hev; cases hev
-  | seqStop _ _ ih =>
-    intro Γ R U σ ht henv ev hev
-    cases ht with
-    | seq h₁ _ =>
-      obtain ⟨he, hc⟩ := ih h₁ henv ev hev
-      exact ⟨left he, hc⟩
-  | loopStep _ _ ih₁ ih₂ =>
-    intro Γ R U σ ht henv ev hev
-    rcases List.mem_append.mp hev with hev | hev
-    · cases ht with
-      | loop hb => exact ih₁ hb henv ev hev
-    · exact ih₂ ht henv ev hev
-  | loopStop _ _ ih =>
-    intro Γ R U σ ht henv ev hev
-    cases ht with
-    | loop hb => exact ih hb henv ev hev
+  | cut => intro _ _ _ _ _ _ _; exact idle fun _ h => by cases h
+  | opNothing => intro _ _ _ _ _ _ _; exact idle fun _ h => by cases h
+  | fail => intro _ _ _ _ _ _ _; exact idle fun _ h => by cases h
+  | loopDone => intro _ _ _ _ _ _ _; exact idle fun _ h => by cases h
+  | tryErr _ => intro _ _ _ _ _ _ _; exact idle fun _ h => by cases h
   | opEffect he =>
-    intro Γ R U σ ht _ ev hev
+    intro T Γ R U σ ht _
     cases ht
+    refine ⟨fun ev hev => ?_, fun _ h => by cases h⟩
     rw [List.mem_singleton] at hev
     subst hev
     exact ⟨Or.inl he, fun c hc => Or.inl hc⟩
+  | ret hl =>
+    intro T Γ R U σ ht henv
+    cases ht with
+    | ret hr =>
+      refine ⟨fun _ hev => (by cases hev), fun v hv => ?_⟩
+      cases hv
+      exact hr.value fun _ hb => henv.at hl hb
   | seq _ _ ih₁ ih₂ =>
-    intro Γ R U σ ht henv ev hev
+    intro T Γ R U σ ht henv
     cases ht with
-    | seq h₁ h₂ =>
-      rcases List.mem_append.mp hev with hev | hev
-      · obtain ⟨he, hc⟩ := ih₁ h₁ henv ev hev
-        exact ⟨left he, hc⟩
-      · obtain ⟨he, hc⟩ := ih₂ h₂ henv ev hev
-        exact ⟨right he, hc⟩
+    | seq h₁ h₂ => exact both (left (ih₁ h₁ henv)) (right (ih₂ h₂ henv))
+  | seqStop _ _ ih =>
+    intro T Γ R U σ ht henv
+    cases ht with
+    | seq h₁ _ => exact left (ih h₁ henv)
   | choiceLeft _ ih =>
-    intro Γ R U σ ht henv ev hev
+    intro T Γ R U σ ht henv
     cases ht with
-    | choice h₁ _ =>
-      obtain ⟨he, hc⟩ := ih h₁ henv ev hev
-      exact ⟨left he, hc⟩
+    | choice h₁ _ => exact left (ih h₁ henv)
   | choiceRight _ ih =>
-    intro Γ R U σ ht henv ev hev
+    intro T Γ R U σ ht henv
     cases ht with
-    | choice _ h₂ =>
-      obtain ⟨he, hc⟩ := ih h₂ henv ev hev
-      exact ⟨right he, hc⟩
+    | choice _ h₂ => exact right (ih h₂ henv)
+  | loopStep _ _ ih₁ ih₂ =>
+    intro T Γ R U σ ht henv
+    cases ht with
+    | loop hb => exact both (ih₁ hb henv) (ih₂ (.loop hb) henv)
+  | loopStop _ _ ih =>
+    intro T Γ R U σ ht henv
+    cases ht with
+    | loop hb => exact ih hb henv
   | letClosure _ ih =>
-    intro Γ R U σ ht henv ev hev
+    intro T Γ R U σ ht henv
     cases ht with
     | letClosure hf hb hR hU hfit hr =>
-      refine ih hr (EnvOk.cons ?_ henv) ev hev
+      refine ih hr (EnvOk.cons ?_ henv)
       refine ValOk.closure hf hb hR hU henv (Effs.Sub.refl _) (fun h => callsOwn_false h) ?_
       intro c hc
       obtain ⟨hU, hR⟩ := hfit c (mem_toList hc)
       exact ⟨fun q hq => (by rw [hU] at hq; cases hq), fits_sem hU hR⟩
   | letAlias hl _ ih =>
-    intro Γ R U σ ht henv ev hev
+    intro T Γ R U σ ht henv
     cases ht with
-    | letAlias hlb hfit hr => exact ih hr (EnvOk.cons ((henv.at hl hlb).underCeiling hfit) henv) ev hev
-  | @letOpaque ρ cs x k ps body rest n t st _ ih =>
-    intro Γ R U σ ht henv ev hev
+    | letAlias hlb hfit hr => exact ih hr (EnvOk.cons ((henv.at hl hlb).underCeiling hfit) henv)
+  | callClosure hl hts hr _ hbind _ hv hc _ ih₁ ih₂ =>
+    intro T Γ R U σ ht henv
     cases ht with
-    | letOpaque hf hb hfit hr =>
-      refine ih hr (EnvOk.cons (ofKind_ok ?_) henv) ev hev
-      cases k with
-      | none =>
-        exact ValOk.closure (own := none) hf hb (Effs.Sub.refl _) (fun _ h => h) henv (fun _ _ => trivial)
-          (fun h => by cases h) (fun _ h => by cases h)
-      | some c =>
-        obtain ⟨hU, hR⟩ := hfit c rfl
-        subst hU
-        refine ValOk.closure (own := none) hf hb (Effs.Sub.refl _) (fun _ h => h) henv ?_
-          (fun _ _ hq => by cases hq) ?_
-        · intro e he
-          rcases he with h₁ | ⟨q, hq, _⟩
-          · exact hR e h₁
-          · simp [outerOf] at hq
-        · intro c' hc'
-          cases mem_toList hc'
-          exact ⟨fun _ hq => (by cases hq), fits_sem rfl hR⟩
-  | @callClosure ρ cs x args ts own ps body ρ' ks ρa n t st hl hts _ hbind _ ih =>
-    intro Γ R U σ ht henv ev hev
+    | callClosure hlb hargs hrest =>
+      have hcall := closure_call henv hl hlb hbind hargs hts ih₁
+      have hval := End.value_ok (P := P) (Φ := Φ) hv hc fun w hw => hcall.2 w (by rw [hw])
+      rw [← Ty.kind_of_agree hr] at hval
+      exact both (left hcall) (right (ih₂ hrest (EnvOk.cons hval.returned henv)))
+  | callClosureFails hl hts _ _ hbind _ _ ih =>
+    intro T Γ R U σ ht henv
     cases ht with
-    | @callClosure _ _ _ _ bx Ra Ua hlb hargs =>
-      have hv := henv.at hl hlb
-      have hcl : bx.isClosure = true := by
-        cases bx with
-        | known => rfl
-        | param => rfl
-        | data k => cases hv
-      rw [claim_of_isClosure hcl] at hv
-      cases hv with
-      | @closure _ _ Γc σc _ i _ _ _ _ Rb Ub Rs Us hfresh htb hR hU henvc hbound hown hceil =>
-        -- The closure's own parameters hold the arguments; everything it
-        -- captured keeps its meaning, since nothing in it uses a parameter
-        -- with their number.
-        obtain ⟨σ'', hin, hout⟩ : ∃ σ'' : Param → Effs,
-            (∀ q, q ∈ owns i ps → σ'' q = Effs.union Ra (bigU σ Ua)) ∧
-            (∀ q, q ∉ owns i ps → σ'' q = σc q) :=
-          ⟨fun q => if q ∈ owns i ps then Effs.union Ra (bigU σ Ua) else σc q,
-            fun q h => by simp [h], fun q h => by simp [h]⟩
-        have henva : EnvOk P Φ (paramCtx i ps) ρa σ'' := by
-          refine bindArgs_ok henv hbind ?_ hargs hts (Effs.Sub.refl _)
-          intro p hp
-          rw [hin p hp]
-          exact Effs.Sub.refl _
-        have henvc' : EnvOk P Φ Γc ρ' σ'' :=
-          henvc.congr (fun y b' hyb q hq => hout q (hfresh y b' hyb q hq))
-        -- Its own name, if it has one, holds the closure itself.
-        have hself : EnvOk P Φ (selfCtx own (.known Rs Us (owns i ps)) ++ Γc)
-            (selfEnv own (.closure own ps body ρ' ks) ++ ρ') σ'' := by
-          refine EnvOk.append henvc' ?_
-          cases own with
-          | none => exact EnvOk.nil
-          | some x =>
-            refine EnvOk.cons ?_ EnvOk.nil
-            refine ValOk.closure hfresh htb hR hU henvc ?_ (fun h => callsOwn_false h) hceil
-            intro e he
-            rcases he with h₁ | ⟨q, hq, hqe⟩
-            · exact Or.inl h₁
-            · refine Or.inr ⟨q, hq, ?_⟩
-              rw [hout q (mem_outerOf.mp hq).2]
-              exact hqe
-        obtain ⟨he, hc⟩ := ih htb (EnvOk.append hself henva) ev hev
-        have he : Effs.union Rs (bigU σ'' Us) ev.effect := by
-          rcases he with h₁ | h₂
-          · exact Or.inl (hR _ h₁)
-          · exact Or.inr (bigU_mono hU _ h₂)
-        have lift : ∀ e, Effs.union Rs (bigU σc (outerOf Us (owns i ps))) e →
-            Effs.union (Effs.union bx.R (argEffs bx Ra)) (bigU σ (bx.outer ++ argUses bx Ua)) e := by
-          intro e h'
-          rcases hbound e h' with hR | hU
-          · exact Or.inl (Or.inl hR)
-          · exact Or.inr (bigU_append_left σ _ _ e hU)
-        refine ⟨?_, ?_⟩
-        · rcases he with hR | ⟨q, hq, hqe⟩
-          · exact lift _ (Or.inl hR)
-          · by_cases hqp : q ∈ owns i ps
-            · -- A use of its own parameter: the callee may call its
-              -- arguments, so the call counts them.
-              cases hm : bx.mayCallArgs with
-              | false =>
-                have hco : bx.callsOwn = false := by
-                  cases bx with
-                  | known R' U' ps' =>
-                    simp only [Binding.mayCallArgs, Bool.not_eq_false', List.isEmpty_iff] at hm
-                    subst hm
-                    simp [Binding.callsOwn]
-                  | param p => simp [Binding.mayCallArgs] at hm
-                  | data k => rfl
-                exact absurd hqp (hown hco q hq)
-              | true =>
-                rw [hin q hqp] at hqe
-                rcases hqe with hR | hU
-                · exact Or.inl (Or.inr (by simp [argEffs, hm]; exact hR))
-                · exact Or.inr (bigU_append_right σ _ _ _ (by simp only [argUses, hm, ite_true]; exact hU))
-            · rw [hout q hqp] at hqe
-              exact lift _ (Or.inr ⟨q, mem_outerOf.mpr ⟨hq, hqp⟩, hqe⟩)
-        · intro c hcin
-          rcases hc c hcin with hks | hall
-          · rcases List.mem_append.mp hks with hk | hcs
-            · obtain ⟨hno, hsub⟩ := hceil c hk
-              refine Or.inr (hsub _ ?_)
-              rcases he with hR | ⟨q, hq, hqe⟩
-              · exact Or.inl hR
-              · rw [hout q (hno q hq)] at hqe
-                exact Or.inr ⟨q, hq, hqe⟩
-            · exact Or.inl hcs
-          · exact Or.inr hall
-  | @callFun ρ cs f args inst d ρf n t st hf _ hbind _ ih =>
-    intro Γ R U σ ht henv ev hev
+    | callClosure hlb hargs _ => exact over (left (closure_call henv hl hlb hbind hargs hts ih)) fun _ h => by cases h
+  | callClosureCut hl hts _ _ hbind _ _ ih =>
+    intro T Γ R U σ ht henv
     cases ht with
-    | @callFun _ _ _ _ _ Ra _ hf' hargs =>
+    | callClosure hlb hargs _ => exact over (left (closure_call henv hl hlb hbind hargs hts ih)) fun _ h => by cases h
+  | callFun hf _ hbind _ hv hc _ ih₁ ih₂ =>
+    intro T Γ R U σ ht henv
+    cases ht with
+    | callFun hf' hargs hrest =>
       rw [hf] at hf'
       cases hf'
-      obtain ⟨Rb, Ub, htb, hsig⟩ := hP f d hf
-      have henvf := bindArgs_ok (i := 0) (σ'' := fun _ => Effs.union Ra (bigU σ U)) henv hbind
-        (fun _ _ => Effs.Sub.refl _) hargs (agrees_refl _) (Effs.Sub.refl _)
-      obtain ⟨he, hc⟩ := ih htb henvf ev hev
-      refine ⟨?_, hc⟩
-      rcases he with hR | hU
-      · exact Or.inl (Or.inl (hsig _ hR))
-      · rcases bigU_const _ Ub _ hU with hR' | hU'
-        · exact Or.inl (Or.inr hR')
-        · exact Or.inr hU'
-  | letVal hv _ ih =>
-    intro Γ R U σ ht henv ev hev
+      have hcall := fun_call hP henv hf hbind hargs ih₁
+      have hval := End.value_ok (P := P) (Φ := Φ) hv hc fun w hw => hcall.2 w (by rw [hw])
+      exact both (left hcall) (right (ih₂ hrest (EnvOk.cons hval.returned henv)))
+  | callFunFails hf _ hbind _ _ ih =>
+    intro T Γ R U σ ht henv
     cases ht with
-    | letVal hex hr => exact ih hr (EnvOk.cons (evalV_ok henv hex hv) henv) ev hev
+    | callFun hf' hargs _ =>
+      rw [hf] at hf'
+      cases hf'
+      exact over (left (fun_call hP henv hf hbind hargs ih)) fun _ h => by cases h
+  | callFunCut hf _ hbind _ _ ih =>
+    intro T Γ R U σ ht henv
+    cases ht with
+    | callFun hf' hargs _ =>
+      rw [hf] at hf'
+      cases hf'
+      exact over (left (fun_call hP henv hf hbind hargs ih)) fun _ h => by cases h
+  | letVal hv _ ih =>
+    intro T Γ R U σ ht henv
+    cases ht with
+    | letVal hex hr => exact ih hr (EnvOk.cons (evalV_ok henv hex hv) henv)
   | tryOk hl _ _ ih =>
-    intro Γ R U σ ht henv ev hev
+    intro T Γ R U σ ht henv
     cases ht with
     | tryOk hlb hfit hr =>
       have hv := (henv.at hl hlb).payload (σ' := σ) (tag := "Ok") rfl
-      exact ih hr (EnvOk.cons (hv.underCeiling hfit) henv) ev hev
+      exact ih hr (EnvOk.cons (hv.underCeiling hfit) henv)
   | matchThen hl htag _ ih =>
-    intro Γ R U σ ht henv ev hev
+    intro T Γ R U σ ht henv
     cases ht with
-    | matchTag hlb h₁ _ =>
-      obtain ⟨he, hc⟩ := ih h₁ (EnvOk.cons ((henv.at hl hlb).payload htag) henv) ev hev
-      exact ⟨left he, hc⟩
+    | matchTag hlb h₁ _ => exact left (ih h₁ (EnvOk.cons ((henv.at hl hlb).payload htag) henv))
   | matchElse hl _ _ _ ih =>
-    intro Γ R U σ ht henv ev hev
+    intro T Γ R U σ ht henv
     cases ht with
-    | matchTag hlb _ h₂ =>
-      obtain ⟨he, hc⟩ := ih h₂ (EnvOk.cons (henv.at hl hlb) henv) ev hev
-      exact ⟨right he, hc⟩
+    | matchTag hlb _ h₂ => exact right (ih h₂ (EnvOk.cons (henv.at hl hlb) henv))
 
 /-! ## For a whole program
 
@@ -1670,22 +1835,22 @@ The theorems hold of a program's `Run`s, ended or cut, and so of its `Eval`s
 
 /-- A whole program, a statement run from nothing under no ceilings, has at
 any point performed only effects its rules report. -/
-theorem program_effects_sound {P Φ s n t st R U} (hP : ProgramOk P Φ)
-    (h : Run P [] [] s n t st) (ht : Typed P Φ [] s R U) :
+theorem program_effects_sound {P Φ T s n t st R U} (hP : ProgramOk P Φ)
+    (h : Run P [] [] s n t st) (ht : Typed P Φ T [] s R U) :
     ∀ ev, ev ∈ t → R ev.effect := by
   intro ev hev
-  rcases (run_sound hP h ht (EnvOk.nil (σ := fun _ => Effs.none)) ev hev).1 with hR | hU
+  rcases ((run_sound hP h ht (EnvOk.nil (σ := fun _ => Effs.none))).1 ev hev).1 with hR | hU
   · exact hR
   · obtain ⟨_, _, hn⟩ := hU
     exact False.elim hn
 
 /-- Every operation a whole program has performed at any point is allowed by
 every ceiling of the closure calls it ran inside. -/
-theorem program_ceilings_sound {P Φ s n t st R U} (hP : ProgramOk P Φ)
-    (h : Run P [] [] s n t st) (ht : Typed P Φ [] s R U) :
+theorem program_ceilings_sound {P Φ T s n t st R U} (hP : ProgramOk P Φ)
+    (h : Run P [] [] s n t st) (ht : Typed P Φ T [] s R U) :
     ∀ ev, ev ∈ t → ∀ c, c ∈ ev.ceilings → c.allows ev.effect := by
   intro ev hev c hc
-  rcases (run_sound hP h ht (EnvOk.nil (σ := fun _ => Effs.none)) ev hev).2 c hc with hnil | hall
+  rcases ((run_sound hP h ht (EnvOk.nil (σ := fun _ => Effs.none))).1 ev hev).2 c hc with hnil | hall
   · cases hnil
   · exact hall
 
@@ -1697,15 +1862,13 @@ inductive Confirmed : Stmt → Prop
   | op {o} : o.confirmed = true → Confirmed (.op o)
   | seq {s₁ s₂} : Confirmed s₁ → Confirmed s₂ → Confirmed (.seq s₁ s₂)
   | choice {s₁ s₂} : Confirmed s₁ → Confirmed s₂ → Confirmed (.choice s₁ s₂)
-  | letClosure {x k ps body rest} : Confirmed body → Confirmed rest →
-      Confirmed (.letClosure x k ps body rest)
+  | letClosure {x k ps r body rest} : Confirmed body → Confirmed rest →
+      Confirmed (.letClosure x k ps r body rest)
   | letAlias {x k y rest} : Confirmed rest → Confirmed (.letAlias x k y rest)
-  | letOpaque {x k ps body rest} : Confirmed body → Confirmed rest →
-      Confirmed (.letOpaque x k ps body rest)
-  | callClosure {x args ts} : Confirmed (.callClosure x args ts)
-  | callFun {f args inst} : Confirmed (.callFun f args inst)
+  | callClosure {x g args ts r rest} : Confirmed rest → Confirmed (.callClosure x g args ts r rest)
+  | callFun {x f args inst rest} : Confirmed rest → Confirmed (.callFun x f args inst rest)
+  | ret {T a} : Confirmed (.ret T a)
   | loop {body} : Confirmed body → Confirmed (.loop body)
-  | stop : Confirmed .stop
   | letVal {x ex rest} : Confirmed rest → Confirmed (.letVal x ex rest)
   | tryOk {x ty y rest} : Confirmed rest → Confirmed (.tryOk x ty y rest)
   | matchTag {y tag z s₁ s₂} : Confirmed s₁ → Confirmed s₂ → Confirmed (.matchTag y tag z s₁ s₂)
@@ -1713,8 +1876,8 @@ inductive Confirmed : Stmt → Prop
 
 mutual
 inductive ValConfirmed : Val → Prop
-  | closure {own ps body env ks} : Confirmed body → EnvConfirmed env →
-      ValConfirmed (.closure own ps body env ks)
+  | closure {own ps r body env ks} : Confirmed body → EnvConfirmed env →
+      ValConfirmed (.closure own ps r body env ks)
   | pool {p} : ValConfirmed (.pool p)
   | base {b} : ValConfirmed (.base b)
   | ok {v} : ValConfirmed v → ValConfirmed (.ok v)
@@ -1808,110 +1971,141 @@ theorem bindArgs_confirmed {ρ} (h : EnvConfirmed ρ) :
 
 def ProgramConfirmed (P : Program) : Prop := ∀ f d, P.fns f = some d → Confirmed d.body
 
+/-- What a call gets from a body that gave back nothing unconfirmed. -/
+theorem End.value_confirmed {e : End} {T : Ty} {v : Val} (hv : e.value T = some v)
+    (hg : ∀ w, e = .gave w → ValConfirmed w) : ValConfirmed v := by
+  cases e with
+  | gave w => cases hv; exact hg _ rfl
+  | went => cases hv; exact ValConfirmed.base
+  | failed => cases T <;> cases hv; exact ValConfirmed.err ValConfirmed.base
+
+theorem ValConfirmed.wrap {v} (h : ValConfirmed v) (T : Ty) : ValConfirmed (T.wrap v) := by
+  cases T with
+  | result => cases v <;> first | exact h | exact ValConfirmed.ok h
+  | _ => exact h
+
+theorem closureEnv_confirmed {ρ ρa ρ' x own ps r body ks} (hρ : EnvConfirmed ρ)
+    (hl : lookup ρ x = some (.closure own ps r body ρ' ks)) (ha : EnvConfirmed ρa) :
+    Confirmed body ∧ EnvConfirmed (ρa ++ (selfEnv own (.closure own ps r body ρ' ks) ++ ρ')) := by
+  have hv := hρ.find hl
+  cases hv with
+  | closure hb he =>
+    refine ⟨hb, EnvConfirmed.append (EnvConfirmed.append he ?_) ha⟩
+    cases own with
+    | none => exact EnvConfirmed.nil
+    | some x => exact EnvConfirmed.cons (hρ.find hl) EnvConfirmed.nil
+
+/-- Every operation a statement performed carried its confirmation, and so
+does every one in a closure it gives back. -/
 theorem run_confirmed {P} (hP : ProgramConfirmed P) :
     ∀ {ρ cs s n t st}, Run P ρ cs s n t st → Confirmed s → EnvConfirmed ρ →
-    ∀ ev, ev ∈ t → ev.confirmed = true := by
+    (∀ ev, ev ∈ t → ev.confirmed = true) ∧ ∀ v, st = .ended (.gave v) → ValConfirmed v := by
   intro ρ cs s n t st h
+  have idle : ∀ {st : Status}, (∀ v, st ≠ .ended (.gave v)) →
+      (∀ ev : Event, ev ∈ [] → ev.confirmed = true) ∧ ∀ v, st = .ended (.gave v) → ValConfirmed v :=
+    fun hne => ⟨fun _ hev => (by cases hev), fun v hv => absurd hv (hne v)⟩
+  have both : ∀ {t₁ t₂ : List Event} {Q : Prop}, (∀ ev, ev ∈ t₁ → ev.confirmed = true) →
+      (∀ ev, ev ∈ t₂ → ev.confirmed = true) ∧ Q → (∀ ev, ev ∈ t₁ ++ t₂ → ev.confirmed = true) ∧ Q :=
+    fun h₁ h₂ => ⟨fun ev hev => (List.mem_append.mp hev).elim (h₁ ev) (h₂.1 ev), h₂.2⟩
   induction h with
-  | cut => intro _ _ ev hev; cases hev
-  | stop => intro _ _ ev hev; cases hev
-  | seqStop _ _ ih =>
-    intro hc henv ev hev
-    cases hc with
-    | seq h₁ _ => exact ih h₁ henv ev hev
-  | loopDone => intro _ _ ev hev; cases hev
-  | loopStep _ _ ih₁ ih₂ =>
-    intro hc henv ev hev
-    rcases List.mem_append.mp hev with hev | hev
-    · cases hc with
-      | loop hb => exact ih₁ hb henv ev hev
-    · exact ih₂ hc henv ev hev
-  | loopStop _ _ ih =>
-    intro hc henv ev hev
-    cases hc with
-    | loop hb => exact ih hb henv ev hev
+  | cut => intro _ _; exact idle fun _ h => by cases h
+  | opNothing => intro _ _; exact idle fun _ h => by cases h
+  | fail => intro _ _; exact idle fun _ h => by cases h
+  | loopDone => intro _ _; exact idle fun _ h => by cases h
+  | tryErr _ => intro _ _; exact idle fun _ h => by cases h
   | opEffect _ =>
-    intro hc _ ev hev
+    intro hc _
+    refine ⟨fun ev hev => ?_, fun _ h => by cases h⟩
     rw [List.mem_singleton] at hev
     subst hev
     cases hc with
     | op h => exact h
-  | opNothing => intro _ _ ev hev; cases hev
-  | fail => intro _ _ ev hev; cases hev
+  | ret hl =>
+    intro _ henv
+    refine ⟨fun _ hev => (by cases hev), fun v hv => ?_⟩
+    cases hv
+    exact (henv.find hl).wrap _
   | seq _ _ ih₁ ih₂ =>
-    intro hc henv ev hev
+    intro hc henv
     cases hc with
-    | seq h₁ h₂ =>
-      rcases List.mem_append.mp hev with hev | hev
-      · exact ih₁ h₁ henv ev hev
-      · exact ih₂ h₂ henv ev hev
-  | choiceLeft _ ih =>
-    intro hc henv ev hev
+    | seq h₁ h₂ => exact both (ih₁ h₁ henv).1 (ih₂ h₂ henv)
+  | seqStop _ _ ih => intro hc henv; cases hc with | seq h₁ _ => exact ih h₁ henv
+  | choiceLeft _ ih => intro hc henv; cases hc with | choice h₁ _ => exact ih h₁ henv
+  | choiceRight _ ih => intro hc henv; cases hc with | choice _ h₂ => exact ih h₂ henv
+  | loopStep _ _ ih₁ ih₂ =>
+    intro hc henv
     cases hc with
-    | choice h₁ _ => exact ih h₁ henv ev hev
-  | choiceRight _ ih =>
-    intro hc henv ev hev
-    cases hc with
-    | choice _ h₂ => exact ih h₂ henv ev hev
+    | loop hb => exact both (ih₁ hb henv).1 (ih₂ (.loop hb) henv)
+  | loopStop _ _ ih => intro hc henv; cases hc with | loop hb => exact ih hb henv
   | letClosure _ ih =>
-    intro hc henv ev hev
+    intro hc henv
     cases hc with
-    | letClosure hb hr =>
-      exact ih hr (EnvConfirmed.cons (ValConfirmed.closure hb henv) henv) ev hev
+    | letClosure hb hr => exact ih hr (EnvConfirmed.cons (ValConfirmed.closure hb henv) henv)
   | letAlias hl _ ih =>
-    intro hc henv ev hev
+    intro hc henv
     cases hc with
-    | letAlias hr => exact ih hr (EnvConfirmed.cons ((henv.find hl).underCeiling _) henv) ev hev
-  | letOpaque _ ih =>
-    intro hc henv ev hev
+    | letAlias hr => exact ih hr (EnvConfirmed.cons ((henv.find hl).underCeiling _) henv)
+  | callClosure hl _ _ _ hbind _ hv _ _ ih₁ ih₂ =>
+    intro hc henv
     cases hc with
-    | letOpaque hb hr =>
-      exact ih hr (EnvConfirmed.cons (ValConfirmed.closure hb henv) henv) ev hev
-  | callClosure hl _ _ hbind _ ih =>
-    intro _ henv ev hev
-    have hv := henv.find hl
-    cases hv with
-    | closure hb he =>
-      refine ih hb (EnvConfirmed.append (EnvConfirmed.append he ?_) (bindArgs_confirmed henv hbind)) ev hev
-      rename Option Name => own
-      cases own with
-      | none => exact EnvConfirmed.nil
-      | some x => exact EnvConfirmed.cons (henv.find hl) EnvConfirmed.nil
-  | @callFun ρ cs f args inst d ρf n t st hf _ hbind _ ih =>
-    intro _ henv ev hev
-    exact ih (hP f d hf) (bindArgs_confirmed henv hbind) ev hev
+    | callClosure hr =>
+      obtain ⟨hb, he⟩ := closureEnv_confirmed henv hl (bindArgs_confirmed henv hbind)
+      have h₁ := ih₁ hb he
+      have hv := End.value_confirmed hv fun w hw => h₁.2 w (by rw [hw])
+      exact both h₁.1 (ih₂ hr (EnvConfirmed.cons (hv.underCeiling _) henv))
+  | callClosureFails hl _ _ _ hbind _ _ ih =>
+    intro _ henv
+    obtain ⟨hb, he⟩ := closureEnv_confirmed henv hl (bindArgs_confirmed henv hbind)
+    exact ⟨(ih hb he).1, fun _ h => by cases h⟩
+  | callClosureCut hl _ _ _ hbind _ _ ih =>
+    intro _ henv
+    obtain ⟨hb, he⟩ := closureEnv_confirmed henv hl (bindArgs_confirmed henv hbind)
+    exact ⟨(ih hb he).1, fun _ h => by cases h⟩
+  | callFun hf _ hbind _ hv _ _ ih₁ ih₂ =>
+    intro hc henv
+    cases hc with
+    | callFun hr =>
+      have h₁ := ih₁ (hP _ _ hf) (bindArgs_confirmed henv hbind)
+      have hv := End.value_confirmed hv fun w hw => h₁.2 w (by rw [hw])
+      exact both h₁.1 (ih₂ hr (EnvConfirmed.cons (hv.underCeiling _) henv))
+  | callFunFails hf _ hbind _ _ ih =>
+    intro _ henv
+    exact ⟨(ih (hP _ _ hf) (bindArgs_confirmed henv hbind)).1, fun _ h => by cases h⟩
+  | callFunCut hf _ hbind _ _ ih =>
+    intro _ henv
+    exact ⟨(ih (hP _ _ hf) (bindArgs_confirmed henv hbind)).1, fun _ h => by cases h⟩
   | letVal hv _ ih =>
-    intro hc henv ev hev
+    intro hc henv
     cases hc with
-    | letVal hr => exact ih hr (EnvConfirmed.cons (evalV_confirmed henv hv) henv) ev hev
+    | letVal hr => exact ih hr (EnvConfirmed.cons (evalV_confirmed henv hv) henv)
   | tryOk hl _ _ ih =>
-    intro hc henv ev hev
+    intro hc henv
     cases hc with
     | tryOk hr =>
       have hv := henv.find hl
       cases hv with
-      | ok hw => exact ih hr (EnvConfirmed.cons (hw.underCeiling _) henv) ev hev
-  | tryErr _ => intro _ _ ev hev; cases hev
+      | ok hw => exact ih hr (EnvConfirmed.cons (hw.underCeiling _) henv)
   | matchThen hl htag _ ih =>
-    intro hc henv ev hev
+    intro hc henv
     cases hc with
-    | matchTag h₁ _ => exact ih h₁ (EnvConfirmed.cons ((henv.find hl).payload htag) henv) ev hev
+    | matchTag h₁ _ => exact ih h₁ (EnvConfirmed.cons ((henv.find hl).payload htag) henv)
   | matchElse hl _ _ _ ih =>
-    intro hc henv ev hev
+    intro hc henv
     cases hc with
-    | matchTag _ h₂ => exact ih h₂ (EnvConfirmed.cons (henv.find hl) henv) ev hev
+    | matchTag _ h₂ => exact ih h₂ (EnvConfirmed.cons (henv.find hl) henv)
 
 /-- A whole program whose operations and function bodies all carry their
 confirmations has at any point performed only confirmed operations. -/
 theorem program_confirmed {P s n t st} (hP : ProgramConfirmed P) (h : Run P [] [] s n t st)
     (hc : Confirmed s) : ∀ ev, ev ∈ t → ev.confirmed = true :=
-  run_confirmed hP h hc EnvConfirmed.nil
+  (run_confirmed hP h hc EnvConfirmed.nil).1
 
 /-! ## Value shapes
 
 A program is shaped when every call passes its closure or function values
 of the types its parameters want, every `let` binds a value of the type its
-name gets, `?` meets only a `Result`, and a `match` meets only an enum or a
+name gets, every function and closure ends by giving back a value of the type
+it returns, `?` meets only a `Result`, and a `match` meets only an enum or a
 `Result`, with an arm for every variant it may be. Run where every name
 holds a value of its type, a shaped program never reaches a call it cannot
 make, a declared type its value does not conform to, a `?` on anything but
@@ -1930,7 +2124,7 @@ an enum or `Result` known to be one of fewer variants. A closure's own
 ceiling is left to the effect rules, which know what it does. -/
 inductive TyFits : Ty → Ty → Prop
   | refl {t} : TyFits t t
-  | fn {k k' ts} : TyFits (.fn k ts) (.fn k' ts)
+  | fn {k k' ts r} : TyFits (.fn k ts r) (.fn k' ts r)
   | enum {e r r'} : (∀ x, x ∈ r → x ∈ r') → TyFits (.enum e r) (.enum e r')
   | result {t t' e e' r r'} : TyFits t t' → TyFits e e' → (∀ x, x ∈ r → x ∈ r') →
       TyFits (.result t e r) (.result t' e' r')
@@ -1978,49 +2172,75 @@ def selfShapes : Option Name → Ty → Shapes
   | none, _ => []
   | some x, t => [(x, t)]
 
-/-- `Shaped P Δ s`: in `s`, every call passes values of the types its
-callee wants, every `let` gives its name the type of its value, and every
-`?` and `match` meets a value it can take. -/
-inductive Shaped (P : Program) : Shapes → Stmt → Prop
-  | op {Δ o} : Shaped P Δ (.op o)
-  | stop {Δ} : Shaped P Δ .stop
-  | seq {Δ s₁ s₂} : Shaped P Δ s₁ → Shaped P Δ s₂ → Shaped P Δ (.seq s₁ s₂)
-  | choice {Δ s₁ s₂} : Shaped P Δ s₁ → Shaped P Δ s₂ → Shaped P Δ (.choice s₁ s₂)
-  | loop {Δ s} : Shaped P Δ s → Shaped P Δ (.loop s)
-  | letClosure {Δ x k} {ps : Params} {body rest} :
-      Shaped P (ps ++ (selfShapes (some x) (.fn k ps.types) ++ Δ)) body →
-      Shaped P ((x, .fn k ps.types) :: Δ) rest → Shaped P Δ (.letClosure x k ps body rest)
-  | letOpaque {Δ x k} {ps : Params} {body rest} : Shaped P (ps ++ Δ) body →
-      Shaped P ((x, .fn k ps.types) :: Δ) rest → Shaped P Δ (.letOpaque x k ps body rest)
-  /-- Another name repeats the type, ceiling included. -/
-  | letAlias {Δ x k y rest t} : lookup Δ y = some t → t.ceiling = k → Shaped P ((x, t) :: Δ) rest →
-      Shaped P Δ (.letAlias x k y rest)
-  | callClosure {Δ x args k ts} : lookup Δ x = some (.fn k ts) → ArgsShaped Δ ts args →
-      Shaped P Δ (.callClosure x args ts)
-  | callFun {Δ f args inst d} : P.fns f = some d →
-      ArgsShaped Δ (d.params.types.map (Ty.subst (instFun inst))) args →
-      Shaped P Δ (.callFun f args inst)
-  | letVal {Δ x ex rest t} : ValueShaped P Δ ex t → Shaped P ((x, t) :: Δ) rest →
-      Shaped P Δ (.letVal x ex rest)
-  | tryOk {Δ x ty y rest t e rem} : lookup Δ y = some (.result t e rem) → TyFits t ty →
-      Shaped P ((x, ty) :: Δ) rest → Shaped P Δ (.tryOk x ty y rest)
-  | matchTag {Δ y tag z s₁ s₂ t pt} : lookup Δ y = some t → armType P t tag = some pt →
-      Shaped P ((z, pt) :: Δ) s₁ → Shaped P ((y, t.without tag) :: Δ) s₂ →
-      Shaped P Δ (.matchTag y tag z s₁ s₂)
-  | noMatch {Δ y t} : lookup Δ y = some t → t.exhausted → Shaped P Δ (.noMatch y)
+/-- What a body gives back may stand for what it is declared to return, or for
+what that `Result`'s `Ok` holds. -/
+inductive ReturnShaped : Ty → Ty → Prop
+  | same {t T} : TyFits t T → ReturnShaped t T
+  | wrapped {t' t e rem} : t'.kind.isResult = false → "Ok" ∈ rem → TyFits t' t →
+      ReturnShaped t' (.result t e rem)
 
-/-- Every function's body is shaped, with its parameters' types. -/
+/-- Whether a body ends by giving something back, unless it fails. -/
+def Stmt.gives : Stmt → Bool
+  | .ret _ _ => true
+  | .seq _ s₂ => s₂.gives
+  | .choice s₁ s₂ => s₁.gives && s₂.gives
+  | .letClosure _ _ _ _ _ rest => rest.gives
+  | .letAlias _ _ _ rest => rest.gives
+  | .callClosure _ _ _ _ _ rest => rest.gives
+  | .callFun _ _ _ _ rest => rest.gives
+  | .letVal _ _ rest => rest.gives
+  | .tryOk _ _ _ rest => rest.gives
+  | .matchTag _ _ _ s₁ s₂ => s₁.gives && s₂.gives
+  | _ => false
+
+/-- A body that returns a `T` gives something back, unless `T` is `Void`; and
+the `Err` of a `Result` it returns is a `Str`, which is what a failure
+leaves. -/
+def Ends (T : Ty) (body : Stmt) : Prop :=
+  (T = .void ∨ body.gives = true) ∧ ∀ t e rem, T = .result t e rem → e = .base "Str" ∧ "Err" ∈ rem
+
+/-- `Shaped P T Δ s`: in `s`, in a body that returns a `T`, every call passes
+values of the types its callee wants, every `let` gives its name the type of
+its value, and every `?` and `match` meets a value it can take. -/
+inductive Shaped (P : Program) : Ty → Shapes → Stmt → Prop
+  | op {T Δ o} : Shaped P T Δ (.op o)
+  | seq {T Δ s₁ s₂} : Shaped P T Δ s₁ → Shaped P T Δ s₂ → Shaped P T Δ (.seq s₁ s₂)
+  | choice {T Δ s₁ s₂} : Shaped P T Δ s₁ → Shaped P T Δ s₂ → Shaped P T Δ (.choice s₁ s₂)
+  | loop {T Δ s} : Shaped P T Δ s → Shaped P T Δ (.loop s)
+  | letClosure {T Δ x k} {ps : Params} {r body rest} :
+      Shaped P r (ps ++ (selfShapes (some x) (.fn k ps.types r) ++ Δ)) body → Ends r body →
+      Shaped P T ((x, .fn k ps.types r) :: Δ) rest → Shaped P T Δ (.letClosure x k ps r body rest)
+  /-- Another name repeats the type, ceiling included. -/
+  | letAlias {T Δ x k y rest t} : lookup Δ y = some t → t.ceiling = k → Shaped P T ((x, t) :: Δ) rest →
+      Shaped P T Δ (.letAlias x k y rest)
+  | callClosure {T Δ x g args k ts r rest} : lookup Δ g = some (.fn k ts r) → ArgsShaped Δ ts args →
+      Shaped P T ((x, r) :: Δ) rest → Shaped P T Δ (.callClosure x g args ts r rest)
+  | callFun {T Δ x f args inst rest d} : P.fns f = some d →
+      ArgsShaped Δ (d.params.types.map (Ty.subst (instFun inst))) args →
+      Shaped P T ((x, d.ret.subst (instFun inst)) :: Δ) rest → Shaped P T Δ (.callFun x f args inst rest)
+  | ret {T Δ a t} : lookup Δ a = some t → ReturnShaped t T → Shaped P T Δ (.ret T a)
+  | letVal {T Δ x ex rest t} : ValueShaped P Δ ex t → Shaped P T ((x, t) :: Δ) rest →
+      Shaped P T Δ (.letVal x ex rest)
+  | tryOk {T Δ x ty y rest t e rem} : lookup Δ y = some (.result t e rem) → TyFits t ty →
+      Shaped P T ((x, ty) :: Δ) rest → Shaped P T Δ (.tryOk x ty y rest)
+  | matchTag {T Δ y tag z s₁ s₂ t pt} : lookup Δ y = some t → armType P t tag = some pt →
+      Shaped P T ((z, pt) :: Δ) s₁ → Shaped P T ((y, t.without tag) :: Δ) s₂ →
+      Shaped P T Δ (.matchTag y tag z s₁ s₂)
+  | noMatch {T Δ y t} : lookup Δ y = some t → t.exhausted → Shaped P T Δ (.noMatch y)
+
+/-- Every function's body is shaped, with its parameters' types, and ends with
+what the function returns. -/
 def ShapeOk (P : Program) : Prop :=
-  ∀ f d, P.fns f = some d → Shaped P d.params d.body
+  ∀ f d, P.fns f = some d → Shaped P d.ret d.params d.body ∧ Ends d.ret d.body
 
 mutual
 /-- `Has P t v`: `v` is a value of type `t`, with no type parameter left in
 `t`. A closure's body is shaped in the environment it captured, whatever
 profiles that environment's type parameters stood for. -/
 inductive Has (P : Program) : Ty → Val → Prop
-  | closure {θ Δ own k k' ps body env ks} : EnvShaped P θ Δ env →
-      Shaped P (ps ++ (selfShapes own (.fn k' (Params.types ps)) ++ Δ)) body →
-      Has P (.fn k (ps.types.map (Ty.subst θ))) (.closure own ps body env ks)
+  | closure {θ Δ own k k' ps r body env ks} : EnvShaped P θ Δ env →
+      Shaped P r (ps ++ (selfShapes own (.fn k' (Params.types ps) r) ++ Δ)) body → Ends r body →
+      Has P (.fn k (ps.types.map (Ty.subst θ)) (r.subst θ)) (.closure own ps r body env ks)
   | pool {p} : Has P (.pool (.prof p)) (.pool p)
   | base {b} : Has P (.base b) (.base b)
   | ok {t e rem v} : "Ok" ∈ rem → Has P t v → Has P (.result t e rem) (.ok v)
@@ -2039,7 +2259,8 @@ end
 /-- A run reaches something it cannot do: a call to a name with no value,
 to something other than a closure, or to a closure of another type than
 the call says; arguments that do not conform to their parameters' types;
-an unknown function; a value made from a name with none, or for a variant
+an unknown function; a value given back that does not conform to the type
+that is returned, or none; a value made from a name with none, or for a variant
 nobody declared; a value that does not conform to the type declared
 for it; a `?` on something other than a `Result`; a `match` on something
 other than an enum or a `Result`, or one no arm of which matches.
@@ -2048,28 +2269,45 @@ other than an enum or a `Result`, or one no arm of which matches.
 A failure the program is given to handle is not one of these: that is
 `Eval.fail`, or the `Err` a later `letVal` binds. -/
 inductive Stuck (P : Program) : Env → Stmt → Prop
-  | callUnbound {ρ x args ts} : lookup ρ x = none → Stuck P ρ (.callClosure x args ts)
-  | callNotClosure {ρ x args ts v} : lookup ρ x = some v →
-      (∀ own ps body ρ' ks, v ≠ .closure own ps body ρ' ks) → Stuck P ρ (.callClosure x args ts)
-  | callType {ρ x args ts own ps body ρ' ks} : lookup ρ x = some (.closure own ps body ρ' ks) →
-      agrees ts ps.types = false → Stuck P ρ (.callClosure x args ts)
-  | callArgType {ρ x args ts own ps body ρ' ks} : lookup ρ x = some (.closure own ps body ρ' ks) →
-      ¬ ArgsConform ρ ts args → Stuck P ρ (.callClosure x args ts)
-  | callBody {ρ x args ts own ps body ρ' ks ρa} : lookup ρ x = some (.closure own ps body ρ' ks) →
-      agrees ts ps.types = true → BindArgs ρ ps args ρa →
-      Stuck P (ρa ++ (selfEnv own (.closure own ps body ρ' ks) ++ ρ')) body → Stuck P ρ (.callClosure x args ts)
-  | funUnknown {ρ f args inst} : P.fns f = none → Stuck P ρ (.callFun f args inst)
-  | funArgType {ρ f args inst d} : P.fns f = some d → ¬ ArgsConform ρ d.params.types args →
-      Stuck P ρ (.callFun f args inst)
-  | funBody {ρ f args inst d ρf} : P.fns f = some d → BindArgs ρ d.params args ρf → Stuck P ρf d.body →
-      Stuck P ρ (.callFun f args inst)
+  | callUnbound {ρ x g args ts r rest} : lookup ρ g = none → Stuck P ρ (.callClosure x g args ts r rest)
+  | callNotClosure {ρ x g args ts r rest v} : lookup ρ g = some v →
+      (∀ own ps r' body ρ' ks, v ≠ .closure own ps r' body ρ' ks) → Stuck P ρ (.callClosure x g args ts r rest)
+  | callType {ρ x g args ts r rest own ps r' body ρ' ks} : lookup ρ g = some (.closure own ps r' body ρ' ks) →
+      (agrees ts ps.types && r.agree r') = false → Stuck P ρ (.callClosure x g args ts r rest)
+  | callArgType {ρ x g args ts r rest own ps r' body ρ' ks} : lookup ρ g = some (.closure own ps r' body ρ' ks) →
+      ¬ ArgsConform ρ ts args → Stuck P ρ (.callClosure x g args ts r rest)
+  | callBody {ρ x g args ts r rest own ps r' body ρ' ks ρa} : lookup ρ g = some (.closure own ps r' body ρ' ks) →
+      agrees ts ps.types = true → r.agree r' = true → ArgsConform ρ ts args → BindArgs ρ ps args ρa →
+      Stuck P (ρa ++ (selfEnv own (.closure own ps r' body ρ' ks) ++ ρ')) body →
+      Stuck P ρ (.callClosure x g args ts r rest)
+  | callReturns {ρ cs x g args ts r rest own ps r' body ρ' ks ρa t e v} :
+      lookup ρ g = some (.closure own ps r' body ρ' ks) →
+      agrees ts ps.types = true → r.agree r' = true → ArgsConform ρ ts args → BindArgs ρ ps args ρa →
+      Eval P (ρa ++ (selfEnv own (.closure own ps r' body ρ' ks) ++ ρ')) cs body t e →
+      e.value r' = some v → ¬ Conforms r' v → Stuck P ρ (.callClosure x g args ts r rest)
+  | callRest {ρ cs x g args ts r rest own ps r' body ρ' ks ρa t e v} :
+      lookup ρ g = some (.closure own ps r' body ρ' ks) →
+      agrees ts ps.types = true → r.agree r' = true → ArgsConform ρ ts args → BindArgs ρ ps args ρa →
+      Eval P (ρa ++ (selfEnv own (.closure own ps r' body ρ' ks) ++ ρ')) cs body t e →
+      e.value r' = some v → Conforms r' v → Stuck P ((x, v.underCeiling r.ceiling) :: ρ) rest →
+      Stuck P ρ (.callClosure x g args ts r rest)
+  | funUnknown {ρ x f args inst rest} : P.fns f = none → Stuck P ρ (.callFun x f args inst rest)
+  | funArgType {ρ x f args inst rest d} : P.fns f = some d → ¬ ArgsConform ρ d.params.types args →
+      Stuck P ρ (.callFun x f args inst rest)
+  | funBody {ρ x f args inst rest d ρf} : P.fns f = some d → ArgsConform ρ d.params.types args →
+      BindArgs ρ d.params args ρf → Stuck P ρf d.body → Stuck P ρ (.callFun x f args inst rest)
+  | funReturns {ρ cs x f args inst rest d ρf t e v} : P.fns f = some d → ArgsConform ρ d.params.types args →
+      BindArgs ρ d.params args ρf → Eval P ρf cs d.body t e → e.value d.ret = some v → ¬ Conforms d.ret v →
+      Stuck P ρ (.callFun x f args inst rest)
+  | funRest {ρ cs x f args inst rest d ρf t e v} : P.fns f = some d → ArgsConform ρ d.params.types args →
+      BindArgs ρ d.params args ρf → Eval P ρf cs d.body t e → e.value d.ret = some v → Conforms d.ret v →
+      Stuck P ((x, v.underCeiling d.ret.ceiling) :: ρ) rest → Stuck P ρ (.callFun x f args inst rest)
+  | retUnbound {ρ T a} : lookup ρ a = none → Stuck P ρ (.ret T a)
   | aliasUnbound {ρ x k y rest} : lookup ρ y = none → Stuck P ρ (.letAlias x k y rest)
   | aliasRest {ρ x k y rest v} : lookup ρ y = some v → Stuck P ((x, v.underCeiling k) :: ρ) rest →
       Stuck P ρ (.letAlias x k y rest)
-  | closureRest {ρ x k ps body rest} : Stuck P ((x, .closure (some x) ps body ρ k.toList) :: ρ) rest →
-      Stuck P ρ (.letClosure x k ps body rest)
-  | opaqueRest {ρ x k ps body rest} : Stuck P ((x, .closure none ps body ρ k.toList) :: ρ) rest →
-      Stuck P ρ (.letOpaque x k ps body rest)
+  | closureRest {ρ x k ps r body rest} : Stuck P ((x, .closure (some x) ps r body ρ k.toList) :: ρ) rest →
+      Stuck P ρ (.letClosure x k ps r body rest)
   | valNone {ρ x ex rest} : (∀ v, ¬ EvalV P ρ ex v) → Stuck P ρ (.letVal x ex rest)
   | valRest {ρ x ex rest v} : EvalV P ρ ex v → Stuck P ((x, v) :: ρ) rest → Stuck P ρ (.letVal x ex rest)
   | tryUnbound {ρ x ty y rest} : lookup ρ y = none → Stuck P ρ (.tryOk x ty y rest)
@@ -2088,19 +2326,19 @@ inductive Stuck (P : Program) : Env → Stmt → Prop
       tag' ≠ tag → Stuck P ((y, v) :: ρ) s₂ → Stuck P ρ (.matchTag y tag z s₁ s₂)
   | noMatch {ρ y} : Stuck P ρ (.noMatch y)
   | seqLeft {ρ s₁ s₂} : Stuck P ρ s₁ → Stuck P ρ (.seq s₁ s₂)
-  | seqRight {ρ cs s₁ s₂ t} : Eval P ρ cs s₁ t false → Stuck P ρ s₂ → Stuck P ρ (.seq s₁ s₂)
+  | seqRight {ρ cs s₁ s₂ t} : Eval P ρ cs s₁ t .went → Stuck P ρ s₂ → Stuck P ρ (.seq s₁ s₂)
   | choiceLeft {ρ s₁ s₂} : Stuck P ρ s₁ → Stuck P ρ (.choice s₁ s₂)
   | choiceRight {ρ s₁ s₂} : Stuck P ρ s₂ → Stuck P ρ (.choice s₁ s₂)
   | loopBody {ρ body} : Stuck P ρ body → Stuck P ρ (.loop body)
-  | loopAgain {ρ cs body t} : Eval P ρ cs body t false → Stuck P ρ (.loop body) →
+  | loopAgain {ρ cs body t} : Eval P ρ cs body t .went → Stuck P ρ (.loop body) →
       Stuck P ρ (.loop body)
 
 /-! ### Lemmas about types -/
 
 theorem Ty.subst_subst (ι θ : Name → PTy) : ∀ t : Ty,
     (t.subst ι).subst θ = t.subst (fun v => (ι v).subst θ)
-  | .fn k ts => by
-    simp only [Ty.subst, List.map_map]
+  | .fn k ts r => by
+    simp only [Ty.subst, List.map_map, Ty.subst_subst ι θ r]
     congr 1
     apply List.map_congr_left
     intro t _
@@ -2158,12 +2396,12 @@ mutual
 /-- Two types that are the same once their type parameters stand for
 something are the same as far as a run can tell. -/
 theorem Ty.agree_of_subst {θ θ' : Name → PTy} : ∀ (t u : Ty), t.subst θ = u.subst θ' → t.agree u = true
-  | .fn k ts, u, h => by
+  | .fn k ts r, u, h => by
     cases u with
-    | fn k' us =>
+    | fn k' us r' =>
       simp only [Ty.subst, Ty.fn.injEq] at h
-      simp only [Ty.agree, h.1, decide_true, Bool.true_and]
-      exact agrees_of_subst ts us h.2
+      simp only [Ty.agree, h.1, decide_true, agrees_of_subst ts us h.2.1, Ty.agree_of_subst r r' h.2.2,
+        Bool.and_self]
     | _ => simp [Ty.subst] at h
   | .pool p, u, h => by
     cases u with
@@ -2202,17 +2440,18 @@ theorem agrees_of_subst {θ θ' : Name → PTy} : ∀ (ts us : List Ty),
     simp only [agrees, Ty.agree_of_subst t u h.1, agrees_of_subst ts us h.2, Bool.and_self]
 end
 
-theorem Has.closure_inv {P k ts v} (h : Has P (.fn k ts) v) :
-    ∃ own ps body env ks, v = .closure own ps body env ks ∧ ∃ θ Δ k', ts = ps.types.map (Ty.subst θ) ∧
-      EnvShaped P θ Δ env ∧ Shaped P (ps ++ (selfShapes own (.fn k' ps.types) ++ Δ)) body := by
+theorem Has.closure_inv {P k ts r v} (h : Has P (.fn k ts r) v) :
+    ∃ own ps r' body env ks, v = .closure own ps r' body env ks ∧ ∃ θ Δ k', ts = ps.types.map (Ty.subst θ) ∧
+      r = r'.subst θ ∧ EnvShaped P θ Δ env ∧
+      Shaped P r' (ps ++ (selfShapes own (.fn k' ps.types r') ++ Δ)) body ∧ Ends r' body := by
   cases h with
-  | closure he hb => exact ⟨_, _, _, _, _, rfl, _, _, _, rfl, he, hb⟩
+  | closure he hb hends => exact ⟨_, _, _, _, _, _, rfl, _, _, _, rfl, rfl, he, hb, hends⟩
 
 theorem Has.fits {P} : ∀ {t t'}, TyFits t t' → ∀ {v}, Has P t v → Has P t' v
   | _, _, .refl, _, h => h
   | _, _, .fn, _, h => by
-    obtain ⟨_, _, _, _, _, rfl, _, _, _, rfl, he, hb⟩ := h.closure_inv
-    exact Has.closure he hb
+    obtain ⟨_, _, _, _, _, _, rfl, _, _, _, rfl, rfl, he, hb, hends⟩ := h.closure_inv
+    exact Has.closure he hb hends
   | _, _, .enum hr, _, h => by
     cases h with
     | variant hp hin hv => exact Has.variant hp (hr _ hin) hv
@@ -2224,10 +2463,10 @@ theorem Has.fits {P} : ∀ {t t'}, TyFits t t' → ∀ {v}, Has P t v → Has P 
 /-- What a run checks follows from the type: with the type parameters
 erased, a value of a type conforms to it. -/
 theorem Has.conforms {P} {θ : Name → PTy} : ∀ {t : Ty} {v : Val}, Has P (t.subst θ) v → Conforms t v
-  | .fn k ts, v, h => by
+  | .fn k ts r, v, h => by
     simp only [Ty.subst] at h
-    obtain ⟨_, _, _, _, _, rfl, _, _, _, hts, _, _⟩ := h.closure_inv
-    exact agrees_of_subst _ _ hts
+    obtain ⟨_, _, _, _, _, _, rfl, _, _, _, hts, hr, _⟩ := h.closure_inv
+    exact ⟨agrees_of_subst _ _ hts, Ty.agree_of_subst _ _ hr⟩
   | .pool (.prof p), v, h => by
     simp only [Ty.subst, PTy.subst] at h
     cases h
@@ -2257,7 +2496,7 @@ theorem Has.underCeiling {P t v} (h : Has P t v) (k : Option Ceiling) :
   | none => exact h
   | some c =>
     cases h with
-    | closure he hb => exact Has.closure he hb
+    | closure he hb hends => exact Has.closure he hb hends
     | pool => exact Has.pool
     | base => exact Has.base
     | ok hin hv => exact Has.ok hin hv
@@ -2297,7 +2536,7 @@ theorem Has.payload {P} {θ : Name → PTy} {t pt : Ty} {v pv : Val} {tag : Name
       rw [harm] at ha
       cases ha
       exact hv
-  | fn _ _ => simp [armType] at ha
+  | fn _ _ _ => simp [armType] at ha
   | pool _ => simp [armType] at ha
   | base _ => simp [armType] at ha
 
@@ -2325,7 +2564,7 @@ theorem Has.without {P} {θ : Name → PTy} {t : Ty} {v pv : Val} {tag tag' : Na
       simp only [Val.tagOf, Option.some.injEq, Prod.mk.injEq] at ht
       obtain ⟨rfl, rfl⟩ := ht
       exact Has.err (List.mem_filter.mpr ⟨hin, by simp [hne]⟩) hv
-  | fn _ _ => exact h
+  | fn _ _ _ => exact h
   | pool _ => exact h
   | base _ => exact h
 
@@ -2344,7 +2583,7 @@ theorem Has.not_exhausted {P} {θ : Name → PTy} {t : Ty} {v : Val} (h : Has P 
     cases h with
     | ok hin _ => cases hin
     | err hin _ => cases hin
-  | fn _ _ => exact hx
+  | fn _ _ _ => exact hx
   | pool _ => exact hx
   | base _ => exact hx
 
@@ -2359,7 +2598,7 @@ theorem Has.tagged {P} {θ : Name → PTy} {t pt : Ty} {v : Val} {tag : Name} (h
   | result t e rem =>
     simp only [Ty.subst] at h
     cases h <;> simp [Val.tagOf]
-  | fn _ _ => simp [armType] at ha
+  | fn _ _ _ => simp [armType] at ha
   | pool _ => simp [armType] at ha
   | base _ => simp [armType] at ha
 
@@ -2494,123 +2733,335 @@ theorem bindArgs_shaped {P θ θ' Δ ρ} (h : EnvShaped P θ Δ ρ) :
       rw [heq.1] at hvt
       exact EnvShaped.cons (hvt.underCeiling _) (ih hr heq.2)
 
+/-! ### What a call gets -/
+
+theorem Eval.not_gives {P ρ cs s t e} (h : Eval P ρ cs s t e) : e = .went → s.gives = false := by
+  induction h with
+  | opEffect _ => intro _; rfl
+  | opNothing => intro _; rfl
+  | fail => intro h; cases h
+  | seq _ _ _ ih => exact ih
+  | seqStop _ hne _ => intro h; exact absurd h hne
+  | choiceLeft _ ih => intro h; simp only [Stmt.gives, ih h, Bool.false_and]
+  | choiceRight _ ih => intro h; simp only [Stmt.gives, ih h, Bool.and_false]
+  | letClosure _ ih => exact ih
+  | letAlias _ _ ih => exact ih
+  | callClosure _ _ _ _ _ _ _ _ _ _ ih => exact ih
+  | callClosureFails => intro h; cases h
+  | callFun _ _ _ _ _ _ _ _ ih => exact ih
+  | callFunFails => intro h; cases h
+  | ret _ => intro h; cases h
+  | loopDone => intro _; rfl
+  | loopStep _ _ _ ih => exact ih
+  | loopStop _ hne _ => intro h; exact absurd h hne
+  | letVal _ _ ih => exact ih
+  | tryOk _ _ _ ih => exact ih
+  | tryErr _ => intro h; cases h
+  | matchThen _ _ _ ih => intro h; simp only [Stmt.gives, ih h, Bool.false_and]
+  | matchElse _ _ _ _ ih => intro h; simp only [Stmt.gives, ih h, Bool.and_false]
+
+/-- What a call gets has the type that is returned. -/
+theorem End.value_has {P ρ cs body t e θ} {T : Ty} {v : Val} (h : Eval P ρ cs body t e) (hends : Ends T body)
+    (hv : e.value T = some v) (hg : ∀ w, e = .gave w → Has P (T.subst θ) w) : Has P (T.subst θ) v := by
+  cases e with
+  | gave w => cases hv; exact hg _ rfl
+  | went =>
+    cases hv
+    rcases hends.1 with rfl | hgives
+    · simp only [Ty.void, Ty.subst]; exact Has.base
+    · rw [h.not_gives rfl] at hgives; cases hgives
+  | failed =>
+    cases T with
+    | result t e rem =>
+      cases hv
+      obtain ⟨rfl, hin⟩ := hends.2 _ _ _ rfl
+      simp only [Ty.subst]
+      exact Has.err hin Has.base
+    | _ => cases hv
+
+theorem Has.not_result {P θ} {t : Ty} {v : Val} (h : Has P (t.subst θ) v) (hr : t.kind.isResult = false) (T : Ty) (e : Ty)
+    (rem : List Name) : (Ty.result T e rem).wrap v = .ok v := by
+  have hc := h.conforms
+  cases v with
+  | ok w =>
+    cases t with
+    | pool p => cases p <;> simp [Conforms] at hc
+    | result => simp [Ty.kind, Kind.isResult] at hr
+    | _ => simp [Conforms] at hc
+  | err w =>
+    cases t with
+    | pool p => cases p <;> simp [Conforms] at hc
+    | result => simp [Ty.kind, Kind.isResult] at hr
+    | _ => simp [Conforms] at hc
+  | _ => rfl
+
+/-- What is given back has the type that is returned. -/
+theorem ReturnShaped.has {P θ t} {T : Ty} {v : Val} (h : ReturnShaped t T) (hv : Has P (t.subst θ) v) :
+    Has P (T.subst θ) (T.wrap v) := by
+  cases h with
+  | same hf =>
+    have hv := Has.fits (TyFits.subst hf) hv
+    cases T with
+    | result t' e rem =>
+      simp only [Ty.subst] at hv ⊢
+      cases hv with
+      | ok hin hw => exact Has.ok hin hw
+      | err hin hw => exact Has.err hin hw
+    | _ => exact hv
+  | wrapped hr hin hf =>
+    rw [hv.not_result hr]
+    simp only [Ty.subst]
+    exact Has.ok hin (Has.fits (TyFits.subst hf) hv)
+
+/-- A closure's body is shaped in the environment a shaped call runs it in. -/
+theorem closure_shaped {P θ Δ ρ g k ts r own ps r' body ρ' ks args ρa} (he : EnvShaped P θ Δ ρ)
+    (hx : lookup Δ g = some (.fn k ts r)) (hl : lookup ρ g = some (.closure own ps r' body ρ' ks))
+    (hargs : ArgsShaped Δ ts args) (hbind : BindArgs ρ ps args ρa) :
+    ∃ θ' Δ', Shaped P r' Δ' body ∧ Ends r' body ∧ r.subst θ = r'.subst θ' ∧
+      EnvShaped P θ' Δ' (ρa ++ (selfEnv own (.closure own ps r' body ρ' ks) ++ ρ')) := by
+  have hv := he.at hx hl
+  simp only [Ty.subst] at hv
+  obtain ⟨_, _, _, _, _, _, heq, θ', Δ', k', hts, hr, hec, hbody, hends⟩ := hv.closure_inv
+  cases heq
+  refine ⟨θ', _, hbody, hends, hr, EnvShaped.append (EnvShaped.append hec ?_) (bindArgs_shaped he hbind hargs hts)⟩
+  cases own with
+  | none => exact EnvShaped.nil
+  | some x =>
+    refine EnvShaped.cons ?_ EnvShaped.nil
+    simp only [Ty.subst]
+    exact Has.closure hec hbody hends
+
+/-- A function's parameters hold values of their types, with its type
+parameters standing for what the call gave them. -/
+theorem fun_shaped {P θ Δ ρ d args ρf} {inst : List (Name × PTy)} (he : EnvShaped P θ Δ ρ)
+    (hargs : ArgsShaped Δ (Params.types d |>.map (Ty.subst (instFun inst))) args) (hbind : BindArgs ρ d args ρf) :
+    EnvShaped P (fun v => (instFun inst v).subst θ) d ρf :=
+  bindArgs_shaped he hbind hargs (by rw [List.map_map]; exact List.map_congr_left fun t _ => Ty.subst_subst _ θ t)
+
+/-- What a shaped body gives back is of the type it returns: the fourth
+promise, for what functions return. -/
+theorem eval_shaped {P} (hP : ShapeOk P) :
+    ∀ {ρ cs s t e}, Eval P ρ cs s t e → ∀ {T Δ θ}, Shaped P T Δ s → EnvShaped P θ Δ ρ →
+    ∀ v, e = .gave v → Has P (T.subst θ) v := by
+  intro ρ cs s t e h
+  induction h with
+  | opEffect _ => intro _ _ _ _ _ v hv; cases hv
+  | opNothing => intro _ _ _ _ _ v hv; cases hv
+  | fail => intro _ _ _ _ _ v hv; cases hv
+  | loopDone => intro _ _ _ _ _ v hv; cases hv
+  | tryErr _ => intro _ _ _ _ _ v hv; cases hv
+  | callClosureFails => intro _ _ _ _ _ v hv; cases hv
+  | callFunFails => intro _ _ _ _ _ v hv; cases hv
+  | seq _ _ _ ih => intro _ _ _ hs he; cases hs with | seq _ h₂ => exact ih h₂ he
+  | seqStop _ _ ih => intro _ _ _ hs he; cases hs with | seq h₁ _ => exact ih h₁ he
+  | choiceLeft _ ih => intro _ _ _ hs he; cases hs with | choice h₁ _ => exact ih h₁ he
+  | choiceRight _ ih => intro _ _ _ hs he; cases hs with | choice _ h₂ => exact ih h₂ he
+  | loopStep _ _ _ ih => intro _ _ _ hs he; exact ih hs he
+  | loopStop _ _ ih => intro _ _ _ hs he; cases hs with | loop hb => exact ih hb he
+  | letClosure _ ih =>
+    intro _ _ _ hs he
+    cases hs with
+    | letClosure hb hends hr =>
+      refine ih hr (EnvShaped.cons ?_ he)
+      simp only [Ty.subst]
+      exact Has.closure he hb hends
+  | letAlias hl _ ih =>
+    intro _ _ _ hs he
+    cases hs with
+    | letAlias hy _ hr => exact ih hr (EnvShaped.cons ((he.at hy hl).underCeiling _) he)
+  | callClosure hl _ _ _ hbind hbody hv _ _ ih₁ ih₂ =>
+    intro _ _ _ hs he
+    cases hs with
+    | callClosure hx hargs hr =>
+      obtain ⟨_, _, hs', hends, heq, he'⟩ := closure_shaped he hx hl hargs hbind
+      have hv := End.value_has hbody hends hv (ih₁ hs' he')
+      rw [← heq] at hv
+      exact ih₂ hr (EnvShaped.cons (hv.underCeiling _) he)
+  | callFun hf _ hbind hbody hv _ _ ih₁ ih₂ =>
+    intro _ _ θ hs he
+    cases hs with
+    | callFun hf' hargs hr =>
+      rw [hf] at hf'
+      cases hf'
+      obtain ⟨hs', hends⟩ := hP _ _ hf
+      have hv := End.value_has hbody hends hv (ih₁ hs' (fun_shaped he hargs hbind))
+      rw [← Ty.subst_subst] at hv
+      exact ih₂ hr (EnvShaped.cons (hv.underCeiling _) he)
+  | ret hl =>
+    intro _ _ _ hs he v hv
+    cases hv
+    cases hs with
+    | ret hy hr => exact hr.has (he.at hy hl)
+  | letVal hv _ ih =>
+    intro _ _ _ hs he
+    cases hs with
+    | letVal ht hr => exact ih hr (EnvShaped.cons (evalV_has he hv ht) he)
+  | tryOk hl _ _ ih =>
+    intro _ _ _ hs he
+    cases hs with
+    | tryOk hy hf hr =>
+      have hvs := he.at hy hl
+      simp only [Ty.subst] at hvs
+      rcases Has.result_inv hvs with ⟨w, hw, hws⟩ | ⟨w, hw⟩
+      · cases hw
+        exact ih hr (EnvShaped.cons ((Has.fits (TyFits.subst hf) hws).underCeiling _) he)
+      · cases hw
+  | matchThen hl htag _ ih =>
+    intro _ _ _ hs he
+    cases hs with
+    | matchTag hy ha h₁ _ => exact ih h₁ (EnvShaped.cons (Has.payload (he.at hy hl) htag ha) he)
+  | matchElse hl htag hne _ ih =>
+    intro _ _ _ hs he
+    cases hs with
+    | matchTag hy _ _ h₂ => exact ih h₂ (EnvShaped.cons (Has.without (he.at hy hl) htag hne) he)
+
+/-- The fourth promise for what functions return: called with values of its
+parameters' types, a function gives its caller one of the type it is declared
+to return, whether it ended with its last `let` or failed. -/
+theorem program_returns_sound {P f d ρ cs t e v} {θ : Name → PTy} (hP : ShapeOk P) (hf : P.fns f = some d)
+    (he : EnvShaped P θ d.params ρ) (h : Eval P ρ cs d.body t e) (hv : e.value d.ret = some v) :
+    Has P (d.ret.subst θ) v :=
+  End.value_has h (hP f d hf).2 hv (eval_shaped hP h (hP f d hf).1 he)
+
 /-! ### The theorem -/
 
 /-- A shaped statement, run where every name holds a value of its type,
 reaches nothing it cannot do. -/
 theorem shaped_not_stuck {P} (hP : ShapeOk P) :
-    ∀ {ρ s}, Stuck P ρ s → ∀ {Δ θ}, Shaped P Δ s → EnvShaped P θ Δ ρ → False := by
+    ∀ {ρ s}, Stuck P ρ s → ∀ {T Δ θ}, Shaped P T Δ s → EnvShaped P θ Δ ρ → False := by
   intro ρ s h
   induction h with
   | callUnbound hl =>
-    intro Δ θ hs he
+    intro T Δ θ hs he
     cases hs with
-    | callClosure hx _ =>
+    | callClosure hx _ _ =>
       obtain ⟨v, hv, _⟩ := he.find hx
       rw [hl] at hv
       cases hv
   | callNotClosure hl hnc =>
-    intro Δ θ hs he
+    intro T Δ θ hs he
     cases hs with
-    | callClosure hx _ =>
+    | callClosure hx _ _ =>
       have hv := he.at hx hl
       simp only [Ty.subst] at hv
-      obtain ⟨_, _, _, _, _, rfl, _⟩ := hv.closure_inv
-      exact hnc _ _ _ _ _ rfl
+      obtain ⟨_, _, _, _, _, _, rfl, _⟩ := hv.closure_inv
+      exact hnc _ _ _ _ _ _ rfl
   | callType hl hne =>
-    intro Δ θ hs he
+    intro T Δ θ hs he
     cases hs with
-    | callClosure hx _ =>
+    | callClosure hx _ _ =>
       have hv := he.at hx hl
       simp only [Ty.subst] at hv
-      obtain ⟨_, _, _, _, _, heq, _, _, _, hts, _⟩ := hv.closure_inv
+      obtain ⟨_, _, _, _, _, _, heq, _, _, _, hts, hr, _⟩ := hv.closure_inv
       cases heq
-      rw [agrees_of_subst _ _ hts] at hne
+      rw [agrees_of_subst _ _ hts, Ty.agree_of_subst _ _ hr] at hne
       cases hne
   | callArgType hl hnc =>
-    intro Δ θ hs he
+    intro T Δ θ hs he
     cases hs with
-    | callClosure hx hargs => exact hnc (argsConform_of_shaped he hargs (θ' := θ) rfl)
-  | @callBody ρ x args ts own ps body ρ' ks ρa hl _ hbind _ ih =>
-    intro Δ θ hs he
+    | callClosure hx hargs _ => exact hnc (argsConform_of_shaped he hargs (θ' := θ) rfl)
+  | callBody hl _ _ _ hbind _ ih =>
+    intro T Δ θ hs he
     cases hs with
-    | callClosure hx hargs =>
-      have hv := he.at hx hl
-      simp only [Ty.subst] at hv
-      obtain ⟨_, _, _, _, _, heq, θ', Δ', k', hts, hec, hbody⟩ := hv.closure_inv
-      cases heq
-      refine ih hbody (EnvShaped.append (EnvShaped.append hec ?_) (bindArgs_shaped he hbind hargs hts))
-      cases own with
-      | none => exact EnvShaped.nil
-      | some x =>
-        refine EnvShaped.cons ?_ EnvShaped.nil
-        simp only [Ty.subst]
-        exact Has.closure hec hbody
+    | callClosure hx hargs _ =>
+      obtain ⟨_, _, hs', _, _, he'⟩ := closure_shaped he hx hl hargs hbind
+      exact ih hs' he'
+  | callReturns hl _ _ _ hbind hbody hv hnc =>
+    intro T Δ θ hs he
+    cases hs with
+    | callClosure hx hargs _ =>
+      obtain ⟨_, _, hs', hends, _, he'⟩ := closure_shaped he hx hl hargs hbind
+      exact hnc (End.value_has hbody hends hv (eval_shaped hP hbody hs' he')).conforms
+  | callRest hl _ _ _ hbind hbody hv _ _ ih =>
+    intro T Δ θ hs he
+    cases hs with
+    | callClosure hx hargs hr =>
+      obtain ⟨_, _, hs', hends, heq, he'⟩ := closure_shaped he hx hl hargs hbind
+      have hv := End.value_has hbody hends hv (eval_shaped hP hbody hs' he')
+      rw [← heq] at hv
+      exact ih hr (EnvShaped.cons (hv.underCeiling _) he)
   | funUnknown hf =>
-    intro Δ θ hs _
+    intro T Δ θ hs _
     cases hs with
-    | callFun hf' _ =>
+    | callFun hf' _ _ =>
       rw [hf] at hf'
       cases hf'
   | funArgType hf hnc =>
-    intro Δ θ hs he
+    intro T Δ θ hs he
     cases hs with
-    | callFun hf' hargs =>
+    | callFun hf' hargs _ =>
       rw [hf] at hf'
       cases hf'
       exact hnc (argsConform_of_shaped he hargs (by rw [List.map_map]; exact List.map_congr_left fun t _ => Ty.subst_subst _ θ t))
-  | funBody hf hbind _ ih =>
-    intro Δ θ hs he
+  | funBody hf _ hbind _ ih =>
+    intro T Δ θ hs he
     cases hs with
-    | callFun hf' hargs =>
+    | callFun hf' hargs _ =>
       rw [hf] at hf'
       cases hf'
-      exact ih (hP _ _ hf) (bindArgs_shaped he hbind hargs
-        (by rw [List.map_map]; exact List.map_congr_left fun t _ => Ty.subst_subst _ θ t))
+      exact ih (hP _ _ hf).1 (fun_shaped he hargs hbind)
+  | funReturns hf _ hbind hbody hv hnc =>
+    intro T Δ θ hs he
+    cases hs with
+    | callFun hf' hargs _ =>
+      rw [hf] at hf'
+      cases hf'
+      obtain ⟨hs', hends⟩ := hP _ _ hf
+      exact hnc (End.value_has hbody hends hv (eval_shaped hP hbody hs' (fun_shaped he hargs hbind))).conforms
+  | funRest hf _ hbind hbody hv _ _ ih =>
+    intro T Δ θ hs he
+    cases hs with
+    | callFun hf' hargs hr =>
+      rw [hf] at hf'
+      cases hf'
+      obtain ⟨hs', hends⟩ := hP _ _ hf
+      have hv := End.value_has hbody hends hv (eval_shaped hP hbody hs' (fun_shaped he hargs hbind))
+      rw [← Ty.subst_subst] at hv
+      exact ih hr (EnvShaped.cons (hv.underCeiling _) he)
+  | retUnbound hl =>
+    intro T Δ θ hs he
+    cases hs with
+    | ret hy _ =>
+      obtain ⟨v, hv, _⟩ := he.find hy
+      rw [hl] at hv
+      cases hv
   | aliasUnbound hl =>
-    intro Δ θ hs he
+    intro T Δ θ hs he
     cases hs with
     | letAlias hy _ _ =>
       obtain ⟨v, hv, _⟩ := he.find hy
       rw [hl] at hv
       cases hv
   | aliasRest hl _ ih =>
-    intro Δ θ hs he
+    intro T Δ θ hs he
     cases hs with
     | letAlias hy _ hr => exact ih hr (EnvShaped.cons ((he.at hy hl).underCeiling _) he)
   | closureRest _ ih =>
-    intro Δ θ hs he
+    intro T Δ θ hs he
     cases hs with
-    | letClosure hb hr =>
+    | letClosure hb hends hr =>
       refine ih hr (EnvShaped.cons ?_ he)
       simp only [Ty.subst]
-      exact Has.closure he hb
-  | opaqueRest _ ih =>
-    intro Δ θ hs he
-    cases hs with
-    | letOpaque hb hr =>
-      refine ih hr (EnvShaped.cons ?_ he)
-      simp only [Ty.subst]
-      exact Has.closure (own := none) (k' := none) he hb
+      exact Has.closure he hb hends
   | valNone hno =>
-    intro Δ θ hs he
+    intro T Δ θ hs he
     cases hs with
     | letVal ht _ =>
       obtain ⟨v, hv⟩ := valueShaped_evalV he ht
       exact hno v hv
   | valRest hv _ ih =>
-    intro Δ θ hs he
+    intro T Δ θ hs he
     cases hs with
     | letVal ht hr => exact ih hr (EnvShaped.cons (evalV_has he hv ht) he)
   | tryUnbound hl =>
-    intro Δ θ hs he
+    intro T Δ θ hs he
     cases hs with
     | tryOk hy _ _ =>
       obtain ⟨v, hv, _⟩ := he.find hy
       rw [hl] at hv
       cases hv
   | tryNotResult hl hok herr =>
-    intro Δ θ hs he
+    intro T Δ θ hs he
     cases hs with
     | tryOk hy _ _ =>
       have hvs := he.at hy hl
@@ -2619,7 +3070,7 @@ theorem shaped_not_stuck {P} (hP : ShapeOk P) :
       · exact hok w rfl
       · exact herr w rfl
   | tryType hl hnc =>
-    intro Δ θ hs he
+    intro T Δ θ hs he
     cases hs with
     | tryOk hy hf _ =>
       have hvs := he.at hy hl
@@ -2629,7 +3080,7 @@ theorem shaped_not_stuck {P} (hP : ShapeOk P) :
         exact hnc (Has.conforms (Has.fits (TyFits.subst hf) hws))
       · cases hw
   | tryRest hl _ ih =>
-    intro Δ θ hs he
+    intro T Δ θ hs he
     cases hs with
     | tryOk hy hf hr =>
       have hvs := he.at hy hl
@@ -2639,57 +3090,40 @@ theorem shaped_not_stuck {P} (hP : ShapeOk P) :
         exact ih hr (EnvShaped.cons ((Has.fits (TyFits.subst hf) hws).underCeiling _) he)
       · cases hw
   | matchUnbound hl =>
-    intro Δ θ hs he
+    intro T Δ θ hs he
     cases hs with
     | matchTag hy _ _ _ =>
       obtain ⟨v, hv, _⟩ := he.find hy
       rw [hl] at hv
       cases hv
   | matchNotTagged hl hnone =>
-    intro Δ θ hs he
+    intro T Δ θ hs he
     cases hs with
     | matchTag hy ha _ _ => exact Has.tagged (he.at hy hl) ha hnone
   | matchThen hl htag _ ih =>
-    intro Δ θ hs he
+    intro T Δ θ hs he
     cases hs with
     | matchTag hy ha h₁ _ => exact ih h₁ (EnvShaped.cons (Has.payload (he.at hy hl) htag ha) he)
   | matchElse hl htag hne _ ih =>
-    intro Δ θ hs he
+    intro T Δ θ hs he
     cases hs with
     | matchTag hy _ _ h₂ => exact ih h₂ (EnvShaped.cons (Has.without (he.at hy hl) htag hne) he)
   | noMatch =>
-    intro Δ θ hs he
+    intro T Δ θ hs he
     cases hs with
     | noMatch hy hx =>
       obtain ⟨v, _, hvs⟩ := he.find hy
       exact Has.not_exhausted hvs hx
-  | seqLeft _ ih =>
-    intro Δ θ hs he
-    cases hs with
-    | seq h₁ _ => exact ih h₁ he
-  | seqRight _ _ ih =>
-    intro Δ θ hs he
-    cases hs with
-    | seq _ h₂ => exact ih h₂ he
-  | choiceLeft _ ih =>
-    intro Δ θ hs he
-    cases hs with
-    | choice h₁ _ => exact ih h₁ he
-  | choiceRight _ ih =>
-    intro Δ θ hs he
-    cases hs with
-    | choice _ h₂ => exact ih h₂ he
-  | loopBody _ ih =>
-    intro Δ θ hs he
-    cases hs with
-    | loop hb => exact ih hb he
-  | loopAgain _ _ ih =>
-    intro Δ θ hs he
-    exact ih hs he
+  | seqLeft _ ih => intro T Δ θ hs he; cases hs with | seq h₁ _ => exact ih h₁ he
+  | seqRight _ _ ih => intro T Δ θ hs he; cases hs with | seq _ h₂ => exact ih h₂ he
+  | choiceLeft _ ih => intro T Δ θ hs he; cases hs with | choice h₁ _ => exact ih h₁ he
+  | choiceRight _ ih => intro T Δ θ hs he; cases hs with | choice _ h₂ => exact ih h₂ he
+  | loopBody _ ih => intro T Δ θ hs he; cases hs with | loop hb => exact ih hb he
+  | loopAgain _ _ ih => intro T Δ θ hs he; exact ih hs he
 
 /-- A whole shaped program, run from nothing, reaches nothing it cannot
 do. -/
-theorem program_shapes_sound {P s} (hP : ShapeOk P) (hs : Shaped P [] s) : ¬ Stuck P [] s :=
+theorem program_shapes_sound {P T s} (hP : ShapeOk P) (hs : Shaped P T [] s) : ¬ Stuck P [] s :=
   fun h => shaped_not_stuck hP h hs (EnvShaped.nil (θ := fun v => .var v))
 
 end NucleScript

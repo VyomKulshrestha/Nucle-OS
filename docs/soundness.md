@@ -490,13 +490,11 @@ that a program they accept keeps all four promises there. The core has:
   written;
 - sequencing, and branches of which either side may run (`if`, `match`);
 - loops over a pool's files, which run their body zero or more times;
-- named functions and closures, which take values of any of the types below,
-  recursion included: a closure can call itself;
+- named functions and closures, which take values of any of the types below
+  and return one, recursion included: a closure can call itself;
 - closures under a ceiling or not, bound by `let` or written where they are
   passed, other names for them, and closures that take closures, each with or
   without a ceiling of its own, to any depth;
-- closures the rules cannot see into, such as one returned by a function,
-  with or without a ceiling on the type they come through;
 - declared pools, passed to functions that take a pool of one profile or
   are generic over it (`fn keep<P>(source: Pool<P>)`);
 - `Result`s: what a `store` or `delete` gives back, what a function returns,
@@ -528,11 +526,9 @@ calls itself goes on for as long as nothing fails. The core therefore has two
 relations. `Eval` is a run that ended. `Run` follows the same rules and may
 also be cut before any statement it comes to, inside a call, a loop, a `match`
 arm or the statements after a `?`, and it counts the statements begun.
-`eval_iff_run` proves that the `Run`s that ended are exactly the `Eval`s.
-`Run.of_prefix` proves that each prefix of the operations a `Run` has
-performed is what some `Run` of the same statement performed, beginning no
-more statements; it does not say whether that one ended or was cut. The
-theorems for the first three promises are about `Run`, so they
+`eval_iff_run` proves that the `Run`s that ended are exactly the `Eval`s, and
+`Run.of_prefix` that a run can be cut just before any of the operations it
+performed. The theorems for the first three promises are about `Run`, so they
 hold of what a program has done at any point, whether it goes on to end, fail
 or run for ever. `wipe` itself is worked through at the end of
 `proofs/Checker.lean`: the checker accepts it and reports that it deletes
@@ -566,10 +562,10 @@ fixed point the checker computes is one.
 A value that is not a closure runs nothing. For each name that holds one the
 rules keep what its type says about closures: that there are none in it, or
 that it is a `Result` holding this and that, or a value of a certain enum. What
-`?` or a pattern takes out is then a closure known by its ceiling, one that may
-do anything if its type names no ceiling, or a value that is none. The rules
-hold a closure to the ceiling where it goes into the value, so the ceiling can
-be believed where it comes out.
+`?` or a pattern takes out, and what a call returns, is then a closure known by
+its ceiling, one that may do anything if its type names no ceiling, or a value
+that is none. The rules hold a closure to the ceiling where it goes into the
+value or is returned, so the ceiling can be believed where it comes out.
 
 | Theorem | Promise |
 |---|---|
@@ -577,21 +573,25 @@ be believed where it comes out.
 | `program_effects_sound` | 2: the effect of every operation a run has performed so far is in R |
 | `program_ceilings_sound` | 3: every operation a run has performed so far is allowed by the ceiling of each closure call it ran inside |
 | `program_shapes_sound` | 4: no run reaches a call it cannot make, a value that breaks its declared type, or a `?` or `match` that meets a value it cannot take |
+| `program_returns_sound` | 4: what a function gives its caller is of the type it is declared to return, whether it got to its end or failed |
 | `program_progress` | 4: whatever choices a run makes, after any number of statements it has ended or is still running |
 | `interp_means`, `interp_more_fuel`, `interp_stuck_iff` | behind 4: the ways a run can fail are all listed |
 
-A value's shape is its type: for a closure, the types of what it
-takes; for a pool, its profile; for a `Result` or an enum value, the
+A value's shape is its type: for a closure, the types of what it takes and
+what it returns; for a pool, its profile; for a `Result` or an enum value, the
 variants it may be. A program is shaped when every call passes values of
 the types its parameters want, every `let` gives its name the type of its
-value, `?` meets only a `Result`, and `match` meets only an enum or a
+value, every function and closure that returns something ends on a value of
+that type, `?` meets only a `Result`, and `match` meets only an enum or a
 `Result`, with an arm for each variant it may be (an arm that did not
 match rules its variant out for the arms after it). In the core a run
-checks values at a call's arguments and at the name `?` binds, and there a generic `Pool<P>` takes any pool, since a running
+checks values at a call's arguments, at what the call returns and at the name
+`?` binds, and there a generic `Pool<P>` takes any pool, since a running
 program no longer knows `P`. `program_shapes_sound` proves that a shaped
 program never reaches a call to a name with no value or to something that is
 not a closure, arguments that do not conform to their parameters' types, an
-unknown function, an enum's variant nobody declared, a value that does not conform to
+unknown function, a returned value that does not conform to the type that is
+returned, an enum's variant nobody declared, a value that does not conform to
 the type `?` binds it to, a `?` on something other than a `Result`, or a
 `match` none of whose arms fits. A generic function's body is checked once,
 with `P` abstract, and the proof covers it for every profile a call gives
@@ -662,7 +662,7 @@ per line.
 `nucle_lang/tests/lean_differential.rs` generates programs in the core
 (functions and closures taking closures with and without each ceiling, pools
 of one profile or, for a function, of any, `Result`s, files, strings and
-enums; closures that call themselves, that are returned,
+enums, and returning them; closures that call themselves, that are returned,
 and that go into a `Result` or an enum under one ceiling or none and come out
 in a `match`; second names for values of every type; branches, and loops over
 a pool's files; the `Result`s of stores, deletes and calls, unwrapped by `?`
@@ -702,21 +702,26 @@ binding named apart, so the two agree only if the Rust checker finds the
 binding that was meant. It also gives it the program with the names as
 written, and the verdict has to be the same.
 
-A run of 40,000 on 24 December 2026 found no disagreement, with either set of
-names. It accepted 18,443.
+A run of 100,000 on 24 December 2026 found no disagreement, with either set of
+names. It accepted 43,555; 83,547 of the programs reuse a name, 65,760 write
+an operation in place and 86,834 have an `if` or a loop over a list. Of the
+first 10,000, 6,743 have a function or closure that returns something, 4,731
+put a closure into an enum or a `Result`, and in 957 a closure calls itself.
 
 Some programs are left out because the Rust checker refuses them where the
 rules have no reason to: `Err("...")` for a `Result` whose `Ok` would hold a
-closure under a ceiling, a closure taken out by `?` and called by the name it got, a `match` on a name that a
+closure under a ceiling, a closure in a generic function that returns a
+`Pool<P>`, a call that returns a closure written as an argument, a closure
+taken out by `?` and called by the name it got, a `match` on a name that a
 pattern bound, and a closure's own name, in its body, bound to a slot with a
 ceiling if the closure has a parameter without one. Neither checker is unsound
 there.
 
 Against the Rust checker as it was at v0.1.85, before the first two closure
 fixes above, the generator as it was then gave 3 disagreements in 20,000,
-each a program that checker accepted and the rules reject. As it is now,
-4,165 of 20,000 come out differently against v0.1.97, whose defects are the
-ones listed above.
+each a program that checker accepted and the rules reject. Before it wrote
+what functions return, it gave 4,165 in 20,000 against v0.1.97, whose defects
+are the ones listed above.
 
 Its first run found 40 disagreements, all programs the Lean rules accept
 and the Rust checker rejected. Beyond mistakes in how the test wrote
@@ -769,21 +774,17 @@ that use them, found three more:
   checker gives the rules' verdict on generated core programs, which
   catches a slip only where the generator reaches. That the runs of the
   implementation are among the core's was found by reading `codegen.rs`, not
-  proved. The core's functions
-  return nothing: what a call to a function returning a `Result` gives
-  back is taken to be a `Result` of its declared type, so the shape of a
-  returned value rests on testing.
-  It also leaves out generic closures (`fn<P>(...)`), and `Strand`, `Sequence` and `Recovery` values, which exist
-  only while checking. An operation in it has an effect and no file or pool.
-  What the test lowers for it, an `if`, a loop over a list, an operation
-  written in an expression, is lowered by the test and not by a proof.
+  proved. The core leaves out generic closures (`fn<P>(...)`), and `Strand`,
+  `Sequence` and `Recovery` values, which exist only while checking. An
+  operation in it has an effect and no file or pool. What the test lowers for
+  it, an `if`, a loop over a list, an operation written in an expression, is
+  lowered by the test and not by a proof.
 - **The core has one enum of each name.** They are declared once, for the
   whole program, so the rule above for two enums that share a name is not in
   the Lean rules. In the Rust checker it follows every value of such an enum
   through the program to see which `match` it may reach. It rests on testing:
-  the monitor's
-  programs, and `nucle_lang/tests/name_rules.rs`, which writes every
-  combination of 12 payload types, 21 ways for a value to get from one body
+  the monitor's programs, and `nucle_lang/tests/name_rules.rs`, which writes
+  every combination of 12 payload types, 21 ways for a value to get from one body
   to the other (for 7 of the types; one way for the rest) and up to 19 uses of
   what it carries.
 - **The generator leaves pool expressions out** (`consensus_vote`,

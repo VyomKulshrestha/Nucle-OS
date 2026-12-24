@@ -290,6 +290,60 @@ theorem CCtx.fresh_next (Γ : CCtx) (ps : Params) : Fresh (owns Γ.next ps) Γ.t
 
 /-! ## The checker -/
 
+mutual
+/-- Whether two types are the same. -/
+def Ty.same : Ty → Ty → Bool
+  | .fn k ts r, .fn k' us r' => decide (k = k') && allSame ts us && r.same r'
+  | .pool p, .pool q => decide (p = q)
+  | .base b, .base c => decide (b = c)
+  | .result t e r, .result t' e' r' => t.same t' && e.same e' && decide (r = r')
+  | .enum e r, .enum e' r' => decide (e = e') && decide (r = r')
+  | _, _ => false
+
+def allSame : List Ty → List Ty → Bool
+  | [], [] => true
+  | t :: ts, u :: us => t.same u && allSame ts us
+  | _, _ => false
+end
+
+mutual
+theorem Ty.same_sound : ∀ {t u : Ty}, t.same u = true → t = u
+  | .fn k ts r, u, h => by
+    cases u with
+    | fn k' us r' =>
+      simp only [Ty.same, Bool.and_eq_true, decide_eq_true_eq] at h
+      rw [h.1.1, allSame_sound h.1.2, Ty.same_sound h.2]
+    | _ => simp [Ty.same] at h
+  | .pool p, u, h => by
+    cases u with
+    | pool q => simp only [Ty.same, decide_eq_true_eq] at h; rw [h]
+    | _ => simp [Ty.same] at h
+  | .base b, u, h => by
+    cases u with
+    | base c => simp only [Ty.same, decide_eq_true_eq] at h; rw [h]
+    | _ => simp [Ty.same] at h
+  | .result t e r, u, h => by
+    cases u with
+    | result t' e' r' =>
+      simp only [Ty.same, Bool.and_eq_true, decide_eq_true_eq] at h
+      rw [Ty.same_sound h.1.1, Ty.same_sound h.1.2, h.2]
+    | _ => simp [Ty.same] at h
+  | .enum e r, u, h => by
+    cases u with
+    | enum e' r' =>
+      simp only [Ty.same, Bool.and_eq_true, decide_eq_true_eq] at h
+      rw [h.1, h.2]
+    | _ => simp [Ty.same] at h
+
+theorem allSame_sound : ∀ {ts us : List Ty}, allSame ts us = true → ts = us
+  | [], [], _ => rfl
+  | [], _ :: _, h => by simp [allSame] at h
+  | _ :: _, [], h => by simp [allSame] at h
+  | t :: ts, u :: us, h => by
+    simp only [allSame, Bool.and_eq_true] at h
+    rw [Ty.same_sound h.1, allSame_sound h.2]
+end
+
 def fitsB (k : Option Ceiling) (R : BEffs) (U : List Param) : Bool :=
   match k with
   | none => true
@@ -322,6 +376,12 @@ def argsCheck (Γ : CCtx) (add : Bool) : List Ty → List Name → Option (BEffs
         | _ => none
     | _, _ => none
   | _, _ => none
+
+/-- `ReturnOk`, computed. -/
+def returnCheck (Γ : CCtx) (T : Ty) (a : Name) : Bool :=
+  (argsCheck Γ false [T] [a]).isSome || match T with
+    | .result t _ _ => !t.kind.isResult && (argsCheck Γ false [t] [a]).isSome
+    | _ => false
 
 /-- `ValueOk`, computed. -/
 def valueCheck (P : Program) (Γ : CCtx) : VExpr → Bool
@@ -371,64 +431,61 @@ theorem settle_sound {step : BEffs → List Param → Option (BEffs × List Para
       · exact ih h
     · cases h
 
-def check (P : Program) (Φ : Name → BEffs) : CCtx → Stmt → Option (BEffs × List Param)
-  | _, .op o => some (BEffs.ofEff o.effect, [])
-  | _, .stop => some (BEffs.none, [])
-  | Γ, .loop body => check P Φ Γ body
-  | Γ, .seq s₁ s₂ =>
-    match check P Φ Γ s₁, check P Φ Γ s₂ with
+def check (P : Program) (Φ : Name → BEffs) : Ty → CCtx → Stmt → Option (BEffs × List Param)
+  | _, _, .op o => some (BEffs.ofEff o.effect, [])
+  | T, Γ, .ret T' a => if T'.same T && returnCheck Γ T a then some (BEffs.none, []) else none
+  | T, Γ, .loop body => check P Φ T Γ body
+  | T, Γ, .seq s₁ s₂ =>
+    match check P Φ T Γ s₁, check P Φ T Γ s₂ with
     | some (R₁, U₁), some (R₂, U₂) => some (R₁.union R₂, U₁ ++ U₂)
     | _, _ => none
-  | Γ, .choice s₁ s₂ =>
-    match check P Φ Γ s₁, check P Φ Γ s₂ with
+  | T, Γ, .choice s₁ s₂ =>
+    match check P Φ T Γ s₁, check P Φ T Γ s₂ with
     | some (R₁, U₁), some (R₂, U₂) => some (R₁.union R₂, U₁ ++ U₂)
     | _, _ => none
-  | Γ, .letClosure x k ps body rest =>
+  | T, Γ, .letClosure x k ps r body rest =>
     -- Each round that changes something adds one of three effects or one of
     -- the parameters in sight.
-    match settle (fun R U => check P Φ (cparamCtx Γ.next ps ++ (x, .known R U (owns Γ.next ps)) :: Γ) body)
+    match settle (fun R U => check P Φ r (cparamCtx Γ.next ps ++ (x, .known R U (owns Γ.next ps)) :: Γ) body)
         (Γ.length + ps.length + 5) BEffs.none [] with
-    | some (R, U) => if fitsB k R U then check P Φ ((x, .known R U (owns Γ.next ps)) :: Γ) rest else none
+    | some (R, U) => if fitsB k R U then check P Φ T ((x, .known R U (owns Γ.next ps)) :: Γ) rest else none
     | none => none
-  | Γ, .letAlias x k y rest =>
+  | T, Γ, .letAlias x k y rest =>
     match lookup Γ y with
-    | some b => if fitsB k b.R b.U then check P Φ ((x, b) :: Γ) rest else none
+    | some b => if fitsB k b.R b.U then check P Φ T ((x, b) :: Γ) rest else none
     | none => none
-  | Γ, .letOpaque x k ps body rest =>
-    match check P Φ (cparamCtx Γ.next ps ++ Γ) body with
-    | some (Rb, Ub) => if fitsB k Rb Ub then check P Φ ((x, cofKind (.closure k)) :: Γ) rest else none
-    | none => none
-  | Γ, .callClosure x args ts =>
-    match lookup Γ x with
+  | T, Γ, .callClosure x g args ts r rest =>
+    match lookup Γ g with
     | some b =>
-      match argsCheck Γ b.addsAll ts args with
-      | some (R, U) =>
-        if b.mayCallArgs then some (b.R.union R, b.outer ++ U) else some (b.R.union BEffs.none, b.outer ++ [])
-      | none => none
+      match argsCheck Γ b.addsAll ts args, check P Φ T ((x, cofKind r.kind) :: Γ) rest with
+      | some (R, U), some (R₂, U₂) =>
+        if b.mayCallArgs then some ((b.R.union R).union R₂, (b.outer ++ U) ++ U₂)
+        else some ((b.R.union BEffs.none).union R₂, (b.outer ++ []) ++ U₂)
+      | _, _ => none
     | none => none
-  | Γ, .callFun f args _ =>
+  | T, Γ, .callFun x f args _ rest =>
     match P.fns f with
     | some d =>
-      match argsCheck Γ false d.params.types args with
-      | some (R, U) => some ((Φ f).union R, U)
-      | none => none
+      match argsCheck Γ false d.params.types args, check P Φ T ((x, cofKind d.ret.kind) :: Γ) rest with
+      | some (R, U), some (R₂, U₂) => some (((Φ f).union R).union R₂, U ++ U₂)
+      | _, _ => none
     | none => none
-  | Γ, .letVal x ex rest => if valueCheck P Γ ex then check P Φ ((x, .data ex.kind) :: Γ) rest else none
-  | Γ, .tryOk x ty y rest =>
+  | T, Γ, .letVal x ex rest => if valueCheck P Γ ex then check P Φ T ((x, .data ex.kind) :: Γ) rest else none
+  | T, Γ, .tryOk x ty y rest =>
     match lookup Γ y with
     | some b =>
       if fitsB ty.ceiling (b.payload P "Ok").R (b.payload P "Ok").U then
-        check P Φ ((x, b.payload P "Ok") :: Γ) rest
+        check P Φ T ((x, b.payload P "Ok") :: Γ) rest
       else none
     | none => none
-  | Γ, .matchTag y tag z s₁ s₂ =>
+  | T, Γ, .matchTag y tag z s₁ s₂ =>
     match lookup Γ y with
     | some b =>
-      match check P Φ ((z, b.payload P tag) :: Γ) s₁, check P Φ ((y, b) :: Γ) s₂ with
+      match check P Φ T ((z, b.payload P tag) :: Γ) s₁, check P Φ T ((y, b) :: Γ) s₂ with
       | some (R₁, U₁), some (R₂, U₂) => some (R₁.union R₂, U₁ ++ U₂)
       | _, _ => none
     | none => none
-  | _, .noMatch _ => some (BEffs.none, [])
+  | _, _, .noMatch _ => some (BEffs.none, [])
 
 /-! ## The checker agrees with the rules -/
 
@@ -527,30 +584,49 @@ theorem valueCheck_sound {P : Program} {Γ : CCtx} : ∀ {ex}, valueCheck P Γ e
         exact .empty hp (of_decide_eq_true h)
       · cases h
 
+theorem returnCheck_sound {Γ : CCtx} {T : Ty} {a : Name} (h : returnCheck Γ T a = true) :
+    ReturnOk (CCtx.toCtx Γ) T a := by
+  have arg : ∀ {t}, (argsCheck Γ false [t] [a]).isSome = true → ∃ R U, ArgsOk (CCtx.toCtx Γ) false [t] [a] R U := by
+    intro t h
+    obtain ⟨⟨R, U⟩, h⟩ := Option.isSome_iff_exists.mp h
+    exact ⟨_, _, argsCheck_sound h⟩
+  rcases Bool.or_eq_true_iff.mp h with h | h
+  · obtain ⟨_, _, h⟩ := arg h
+    exact .same h
+  · split at h
+    · simp only [Bool.and_eq_true, Bool.not_eq_true'] at h
+      obtain ⟨_, _, ha⟩ := arg h.2
+      exact .wrapped h.1 ha
+    · cases h
+
 theorem check_sound {P : Program} {Φ : Name → BEffs} :
-    ∀ {s Γ R U}, check P Φ Γ s = some (R, U) →
-    Typed P (fun f => (Φ f).toEffs) (CCtx.toCtx Γ) s R.toEffs U := by
+    ∀ {s T Γ R U}, check P Φ T Γ s = some (R, U) →
+    Typed P (fun f => (Φ f).toEffs) T (CCtx.toCtx Γ) s R.toEffs U := by
   intro s
   induction s with
-  | stop =>
-    intro Γ R U h
-    simp [check] at h
-    obtain ⟨rfl, rfl⟩ := h
-    rw [BEffs.toEffs_none]
-    exact Typed.stop
+  | ret T' a =>
+    intro T Γ R U h
+    simp only [check] at h
+    split at h
+    · rename_i hr
+      simp only [Bool.and_eq_true] at hr
+      cases h
+      rw [Ty.same_sound hr.1, BEffs.toEffs_none]
+      exact Typed.ret (returnCheck_sound hr.2)
+    · cases h
   | loop body ih =>
-    intro Γ R U h
+    intro T Γ R U h
     simp only [check] at h
     exact Typed.loop (ih h)
   | op o =>
-    intro Γ R U h
+    intro T Γ R U h
     simp [check] at h
     obtain ⟨rfl, rfl⟩ := h
     have heq : (BEffs.ofEff o.effect).toEffs = o.effs := BEffs.toEffs_ofEff o.effect
     rw [heq]
     exact Typed.op
   | seq s₁ s₂ ih₁ ih₂ =>
-    intro Γ R U h
+    intro T Γ R U h
     simp only [check] at h
     split at h
     · rename_i R₁ U₁ R₂ U₂ h₁ h₂
@@ -560,7 +636,7 @@ theorem check_sound {P : Program} {Φ : Name → BEffs} :
       exact Typed.seq (ih₁ h₁) (ih₂ h₂)
     · cases h
   | choice s₁ s₂ ih₁ ih₂ =>
-    intro Γ R U h
+    intro T Γ R U h
     simp only [check] at h
     split at h
     · rename_i R₁ U₁ R₂ U₂ h₁ h₂
@@ -569,8 +645,8 @@ theorem check_sound {P : Program} {Φ : Name → BEffs} :
       rw [BEffs.toEffs_union]
       exact Typed.choice (ih₁ h₁) (ih₂ h₂)
     · cases h
-  | letClosure x k ps body rest ihb ihr =>
-    intro Γ R U h
+  | letClosure x k ps r body rest ihb ihr =>
+    intro T Γ R U h
     simp only [check] at h
     split at h
     · rename_i Rs Us hs
@@ -584,7 +660,7 @@ theorem check_sound {P : Program} {Φ : Name → BEffs} :
       · cases h
     · cases h
   | letAlias x k y rest ih =>
-    intro Γ R U h
+    intro T Γ R U h
     simp only [check] at h
     split at h
     · rename_i b hb
@@ -595,30 +671,18 @@ theorem check_sound {P : Program} {Φ : Name → BEffs} :
         exact fitsB_sound hfit
       · cases h
     · cases h
-  | letOpaque x k ps body rest ihb ihr =>
-    intro Γ R U h
-    simp only [check] at h
-    split at h
-    · rename_i Rb Ub hb
-      split at h
-      · rename_i hfit
-        have htb := ihb hb
-        rw [CCtx.toCtx_append, cparamCtx_toCtx] at htb
-        have hr := ihr (Γ := (x, cofKind (.closure k)) :: Γ) h
-        simp only [CCtx.toCtx, cofKind_toBinding] at hr
-        exact Typed.letOpaque (CCtx.fresh_next Γ ps) htb (fitsB_sound hfit) hr
-      · cases h
-    · cases h
-  | callClosure x args ts =>
-    intro Γ R U h
+  | callClosure x g args ts r rest ih =>
+    intro T Γ R U h
     simp only [check] at h
     split at h
     · rename_i b hb
       split at h
-      · rename_i R' U' hargs
+      · rename_i R' U' R₂ U₂ hargs hrest
         have hargs' := argsCheck_sound hargs
         rw [← CBinding.toBinding_addsAll] at hargs'
-        have ht := Typed.callClosure (P := P) (Φ := fun f => (Φ f).toEffs) (CCtx.lookup_toCtx hb) hargs'
+        have hr := ih (Γ := (x, cofKind r.kind) :: Γ) hrest
+        simp only [CCtx.toCtx, cofKind_toBinding] at hr
+        have ht := Typed.callClosure (P := P) (Φ := fun f => (Φ f).toEffs) (CCtx.lookup_toCtx hb) hargs' hr
         simp only [argEffs, argUses, CBinding.toBinding_mayCallArgs, CBinding.toBinding_R,
           CBinding.toBinding_outer] at ht
         cases hm : b.mayCallArgs with
@@ -626,37 +690,39 @@ theorem check_sound {P : Program} {Φ : Name → BEffs} :
           simp only [hm, ite_true] at h ht
           simp only [Option.some.injEq, Prod.mk.injEq] at h
           obtain ⟨rfl, rfl⟩ := h
-          rw [BEffs.toEffs_union]
+          rw [BEffs.toEffs_union, BEffs.toEffs_union]
           exact ht
         | false =>
           simp only [hm, Bool.false_eq_true, ite_false, Option.some.injEq, Prod.mk.injEq] at h ht
           obtain ⟨rfl, rfl⟩ := h
-          rw [BEffs.toEffs_union, BEffs.toEffs_none]
+          rw [BEffs.toEffs_union, BEffs.toEffs_union, BEffs.toEffs_none]
           exact ht
       · cases h
     · cases h
-  | callFun f args inst =>
-    intro Γ R U h
+  | callFun x f args inst rest ih =>
+    intro T Γ R U h
     simp only [check] at h
     split at h
     · rename_i d hd
       split at h
-      · rename_i R' U' hargs
-        simp at h
+      · rename_i R' U' R₂ U₂ hargs hrest
+        have hr := ih (Γ := (x, cofKind d.ret.kind) :: Γ) hrest
+        simp only [CCtx.toCtx, cofKind_toBinding] at hr
+        simp only [Option.some.injEq, Prod.mk.injEq] at h
         obtain ⟨rfl, rfl⟩ := h
-        rw [BEffs.toEffs_union]
-        exact Typed.callFun hd (argsCheck_sound hargs)
+        rw [BEffs.toEffs_union, BEffs.toEffs_union]
+        exact Typed.callFun hd (argsCheck_sound hargs) hr
       · cases h
     · cases h
   | letVal x ex rest ih =>
-    intro Γ R U h
+    intro T Γ R U h
     simp only [check] at h
     split at h
     · rename_i hex
       exact Typed.letVal (valueCheck_sound hex) (ih (Γ := (x, .data ex.kind) :: Γ) h)
     · cases h
   | tryOk x ty y rest ih =>
-    intro Γ R U h
+    intro T Γ R U h
     simp only [check] at h
     split at h
     · rename_i b hb
@@ -670,7 +736,7 @@ theorem check_sound {P : Program} {Φ : Name → BEffs} :
       · cases h
     · cases h
   | matchTag y tag z s₁ s₂ ih₁ ih₂ =>
-    intro Γ R U h
+    intro T Γ R U h
     simp only [check] at h
     split at h
     · rename_i b hb
@@ -687,7 +753,7 @@ theorem check_sound {P : Program} {Φ : Name → BEffs} :
       · cases h
     · cases h
   | noMatch y =>
-    intro Γ R U h
+    intro T Γ R U h
     simp [check] at h
     obtain ⟨rfl, rfl⟩ := h
     rw [BEffs.toEffs_none]
@@ -700,7 +766,7 @@ def programOkB (P : Program) (Φ : Name → BEffs) (fs : List Name) : Bool :=
   fs.all fun f =>
     match P.fns f with
     | some d =>
-      match check P Φ (cparamCtx 0 d.params) d.body with
+      match check P Φ d.ret (cparamCtx 0 d.params) d.body with
       | some (R, _) => R.sub (Φ f)
       | none => false
     | none => true
@@ -724,13 +790,12 @@ def confirmedB : Stmt → Bool
   | .op o => o.confirmed
   | .seq s₁ s₂ => confirmedB s₁ && confirmedB s₂
   | .choice s₁ s₂ => confirmedB s₁ && confirmedB s₂
-  | .letClosure _ _ _ body rest => confirmedB body && confirmedB rest
+  | .letClosure _ _ _ _ body rest => confirmedB body && confirmedB rest
   | .letAlias _ _ _ rest => confirmedB rest
-  | .letOpaque _ _ _ body rest => confirmedB body && confirmedB rest
-  | .callClosure _ _ _ => true
-  | .callFun _ _ _ => true
+  | .callClosure _ _ _ _ _ rest => confirmedB rest
+  | .callFun _ _ _ _ rest => confirmedB rest
+  | .ret _ _ => true
   | .loop body => confirmedB body
-  | .stop => true
   | .letVal _ _ rest => confirmedB rest
   | .tryOk _ _ _ rest => confirmedB rest
   | .matchTag _ _ _ s₁ s₂ => confirmedB s₁ && confirmedB s₂
@@ -744,17 +809,14 @@ theorem confirmedB_sound : ∀ {s}, confirmedB s = true → Confirmed s
   | .choice s₁ s₂, h => by
     simp only [confirmedB, Bool.and_eq_true] at h
     exact Confirmed.choice (confirmedB_sound h.1) (confirmedB_sound h.2)
-  | .letClosure _ _ _ body rest, h => by
+  | .letClosure _ _ _ _ body rest, h => by
     simp only [confirmedB, Bool.and_eq_true] at h
     exact Confirmed.letClosure (confirmedB_sound h.1) (confirmedB_sound h.2)
   | .letAlias _ _ _ rest, h => Confirmed.letAlias (confirmedB_sound h)
-  | .letOpaque _ _ _ body rest, h => by
-    simp only [confirmedB, Bool.and_eq_true] at h
-    exact Confirmed.letOpaque (confirmedB_sound h.1) (confirmedB_sound h.2)
-  | .callClosure _ _ _, _ => Confirmed.callClosure
-  | .callFun _ _ _, _ => Confirmed.callFun
+  | .callClosure _ _ _ _ _ _, h => Confirmed.callClosure (confirmedB_sound h)
+  | .callFun _ _ _ _ _, h => Confirmed.callFun (confirmedB_sound h)
+  | .ret _ _, _ => Confirmed.ret
   | .loop _, h => Confirmed.loop (confirmedB_sound h)
-  | .stop, _ => Confirmed.stop
   | .letVal _ _ _, h => Confirmed.letVal (confirmedB_sound h)
   | .tryOk _ _ _ _, h => Confirmed.tryOk (confirmedB_sound h)
   | .matchTag _ _ _ _ _, h => by
@@ -792,13 +854,13 @@ These hold of every `Run`, cut or ended; `Eval.run` makes each `Eval` one. -/
 
 theorem accept_effects_sound {P : Program} {Φ : Name → BEffs} {fs : List Name} {s R U n t st}
     (hcover : ∀ f d, P.fns f = some d → f ∈ fs) (hok : programOkB P Φ fs = true)
-    (hc : check P Φ [] s = some (R, U)) (h : Run P [] [] s n t st) :
+    (hc : check P Φ .void [] s = some (R, U)) (h : Run P [] [] s n t st) :
     ∀ ev, ev ∈ t → R.toEffs ev.effect :=
   program_effects_sound (programOkB_sound hcover hok) h (check_sound (Γ := []) hc)
 
 theorem accept_ceilings_sound {P : Program} {Φ : Name → BEffs} {fs : List Name} {s R U n t st}
     (hcover : ∀ f d, P.fns f = some d → f ∈ fs) (hok : programOkB P Φ fs = true)
-    (hc : check P Φ [] s = some (R, U)) (h : Run P [] [] s n t st) :
+    (hc : check P Φ .void [] s = some (R, U)) (h : Run P [] [] s n t st) :
     ∀ ev, ev ∈ t → ∀ c, c ∈ ev.ceilings → c.allows ev.effect :=
   program_ceilings_sound (programOkB_sound hcover hok) h (check_sound (Γ := []) hc)
 
@@ -811,71 +873,20 @@ theorem accept_confirmed {P : Program} {fs : List Name} {s n t st}
 
 /-! ## Value shapes, computed -/
 
-mutual
-/-- Whether two types are the same. -/
-def Ty.same : Ty → Ty → Bool
-  | .fn k ts, .fn k' us => decide (k = k') && allSame ts us
-  | .pool p, .pool q => decide (p = q)
-  | .base b, .base c => decide (b = c)
-  | .result t e r, .result t' e' r' => t.same t' && e.same e' && decide (r = r')
-  | .enum e r, .enum e' r' => decide (e = e') && decide (r = r')
-  | _, _ => false
-
-def allSame : List Ty → List Ty → Bool
-  | [], [] => true
-  | t :: ts, u :: us => t.same u && allSame ts us
-  | _, _ => false
-end
-
-mutual
-theorem Ty.same_sound : ∀ {t u : Ty}, t.same u = true → t = u
-  | .fn k ts, u, h => by
-    cases u with
-    | fn k' us =>
-      simp only [Ty.same, Bool.and_eq_true, decide_eq_true_eq] at h
-      rw [h.1, allSame_sound h.2]
-    | _ => simp [Ty.same] at h
-  | .pool p, u, h => by
-    cases u with
-    | pool q => simp only [Ty.same, decide_eq_true_eq] at h; rw [h]
-    | _ => simp [Ty.same] at h
-  | .base b, u, h => by
-    cases u with
-    | base c => simp only [Ty.same, decide_eq_true_eq] at h; rw [h]
-    | _ => simp [Ty.same] at h
-  | .result t e r, u, h => by
-    cases u with
-    | result t' e' r' =>
-      simp only [Ty.same, Bool.and_eq_true, decide_eq_true_eq] at h
-      rw [Ty.same_sound h.1.1, Ty.same_sound h.1.2, h.2]
-    | _ => simp [Ty.same] at h
-  | .enum e r, u, h => by
-    cases u with
-    | enum e' r' =>
-      simp only [Ty.same, Bool.and_eq_true, decide_eq_true_eq] at h
-      rw [h.1, h.2]
-    | _ => simp [Ty.same] at h
-
-theorem allSame_sound : ∀ {ts us : List Ty}, allSame ts us = true → ts = us
-  | [], [], _ => rfl
-  | [], _ :: _, h => by simp [allSame] at h
-  | _ :: _, [], h => by simp [allSame] at h
-  | t :: ts, u :: us, h => by
-    simp only [allSame, Bool.and_eq_true] at h
-    rw [Ty.same_sound h.1, allSame_sound h.2]
-end
-
 /-- `TyFits`, computed. -/
 def tyFitsB : Ty → Ty → Bool
-  | .fn _ ts, .fn _ us => allSame ts us
+  | .fn _ ts r, .fn _ us r' => allSame ts us && r.same r'
   | .enum e r, .enum e' r' => decide (e = e') && r.all fun x => decide (x ∈ r')
   | .result t e r, .result t' e' r' => tyFitsB t t' && tyFitsB e e' && r.all fun x => decide (x ∈ r')
   | t, t' => t.same t'
 
 theorem tyFitsB_sound : ∀ {t t' : Ty}, tyFitsB t t' = true → TyFits t t'
-  | .fn _ _, u, h => by
+  | .fn _ _ _, u, h => by
     cases u with
-    | fn => rw [allSame_sound h]; exact TyFits.fn
+    | fn =>
+      simp only [tyFitsB, Bool.and_eq_true] at h
+      rw [allSame_sound h.1, Ty.same_sound h.2]
+      exact TyFits.fn
     | _ => simp [tyFitsB, Ty.same] at h
   | .enum e r, u, h => by
     cases u with
@@ -999,109 +1010,147 @@ def Ty.exhaustedB : Ty → Bool
 theorem Ty.exhaustedB_sound : ∀ {t : Ty}, t.exhaustedB = true → t.exhausted
   | .enum _ rem, h => by simpa [Ty.exhaustedB, Ty.exhausted] using h
   | .result _ _ rem, h => by simpa [Ty.exhaustedB, Ty.exhausted] using h
-  | .fn _ _, h => by simp [Ty.exhaustedB] at h
+  | .fn _ _ _, h => by simp [Ty.exhaustedB] at h
   | .pool _, h => by simp [Ty.exhaustedB] at h
   | .base _, h => by simp [Ty.exhaustedB] at h
 
+/-- `ReturnShaped`, computed. -/
+def returnShapedB (t T : Ty) : Bool :=
+  tyFitsB t T || match T with
+    | .result t' _ rem => !t.kind.isResult && decide ("Ok" ∈ rem) && tyFitsB t t'
+    | _ => false
+
+theorem returnShapedB_sound {t T : Ty} (h : returnShapedB t T = true) : ReturnShaped t T := by
+  rcases Bool.or_eq_true_iff.mp h with h | h
+  · exact .same (tyFitsB_sound h)
+  · split at h
+    · simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at h
+      exact .wrapped h.1.1 h.1.2 (tyFitsB_sound h.2)
+    · cases h
+
+/-- `Ends`, computed. -/
+def endsB (T : Ty) (body : Stmt) : Bool :=
+  (T.same .void || body.gives) && match T with
+    | .result _ e rem => e.same (.base "Str") && decide ("Err" ∈ rem)
+    | _ => true
+
+theorem endsB_sound {T : Ty} {body : Stmt} (h : endsB T body = true) : Ends T body := by
+  simp only [endsB, Bool.and_eq_true, Bool.or_eq_true] at h
+  refine ⟨h.1.imp Ty.same_sound id, ?_⟩
+  intro t e rem hT
+  subst hT
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+  exact ⟨Ty.same_sound h.2.1, h.2.2⟩
+
 /-- The shape rule, as a function. -/
-def shapedB (P : Program) : Shapes → Stmt → Bool
-  | _, .op _ => true
-  | _, .stop => true
-  | Δ, .seq s₁ s₂ => shapedB P Δ s₁ && shapedB P Δ s₂
-  | Δ, .choice s₁ s₂ => shapedB P Δ s₁ && shapedB P Δ s₂
-  | Δ, .loop s => shapedB P Δ s
-  | Δ, .letClosure x k ps body rest =>
-    shapedB P (ps ++ ((x, .fn k ps.types) :: Δ)) body && shapedB P ((x, .fn k ps.types) :: Δ) rest
-  | Δ, .letOpaque x k ps body rest => shapedB P (ps ++ Δ) body && shapedB P ((x, .fn k ps.types) :: Δ) rest
-  | Δ, .letAlias x k y rest =>
+def shapedB (P : Program) : Ty → Shapes → Stmt → Bool
+  | _, _, .op _ => true
+  | T, Δ, .ret T' a =>
+    T'.same T && match lookup Δ a with
+      | some t => returnShapedB t T
+      | none => false
+  | T, Δ, .seq s₁ s₂ => shapedB P T Δ s₁ && shapedB P T Δ s₂
+  | T, Δ, .choice s₁ s₂ => shapedB P T Δ s₁ && shapedB P T Δ s₂
+  | T, Δ, .loop s => shapedB P T Δ s
+  | T, Δ, .letClosure x k ps r body rest =>
+    shapedB P r (ps ++ ((x, .fn k ps.types r) :: Δ)) body && endsB r body &&
+      shapedB P T ((x, .fn k ps.types r) :: Δ) rest
+  | T, Δ, .letAlias x k y rest =>
     match lookup Δ y with
-    | some t => decide (t.ceiling = k) && shapedB P ((x, t) :: Δ) rest
+    | some t => decide (t.ceiling = k) && shapedB P T ((x, t) :: Δ) rest
     | none => false
-  | Δ, .callClosure x args ts =>
-    match lookup Δ x with
-    | some (.fn _ us) => allSame us ts && argsShapedB Δ ts args
+  | T, Δ, .callClosure x g args ts r rest =>
+    match lookup Δ g with
+    | some (.fn _ us r') => allSame us ts && r'.same r && argsShapedB Δ ts args && shapedB P T ((x, r) :: Δ) rest
     | _ => false
-  | Δ, .callFun f args inst =>
+  | T, Δ, .callFun x f args inst rest =>
     match P.fns f with
-    | some d => argsShapedB Δ (d.params.types.map (Ty.subst (instFun inst))) args
+    | some d =>
+      argsShapedB Δ (d.params.types.map (Ty.subst (instFun inst))) args &&
+        shapedB P T ((x, d.ret.subst (instFun inst)) :: Δ) rest
     | none => false
-  | Δ, .letVal x ex rest =>
+  | T, Δ, .letVal x ex rest =>
     match ex.shape P Δ with
-    | some t => shapedB P ((x, t) :: Δ) rest
+    | some t => shapedB P T ((x, t) :: Δ) rest
     | none => false
-  | Δ, .tryOk x ty y rest =>
+  | T, Δ, .tryOk x ty y rest =>
     match lookup Δ y with
-    | some (.result t _ _) => tyFitsB t ty && shapedB P ((x, ty) :: Δ) rest
+    | some (.result t _ _) => tyFitsB t ty && shapedB P T ((x, ty) :: Δ) rest
     | _ => false
-  | Δ, .matchTag y tag z s₁ s₂ =>
+  | T, Δ, .matchTag y tag z s₁ s₂ =>
     match lookup Δ y with
     | some t =>
       match armType P t tag with
-      | some pt => shapedB P ((z, pt) :: Δ) s₁ && shapedB P ((y, t.without tag) :: Δ) s₂
+      | some pt => shapedB P T ((z, pt) :: Δ) s₁ && shapedB P T ((y, t.without tag) :: Δ) s₂
       | none => false
     | none => false
-  | Δ, .noMatch y =>
+  | _, Δ, .noMatch y =>
     match lookup Δ y with
     | some t => t.exhaustedB
     | none => false
 
-theorem shapedB_sound {P : Program} : ∀ {s Δ}, shapedB P Δ s = true → Shaped P Δ s := by
+theorem shapedB_sound {P : Program} : ∀ {s T Δ}, shapedB P T Δ s = true → Shaped P T Δ s := by
   intro s
   induction s with
-  | op o => intro _ _; exact Shaped.op
-  | stop => intro _ _; exact Shaped.stop
+  | op o => intro _ _ _; exact Shaped.op
+  | ret T' a =>
+    intro T Δ h
+    simp only [shapedB, Bool.and_eq_true] at h
+    obtain ⟨hT, h⟩ := h
+    rw [Ty.same_sound hT]
+    split at h
+    · rename_i t ht
+      exact Shaped.ret ht (returnShapedB_sound h)
+    · cases h
   | seq s₁ s₂ ih₁ ih₂ =>
-    intro Δ h
+    intro T Δ h
     simp only [shapedB, Bool.and_eq_true] at h
     exact Shaped.seq (ih₁ h.1) (ih₂ h.2)
   | choice s₁ s₂ ih₁ ih₂ =>
-    intro Δ h
+    intro T Δ h
     simp only [shapedB, Bool.and_eq_true] at h
     exact Shaped.choice (ih₁ h.1) (ih₂ h.2)
   | loop body ih =>
-    intro Δ h
+    intro T Δ h
     exact Shaped.loop (ih h)
-  | letClosure x k ps body rest ihb ihr =>
-    intro Δ h
+  | letClosure x k ps r body rest ihb ihr =>
+    intro T Δ h
     simp only [shapedB, Bool.and_eq_true] at h
-    exact Shaped.letClosure (ihb h.1) (ihr h.2)
-  | letOpaque x k ps body rest ihb ihr =>
-    intro Δ h
-    simp only [shapedB, Bool.and_eq_true] at h
-    exact Shaped.letOpaque (ihb h.1) (ihr h.2)
+    exact Shaped.letClosure (ihb h.1.1) (endsB_sound h.1.2) (ihr h.2)
   | letAlias x k y rest ih =>
-    intro Δ h
+    intro T Δ h
     simp only [shapedB] at h
     split at h
     · rename_i t ht
       simp only [Bool.and_eq_true, decide_eq_true_eq] at h
       exact Shaped.letAlias ht h.1 (ih h.2)
     · cases h
-  | callClosure x args ts =>
-    intro Δ h
+  | callClosure x g args ts r rest ih =>
+    intro T Δ h
     simp only [shapedB] at h
     split at h
-    · rename_i us hx
+    · rename_i us r' hx
       simp only [Bool.and_eq_true] at h
-      rw [allSame_sound h.1] at hx
-      exact Shaped.callClosure hx (argsShapedB_sound h.2)
+      rw [allSame_sound h.1.1.1, Ty.same_sound h.1.1.2] at hx
+      exact Shaped.callClosure hx (argsShapedB_sound h.1.2) (ih h.2)
     · cases h
-  | callFun f args inst =>
-    intro Δ h
+  | callFun x f args inst rest ih =>
+    intro T Δ h
     simp only [shapedB] at h
     split at h
     · rename_i d hd
-      exact Shaped.callFun hd (argsShapedB_sound h)
+      simp only [Bool.and_eq_true] at h
+      exact Shaped.callFun hd (argsShapedB_sound h.1) (ih h.2)
     · cases h
   | letVal x ex rest ih =>
-    intro Δ h
+    intro T Δ h
     simp only [shapedB] at h
     split at h
     · rename_i t ht
       exact Shaped.letVal (VExpr.shape_sound ht) (ih h)
     · cases h
   | tryOk x ty y rest ih =>
-    intro Δ h
+    intro T Δ h
     simp only [shapedB] at h
     split at h
     · rename_i t e rem hy
@@ -1109,7 +1158,7 @@ theorem shapedB_sound {P : Program} : ∀ {s Δ}, shapedB P Δ s = true → Shap
       exact Shaped.tryOk hy (tyFitsB_sound h.1) (ih h.2)
     · cases h
   | matchTag y tag z s₁ s₂ ih₁ ih₂ =>
-    intro Δ h
+    intro T Δ h
     simp only [shapedB] at h
     split at h
     · rename_i t ht
@@ -1120,7 +1169,7 @@ theorem shapedB_sound {P : Program} : ∀ {s Δ}, shapedB P Δ s = true → Shap
       · cases h
     · cases h
   | noMatch y =>
-    intro Δ h
+    intro T Δ h
     simp only [shapedB] at h
     split at h
     · rename_i t ht
@@ -1131,7 +1180,7 @@ theorem shapedB_sound {P : Program} : ∀ {s Δ}, shapedB P Δ s = true → Shap
 def programShapedB (P : Program) (fs : List Name) : Bool :=
   fs.all fun f =>
     match P.fns f with
-    | some d => shapedB P d.params d.body
+    | some d => shapedB P d.ret d.params d.body && endsB d.ret d.body
     | none => true
 
 theorem programShapedB_sound {P : Program} {fs : List Name}
@@ -1139,18 +1188,18 @@ theorem programShapedB_sound {P : Program} {fs : List Name}
   intro f d hd
   have hf := List.all_eq_true.mp h f (hcover f d hd)
   simp only [hd] at hf
-  exact shapedB_sound hf
+  exact ⟨shapedB_sound (Bool.and_eq_true_iff.mp hf).1, endsB_sound (Bool.and_eq_true_iff.mp hf).2⟩
 
 theorem accept_shapes_sound {P : Program} {fs : List Name} {s : Stmt}
     (hcover : ∀ f d, P.fns f = some d → f ∈ fs) (hok : programShapedB P fs = true)
-    (hs : shapedB P [] s = true) : ¬ Stuck P [] s :=
+    (hs : shapedB P .void [] s = true) : ¬ Stuck P [] s :=
   program_shapes_sound (programShapedB_sound hcover hok) (shapedB_sound hs)
 
 /-- Run on any fuel with any choices, it ends or is still running. -/
 theorem accept_progress {P : Program} {fs : List Name} {s : Stmt}
     (hcover : ∀ f d, P.fns f = some d → f ∈ fs) (hok : programShapedB P fs = true)
-    (hs : shapedB P [] s = true) (n : Nat) (ch : List Bool) :
-    (∃ t b left ch', interp P n ch [] [] s = .ended t b left ch' ∧ Eval P [] [] s t b) ∨
+    (hs : shapedB P .void [] s = true) (n : Nat) (ch : List Bool) :
+    (∃ t e left ch', interp P n ch [] [] s = .ended t e left ch' ∧ Eval P [] [] s t e) ∨
     (∃ t, interp P n ch [] [] s = .running t ∧ Run P [] [] s n t .cut) :=
   program_progress (programShapedB_sound hcover hok) (shapedB_sound hs) n ch
 
@@ -1160,7 +1209,7 @@ theorem accept_progress {P : Program} {fs : List Name} {s : Stmt}
 def sigStep (P : Program) (Φ : Name → BEffs) (f : Name) : BEffs :=
   match P.fns f with
   | some d =>
-    match check P Φ (cparamCtx 0 d.params) d.body with
+    match check P Φ d.ret (cparamCtx 0 d.params) d.body with
     | some (R, _) => R
     | none => BEffs.none
   | none => BEffs.none
@@ -1179,12 +1228,12 @@ nothing fails it goes on for ever, so it has no `Eval` but the ones where a
 call fails, and theorems about those alone would say nothing of the rest.
 Its `Run`s delete as often as you like, and the theorems hold of those. -/
 
+def endlessMain : Stmt := .callFun "done" "wipe" [] [] (.op .retrieve)
+
 def endlessFns : List (Name × FunDecl) :=
-  [("wipe", { params := [], body := .seq (.op (.delete true)) (.callFun "wipe" [] []) })]
+  [("wipe", { params := [], ret := .void, body := .seq (.op (.delete true)) endlessMain })]
 
 def endless : Program := programOf endlessFns []
-
-def endlessMain : Stmt := .callFun "wipe" [] []
 
 /-- The checker accepts it, and reports that it deletes and does nothing
 else. -/
@@ -1192,8 +1241,8 @@ theorem endless_accepted :
     programOkB endless (signature endless ["wipe"]) ["wipe"] = true ∧
     programConfirmedB endless ["wipe"] = true ∧ confirmedB endlessMain = true ∧
     programShapedB endless ["wipe"] = true ∧
-    shapedB endless [] endlessMain = true ∧
-    check endless (signature endless ["wipe"]) [] endlessMain = some (⟨false, false, true⟩, []) := by
+    shapedB endless .void [] endlessMain = true ∧
+    check endless (signature endless ["wipe"]) .void [] endlessMain = some (⟨false, false, true⟩, []) := by
   decide
 
 /-- If nothing fails, for which the choices are the empty list, it is still
@@ -1210,7 +1259,8 @@ theorem endless_never_ends (n : Nat) :
   | 0 => exact ⟨_, by rw [interp]⟩
   | n + 1 =>
     have call : interp endless (n + 1) [] [] [] endlessMain =
-        (interp endless n [] [] [] (.seq (.op (.delete true)) endlessMain)).ofCall := by
+        (interp endless n [] [] [] (.seq (.op (.delete true)) endlessMain)).bind .void fun v left ch =>
+          interp endless (min left n) ch [("done", v)] [] (.op .retrieve) := by
       rw [go, endlessMain, proceed]
       rfl
     rw [call]
@@ -1243,7 +1293,8 @@ theorem endless_deletes (n : Nat) :
     | succ n ih =>
       obtain ⟨t, hr, hlen, heff⟩ := ih
       have hbody := Run.seq (Run.opEffect (P := endless) (ρ := []) (cs := []) (o := .delete true) rfl) hr
-      have hcall := Run.callFun (P := endless) (ρ := []) (f := "wipe") (args := []) (inst := []) rfl .nil .nil hbody
+      have hcall := Run.callFunCut (P := endless) (ρ := []) (x := "done") (f := "wipe") (args := []) (inst := [])
+        (rest := .op .retrieve) rfl .nil .nil hbody trivial
       rw [show 1 + 3 * n + 1 + 1 = 3 * (n + 1) by omega] at hcall
       refine ⟨_, hcall, congrArg (· + 1) hlen, fun ev hev => ?_⟩
       rcases List.mem_cons.mp hev with rfl | hev

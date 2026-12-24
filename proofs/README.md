@@ -12,6 +12,7 @@ the core holds and what it leaves out.
 | `program_effects_sound` | no operation has an effect the rules did not report |
 | `program_ceilings_sound` | no operation runs inside a closure call whose ceiling it exceeds |
 | `program_shapes_sound` | a shaped program never reaches a call it cannot make, a value that breaks its declared type, or a `?` or `match` that meets a value it cannot take |
+| `program_returns_sound` | what a shaped function gives its caller is of the type it returns |
 | `program_progress` | a shaped program, whatever choices its run makes, has after any number of statements ended or is still running |
 
 The first three are about `Run`, a run so far: ended, or cut at any point.
