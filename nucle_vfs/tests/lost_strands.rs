@@ -131,3 +131,56 @@ fn a_lost_droplet_does_not_shift_the_error_report() {
     let expected: Vec<(usize, f64)> = (0..ids.len()).filter(|&i| i != 2).map(|i| (i, 0.0)).collect();
     assert_eq!(report.observed_error_distribution, expected);
 }
+
+/// The wrong strand in place of strand `id`: the right length, other bases.
+fn spoil(os: &mut NucleOS, id: u64) {
+    let mut entry = os.pool.get_strand(id).unwrap().clone();
+    let mut bases = entry.strand.bases().to_vec();
+    let end = bases.len() - 20;
+    bases[20..end].reverse();
+    entry.strand = nucle_codec::base::DnaStrand::new(bases);
+    assert!(os.pool.remove_strand(id));
+    os.pool.add_strand(entry);
+}
+
+/// Three Reed-Solomon stripes: the first has lost more strands than its
+/// parity covers, and the second has one wrong strand, which its parity
+/// corrects. A Fountain file decodes without the lost ones, but the wrong
+/// one used to stay wrong because the first stripe could not be corrected.
+#[test]
+fn a_fountain_file_reads_with_one_stripe_past_correction() {
+    let data = random_bytes(5_500, 3);
+    let mut os = NucleOS::new(10);
+    let written = os.dna_write_with_codec("f", &data, 2, CodecKind::Fountain).unwrap();
+    assert!((2 * 254 + 1..=3 * 254).contains(&written.data_strand_count), "{} strands", written.data_strand_count);
+    let ids = os.pool.get_file_strand_ids(&written.file_id);
+    for lost in [3, 40, 80] {
+        assert!(os.pool.remove_strand(ids[lost]));
+    }
+    let left = os.pool.clone();
+    // Whether a wrong droplet matters depends on whether solving uses it.
+    for (wrong, &id) in ids.iter().enumerate().skip(254).take(20) {
+        spoil(&mut os, id);
+        assert_eq!(os.dna_read("f").as_ref(), Ok(&data), "droplet {wrong} wrong");
+        os.pool = left.clone();
+    }
+}
+
+/// The error of a file that cannot be read names what could not be
+/// corrected, not the damage that was.
+#[test]
+fn a_failed_read_names_the_stripe_and_the_strands() {
+    for (codec, size) in [(CodecKind::Ternary, 12_000), (CodecKind::YinYang, 17_000), (CodecKind::Hedges, 8_000)] {
+        let data = random_bytes(size, 4);
+        let mut os = NucleOS::new(10);
+        let written = os.dna_write_with_codec("f", &data, 2, codec).unwrap();
+        assert!((254 + 100..2 * 254).contains(&written.data_strand_count), "{} strands", written.data_strand_count);
+        let ids = os.pool.get_file_strand_ids(&written.file_id);
+        for lost in [5, 6, 260, 261, 262] {
+            assert!(os.pool.remove_strand(ids[lost]));
+        }
+        let error = os.dna_read("f").unwrap_err();
+        assert!(error.contains("stripe 2 of 2") && error.contains("(data 260, 261, 262)") && !error.contains("5, 6"), "{codec:?}: {error}");
+        assert!(error.contains("3 of ") || codec == CodecKind::Hedges, "{codec:?}: {error}");
+    }
+}

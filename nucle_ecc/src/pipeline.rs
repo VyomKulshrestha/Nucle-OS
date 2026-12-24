@@ -125,6 +125,90 @@ impl<'a> StrandLayout<'a> {
     }
 }
 
+/// A Reed-Solomon stripe with more damage than its parity can correct.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedStripe {
+    /// Which stripe, from 0, and of how many.
+    pub stripe: usize,
+    pub of: usize,
+    /// The data strands it covers.
+    pub strands: Range<usize>,
+    /// Those of them that no read gave.
+    pub missing: Vec<usize>,
+    /// Parity strands it was written with, and those that no read gave.
+    pub parity: usize,
+    pub missing_parity: usize,
+}
+
+impl fmt::Display for FailedStripe {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const LISTED: usize = 8;
+        let (first, last) = (self.strands.start, self.strands.end.saturating_sub(1));
+        write!(f, "Reed-Solomon stripe {} of {} (data strands {first} to {last}, from 0) could not be corrected: ", self.stripe + 1, self.of)?;
+        let missing = self.missing.len() + self.missing_parity;
+        if missing > 0 {
+            write!(f, "{missing} of its strands are missing (")?;
+            for (i, strand) in self.missing.iter().take(LISTED).enumerate() {
+                write!(f, "{}{strand}", if i == 0 { "data " } else { ", " })?;
+            }
+            if self.missing.len() > LISTED {
+                write!(f, " and {} more", self.missing.len() - LISTED)?;
+            }
+            if self.missing_parity > 0 {
+                write!(f, "{}{} of parity", if self.missing.is_empty() { "" } else { "; " }, self.missing_parity)?;
+            }
+            write!(f, ") ")?;
+        }
+        if missing <= self.parity {
+            let (and, which) = if missing > 0 { ("and ", "others") } else { ("", "strands") };
+            write!(f, "{and}more than {} of the {which} are wrong ", (self.parity - missing) / 2)?;
+        }
+        write!(f, "with {} parity strands", self.parity)
+    }
+}
+
+impl FailedStripe {
+    /// Stripe `stripe` of `of`, which covers these strands: `true` for each
+    /// that arrived.
+    fn new(stripe: usize, of: usize, first: usize, data: impl Iterator<Item = bool>, parity_count: usize, parity: impl Iterator<Item = bool>) -> Self {
+        let arrived: Vec<bool> = data.collect();
+        Self {
+            stripe,
+            of,
+            strands: first..first + arrived.len(),
+            missing: (0..arrived.len()).filter(|&i| !arrived[i]).map(|i| first + i).collect(),
+            parity: parity_count,
+            missing_parity: parity_count.saturating_sub(parity.filter(|here| *here).count()),
+        }
+    }
+}
+
+/// Rows of symbols, one per strand, with every stripe corrected that can
+/// be. The strands of the others stay as they arrived, and the second value
+/// says which those are.
+pub fn rs_decode_rows(
+    data: &[Option<Vec<u8>>],
+    parity: &[Option<Vec<u8>>],
+    rs_config: RsConfig,
+) -> (Vec<Option<Vec<u8>>>, Vec<FailedStripe>) {
+    let rs = ReedSolomon::new(rs_config);
+    let (per_stripe, n) = (rs.data_per_stripe(), rs_config.parity_count);
+    let stripes = rs.decode_stripes(data, parity);
+    let (mut rows, mut failed) = (Vec::with_capacity(data.len()), Vec::new());
+    let of = stripes.len();
+    for (stripe, (result, arrived)) in stripes.into_iter().zip(data.chunks(per_stripe)).enumerate() {
+        match result {
+            Ok(corrected) => rows.extend(corrected.into_iter().map(Some)),
+            Err(_) => {
+                rows.extend_from_slice(arrived);
+                let parity = parity.iter().skip(stripe * n).take(n);
+                failed.push(FailedStripe::new(stripe, of, stripe * per_stripe, arrived.iter().map(Option::is_some), n, parity.map(Option::is_some)));
+            }
+        }
+    }
+    (rows, failed)
+}
+
 /// Consensus-vote each group of coverage-copy reads, then Reed-Solomon
 /// decode the consensus results.
 ///
@@ -193,7 +277,7 @@ pub fn rs_decode_voted<'a>(
     voted_parity: &[Option<ConsensusResult>],
     layout: impl Into<StrandLayout<'a>>,
 ) -> Vec<DnaStrand> {
-    rs_decode_slots(&sequences(voted_data), &sequences(voted_parity), layout.into()).into_iter().flatten().collect()
+    rs_decode_slots(&sequences(voted_data), &sequences(voted_parity), layout.into()).strands.into_iter().flatten().collect()
 }
 
 fn sequences(voted: &[Option<ConsensusResult>]) -> Vec<Option<&DnaStrand>> {
@@ -284,25 +368,47 @@ fn commonest(values: impl Iterator<Item = usize>) -> Option<(usize, usize)> {
 /// sequences (one slot per logical strand -- `None` for a strand with no
 /// surviving reads, or one a retry treats as such), run Reed-Solomon.
 ///
-/// The result has the data's slots. If the damage is past what the parity
-/// can correct, or there is no parity, they come back as they are.
+/// The result has the data's slots. Those of a stripe with damage past what
+/// its parity can correct, or of a file with no parity, come back as they
+/// are.
 ///
 /// Split out from consensus voting specifically so the retry loop can
 /// try many different forced-erasure combinations without re-running POA
 /// consensus (expensive: multi-round polishing, fold-order ensemble) on
 /// every single trial -- consensus only needs to happen once, since it
 /// doesn't depend on which erasures the retry loop is currently trying.
-fn rs_decode_slots(data: &[Option<&DnaStrand>], parity: &[Option<&DnaStrand>], layout: StrandLayout) -> Vec<Option<DnaStrand>> {
-    let as_they_are = || data.iter().map(|s| s.cloned()).collect();
-    if parity.iter().all(Option::is_none) {
-        return as_they_are();
+fn rs_decode_slots(data: &[Option<&DnaStrand>], parity: &[Option<&DnaStrand>], layout: StrandLayout) -> Recovered {
+    let mut strands: Vec<Option<DnaStrand>> = data.iter().map(|s| s.cloned()).collect();
+    if parity.is_empty() {
+        return Recovered { strands, failed: Vec::new() };
     }
-
     let packed = Packed::new(data, parity, layout);
-    let Ok(recovered) = packed.rs.decode_block(&packed.data, &packed.parity) else {
-        return as_they_are();
-    };
-    recovered.iter().enumerate().map(|(i, row)| Some(packed.unpack(i, row, data[i]))).collect()
+    let failed = packed.correct_stripes(data, &mut strands);
+    Recovered { strands, failed }
+}
+
+/// What error correction made of a file's data strands.
+#[derive(Debug, Clone)]
+pub struct Recovered {
+    /// One slot per data strand, `None` for one that was not read and could
+    /// not be restored.
+    pub strands: Vec<Option<DnaStrand>>,
+    /// Stripes that could not be corrected, whose strands are as they were
+    /// read. Every other strand is right as far as its parity can tell.
+    pub failed: Vec<FailedStripe>,
+}
+
+impl Recovered {
+    /// The failed stripes, to go after the error of a file that did not come
+    /// back; empty if there are none.
+    pub fn failures(&self) -> String {
+        const LISTED: usize = 3;
+        let mut text: String = self.failed.iter().take(LISTED).map(|stripe| format!("; {stripe}")).collect();
+        if self.failed.len() > LISTED {
+            text += &format!("; and {} more stripes", self.failed.len() - LISTED);
+        }
+        text
+    }
 }
 
 /// A file's strands as Reed-Solomon symbols, a row for each.
@@ -366,6 +472,26 @@ impl<'a> Packed<'a> {
         DnaStrand::new(unpack_bases(row, self.layout.rs_config.bases_per_symbol.max(1), len))
     }
 
+    /// Corrects every stripe that can be in `strands`, which has the data
+    /// strands as they were `read`, and says which cannot. A stripe that is
+    /// past correction says nothing about the others.
+    fn correct_stripes(&self, read: &[Option<&DnaStrand>], strands: &mut [Option<DnaStrand>]) -> Vec<FailedStripe> {
+        let stripes = self.stripes();
+        let mut failed = Vec::new();
+        for (stripe, (data, parity)) in stripes.iter().enumerate() {
+            match self.rs.decode_block(&self.data[data.clone()], &self.parity[parity.clone()]) {
+                Ok(rows) => rows.iter().zip(data.clone()).for_each(|(row, i)| strands[i] = Some(self.unpack(i, row, read[i]))),
+                Err(_) => {
+                    let here = |rows: &[Option<Vec<u8>>]| rows.iter().map(Option::is_some).collect::<Vec<bool>>();
+                    let (data_here, parity_here) = (here(&self.data[data.clone()]), here(&self.parity[parity.clone()]));
+                    let parity_count = self.layout.rs_config.parity_count;
+                    failed.push(FailedStripe::new(stripe, stripes.len(), data.start, data_here.into_iter(), parity_count, parity_here.into_iter()));
+                }
+            }
+        }
+        failed
+    }
+
     /// The data and the parity strands of each stripe.
     fn stripes(&self) -> Vec<(Range<usize>, Range<usize>)> {
         let (per_stripe, parity) = (self.rs.data_per_stripe(), self.layout.rs_config.parity_count);
@@ -405,7 +531,7 @@ pub fn consensus_then_rs_decode_with_retry<'a>(
     layout: impl Into<StrandLayout<'a>>,
     is_valid: impl FnMut(&[Option<DnaStrand>]) -> bool,
 ) -> Vec<Option<DnaStrand>> {
-    retry_decode_within(data_groups, parity_groups, layout, RetryLimit { work: RETRY_WORK, per_check: 0, spare: 0 }, is_valid).strands
+    retry_decode_within(data_groups, parity_groups, layout, RetryLimit { work: RETRY_WORK, per_check: 0, spare: 0 }, is_valid).recovered.strands
 }
 
 /// The work a failed read may spend on retries: about a minute on one core
@@ -448,11 +574,10 @@ pub struct RetryLimit {
 #[derive(Debug, Clone)]
 pub struct Retried {
     /// The strands that validated or, if none did, the ones decoded without
-    /// a retry.
-    pub strands: Vec<Option<DnaStrand>>,
+    /// a retry, and the stripes that could not be corrected at first.
+    pub recovered: Recovered,
     pub valid: bool,
-    /// Stripes that could not be corrected at first, of all there are.
-    pub failed_stripes: usize,
+    /// How many stripes the file has.
     pub stripes: usize,
     /// Retries made, each with other strands of a stripe marked as lost.
     pub tried: usize,
@@ -460,9 +585,16 @@ pub struct Retried {
     pub possible: usize,
 }
 
+impl Retried {
+    /// The same after `tried` retries, with the strands that validated.
+    fn with(self, strands: Vec<Option<DnaStrand>>, tried: usize) -> Self {
+        Self { recovered: Recovered { strands, ..self.recovered }, valid: true, tried, ..self }
+    }
+}
+
 impl std::fmt::Display for Retried {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match (self.stripes, self.failed_stripes) {
+        match (self.stripes, self.recovered.failed.len()) {
             (0, _) if self.possible == 0 => return write!(f, "there is no parity to correct it with"),
             (0, _) => write!(f, "there is no parity to correct it with")?,
             (_, 0) => write!(f, "no stripe had more damage than its parity can correct")?,
@@ -502,29 +634,27 @@ pub fn retry_decode_within<'a>(
     let no_parity = parity.iter().all(Option::is_none);
     if no_parity && limit.spare == 0 {
         let valid = is_valid(&as_read);
-        return Retried { strands: as_read, valid, failed_stripes: 0, stripes: 0, tried: 0, possible: 0 };
+        let recovered = Recovered { strands: as_read, failed: Vec::new() };
+        return Retried { recovered, valid, stripes: 0, tried: 0, possible: 0 };
     }
 
     // A stripe that is past correction says nothing about the others.
     let mut packed = Packed::new(&data, &parity, layout);
     let stripes = packed.stripes();
     let mut strands = as_read.clone();
-    let mut failed = Vec::new();
-    for (stripe, (data, parity)) in stripes.iter().enumerate() {
-        match packed.rs.decode_block(&packed.data[data.clone()], &packed.parity[parity.clone()]) {
-            Ok(rows) => rows.iter().zip(data.clone()).for_each(|(row, i)| strands[i] = Some(packed.unpack(i, row, as_read[i].as_ref()))),
-            Err(_) => failed.push(stripe),
-        }
-    }
+    let read: Vec<Option<&DnaStrand>> = as_read.iter().map(Option::as_ref).collect();
+    let failed_stripes = packed.correct_stripes(&read, &mut strands);
+    let failed: Vec<usize> = failed_stripes.iter().map(|failed| failed.stripe).collect();
     let stripes_with_parity = if no_parity { 0 } else { stripes.len() };
-    let mut retried = Retried { valid: false, failed_stripes: failed.len(), stripes: stripes_with_parity, tried: 0, possible: 0, strands };
-    if is_valid(&retried.strands) {
+    let recovered = Recovered { strands, failed: failed_stripes };
+    let mut retried = Retried { recovered, valid: false, stripes: stripes_with_parity, tried: 0, possible: 0 };
+    if is_valid(&retried.recovered.strands) {
         return Retried { valid: true, ..retried };
     }
     // A stripe whose strands changed places can come out as another codeword,
     // while a codec that finds their order in them needs no correction.
-    if as_read != retried.strands && is_valid(&as_read) {
-        return Retried { strands: as_read, valid: true, ..retried };
+    if as_read != retried.recovered.strands && is_valid(&as_read) {
+        return retried.with(as_read, 0);
     }
 
     // The least certain strands of each stripe first.
@@ -558,7 +688,7 @@ pub fn retry_decode_within<'a>(
 
     // Each failed stripe on its own, as long as there are several: enough of
     // its parity has to agree with the result.
-    let mut found = retried.strands.clone();
+    let mut found = retried.recovered.strands.clone();
     let mut budget = Budget { tried: 0, spent: 0, limit: limit.work };
     let mut open = failed.clone();
     if failed.len() > 1 {
@@ -575,7 +705,7 @@ pub fn retry_decode_within<'a>(
         });
         if open.is_empty() {
             if is_valid(&found) {
-                return Retried { strands: found, valid: true, tried: budget.tried, ..retried };
+                return retried.with(found, budget.tried);
             }
             open = failed;
         }
@@ -602,12 +732,12 @@ pub fn retry_decode_within<'a>(
         (is_valid(&found), limit.per_check)
     });
     if valid {
-        return Retried { strands: found, valid, tried: budget.tried, ..retried };
+        return retried.with(found, budget.tried);
     }
 
     // More strands are wrong than were left out, or the reads do not show
     // which. Any set without them will do if it is large enough.
-    let all = if retried.failed_stripes > 0 { &retried.strands } else { &as_read };
+    let all = if retried.recovered.failed.is_empty() { &as_read } else { &retried.recovered.strands };
     let mut arrived: Vec<usize> = (0..all.len()).filter(|&i| all[i].is_some()).collect();
     let most = (arrived.len() + limit.spare).saturating_sub(all.len());
     if most >= 2 {
@@ -627,7 +757,7 @@ pub fn retry_decode_within<'a>(
                 some[arrived[at]] = None;
             }
             if is_valid(&some) {
-                return Retried { strands: some, valid: true, tried: budget.tried, ..retried };
+                return retried.with(some, budget.tried);
             }
         }
     }
@@ -890,7 +1020,7 @@ impl RepairPipeline {
         let slots: Vec<Option<&DnaStrand>> = strands.iter().map(Option::as_ref).collect();
         let parity_slots: Vec<Option<&DnaStrand>> = parity.iter().map(Some).collect();
         let recovered: Vec<DnaStrand> =
-            rs_decode_slots(&slots, &parity_slots, self.config.rs_config.into()).into_iter().flatten().collect();
+            rs_decode_slots(&slots, &parity_slots, self.config.rs_config.into()).strands.into_iter().flatten().collect();
         stats.rs_recovered_count = recovered.len() - stats.post_consensus_count;
         (recovered, stats)
     }
@@ -924,7 +1054,7 @@ mod tests {
         let some = run(4_080 * 17, 0);
         assert_eq!((some.tried, some.possible), (17, 130));
         assert!(some.to_string().contains("decoded 17 more times") && some.to_string().contains("of 130 possible"), "{some}");
-        assert_eq!(some.strands, all.strands);
+        assert_eq!(some.recovered.strands, all.recovered.strands);
         // Without four strands nothing is left to disagree, and only the
         // whole file can tell. That check is work too.
         let costly = run(4_080 * 130 + 5_000_000, 1_000_000).tried;
@@ -979,7 +1109,7 @@ mod tests {
             got.iter().zip(&strands).all(|(got, strand)| got.as_ref() == Some(strand))
         });
         assert!(retried.valid, "{retried}");
-        assert_eq!((retried.failed_stripes, retried.stripes), (1, 13));
+        assert_eq!((retried.recovered.failed.len(), retried.stripes), (1, 13));
         assert!(retried.tried <= 4 * 256 && checks <= 256, "{} retries, {checks} checks", retried.tried);
     }
 
@@ -1005,7 +1135,7 @@ mod tests {
             got.iter().zip(&strands).all(|(got, strand)| got.as_ref() == Some(strand))
         });
         assert!(retried.valid, "{retried}");
-        assert_eq!((retried.failed_stripes, retried.stripes, checks), (2, 3, 2));
+        assert_eq!((retried.recovered.failed.len(), retried.stripes, checks), (2, 3, 2));
     }
 
     #[test]
@@ -1139,7 +1269,7 @@ mod tests {
             let mut data = as_slots(&strands);
             lost.iter().for_each(|&i| data[i] = None);
             let layout = StrandLayout::new(config, &lengths);
-            assert_eq!(rs_decode_slots(&as_refs(&data), &as_refs(&parity), layout), as_slots(&strands), "without {lost:?}");
+            assert_eq!(rs_decode_slots(&as_refs(&data), &as_refs(&parity), layout).strands, as_slots(&strands), "without {lost:?}");
         }
     }
 
@@ -1182,8 +1312,53 @@ mod tests {
             let mut data = as_slots(&strands);
             let longer: Vec<Nucleotide> = strands[2].bases().iter().copied().chain([Nucleotide::T]).collect();
             data[2] = Some(DnaStrand::new(longer));
-            assert_eq!(rs_decode_slots(&as_refs(&data), &as_refs(&parity), config.into()), as_slots(&strands));
+            assert_eq!(rs_decode_slots(&as_refs(&data), &as_refs(&parity), config.into()).strands, as_slots(&strands));
         }
+    }
+
+    /// Four stripes of 252 strands and one of 12, at parity 4. One stripe
+    /// lost 5 strands, and the damage in the others is within their parity.
+    /// All of it used to be given up.
+    #[test]
+    fn one_stripe_past_correction_does_not_undo_the_others() {
+        let mut rng = StableRng::seed_from_u64(8);
+        let strands: Vec<DnaStrand> = (0..1_020).map(|_| random_strand(&mut rng, 24)).collect();
+        let config = RsConfig::new(4).with_bases_per_symbol(4);
+        let mut parity = as_slots(&parity_of(&strands, config));
+        let mut data = as_slots(&strands);
+        for lost in [3, 100, 251, 252, 300, 301, 302, 600, 1_019] {
+            data[lost] = None;
+        }
+        parity[4] = None;
+        data[700] = Some(random_strand(&mut rng, 24));
+        let recovered = rs_decode_slots(&as_refs(&data), &as_refs(&parity), config.into());
+        for (i, strand) in recovered.strands.iter().enumerate() {
+            let expected = if (252..504).contains(&i) { &data[i] } else { &Some(strands[i].clone()) };
+            assert_eq!(strand, expected, "strand {i}");
+        }
+        let stripe = FailedStripe { stripe: 1, of: 5, strands: 252..504, missing: vec![252, 300, 301, 302], parity: 4, missing_parity: 1 };
+        assert_eq!(recovered.failed, [stripe]);
+        assert_eq!(
+            recovered.failures(),
+            "; Reed-Solomon stripe 2 of 5 (data strands 252 to 503, from 0) could not be corrected: \
+             5 of its strands are missing (data 252, 300, 301, 302; 1 of parity) with 4 parity strands"
+        );
+    }
+
+    #[test]
+    fn a_failed_stripe_says_what_is_wrong_with_it() {
+        let stripe = FailedStripe { stripe: 0, of: 1, strands: 0..40, missing: vec![], parity: 4, missing_parity: 0 };
+        assert!(stripe.to_string().ends_with("corrected: more than 2 of the strands are wrong with 4 parity strands"), "{stripe}");
+        let stripe = FailedStripe { missing: vec![7], ..stripe };
+        assert!(stripe.to_string().ends_with("1 of its strands are missing (data 7) and more than 1 of the others are wrong with 4 parity strands"), "{stripe}");
+        let stripe = FailedStripe { missing: (0..12).collect(), ..stripe };
+        assert!(stripe.to_string().contains("(data 0, 1, 2, 3, 4, 5, 6, 7 and 4 more) with 4"), "{stripe}");
+        // All the parity lost, and one strand it was needed for.
+        let mut data = vec![Some(random_strand(&mut StableRng::seed_from_u64(1), 8)); 3];
+        data[1] = None;
+        let recovered = rs_decode_slots(&as_refs(&data), &[None, None], RsConfig::new(2).into());
+        assert_eq!((recovered.strands, recovered.failed.len()), (data, 1));
+        assert_eq!((&recovered.failed[0].missing[..], recovered.failed[0].missing_parity), (&[1][..], 2));
     }
 
     /// Without the lengths, a last strand shorter than the rest stays as it
@@ -1244,7 +1419,7 @@ mod tests {
         data[3] = Some(DnaStrand::from_str("CATGGATCCAGA").unwrap());
         let parity: Vec<Option<DnaStrand>> = parity.into_iter().map(Some).collect();
         let config = RsConfig::new(4).with_bases_per_symbol(4);
-        assert_eq!(rs_decode_slots(&as_refs(&data), &as_refs(&parity), config.into()), as_slots(&strands));
+        assert_eq!(rs_decode_slots(&as_refs(&data), &as_refs(&parity), config.into()).strands, as_slots(&strands));
     }
 
     #[test]

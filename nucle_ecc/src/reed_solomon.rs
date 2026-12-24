@@ -381,21 +381,29 @@ impl ReedSolomon {
         received: &[Option<Vec<u8>>],
         parity: &[Option<Vec<u8>>],
     ) -> Result<Vec<Vec<u8>>, RsError> {
-        let n = self.config.parity_count;
-
-        if n == 0 {
-            return received.iter().enumerate().map(|(i, s)| {
-                s.clone().ok_or(RsError::TooManyErrors { errors: i + 1, parity: 0 })
-            }).collect();
-        }
-        self.check_parity()?;
-
         let mut result = Vec::with_capacity(received.len());
-        let mut parity_chunks = parity.chunks(n);
-        for data_chunk in received.chunks(self.data_per_stripe()) {
-            result.extend(self.decode_stripe(data_chunk, parity_chunks.next().unwrap_or(&[]))?);
+        for stripe in self.decode_stripes(received, parity) {
+            result.extend(stripe?);
         }
         Ok(result)
+    }
+
+    /// [`Self::decode_block`] for each stripe on its own: one that cannot be
+    /// corrected says nothing about the others.
+    pub fn decode_stripes(&self, received: &[Option<Vec<u8>>], parity: &[Option<Vec<u8>>]) -> Vec<Result<Vec<Vec<u8>>, RsError>> {
+        let n = self.config.parity_count;
+        let mut parity_chunks = parity.chunks(n.max(1));
+        received
+            .chunks(self.data_per_stripe())
+            .map(|data| {
+                self.check_parity()?;
+                if n == 0 {
+                    let missing = data.iter().filter(|s| s.is_none()).count();
+                    return data.iter().cloned().collect::<Option<_>>().ok_or(RsError::TooManyErrors { errors: missing, parity: 0 });
+                }
+                self.decode_stripe(data, parity_chunks.next().unwrap_or(&[]))
+            })
+            .collect()
     }
 
     /// Decode one stripe using combined error-and-erasure Reed-Solomon

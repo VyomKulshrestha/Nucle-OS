@@ -253,7 +253,8 @@ pub fn decode(
 ) -> Result<Vec<u8>, String> {
     let (strands, codec): (Vec<DnaStrand>, Box<dyn DnaCodec>) = match stored.layout() {
         BlockLayout::Hedges => {
-            (hedges_rebuild_data_strands(data_groups, parity_groups, parity_count), Box::new(HedgesCodec::new(HedgesConfig::default())))
+            let recovered = hedges_rebuild_data_strands(data_groups, parity_groups, parity_count);
+            (recovered.strands.into_iter().flatten().collect(), Box::new(HedgesCodec::new(HedgesConfig::default())))
         }
         BlockLayout::Ternary => {
             let codec = TernaryCodec::default_codec();

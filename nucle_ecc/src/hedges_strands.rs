@@ -7,6 +7,7 @@
 
 use crate::consensus::build_consensus_with_length;
 use crate::parallel::parallel_map;
+use crate::pipeline::{rs_decode_rows, Recovered};
 use crate::reed_solomon::{ReedSolomon, RsConfig, MAX_PARITY};
 use nucle_codec::base::DnaStrand;
 use nucle_codec::hedges::{HedgesCodec, HedgesConfig, RepairStats};
@@ -81,7 +82,7 @@ const HEDGES_PER_READ_MIN_SHARE: f64 = 0.25;
 /// reads, decoded with each base's edit costs set by how strongly the reads
 /// agreed on it ([`HedgesCodec::decode_consensus`]); then Reed-Solomon over
 /// the data bytes restores whatever is still missing or wrong. Positions
-/// nothing could restore are left out, so the codec reports them.
+/// nothing could restore are `None`, so the codec reports them.
 ///
 /// Reads noisier than HEDGES can follow one at a time (Nanopore-grade,
 /// about 7% error) make every per-read search run to its limit, so the
@@ -93,24 +94,18 @@ pub fn hedges_rebuild_data_strands(
     data_groups: &[Vec<DnaStrand>],
     parity_groups: &[Vec<DnaStrand>],
     parity_per_stripe: usize,
-) -> Vec<DnaStrand> {
+) -> Recovered {
     let hedges = HedgesCodec::new(HedgesConfig::default());
     let groups: Vec<&[DnaStrand]> = data_groups.iter().chain(parity_groups).map(Vec::as_slice).collect();
     let mut rows = hedges_decode_rows(&groups);
     let parity_rows = rows.split_off(data_groups.len());
-    let data_rows = rows;
-    let rows = if parity_rows.is_empty() {
-        data_rows
+    let (rows, failed) = if parity_rows.is_empty() {
+        (rows, Vec::new())
     } else {
-        match ReedSolomon::new(RsConfig::new(parity_per_stripe)).decode_block(&data_rows, &parity_rows) {
-            Ok(rows) => rows.into_iter().map(Some).collect(),
-            Err(_) => data_rows,
-        }
+        rs_decode_rows(&rows, &parity_rows, RsConfig::new(parity_per_stripe))
     };
-    rows.iter()
-        .enumerate()
-        .filter_map(|(i, row)| Some(hedges.strand_for(u16::try_from(i).ok()?, row.as_ref()?)))
-        .collect()
+    let strands = rows.iter().enumerate().map(|(i, row)| Some(hedges.strand_for(u16::try_from(i).ok()?, row.as_ref()?))).collect();
+    Recovered { strands, failed }
 }
 
 /// Each HEDGES strand's payload from its reads, where `groups[i]` holds the

@@ -197,10 +197,7 @@ fn rebuild_hedges(reads: &[DnaStrand], entry: &FileEntry, header_parity: usize) 
         per_stripe.push(0);
     }
     per_stripe.into_iter().find_map(|p| {
-        let strands = hedges_rebuild_data_strands(data_groups, parity_groups, p);
-        if strands.len() != data {
-            return None;
-        }
+        let strands: Vec<DnaStrand> = hedges_rebuild_data_strands(data_groups, parity_groups, p).strands.into_iter().collect::<Option<_>>()?;
         let bytes = codec.decode(&StrandCollection::from_strands(strands, entry.size as usize)).ok()?;
         (Sha256::digest(&bytes)[..4] == entry.hash_prefix).then_some(bytes)
     })

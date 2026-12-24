@@ -1446,6 +1446,16 @@ noise):
 | 1 MB | Yin-Yang | 495 s, 0.09 s | 21.8 s, 0.19 s |
 | 950 KB | HEDGES (inner code on 4 threads) | 442 s, 2.6 s | 28.6 s, 4.8 s |
 
+**One stripe past correction used to discard the others.** A file of more
+than 252 data strands at parity 4 has several stripes, each corrected on its
+own. When one had lost more than its parity covers, the correction of all of
+them was thrown away. What was corrected is kept now, for HEDGES files and
+blocks as well as for the codecs whose strands are voted
+(`pipeline::Recovered`). Such a file can still only be read if its codec has
+strands to spare, as Fountain has. Otherwise the error says why it could not:
+which stripes of how many, and which of their strands are missing, or that too
+many of them are wrong.
+
 **Parity could not restore a file that lost every full-length strand.** A
 restored strand comes out in whole symbols of 4 bases and has to be cut to
 the length it was written with. That was taken from the data strands that

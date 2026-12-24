@@ -30,7 +30,8 @@ use nucle_ecc::hedges_strands::{hedges_decode_rows, hedges_parity_strands, hedge
 use nucle_ecc::reed_solomon::{ReedSolomon, RsConfig};
 use nucle_ecc::parallel::parallel_map;
 use nucle_ecc::pipeline::{
-    compute_error_distribution, pack_bases, retry_decode_within, vote_groups_of_lengths, RecoveryManifest, RetryLimit, StrandLayout, RETRY_WORK,
+    compute_error_distribution, pack_bases, retry_decode_within, vote_groups_of_lengths, Recovered, RecoveryManifest, RetryLimit, StrandLayout,
+    RETRY_WORK,
 };
 use nucle_index::primer::{PrimerLibrary, PrimerPair};
 use nucle_index::crispr_sim::{CrisprSimulator, CrisprConfig};
@@ -1531,9 +1532,8 @@ impl NucleOS {
         let consensus_method = if codec_kind == CodecKind::Hedges { "hedges-per-read-vote" } else { "majority-vote" };
         // What was tried, for the error when the file does not come back.
         let mut retries = String::new();
-        // One slot per data strand, empty where nothing could be restored.
-        let decoded_slots: Vec<Option<DnaStrand>> = if codec_kind == CodecKind::Hedges {
-            hedges_rebuild_data_strands(&dense_data_groups, &dense_parity_groups, dna_file.rs_parity_per_stripe).into_iter().map(Some).collect()
+        let recovered: Recovered = if codec_kind == CodecKind::Hedges {
+            hedges_rebuild_data_strands(&dense_data_groups, &dense_parity_groups, dna_file.rs_parity_per_stripe)
         } else {
             let rs_config = match dna_file.parity_strand_count {
                 0 => RsConfig::new(0),
@@ -1552,23 +1552,24 @@ impl NucleOS {
             if !retried.valid {
                 retries = format!("; {retried}");
             }
-            retried.strands
+            retried.recovered
         };
 
         // Real per-position signal: where correction actually changed bases,
         // derived from the strands themselves rather than a profile estimate.
-        let corrected: Vec<DnaStrand> = decoded_slots.iter().map(|s| s.clone().unwrap_or_else(|| DnaStrand::new(Vec::new()))).collect();
+        let failures = recovered.failures();
+        let corrected: Vec<DnaStrand> = recovered.strands.iter().map(|s| s.clone().unwrap_or_else(|| DnaStrand::new(Vec::new()))).collect();
         let observed_error_distribution = compute_error_distribution(&pre_correction_strands, &corrected);
 
-        let decoded_strands: Vec<DnaStrand> = decoded_slots.into_iter().flatten().collect();
+        let decoded_strands: Vec<DnaStrand> = recovered.strands.into_iter().flatten().collect();
         if decoded_strands.is_empty() {
-            return Err("no data strands after ECC decode".into());
+            return Err(format!("no data strands after ECC decode{failures}"));
         }
 
         let recovered_strands_count = decoded_strands.len();
         let collection = StrandCollection::from_strands(decoded_strands, dna_file.size);
         let decoded = codec.decode(&collection)
-            .map_err(|e| format!("codec decoding failed: {}{}", e, retries))?;
+            .map_err(|e| format!("codec decoding failed: {e}{failures}{retries}"))?;
 
         // ── Verify content hash
         let mut hasher = Sha256::new();
@@ -1613,8 +1614,8 @@ impl NucleOS {
 
         if !ecc_success {
             return Err(format!(
-                "content hash mismatch: data may be corrupted (expected {:?}, got {:?}){}",
-                &dna_file.content_hash, &recovered_hash, retries
+                "content hash mismatch: data may be corrupted (expected {:?}, got {:?}){failures}{retries}",
+                &dna_file.content_hash, &recovered_hash
             ));
         }
 
