@@ -1001,6 +1001,9 @@ fn archive_with_fallback() returns Result<DnaFile, Str> {
   just Result-shaped as originally built; a still-wrapped
   `Result`-shaped expression; an enum-shaped expression; or a
   `Pool<...>`-shaped expression.
+  A pool that the pattern binds is one there like any other: `Has(p) =>
+  store "a.txt" into p` stores into the pool that was put in, whatever the
+  program calls `p`.
 - **Composability with `?` and nested `match`**: a `match`'s scrutinee
   can itself be another `match` expression (`match (match a {...}) {...}`
   ), and `?` applies directly to a `match` expression's own result

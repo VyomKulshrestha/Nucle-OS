@@ -865,18 +865,9 @@ impl TypeChecker {
                     self.check_closures(&mut binding.expr, binding.span);
                 }
             }
-            Declaration::Operation(Operation::Store(store)) => {
-                self.note_voids(&store.file, &store.pool, store.span);
-                self.check_store(store);
-            }
-            Declaration::Operation(Operation::Retrieve(retrieve)) => {
-                self.note_void(&retrieve.pool, Role::Pool, retrieve.span);
-                self.check_retrieve(retrieve);
-            }
-            Declaration::Operation(Operation::Delete(delete)) => {
-                self.note_voids(&delete.file, &delete.pool, delete.span);
-                self.check_delete(delete);
-            }
+            Declaration::Operation(Operation::Store(store)) => self.check_store(store),
+            Declaration::Operation(Operation::Retrieve(retrieve)) => self.check_retrieve(retrieve),
+            Declaration::Operation(Operation::Delete(delete)) => self.check_delete(delete),
             Declaration::Operation(Operation::Assert(assert)) => {
                 self.check_closures(&mut assert.condition, assert.span);
                 self.check_assert(assert);
@@ -1704,8 +1695,7 @@ impl TypeChecker {
         }
 
         self.check_type_names(&binding.annotation, binding.span);
-        self.check_operations(&binding.expr);
-        self.note_voids_in(&binding.expr, binding.span);
+        self.check_operations(&binding.expr, binding.span);
         let before = self.report.diagnostics.len();
         self.check_binding_type(binding);
         // A run binds the name to whatever there is. Where 1.0 let a value pass
@@ -1727,42 +1717,57 @@ impl TypeChecker {
         self.bindings.get(&binding.name).is_some_and(|bound| bound.span == binding.span && bound.annotation == binding.annotation)
     }
 
-    /// Checks every operation written anywhere in `expr` the way the
-    /// statement form of the same operation is checked: its pool is
-    /// declared, a `delete` is confirmed, a `store`'s options make sense.
+    /// Checks every operation written anywhere in `expr`, which the `let` at
+    /// `span` binds, the way the statement form of the same operation is
+    /// checked: its pool is declared, or bound by the pattern of an arm around
+    /// it, a `delete` is confirmed, a `store`'s options make sense.
     /// Working out an expression's type does not visit every operation in
     /// it (an argument's type can be known without looking inside it), so
     /// this walk is separate and matches every form of expression, with no
     /// catch-all arm: a new one does not compile until it says here where
     /// its operations are.
-    fn check_operations(&mut self, expr: &Expr) {
+    fn check_operations(&mut self, expr: &Expr, span: Span) {
         match expr {
             Expr::StoreExpr(op) => self.check_store(op),
             Expr::DeleteExpr(op) => self.check_delete(op),
             Expr::RetrieveExpr(op) => self.check_retrieve(op),
             // `infer_expr` checks the pool each of these reads, and their
             // confirmations are part of the binding's (`effects::check`).
-            Expr::SimulatePool { .. } | Expr::SynthesizePool { .. } | Expr::SequencePool { .. } => {}
+            Expr::SimulatePool { pool, .. } | Expr::SynthesizePool { source: pool, .. } | Expr::SequencePool { source: pool, .. } => self.note_void(pool, Role::Pool, span),
             Expr::Variable(_) | Expr::StringLiteral(_) | Expr::Number(_) => {}
             // A closure's body is a block of its own, which `check_closures`
             // checks declaration by declaration.
             Expr::Closure { .. } => {}
-            Expr::FunctionCall { name: _, args, explicit_type_args: _ } => args.iter().for_each(|arg| self.check_operations(arg)),
-            Expr::Chain { op: _, terms } => terms.iter().for_each(|term| self.check_operations(term)),
+            Expr::FunctionCall { name: _, args, explicit_type_args: _ } => args.iter().for_each(|arg| self.check_operations(arg, span)),
+            Expr::Chain { op: _, terms } => terms.iter().for_each(|term| self.check_operations(term, span)),
             Expr::BinaryOp { op: _, left, right } => {
-                self.check_operations(left);
-                self.check_operations(right);
+                self.check_operations(left, span);
+                self.check_operations(right, span);
             }
-            Expr::Not(inner) | Expr::Try(inner) | Expr::Ok(inner) | Expr::Err(inner) => self.check_operations(inner),
+            Expr::Not(inner) | Expr::Try(inner) | Expr::Ok(inner) | Expr::Err(inner) => self.check_operations(inner, span),
             Expr::EnumConstruct { enum_name: _, variant: _, payload } => {
                 if let Some(inner) = payload {
-                    self.check_operations(inner);
+                    self.check_operations(inner, span);
                 }
             }
             Expr::Match { scrutinee, arms } => {
-                self.check_operations(scrutinee);
-                arms.iter().for_each(|arm| self.check_operations(&arm.body));
+                self.check_operations(scrutinee, span);
+                // What the patterns bind is only worked out for operations.
+                if arms.iter().any(|arm| has_operation(&arm.body)) {
+                    self.check_operations_in_arms(scrutinee, arms, span);
+                }
             }
+        }
+    }
+
+    #[inline(never)]
+    fn check_operations_in_arms(&mut self, scrutinee: &Expr, arms: &[MatchArm], span: Span) {
+        let variants = if arms.iter().any(|arm| arm.binding.is_some()) { self.variants_of(scrutinee, span) } else { Vec::new() };
+        for arm in arms {
+            let around = self.in_scope();
+            self.bind_arm(arm, &variants);
+            self.check_operations(&arm.body, span);
+            self.back_to(around);
         }
     }
 
@@ -4609,40 +4614,8 @@ impl TypeChecker {
         self.note_void(pool, Role::Pool, span);
     }
 
-    /// The same for all that is in `expr`, which the `let` at `span` binds,
-    /// under the names that the arms around it bind.
-    fn note_voids_in(&mut self, expr: &Expr, span: Span) {
-        if !has_operation(expr) {
-            return;
-        }
-        match expr {
-            Expr::StoreExpr(op) => self.note_voids(&op.file, &op.pool, op.span),
-            Expr::DeleteExpr(op) => self.note_voids(&op.file, &op.pool, op.span),
-            Expr::RetrieveExpr(op) => self.note_void(&op.pool, Role::Pool, op.span),
-            Expr::SimulatePool { pool, .. } | Expr::SynthesizePool { source: pool, .. } | Expr::SequencePool { source: pool, .. } => self.note_void(pool, Role::Pool, span),
-            Expr::FunctionCall { args, .. } => args.iter().for_each(|arg| self.note_voids_in(arg, span)),
-            Expr::Chain { terms, .. } => terms.iter().for_each(|term| self.note_voids_in(term, span)),
-            Expr::BinaryOp { left, right, .. } => {
-                self.note_voids_in(left, span);
-                self.note_voids_in(right, span);
-            }
-            Expr::Not(inner) | Expr::Try(inner) | Expr::Ok(inner) | Expr::Err(inner) => self.note_voids_in(inner, span),
-            Expr::EnumConstruct { payload, .. } => payload.iter().for_each(|inner| self.note_voids_in(inner, span)),
-            Expr::Match { scrutinee, arms } => {
-                self.note_voids_in(scrutinee, span);
-                let variants = if arms.iter().any(|arm| arm.binding.is_some()) { self.variants_of(scrutinee, Span::default()) } else { Vec::new() };
-                for arm in arms {
-                    let around = self.in_scope();
-                    self.bind_arm(arm, &variants);
-                    self.note_voids_in(&arm.body, span);
-                    self.back_to(around);
-                }
-            }
-            Expr::Variable(_) | Expr::StringLiteral(_) | Expr::Number(_) | Expr::Closure { .. } => {}
-        }
-    }
-
     fn check_store(&mut self, store: &StoreOp) {
+        self.note_voids(&store.file, &store.pool, store.span);
         self.check_given_twice(&store.options.given_twice);
         let effect = operation_effect(&Operation::Store(store.clone()));
         if effect == Effect::Synthesis && !store.simulate {
@@ -4772,6 +4745,7 @@ impl TypeChecker {
     }
 
     fn check_delete(&mut self, delete: &DeleteOp) {
+        self.note_voids(&delete.file, &delete.pool, delete.span);
         if !self.is_pool(&delete.pool) {
             self.report.error(delete.span, "E-DELETE-POOL-UNDECLARED", format!("delete target pool {}", self.undeclared_pool(&delete.pool, delete.span)));
         }
@@ -4784,6 +4758,7 @@ impl TypeChecker {
     }
 
     fn check_retrieve(&mut self, retrieve: &RetrieveOp) {
+        self.note_void(&retrieve.pool, Role::Pool, retrieve.span);
         if !self.is_pool(&retrieve.pool) {
             self.report.error(retrieve.span, "E-RETRIEVE-POOL-UNDECLARED", format!("retrieve source pool {}", self.undeclared_pool(&retrieve.pool, retrieve.span)));
         }

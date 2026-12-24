@@ -251,10 +251,11 @@ fn prelude() -> String {
     let mut out = format!(
         "pool p0: DnaPool {{ codec: Ternary, redundancy: 2x, profile: Illumina }}\npool p1: DnaPool {{ codec: Ternary, redundancy: 2x, profile: Illumina }}\n\
          strand st: Strand = \"{STRAND}\"\nseq sq: Sequence = \"{SEQUENCE}\"\n\
-         enum Side {{ Left, Right }}\nenum Task {{ Runs(Fn() -> Void), Says(Str), Idle }}\n\
+         enum Side {{ Left, Right }}\nenum Holds {{ It(Pool<Illumina>), Not }}\nenum Task {{ Runs(Fn() -> Void), Says(Str), Idle }}\n\
          let noisy: Pool<Nanopore> = simulate p0 under Nanopore\nlet good: Pool<Recovered> = consensus_vote(noisy, coverage: 10x)\n\
          store \"f0.txt\" into p0\nstore \"f1.txt\" into p1\n\
          fn quiet() returns Void {{ }}\nfn says(s: Str) returns Void {{ }}\nfn wipe() returns Void {{ {DELETES} }}\nfn puts() returns Void {{ store \"f2.txt\" into p1 }}\n\
+         fn pooled() returns Result<Pool<Illumina>, Str> {{ let r: Result<Pool<Illumina>, Str> = Ok(p0) }}\n\
          fn kept() returns Result<DnaFile, Str> {{ let r: Result<DnaFile, Str> = store \"f3.txt\" into p1 }}\n\
          fn gone() returns Result<Void, Str> {{ let r: Result<Void, Str> = {DELETES} }}\n\
          fn makes() returns Fn() -> Void {{ let k: Fn() -> Void = fn() -> Void {{ {DELETES} }} }}\n\
@@ -408,6 +409,13 @@ impl Writer {
             return Some((String::new(), "Task".to_string(), format!("match Side::Left {{ Left => Task::Says({condition}), Right => Task::Idle }}")));
         }
         let (needs, ty, value) = self.value(kind)?;
+        // An operation in an arm can be on the pool that the pattern binds, and
+        // under the name of another.
+        if matches!(kind, Kind::StoreValue | Kind::SimulatedStoreValue | Kind::DeleteValue | Kind::RetrieveValue | Kind::SimulatePool | Kind::SynthesizePool | Kind::SequencePool) && self.chance(0.4) {
+            let name = self.pick(&["held", "p1"]);
+            let (of, binds, other) = self.pick(&[("Holds::It(p0)", "It", "Not"), ("pooled()", "Ok", "Err(why)")]);
+            return Some((needs, ty, format!("match {of} {{ {binds}({name}) => {}, {other} => {value} }}", value.replace("p0", name))));
+        }
         let (_, other_ty, other) = self.value(kind)?;
         // The arms have to agree on the type.
         let other = if other_ty == ty && kind != Kind::Variable { other } else { value.clone() };

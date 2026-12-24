@@ -342,8 +342,8 @@ failed test. It runs two sets of programs:
   1,042 stores and 159 deletes.
 
 A longer run of 5,833 programs (`NSL_SOUNDNESS_PROGRAMS=5000`) on 24
-December 2026 accepted 2,857, ran 18,556 stores and 2,890 deletes, and broke
-no promise. The reports are also close to exact: of the 19,083 top-level
+December 2026 accepted 2,857, ran 18,555 stores and 2,896 deletes, and broke
+no promise. The reports are also close to exact: of the 19,088 top-level
 declarations that ran an operation, 601 were reported with a worse effect
 than they performed. The rules allow that: a closure the analysis cannot
 trace may do anything, every arm counts whether it runs or not, and a run

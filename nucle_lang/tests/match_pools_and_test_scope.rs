@@ -195,3 +195,72 @@ fn a_pool_in_a_body_is_not_the_programs() {
         assert!(!steps.iter().any(|step| step.to_string().contains("retrieve from v")), "{steps:?}");
     }
 }
+
+/// An arm can do something with the pool its pattern binds, which is the one
+/// that was put there: not one of that name that the program declares.
+#[test]
+fn an_arm_stores_in_and_deletes_from_the_pool_its_pattern_binds() {
+    let dir = std::env::temp_dir().join(format!("nucle_pattern_pools_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for file in ["a.txt", "b.txt"] {
+        std::fs::write(dir.join(file), file).unwrap();
+    }
+    let start = "pool hot: DnaPool { codec: Ternary, redundancy: 3x, profile: Illumina }
+pool cold: DnaPool { codec: Ternary, redundancy: 3x, profile: Illumina }
+enum Of { Has(Pool<Illumina>), Not }
+fn quiet() returns Void { }
+fn kept() returns Result<Pool<Illumina>, Str> { let r: Result<Pool<Illumina>, Str> = Ok(hot) }
+fn wipe(p: Pool<Illumina>) returns Void { delete \"a.txt\" from p confirm physical_key }
+store \"a.txt\" into hot
+store \"a.txt\" into cold
+";
+    for name in ["p", "cold"] {
+        for (body, did) in [
+            ("let o: Of = Of::Has(hot)\nlet r: Result<DnaFile, Str> = match o { Has(P) => store \"b.txt\" into P, Not => Err(\"no\") }\n", "store hot/b.txt"),
+            ("let o: Of = Of::Has(hot)\nlet r: Result<Void, Str> = match o { Has(P) => delete \"a.txt\" from P confirm physical_key, Not => Err(\"no\") }\n", "delete hot/a.txt"),
+            ("let r: Result<DnaFile, Str> = match kept() { Ok(P) => store \"b.txt\" into P, Err(why) => Err(why) }\n", "store hot/b.txt"),
+            // In a function, a closure and an arm of another.
+            ("fn f(o: Of) returns Void { let r: Result<DnaFile, Str> = match o { Has(P) => store \"b.txt\" into P, Not => Err(\"no\") } }\nlet x: Void = f(Of::Has(hot))\n", "store hot/b.txt"),
+            ("let k: Fn(Of) -> Void = fn(o: Of) -> Void { let r: Result<Void, Str> = match o { Has(P) => delete \"a.txt\" from P confirm physical_key, Not => Err(\"no\") } }\nlet x: Void = k(Of::Has(hot))\n", "delete hot/a.txt"),
+            ("let r: Result<DnaFile, Str> = match kept() { Ok(P) => match Of::Has(P) { Has(q) => store \"b.txt\" into q, Not => Err(\"no\") }, Err(why) => Err(why) }\n", "store hot/b.txt"),
+            ("let s: Result<DnaFile, Str> = store \"b.txt\" into cold\nlet r: Result<DnaFile, Str> = match s { Ok(f) => match kept() { Ok(P) => store f into P, Err(why) => Err(why) }, Err(why) => Err(why) }\n", "store cold/b.txt, store hot/b.txt"),
+            ("let o: Of = Of::Has(hot)\nlet r: Void = match o { Has(P) => retrieve from P, Not => quiet() }\n", ""),
+        ] {
+            let source = format!("{start}{}", body.replace("(P)", &format!("({name})")).replace(" P", &format!(" {name}")));
+            assert_eq!(errors(&source), Vec::<String>::new(), "{source}");
+            // The plan has it, and so has the run, which reports what it did.
+            let planned: Vec<String> = nucle_lang::compile_for_simulation(&source)
+                .unwrap()
+                .steps
+                .iter()
+                .filter_map(|step| match step.operation() {
+                    nucle_lang::SimulationStep::Store { file, pool, .. } => Some(format!("store {pool}/{}", file.rsplit('/').next().unwrap())),
+                    nucle_lang::SimulationStep::Delete { file, pool, .. } => Some(format!("delete {pool}/{file}")),
+                    _ => None,
+                })
+                .skip(2)
+                .collect();
+            assert_eq!(planned.join(", "), did, "{source}");
+            let mut os = nucle_vfs::syscall::NucleOS::new(2);
+            nucle_lang::execute_program(&mut os, &mut nucle_lang::compile(&source).unwrap(), &dir).unwrap_or_else(|why| panic!("{why}\n{source}"));
+            let trace = nucle_lang::take_run_trace();
+            assert!(trace.faults.is_empty(), "{:?}\n{source}", trace.faults);
+            let seen: Vec<String> = trace.effects.iter().skip(2).map(|seen| format!("{} {}", if seen.effect == nucle_lang::Effect::Destructive { "delete" } else { "store" }, seen.target)).collect();
+            assert_eq!(seen.join(", "), did, "{source}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    // It is held to all that any other is.
+    for (body, says) in [
+        ("let o: Of = Of::Has(hot)\nlet r: Result<Void, Str> = match o { Has(p) => delete \"a.txt\" from p, Not => Err(\"no\") }\n", "E-DELETE-UNCONFIRMED"),
+        ("fn held(k: Fn() -> Void confirm hardware) returns Void { let x: Void = k() }\nfn f(o: Of) returns Void { let x: Void = held(fn() -> Void { let r: Result<Void, Str> = match o { Has(p) => delete \"a.txt\" from p confirm physical_key, Not => Err(\"no\") } }) }\n", "E-FN-EFFECT-ARG-MISMATCH"),
+        // Beyond its arm there is none.
+        ("let o: Of = Of::Has(hot)\nlet r: Result<DnaFile, Str> = match o { Has(p) => Err(\"no\"), Not => store \"a.txt\" into p }\n", "E-STORE-POOL-UNDECLARED"),
+        ("let o: Of = Of::Has(hot)\nlet r: Result<DnaFile, Str> = match o { Has(p) => store \"a.txt\" into p, Not => Err(\"no\") }\nstore \"a.txt\" into p\n", "E-STORE-POOL-UNDECLARED"),
+        ("enum Text { Says(Str), Not }\nlet o: Text = Text::Says(\"x\")\nlet r: Result<DnaFile, Str> = match o { Says(p) => store \"a.txt\" into p, Not => Err(\"no\") }\n", "E-STORE-POOL-UNDECLARED: store target pool 'p' is a Str here, and no pool"),
+    ] {
+        let found = errors(&format!("{start}{body}"));
+        assert!(found.iter().any(|one| one.starts_with(says)), "{found:?}\n{body}");
+    }
+}
