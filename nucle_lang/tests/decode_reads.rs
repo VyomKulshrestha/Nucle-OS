@@ -2,7 +2,8 @@
 //! decoded and scored by a NucleScript program, with the numbers `nucle
 //! reads` publishes.
 
-use nucle_codec::base::DnaStrand;
+use nucle_codec::base::{DnaStrand, Nucleotide};
+use nucle_codec::stable_rng::StableRng;
 use nucle_ecc::cluster::ClusterConfig;
 use nucle_ecc::realdata::{evaluate_blind_fitted, evaluate_published, evaluate_unlabelled, parse_cnr, parse_sequences};
 use nucle_lang::effects::effect_summary;
@@ -122,6 +123,36 @@ fn unlabelled_fastq_reads_decode_against_fasta_references() {
     assert!(steps[0].contains(&format!("{} of 50 references recovered", report.recovered_exact)), "{}", steps[0]);
     let (parsed, skipped) = parse_sequences(&std::fs::read_to_string(dir.join("reads.fastq")).unwrap(), true).unwrap();
     assert_eq!((parsed.len(), skipped), (reads.len(), 1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A sequencer reads either strand of a molecule and leaves its adapters
+/// on. Such reads used to recover nothing: a consensus with adapters is not
+/// a reference, and neither is a reverse complement.
+#[test]
+fn reads_that_run_both_ways_and_carry_adapters_decode() {
+    let mut rng = StableRng::seed_from_u64(12);
+    let mut bases = |len: usize| -> Vec<Nucleotide> { (0..len).map(|_| Nucleotide::ALL[rng.gen_range(0..4)]).collect() };
+    let (head, tail) = (bases(20), bases(20));
+    let references: Vec<Vec<Nucleotide>> = (0..30).map(|_| [&head[..], &bases(110), &tail].concat()).collect();
+    let (left, right) = (bases(33), bases(27));
+    let dir = std::env::temp_dir().join(format!("nsl_decode_oriented_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let fasta: String = references.iter().enumerate().map(|(i, r)| format!(">ref{i}\n{}\n", DnaStrand::new(r.clone()))).collect();
+    let mut lines = String::new();
+    for (i, reference) in references.iter().enumerate() {
+        for copy in 0..6 {
+            let mut read = [&left[..], reference, &right].concat();
+            read.remove(60 + 13 * copy);
+            let read = DnaStrand::new(read);
+            lines.push_str(&format!("{}\n", if (i + copy) % 2 == 0 { read } else { read.reverse_complement() }));
+        }
+    }
+    std::fs::write(dir.join("reads.txt"), lines).unwrap();
+    std::fs::write(dir.join("refs.fasta"), fasta).unwrap();
+    let steps = run("decode reads \"reads.txt\" against \"refs.fasta\" { expect recovery > 99% }", &dir).unwrap();
+    assert!(steps[0].contains("90 reads turned round, 180 cut"), "{}", steps[0]);
+    assert!(steps[1].contains("30 of 30 references recovered"), "{}", steps[1]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -29,7 +29,7 @@ pub const DEFAULT_PRIMER_LENGTH: usize = 20;
 /// apart while tolerating Nanopore-grade noise (~2-3% substitution + ~2%
 /// insertion + ~2% deletion per base, so ~1-2 expected errors over a 20nt
 /// primer).
-const MAX_PRIMER_ERROR_FRACTION: f64 = 0.2;
+pub(crate) const MAX_PRIMER_ERROR_FRACTION: f64 = 0.2;
 
 /// How many bases of net insertion/deletion inside a primer to search for
 /// when its exact boundary has been shifted by indel noise.
@@ -155,7 +155,7 @@ impl PrimerPair {
 
 /// Levenshtein edit distance between two nucleotide sequences (substitution,
 /// insertion, and deletion each cost 1).
-fn edit_distance(a: &[Nucleotide], b: &[Nucleotide]) -> usize {
+pub(crate) fn edit_distance(a: &[Nucleotide], b: &[Nucleotide]) -> usize {
     let (n, m) = (a.len(), b.len());
     let mut dp = vec![vec![0usize; m + 1]; n + 1];
     for (i, row) in dp.iter_mut().enumerate() {

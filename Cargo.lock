@@ -1422,6 +1422,7 @@ dependencies = [
  "log",
  "nucle_codec",
  "nucle_ecc",
+ "nucle_index",
  "nucle_synth",
  "nucle_vfs",
  "serde",

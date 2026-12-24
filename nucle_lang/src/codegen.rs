@@ -1312,6 +1312,12 @@ fn exec_decode_reads(op: &DecodeReadsOp, base_dir: &Path, steps: &mut Vec<String
         if let Some(n) = op.limit {
             references.truncate(n);
         }
+        // A sequencer reads either strand of a molecule and adds adapters.
+        let written = nucle_index::locate::as_written(&reads, &references);
+        if written.turned + written.cut > 0 {
+            steps.push(format!("  {}: {} reads turned round, {} cut to what lies between their primers", label, written.turned, written.cut));
+        }
+        let reads = written.reads;
         let config = ClusterConfig::fitted(&reads);
         let report = evaluate_unlabelled(&reads, &references, &config);
         steps.push(format!(
