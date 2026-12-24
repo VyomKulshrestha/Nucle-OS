@@ -27,6 +27,14 @@
 //! stolen disk, a copied `pool_dir`) -- it does not protect data while a
 //! pool is open in memory during a command, and it does not protect
 //! `audit.log`/`config.json`.
+//!
+//! **A state in plain text is not the pool's.** Whoever can write to the
+//! directory can put one there, and the owner's key would open a stranger's
+//! pool. Only while a pool is being encrypted or decrypted is there one that
+//! belongs to it, and before that `key.json` is given the hash of just that
+//! state, encrypted with the data key ([`KeyFile::plain_states`]). Nobody can
+//! add to it without the key, and it is taken out when the change is done. The
+//! whole directory can still be replaced by that of a pool without a key.
 
 use chacha20poly1305::aead::{Aead, Generate, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
@@ -51,7 +59,16 @@ struct KeyFile {
     wrap_nonce: Vec<u8>,
     /// The DEK, encrypted under the passphrase-derived wrapping key.
     wrapped_dek: Vec<u8>,
+    /// Which states may be in the pool in plain text, while it is encrypted or
+    /// decrypted: [`PLAIN_STATES`] and their fingerprints, encrypted under the
+    /// DEK. Releases up to v0.1.98 do not write this, and skip it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    plain_states: Vec<u8>,
 }
+
+/// What the list of them starts with, so that nothing else that was encrypted
+/// with the key passes for one.
+const PLAIN_STATES: &str = "plain states:";
 
 /// True if `pool_dir` has been set up for encryption (`key.json` exists).
 /// A pool with no key file is a plain, unencrypted pool -- today's
@@ -80,24 +97,58 @@ fn head(path: &Path) -> Vec<u8> {
 /// Whether a file in an encrypted pool is there and holds something other
 /// than ciphertext, whole or damaged. Half the bytes of ciphertext are 128 or
 /// more; those of a state in JSON are ASCII, but for a few in file names.
-pub(crate) fn is_plain(path: &Path) -> bool {
-    let head = head(path);
+pub(crate) fn is_plain_file(path: &Path) -> bool {
+    is_plain(&head(path))
+}
+
+fn is_plain(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(4096)];
     !head.is_empty() && head.iter().filter(|&&b| b >= 128).count() * 4 < head.len()
 }
 
-/// Leaves nothing in plain text beside the state of a pool that was saved
-/// under `dek` as `saved`: a copy of the save before it is encrypted in its
-/// place, and what is left of damaged files and interrupted saves is removed.
-pub(crate) fn encrypt_what_is_beside(state: &Path, dek: &Dek, saved: &[u8]) -> Result<(), String> {
+/// Whether these bytes are a state that is not encrypted, whole or damaged. By
+/// chance ciphertext starts like one in a file of 2^40.
+pub(crate) fn is_plain_state(bytes: &[u8]) -> bool {
+    bytes.starts_with(STATE_START)
+}
+
+/// Whether a file holds what looks like ciphertext: half its bytes are 128 or
+/// more, which neither JSON nor zeros are.
+fn looks_encrypted(path: &Path) -> bool {
+    let head = head(path);
+    let high = head.iter().filter(|&&b| b >= 128).count();
+    head.len() > NONCE_LEN && !is_plain_state(&head) && (head.len() / 3..=head.len() * 2 / 3).contains(&high)
+}
+
+/// What to say of a pool that is encrypted and has neither `key.json` nor its
+/// copy any more, or `None` if that is not so.
+pub fn key_is_gone(pool_dir: &Path) -> Option<String> {
+    let key = pool_dir.join(KEY_FILE_NAME);
+    let copy = nucle_durable::previous_path(&key);
+    let state = pool_dir.join(STATE_FILE_NAME);
+    let mut states = [nucle_durable::previous_path(&state), state].into_iter().filter(|path| path.exists()).peekable();
+    let gone = !key.exists() && !copy.exists() && states.peek().is_some() && states.all(|path| looks_encrypted(&path));
+    gone.then(|| {
+        format!(
+            "its state is encrypted, and its key is missing: neither '{}' nor its copy '{}' is there. Put one of them back from a backup; nothing \
+             else opens the pool, the passphrase included",
+            key.display(),
+            copy.display()
+        )
+    })
+}
+
+/// Leaves nothing in plain text beside the state of a pool that was encrypted
+/// and saved as `saved`: a copy of the save before it is replaced by that one,
+/// and what is left of damaged files and interrupted saves is removed.
+pub(crate) fn encrypt_what_is_beside(state: &Path, saved: &[u8]) -> Result<(), String> {
     let previous = nucle_durable::previous_path(state);
     let left = |path: &Path, e: std::io::Error| format!("'{}' still holds plain text and could not be cleared: {e}", path.display());
-    if is_plain(&previous) {
-        let bytes = std::fs::read(&previous).map_err(|e| left(&previous, e))?;
-        let bytes = if bytes.starts_with(STATE_START) { encrypt_bytes(dek, &bytes)? } else { saved.to_vec() };
-        nucle_durable::write_atomic(&previous, &bytes).map_err(|e| left(&previous, e))?;
+    if is_plain_file(&previous) {
+        nucle_durable::write_atomic(&previous, saved).map_err(|e| left(&previous, e))?;
     }
     for path in nucle_durable::leftovers(state) {
-        if is_plain(&path) {
+        if is_plain_file(&path) {
             std::fs::remove_file(&path).map_err(|e| left(&path, e))?;
         }
     }
@@ -119,6 +170,12 @@ fn derive_wrapping_key(passphrase: &str, salt: &[u8]) -> Result<Key, String> {
 /// `state.json`/`config.json`). Returns the raw DEK so the caller can
 /// immediately re-encrypt an existing `state.json` with it.
 pub fn create_key_file(pool_dir: &Path, passphrase: &str) -> Result<Dek, String> {
+    create_key_file_for(pool_dir, passphrase, &[])
+}
+
+/// The same for a pool that has these states in plain text, which are its own
+/// until they are encrypted.
+pub(crate) fn create_key_file_for(pool_dir: &Path, passphrase: &str, plain: &[Vec<u8>]) -> Result<Dek, String> {
     std::fs::create_dir_all(pool_dir)
         .map_err(|e| format!("failed to create pool directory '{}': {}", pool_dir.display(), e))?;
 
@@ -136,9 +193,42 @@ pub fn create_key_file(pool_dir: &Path, passphrase: &str) -> Result<Dek, String>
         salt: salt.to_vec(),
         wrap_nonce: wrap_nonce.to_vec(),
         wrapped_dek,
+        plain_states: seal_plain_states(&dek, plain)?,
     };
     write_key_file(pool_dir, &key_file)?;
     Ok(dek)
+}
+
+fn seal_plain_states(dek: &Dek, states: &[Vec<u8>]) -> Result<Vec<u8>, String> {
+    if states.is_empty() {
+        return Ok(Vec::new());
+    }
+    let hashes: Vec<String> = states.iter().map(|state| nucle_durable::fingerprint(state)).collect();
+    encrypt_bytes(dek, format!("{PLAIN_STATES}{}", hashes.join(" ")).as_bytes())
+}
+
+/// Lets these states, and no others, be in the pool in plain text.
+pub(crate) fn allow_plain(pool_dir: &Path, dek: &Dek, states: &[Vec<u8>]) -> Result<(), String> {
+    let mut key_file = read_key_file(pool_dir)?.value;
+    if states.is_empty() && key_file.plain_states.is_empty() {
+        return Ok(());
+    }
+    key_file.plain_states = seal_plain_states(dek, states)?;
+    write_key_file(pool_dir, &key_file)
+}
+
+/// Whether [`allow_plain`] was told of just this state, by someone with the key.
+pub(crate) fn is_allowed_plain(pool_dir: &Path, dek: &Dek, state: &[u8]) -> bool {
+    let list = read_key_file(pool_dir).ok().and_then(|key| decrypt_bytes(dek, &key.value.plain_states).ok()).and_then(|list| String::from_utf8(list).ok());
+    let hash = nucle_durable::fingerprint(state);
+    list.as_deref().and_then(|list| list.strip_prefix(PLAIN_STATES)).is_some_and(|hashes| hashes.split(' ').any(|allowed| allowed == hash))
+}
+
+/// The states of a pool, its own and the copy, that are in plain text.
+pub(crate) fn plain_states_in(pool_dir: &Path) -> Vec<Vec<u8>> {
+    let state = pool_dir.join(STATE_FILE_NAME);
+    let states = [nucle_durable::previous_path(&state), state].into_iter().filter_map(|path| std::fs::read(path).ok());
+    states.filter(|bytes| is_plain(bytes)).collect()
 }
 
 /// Writes the key file, flushed, and a second copy beside it. Everything in
@@ -162,14 +252,18 @@ pub fn unlock_key_file(pool_dir: &Path, passphrase: &str) -> Result<Dek, String>
     unlock(pool_dir, passphrase).map(|(dek, _)| dek)
 }
 
+fn read_key_file(pool_dir: &Path) -> Result<nucle_durable::Loaded<KeyFile>, String> {
+    let path = pool_dir.join(KEY_FILE_NAME);
+    nucle_durable::load(&path, |bytes| Ok(serde_json::from_slice(bytes).map_err(|e| format!("it does not parse as a key file: {e}"))?))
+        .map_err(|e| format!("failed to read the pool's key: {e}"))?
+        .ok_or_else(|| format!("failed to read the pool's key: there is no '{}'", path.display()))
+}
+
 /// [`unlock_key_file`], and what was wrong with `key.json` if the key came
 /// from its copy.
 pub(crate) fn unlock(pool_dir: &Path, passphrase: &str) -> Result<(Dek, Option<String>), String> {
-    let path = pool_dir.join(KEY_FILE_NAME);
-    let loaded = nucle_durable::load(&path, |bytes| Ok(serde_json::from_slice(bytes).map_err(|e| format!("it does not parse as a key file: {e}"))?))
-        .map_err(|e| format!("failed to read the pool's key: {e}"))?
-        .ok_or_else(|| format!("failed to read the pool's key: there is no '{}'", path.display()))?;
-    let key_file: KeyFile = loaded.value;
+    let loaded = read_key_file(pool_dir)?;
+    let key_file = loaded.value;
     let problem = match loaded.problem {
         Some(nucle_durable::Problem::Previous(why)) => Some(why),
         _ => None,

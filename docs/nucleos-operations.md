@@ -248,6 +248,14 @@ pool is saved, with the pool version it is in, and as failed when saving was
 refused. The metrics exporter binds to localhost by default and
 reopens the pool on every scrape.
 
+A `state.json` that is not encrypted, in a pool that is, is refused: it was not
+written with the pool's key. An `encrypt-pool` or `decrypt-pool` that was cut off
+is the exception. The pool opens with its key then, and the next save encrypts
+it. If a release up to v0.1.98 was cut off there, nothing in the pool says so;
+if you know that it was, `nucle encrypt-pool --finish` takes the plain state for
+the pool's own. Keep a backup of `key.json`: without it and its copy,
+`key.json.previous`, the passphrase opens nothing.
+
 Encryption does not reach the DNA: the strands `bootstrap export` writes, and
 any made from them, hold the files in plain form. The command says so for an
 encrypted pool.

@@ -254,7 +254,14 @@ enum Commands {
     /// Enable encryption at rest for this pool's stored state, protected
     /// by a passphrase (--pool-key or NUCLEOS_POOL_PASSPHRASE). Errors if
     /// the pool is already encrypted.
-    EncryptPool,
+    EncryptPool {
+        /// Take a state that is not encrypted, in a pool that is, for the
+        /// pool's own, because encrypt-pool or decrypt-pool of a release up
+        /// to v0.1.98 was cut off there. Someone else could have put it
+        /// there too
+        #[arg(long)]
+        finish: bool,
+    },
 
     /// Disable encryption at rest for this pool, decrypting its state
     /// back to plaintext. Requires the pool's current passphrase
@@ -811,7 +818,7 @@ fn run() {
         Commands::Capacity { max_nucleotides, unlimited } => cmd_capacity(max_nucleotides, unlimited, &pool, cli.json),
         Commands::Audit { tail } => cmd_audit(tail, &pool_dir, cli.json),
         Commands::ConfirmUsers { add, remove } => cmd_confirm_users(add, remove, &pool_dir, cli.json),
-        Commands::EncryptPool => cmd_encrypt_pool(&pool, cli.json),
+        Commands::EncryptPool { finish } => cmd_encrypt_pool(&pool, finish, cli.json),
         Commands::DecryptPool => cmd_decrypt_pool(&pool, cli.json),
         Commands::Scan { prefix } => cmd_scan(prefix.as_deref().unwrap_or(""), &pool, cli.json),
         Commands::Serve { port, bind } => cmd_serve(&bind, port, &pool_dir, passphrase.as_deref()),
@@ -1056,7 +1063,7 @@ fn try_open_pool(pool_dir: &std::path::Path, passphrase: Option<&str>) -> Result
 const MAX_FILES: usize = 100;
 
 fn note_unused_passphrase(pool_dir: &std::path::Path, passphrase: Option<&str>) {
-    if passphrase.is_some() && !nucle_vfs::crypto::is_encrypted(pool_dir) {
+    if passphrase.is_some() && !nucle_vfs::crypto::is_encrypted(pool_dir) && nucle_vfs::crypto::key_is_gone(pool_dir).is_none() {
         eprintln!("Note: --pool-key/NUCLEOS_POOL_PASSPHRASE given but this pool isn't encrypted; ignoring.");
     }
 }
@@ -1535,7 +1542,7 @@ fn cmd_confirm_users(add: Option<String>, remove: Option<String>, pool_dir: &std
     }
 }
 
-fn cmd_encrypt_pool(pool: &PoolAt, json: bool) {
+fn cmd_encrypt_pool(pool: &PoolAt, finish: bool, json: bool) {
     let Some(passphrase) = pool.passphrase else {
         eprintln!("Encrypting a pool requires a passphrase: pass --pool-key <passphrase> or set NUCLEOS_POOL_PASSPHRASE.");
         std::process::exit(1);
@@ -1544,11 +1551,21 @@ fn cmd_encrypt_pool(pool: &PoolAt, json: bool) {
     // Opened with no passphrase: if the pool is already encrypted, this
     // fails with open()'s own clear "is encrypted" error, which is
     // exactly the right refusal here too.
-    change_pool(&PoolAt { passphrase: None, ..*pool }, "Failed to encrypt pool", "it was not encrypted", |os| os.enable_encryption(pool.dir, passphrase));
-    if json {
-        println!("{}", serde_json::json!({"status": "encrypted"}));
+    let files = if finish {
+        NucleOS::finish_encryption(pool.dir, MAX_FILES, passphrase).unwrap_or_else(|e| {
+            eprintln!("Failed to encrypt pool: {e}");
+            std::process::exit(1);
+        })
     } else {
-        println!("✓ Pool at '{}' is now encrypted at rest.", pool.dir.display());
+        change_pool(&PoolAt { passphrase: None, ..*pool }, "Failed to encrypt pool", "it was not encrypted", |os| {
+            os.enable_encryption(pool.dir, passphrase)?;
+            Ok(os.catalog.len())
+        })
+    };
+    if json {
+        println!("{}", serde_json::json!({"status": "encrypted", "files": files}));
+    } else {
+        println!("✓ Pool at '{}' is now encrypted at rest, with {files} files in it.", pool.dir.display());
     }
 }
 

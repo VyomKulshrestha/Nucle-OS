@@ -220,3 +220,109 @@ fn exporting_an_encrypted_pool_says_the_strands_are_plain() {
     let locked = Command::new(nucle_cli_bin()).args(["--pool-dir", "pool", "bootstrap", "export", "locked.fasta"]).current_dir(&pool_dir).output().unwrap();
     assert!(!locked.status.success() && !pool_dir.join("locked.fasta").exists());
 }
+
+const KEY: &str = "correct horse battery staple";
+
+/// Runs `nucle` with the pool's key: whether it succeeded, and all it said.
+fn with_key(pool_dir: &std::path::Path, args: &[&str]) -> (bool, String) {
+    let out = Command::new(nucle_cli_bin()).arg("--pool-dir").arg(pool_dir).args(["--pool-key", KEY]).args(args).output().unwrap();
+    (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+}
+
+/// A pool under `dir` that holds `name` with this content.
+fn pool_with(dir: &std::path::Path, pool: &str, name: &str, content: &str) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join(name), content).unwrap();
+    let out = Command::new(nucle_cli_bin()).current_dir(dir).args(["--pool-dir", pool, "store", name]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    dir.join(pool)
+}
+
+/// Whoever can write to the directory could put a pool of their own in the
+/// place of the encrypted one, and the owner's key opened it with half a
+/// sentence of warning. A state that is not encrypted has not been written with
+/// the key.
+#[test]
+fn a_plain_state_put_into_an_encrypted_pool_is_refused() {
+    let dir = scratch_dir("planted");
+    let _ = std::fs::remove_dir_all(&dir);
+    let owner = pool_with(&dir, "owner", "secret.txt", "the owner's");
+    let stranger = pool_with(&dir, "stranger", "planted.txt", "a stranger's");
+    assert!(with_key(&owner, &["encrypt-pool"]).0);
+    let (state, copy) = (owner.join("state.json"), owner.join("state.json.previous"));
+    let (good, good_copy, planted) = (std::fs::read(&state).unwrap(), std::fs::read(&copy).unwrap(), std::fs::read(stranger.join("state.json")).unwrap());
+    // In the place of the state, with its copy as it was and gone; of the copy,
+    // with the state gone; and of both.
+    for (state_is, copy_is) in [(Some(&planted), Some(&good_copy)), (Some(&planted), None), (None, Some(&planted)), (Some(&planted), Some(&planted))] {
+        let put = |path: &PathBuf, bytes: Option<&Vec<u8>>| bytes.map_or_else(|| drop(std::fs::remove_file(path)), |bytes| std::fs::write(path, bytes).unwrap());
+        put(&state, state_is);
+        put(&copy, copy_is);
+        let file = dir.join("secret.txt");
+        for command in [
+            &["list"][..], &["retrieve", "planted.txt"], &["store", file.to_str().unwrap()], &["delete", "planted.txt", "--confirm"], &["scan"], &["decrypt-pool"], &["bootstrap", "export", "out.fasta"],
+        ] {
+            let (ok, said) = with_key(&owner, command);
+            assert!(!ok && said.contains("is not encrypted") && !said.contains("a stranger's") && !said.contains("planted.txt ("), "{command:?}: {said}");
+        }
+        assert_eq!(std::fs::read(&state).ok().as_ref(), state_is, "a refused command changed the state");
+        assert_eq!(std::fs::read(&copy).ok().as_ref(), copy_is, "a refused command changed the copy");
+    }
+    // The owner's own state opens as before.
+    std::fs::write(&state, &good).unwrap();
+    std::fs::write(&copy, &good_copy).unwrap();
+    let (ok, said) = with_key(&owner, &["retrieve", "secret.txt"]);
+    assert!(ok && said.contains("the owner's") && !said.contains("Warning"), "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A release up to v0.1.98 that was cut off in `encrypt-pool` left the key and a
+/// plain state, and no word of it. The refusal says what to do, and that does it.
+#[test]
+fn a_pool_an_older_release_left_half_encrypted_is_finished_on_the_owners_word() {
+    let dir = scratch_dir("finish");
+    let _ = std::fs::remove_dir_all(&dir);
+    let pool = pool_with(&dir, "pool", "a.txt", "alpha");
+    let plain = std::fs::read(pool.join("state.json")).unwrap();
+    assert!(with_key(&pool, &["encrypt-pool"]).0);
+    std::fs::write(pool.join("state.json"), &plain).unwrap();
+    let (ok, said) = with_key(&pool, &["retrieve", "a.txt"]);
+    assert!(!ok && said.contains("`nucle encrypt-pool --finish`"), "{said}");
+    let (ok, said) = with_key(&pool, &["encrypt-pool", "--finish"]);
+    assert!(ok && said.contains("1 files"), "{said}");
+    let (ok, said) = with_key(&pool, &["retrieve", "a.txt"]);
+    assert!(ok && said.contains("alpha") && !said.contains("Warning"), "{said}");
+    assert!(!std::fs::read(pool.join("state.json")).unwrap().windows(5).any(|bytes| bytes == b"a.txt"));
+    let (ok, said) = with_key(&pool, &["encrypt-pool", "--finish"]);
+    assert!(!ok && said.contains("nothing to finish"), "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Without `key.json` and its copy nothing opens an encrypted pool. It was said
+/// that the state does not parse, at line 1 column 1.
+#[test]
+fn a_missing_key_is_said_to_be_missing() {
+    let dir = scratch_dir("no_key");
+    let _ = std::fs::remove_dir_all(&dir);
+    let pool = pool_with(&dir, "pool", "a.txt", "alpha");
+    assert!(with_key(&pool, &["encrypt-pool"]).0);
+    for key in ["key.json", "key.json.previous"] {
+        std::fs::remove_file(pool.join(key)).unwrap();
+    }
+    let without = |args: &[&str]| {
+        let out = Command::new(nucle_cli_bin()).arg("--pool-dir").arg(&pool).args(args).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    let file = dir.join("a.txt");
+    let before = std::fs::read(pool.join("state.json")).unwrap();
+    for args in [&["list"][..], &["store", file.to_str().unwrap()], &["encrypt-pool"]] {
+        for (ok, said) in [with_key(&pool, args), without(args)] {
+            if args[0] == "encrypt-pool" && said.contains("requires a passphrase") {
+                continue;
+            }
+            assert!(!ok && said.contains("key.json") && said.contains("missing") && !said.contains("does not parse"), "{args:?}: {said}");
+        }
+    }
+    assert_eq!(std::fs::read(pool.join("state.json")).unwrap(), before);
+    assert!(!pool.join("key.json").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -343,10 +343,19 @@ fn a_plain_copy_an_older_release_left_is_said_and_does_not_outlast_a_save() {
         if damaged {
             cut_short(&dir.join(STATE_FILE_NAME));
         }
+        if damaged {
+            // Someone who has not the key could have put the copy there and
+            // damaged the state, so it takes the owner's word. Then old data is
+            // better than none.
+            let refused = NucleOS::open_encrypted(&dir, 10, PASSPHRASE).err().expect("a plain copy was opened");
+            assert!(refused.contains("is not encrypted") && refused.contains("--finish"), "{refused}");
+            assert_eq!(NucleOS::finish_encryption(&dir, 10, PASSPHRASE).unwrap(), 1);
+        }
         let mut os = open(&dir);
-        let notice = os.recovery_notice().expect("said nothing");
-        assert!(notice.contains("state.json.previous") && notice.contains("not encrypted"), "{notice}");
-        // Old data is better than none.
+        if !damaged {
+            let notice = os.recovery_notice().expect("said nothing");
+            assert!(notice.contains("state.json.previous") && notice.contains("not encrypted"), "{notice}");
+        }
         assert_eq!(os.dna_list("").len(), if damaged { 1 } else { 2 });
         os.dna_write("c-file.txt", b"c", 0).unwrap();
         os.persist(&dir).unwrap();
