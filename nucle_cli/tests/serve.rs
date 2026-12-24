@@ -67,6 +67,23 @@ fn http_get(port: u16, path: &str, method: &str) -> (u32, String) {
     (status, body.to_string())
 }
 
+/// The one line it prints, with `--json`, is JSON too.
+#[test]
+fn serve_says_where_it_serves_as_json() {
+    let pool_dir = scratch_dir("json_pool");
+    let child = Command::new(nucle_cli_bin())
+        .arg("--json").arg("--pool-dir").arg(&pool_dir)
+        .args(["serve", "--port", "19197"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut server = ServerGuard(child);
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(server.0.stdout.take().unwrap()), &mut line).unwrap();
+    let said: serde_json::Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line}"));
+    assert_eq!(said["serving"], "http://127.0.0.1:19197/metrics");
+}
+
 #[test]
 fn metrics_endpoint_reports_real_pool_state() {
     let pool_dir = scratch_dir("metrics_pool");

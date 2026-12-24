@@ -916,8 +916,10 @@ also catch a genuine VFS failure (a `retrieve`/`delete` erroring out), not
 just a failed assertion. `nucle_cli`'s `Test` command reports `cargo
 test`-style pass/fail output (or `--json`).
 
-With `--json`, every command that reads a NucleScript file prints one value with
-`ok`, which is what the exit status says, and `language`. `check` adds
+With `--json`, a command prints one JSON value on standard output and nothing
+else there. One that fails and has no value to give says why on standard error, as
+without `--json`, and exits with 1. A command that reads a NucleScript file always
+prints a value, with `ok`, which is what the exit status says, and `language`. `check` adds
 `diagnostics`, and so do the others but `test`, which has them as
 `compile_errors`:
 
@@ -926,9 +928,12 @@ With `--json`, every command that reads a NucleScript file prints one value with
 | `test` | `results`: `name`, `passed` and `failures` with `message`, `line` and `column` |
 | `run` | `steps`, `simulated` (files that were only simulated), `pool` (its status at the end), `pool_dir`, `saved` and `files_in_memory_only` |
 | `plan` | `notes` and `steps`: what each is under `step`, its fields, and under `when` what it hangs on, outermost first |
+| `fmt` | `file`, `formatted`, and `content`, or `written` with `--write` |
+| `doc` | `file`, and `content`, or `output` with `--output` |
 | `explain` | `notes` and `declarations`: `name`, `kind`, `effect` (the worst), `effects` and `confirmed` |
 
-Where something stops them, `run`, `plan` and `explain` have an `error` with a
+`fmt` and `doc` have `diagnostics` only if the file does not parse. Where
+something stops them, `run`, `plan`, `explain`, `fmt` and `doc` have an `error` with a
 `message` and, if a statement failed in a run, its `line`.
 
 The VS Code extension now wires `nucle test --json` into a native

@@ -790,10 +790,10 @@ fn run() {
     let pool = PoolAt { dir: &pool_dir, passphrase: passphrase.as_deref(), max_files: MAX_FILES, wait };
 
     match cli.command {
-        Commands::Encode { file, output, force } => cmd_encode(&file, output.as_deref().map(|path| OutputFile::new(path, force))),
+        Commands::Encode { file, output, force } => cmd_encode(&file, output.as_deref().map(|path| OutputFile::new(path, force)), cli.json),
         Commands::Decode { file, output, size } => {
             // The documented round trip ends on the file it started from.
-            cmd_decode(&file, output.as_deref().map(|path| OutputFile::new(path, true)), size)
+            cmd_decode(&file, output.as_deref().map(|path| OutputFile::new(path, true)), size, cli.json)
         }
         Commands::Store { file, redundancy, codec, channel, coverage, max_failure } => {
             let channel = channel.map(|profile| parity_cli::Channel { profile, coverage, max_failure });
@@ -822,7 +822,7 @@ fn run() {
         Commands::EncryptPool { finish } => cmd_encrypt_pool(&pool, finish, cli.json),
         Commands::DecryptPool => cmd_decrypt_pool(&pool, cli.json),
         Commands::Scan { prefix } => cmd_scan(prefix.as_deref().unwrap_or(""), &pool, cli.json),
-        Commands::Serve { port, bind } => cmd_serve(&bind, port, &pool_dir, passphrase.as_deref()),
+        Commands::Serve { port, bind } => cmd_serve(&bind, port, &pool_dir, passphrase.as_deref(), cli.json),
         Commands::Tenants => cmd_tenants(&resolve_base_pool_dir(cli.pool_dir.as_deref()), cli.json),
         Commands::Block { action } => cmd_block(action, cli.json),
         Commands::Bootstrap { action } => match action {
@@ -878,18 +878,18 @@ fn run() {
         }
         Commands::Check { source, json } => cmd_check(&source, cli.json || json),
         Commands::Explain { source } => cmd_explain(&source, cli.json),
-        Commands::Fmt { source, check, write } => cmd_fmt(&source, check, write),
+        Commands::Fmt { source, check, write } => cmd_fmt(&source, check, write, cli.json),
         Commands::Test { source, json } => cmd_test(&source, cli.json || json),
         Commands::Run { source } => cmd_run(&source, cli.pool_dir.is_some().then_some(&pool), cli.json),
-        Commands::Doc { source, output, force } => cmd_doc(&source, output.as_deref().map(|path| OutputFile::new(path, force))),
-        Commands::New { name } => cmd_new(&name),
+        Commands::Doc { source, output, force } => cmd_doc(&source, output.as_deref().map(|path| OutputFile::new(path, force)), cli.json),
+        Commands::New { name } => cmd_new(&name, cli.json),
         Commands::Plan { source } => cmd_plan(&source, cli.json),
-        Commands::Packages => cmd_packages(),
+        Commands::Packages => cmd_packages(cli.json),
         Commands::Package { action } => cmd_package(action, cli.json),
         Commands::Hardware { subcommand } => cmd_hardware(subcommand, &pool_dir, passphrase.as_deref(), cli.json),
         Commands::Doctor => cmd_doctor(cli.json),
         Commands::Agent { command, confirm } => agent_cli::cmd_agent(&command, confirm, &pool, cli.json),
-        Commands::Tools => cmd_help(),
+        Commands::Tools => cmd_help(cli.json),
     }
 }
 
@@ -897,7 +897,17 @@ fn run() {
 // Command implementations
 // ---------------------------------------------------------------------------
 
-fn cmd_encode(file: &str, output: Option<OutputFile>) {
+/// Prints what a command made: `value` with the text itself as `content`, or
+/// with the file it was written to as `output`.
+fn print_made(mut value: serde_json::Value, content: &str, output: Option<OutputFile>) {
+    match output {
+        Some(out) => value["output"] = out.path.display().to_string().into(),
+        None => value["content"] = content.into(),
+    }
+    println!("{}", serde_json::to_string_pretty(&value).unwrap());
+}
+
+fn cmd_encode(file: &str, output: Option<OutputFile>, json: bool) {
     let failed = |why: String| -> ! {
         eprintln!("Encoding failed: {why}");
         std::process::exit(1);
@@ -917,13 +927,15 @@ fn cmd_encode(file: &str, output: Option<OutputFile>) {
 
     if let Some(out) = output {
         out.write(result.as_bytes()).unwrap_or_else(|e| failed(e));
-        println!("✓ Encoded {} → {} ({} strands)", file, out.path.display(), strand_count);
-    } else {
-        print!("{}", result);
+    }
+    match output {
+        _ if json => print_made(serde_json::json!({"file": file, "bytes": data.len(), "strands": strand_count}), &result, output),
+        Some(out) => println!("✓ Encoded {} → {} ({} strands)", file, out.path.display(), strand_count),
+        None => print!("{}", result),
     }
 }
 
-fn cmd_decode(file: &str, output: Option<OutputFile>, size: usize) {
+fn cmd_decode(file: &str, output: Option<OutputFile>, size: usize, json: bool) {
     let failed = |why: String| -> ! {
         eprintln!("Decoding failed: {why}");
         std::process::exit(1);
@@ -960,6 +972,11 @@ fn cmd_decode(file: &str, output: Option<OutputFile>, size: usize) {
             }
             if let Some(out) = output {
                 out.write(&data).unwrap_or_else(|e| failed(e));
+            }
+            if json {
+                let (is_text, content) = text_or_hex(&data);
+                print_made(serde_json::json!({"file": file, "bytes": data.len(), "verified": verified, "is_text": is_text}), &content, output);
+            } else if let Some(out) = output {
                 println!("✓ Decoded {} → {} ({} bytes)", file, out.path.display(), data.len());
             } else {
                 // Try printing as UTF-8, fall back to hex
@@ -1230,10 +1247,7 @@ fn cmd_retrieve(name: &str, version: Option<u32>, to: Option<OutputFile>, pool: 
                 });
                 println!("{}", serde_json::to_string_pretty(&json_val).unwrap());
             } else if json {
-                let (is_text, content) = match String::from_utf8(data.clone()) {
-                    Ok(text) => (true, text),
-                    Err(_) => (false, data.iter().map(|b| format!("{:02x}", b)).collect::<String>()),
-                };
+                let (is_text, content) = text_or_hex(&data);
                 let json_val = serde_json::json!({
                     "filename": name,
                     "version": selected_version,
@@ -1269,6 +1283,13 @@ fn cmd_retrieve(name: &str, version: Option<u32>, to: Option<OutputFile>, pool: 
 /// Puts a file's bytes on standard output: exactly them into a pipe or a
 /// file, and as text on a terminal, where bytes that are not text would not
 /// arrive as what they are.
+fn text_or_hex(data: &[u8]) -> (bool, String) {
+    match std::str::from_utf8(data) {
+        Ok(text) => (true, text.to_string()),
+        Err(_) => (false, data.iter().map(|byte| format!("{byte:02x}")).collect()),
+    }
+}
+
 fn print_retrieved(data: &[u8]) {
     use std::io::{IsTerminal, Write};
     let mut stdout = std::io::stdout();
@@ -1631,7 +1652,7 @@ fn cmd_scan(prefix: &str, pool: &PoolAt, json: bool) {
     }
 }
 
-fn cmd_serve(bind: &str, port: u16, pool_dir: &std::path::Path, passphrase: Option<&str>) {
+fn cmd_serve(bind: &str, port: u16, pool_dir: &std::path::Path, passphrase: Option<&str>, json: bool) {
     let addr = format!("{}:{}", bind, port);
     let server = match tiny_http::Server::http(&addr) {
         Ok(s) => s,
@@ -1640,8 +1661,12 @@ fn cmd_serve(bind: &str, port: u16, pool_dir: &std::path::Path, passphrase: Opti
             std::process::exit(1);
         }
     };
-    println!("Serving Prometheus metrics at http://{}/metrics (pool: '{}')", addr, pool_dir.display());
-    println!("Press Ctrl+C to stop.");
+    if json {
+        println!("{}", serde_json::json!({"serving": format!("http://{addr}/metrics"), "pool_dir": pool_dir.display().to_string()}));
+    } else {
+        println!("Serving Prometheus metrics at http://{}/metrics (pool: '{}')", addr, pool_dir.display());
+        println!("Press Ctrl+C to stop.");
+    }
 
     for request in server.incoming_requests() {
         let response = metrics_response(request.method(), request.url(), pool_dir, passphrase);
@@ -2336,7 +2361,7 @@ fn cmd_explain(source: &str, json: bool) {
     println!("{}", explanation);
 }
 
-fn cmd_fmt(source: &str, check: bool, write: bool) {
+fn cmd_fmt(source: &str, check: bool, write: bool, json: bool) {
     // `-` reads the buffer to format from stdin instead of a file --
     // what the VS Code extension's format-on-save provider uses, since
     // it must format the in-memory (possibly unsaved) document content,
@@ -2358,6 +2383,7 @@ fn cmd_fmt(source: &str, check: bool, write: bool) {
     } else {
         match std::fs::read_to_string(source) {
             Ok(content) => content,
+            Err(e) if json => did_not_compile(source, &nucle_lang::CompileError::Io { path: source.to_string(), source: e }, true),
             Err(e) => {
                 eprintln!("Error reading file '{}': {}", source, e);
                 std::process::exit(1);
@@ -2367,11 +2393,39 @@ fn cmd_fmt(source: &str, check: bool, write: bool) {
 
     let formatted = match nucle_lang::format_source(&source_content) {
         Ok(formatted) => formatted,
+        // The text may have come from stdin, so it is looked at again as text.
+        Err(e) if json => {
+            let compiled = nucle_lang::Lexer::new(&source_content).tokenize().map_err(nucle_lang::CompileError::Lex);
+            let parsed = compiled.and_then(|tokens| nucle_lang::Parser::new(tokens).parse_program().map_err(nucle_lang::CompileError::Parse));
+            did_not_compile(source, &parsed.err().unwrap_or_else(|| nucle_lang::CompileError::Execution(e.to_string())), true)
+        }
         Err(e) => {
             eprintln!("Format failed: {}", e);
             std::process::exit(1);
         }
     };
+
+    if json {
+        let already = formatted == source_content;
+        let formatted_now = already || write;
+        let mut value = serde_json::json!({"ok": !check || formatted_now, "language": nucle_lang::LANGUAGE_VERSION, "file": source, "formatted": formatted_now});
+        if write {
+            if !already {
+                if let Err(e) = nucle_durable::write_atomic(source.as_ref(), formatted.as_bytes()) {
+                    eprintln!("Error writing file '{source}': {e}");
+                    std::process::exit(1);
+                }
+            }
+            value["written"] = (!already).into();
+        } else if !check {
+            value["content"] = formatted.into();
+        }
+        println!("{}", serde_json::to_string_pretty(&value).unwrap());
+        if check && !formatted_now {
+            std::process::exit(1);
+        }
+        return;
+    }
 
     if is_stdin {
         print!("{}", formatted);
@@ -2624,9 +2678,10 @@ fn did_not_compile(source: &str, error: &nucle_lang::CompileError, json: bool) -
     std::process::exit(1);
 }
 
-fn cmd_doc(source: &str, output: Option<OutputFile>) {
+fn cmd_doc(source: &str, output: Option<OutputFile>, json: bool) {
     let source_content = match fs::read_to_string(source) {
         Ok(content) => content,
+        Err(e) if json => did_not_compile(source, &nucle_lang::CompileError::Io { path: source.to_string(), source: e }, true),
         Err(e) => {
             eprintln!("Error reading file '{}': {}", source, e);
             std::process::exit(1);
@@ -2634,6 +2689,7 @@ fn cmd_doc(source: &str, output: Option<OutputFile>) {
     };
     let tokens = match nucle_lang::Lexer::new(&source_content).tokenize() {
         Ok(t) => t,
+        Err(e) if json => did_not_compile(source, &nucle_lang::CompileError::Lex(e), true),
         Err(e) => {
             eprintln!("Lex error: {}", e);
             std::process::exit(1);
@@ -2641,6 +2697,7 @@ fn cmd_doc(source: &str, output: Option<OutputFile>) {
     };
     let program = match nucle_lang::Parser::new(tokens).parse_program() {
         Ok(p) => p,
+        Err(e) if json => did_not_compile(source, &nucle_lang::CompileError::Parse(e), true),
         Err(e) => {
             eprintln!("Parse error: {}", e);
             std::process::exit(1);
@@ -2648,14 +2705,15 @@ fn cmd_doc(source: &str, output: Option<OutputFile>) {
     };
 
     let docs = nucle_lang::generate_docs(&program);
-    match output {
-        Some(out) => {
-            if let Err(e) = out.write(docs.as_bytes()) {
-                eprintln!("Writing the documentation failed: {}", e);
-                std::process::exit(1);
-            }
-            println!("Wrote documentation to {}", out.path.display());
+    if let Some(out) = output {
+        if let Err(e) = out.write(docs.as_bytes()) {
+            eprintln!("Writing the documentation failed: {}", e);
+            std::process::exit(1);
         }
+    }
+    match output {
+        _ if json => print_made(serde_json::json!({"ok": true, "language": nucle_lang::LANGUAGE_VERSION, "file": source}), &docs, output),
+        Some(out) => println!("Wrote documentation to {}", out.path.display()),
         None => print!("{}", docs),
     }
 }
@@ -2664,7 +2722,7 @@ fn cmd_doc(source: &str, output: Option<OutputFile>) {
 /// `main.nsl` deliberately needs no external sample file (no `store` of a
 /// real path), so `nucle check`/`nucle run` succeed against it completely
 /// unmodified, matching `cargo new`/`npm init`'s "it just works" bar.
-fn cmd_new(name: &str) {
+fn cmd_new(name: &str, json: bool) {
     let dir = std::path::Path::new(name);
     if dir.exists() {
         eprintln!("Error: '{}' already exists", name);
@@ -2711,15 +2769,22 @@ package install <name>` -- see the main NucleOS repository's
 
     let lock = nucle_lang::lockfile::LockFile::default().to_json().unwrap_or_else(|_| "{}".to_string());
 
-    for (path, content) in [
+    let files = [
         (dir.join("main.nsl"), main_nsl.to_string()),
         (dir.join("README.md"), readme),
         (dir.join(nucle_lang::lockfile::LOCK_FILE_NAME), lock),
-    ] {
-        if let Err(e) = fs::write(&path, &content) {
+    ];
+    for (path, content) in &files {
+        if let Err(e) = fs::write(path, content) {
             eprintln!("Error writing '{}': {}", path.display(), e);
             std::process::exit(1);
         }
+    }
+
+    if json {
+        let files: Vec<String> = files.iter().map(|(path, _)| path.display().to_string()).collect();
+        println!("{}", serde_json::to_string_pretty(&serde_json::json!({"project": project_name, "directory": dir.display().to_string(), "files": files})).unwrap());
+        return;
     }
 
     println!("Created NucleScript project '{}' in ./{}", project_name, dir.display());
@@ -2762,8 +2827,12 @@ fn cmd_plan(source: &str, json: bool) {
     println!("{}", serde_json::to_string_pretty(&value).unwrap());
 }
 
-fn cmd_packages() {
+fn cmd_packages(json: bool) {
     let manifest = nucle_lang::package::presets_manifest();
+    if json {
+        println!("{}", serde_json::to_string_pretty(&[&manifest]).unwrap());
+        return;
+    }
     println!("NucleScript packages\n");
     println!("{} {} ({})", manifest.name, manifest.version, manifest.import_source);
     println!("{}", manifest.description);
@@ -3755,7 +3824,22 @@ fn cmd_doctor(json: bool) {
     }
 }
 
-fn cmd_help() {
+fn cmd_help(json: bool) {
+    if json {
+        let commands: Vec<_> = <Cli as clap::CommandFactory>::command()
+            .get_subcommands()
+            .map(|command| serde_json::json!({"name": command.get_name(), "about": command.get_about().map(ToString::to_string)}))
+            .collect();
+        let tools: Vec<_> = tools::ToolName::ALL
+            .iter()
+            .map(|tool| {
+                let params: Vec<_> = tool.params().iter().map(|p| serde_json::json!({"name": p.name, "description": p.description, "required": p.required})).collect();
+                serde_json::json!({"name": tool.as_str(), "description": tool.description(), "params": params})
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&serde_json::json!({"commands": commands, "agent_tools": tools})).unwrap());
+        return;
+    }
     println!("NucleOS — DNA Storage Engine v0.1.0\n");
     println!("Commands:");
     println!("  nucle encode <file> [-o output]           Encode a file to DNA strands");

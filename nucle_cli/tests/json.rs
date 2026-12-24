@@ -117,3 +117,51 @@ fn a_program_that_is_wrong_is_one_json_value_too() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// `--json` is a flag of every command, and seven that write a file or a text
+/// printed that text.
+#[test]
+fn every_command_that_succeeds_prints_one_json_value() {
+    let dir = scratch("every");
+    let source = program(&dir, "p.nsl", "store \"a.txt\" into hot\n");
+    // One that formatting changes.
+    std::fs::write(dir.join("loose.nsl"), format!("{POOL}store   \"a.txt\"   into hot\n")).unwrap();
+    let printed = |args: &[&str]| -> Value {
+        let out = nucle(&dir, &[&["--json", "--pool-dir", "pool"], args].concat());
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{args:?}: {e}\n{}", String::from_utf8_lossy(&out.stdout)))
+    };
+    let encoded = printed(&["encode", "a.txt"]);
+    assert!(encoded["file"] == "a.txt" && encoded["bytes"] == 5 && encoded["strands"].as_u64().unwrap() > 0, "{encoded}");
+    std::fs::write(dir.join("printed.dna"), encoded["content"].as_str().unwrap()).unwrap();
+    let written = printed(&["encode", "a.txt", "-o", "a.dna"]);
+    assert!(written["output"] == "a.dna" && written["strands"] == encoded["strands"] && written.get("content").is_none(), "{written}");
+    assert_eq!(std::fs::read(dir.join("a.dna")).unwrap(), std::fs::read(dir.join("printed.dna")).unwrap());
+
+    let decoded = printed(&["decode", "a.dna", "--size", "5"]);
+    assert_eq!((&decoded["content"], &decoded["is_text"], &decoded["bytes"]), (&"alpha".into(), &true.into(), &5.into()));
+    let decoded = printed(&["decode", "a.dna", "--size", "5", "-o", "back.txt"]);
+    assert!(decoded["output"] == "back.txt" && decoded.get("content").is_none(), "{decoded}");
+
+    let formatted = printed(&["fmt", "loose.nsl"]);
+    assert!(formatted["formatted"] == false && formatted["content"].as_str().unwrap().contains("store \"a.txt\" into hot"), "{formatted}");
+    assert_eq!(printed(&["fmt", "loose.nsl", "--write"])["written"], true);
+    assert_eq!(printed(&["fmt", "loose.nsl", "--check"])["formatted"], true);
+    let unformatted = program(&dir, "loose.nsl", "store   \"a.txt\"   into hot\n");
+    let (value, ok) = json(&dir, &["--json", "fmt", &unformatted, "--check"]);
+    assert!(!ok && value["formatted"] == false, "{value}");
+    // Those that read a program say what is wrong with it like the others.
+    let broken = program(&dir, "broken.nsl", "store store\n");
+    for args in [&["--json", "fmt", &broken][..], &["--json", "doc", &broken], &["--json", "fmt", "none.nsl"], &["--json", "doc", "none.nsl"]] {
+        let (value, ok) = json(&dir, args);
+        assert!(!ok && !value["error"]["message"].as_str().unwrap().is_empty(), "{args:?}: {value}");
+    }
+
+    assert!(printed(&["doc", &source])["content"].as_str().unwrap().contains("hot"));
+    assert_eq!(printed(&["doc", &source, "--output", "doc.md"])["output"], "doc.md");
+    let made = printed(&["new", "proj"]);
+    assert_eq!((&made["project"], made["files"].as_array().unwrap().len()), (&"proj".into(), 3), "{made}");
+    assert!(printed(&["packages"]).as_array().unwrap().iter().any(|package| package["name"] == "@nuclescript/presets"));
+    assert!(printed(&["tools"])["commands"].as_array().unwrap().len() > 40);
+    std::fs::remove_dir_all(dir).unwrap();
+}

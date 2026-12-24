@@ -48,7 +48,8 @@ order` as well.
 Without `--output` they go to standard output: into a pipe or a redirect as
 they are, on a terminal as text, and a file that is not text is an error there
 that points to `--output`. The recovery manifest goes to standard error.
-`--json` gives the content as text or hex, or with `--output` the path.
+`--json` gives the content as text or hex, or with `--output` the path, and so it
+does for `encode` and `decode`.
 The pool keeps the manifest of a file's last read. In it, `observed_errors` says
 how many strands correction changed, of how many, and the average share of
 their bases: three numbers for a file of any size. Releases up to v0.1.98 kept
