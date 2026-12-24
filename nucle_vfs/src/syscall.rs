@@ -21,7 +21,6 @@ use crate::file::{DnaFile, StorageManifest, SimulationAssumptions};
 use crate::catalog::Catalog;
 use crate::state::{PersistedState, StateToSave};
 use nucle_codec::base::{DnaCodec, DnaStrand, StrandCollection};
-use nucle_codec::constraints::ConstraintValidator;
 use nucle_codec::fountain::{FountainCodec, FountainConfig};
 use nucle_codec::hedges::{HedgesCodec, HedgesConfig};
 use nucle_codec::ternary::{TernaryCodec, TernaryConfig};
@@ -95,7 +94,7 @@ impl CodecKind {
 /// Droplets a stored Fountain file can lose, whichever they are, and still
 /// decode from the rest without Reed-Solomon parity. The encoder checks the
 /// droplets it chose and adds more until this holds
-/// ([`FountainCodec::encode_accepted`]).
+/// ([`FountainCodec::encode_between`]).
 pub const FOUNTAIN_LOSSES_SURVIVED: usize = 2;
 
 /// The data strands a file is written as, before `pair` tags them:
@@ -113,9 +112,7 @@ fn encode_for_pool(
 ) -> Result<StrandCollection, String> {
     match fountain_config.filter(|_| codec_kind == CodecKind::Fountain) {
         Some(config) => {
-            let validator = ConstraintValidator::new(config.constraint_config.clone());
-            FountainCodec::new(config.clone())
-                .encode_accepted(data, at_least, FOUNTAIN_LOSSES_SURVIVED, |strand| validator.is_valid(&pair.tag_strand(strand)))
+            FountainCodec::new(config.clone()).encode_between(&pair.forward, &pair.reverse.reverse_complement(), data, at_least, FOUNTAIN_LOSSES_SURVIVED)
         }
         None => codec_kind.to_boxed_with_fountain_config(None).encode(data),
     }

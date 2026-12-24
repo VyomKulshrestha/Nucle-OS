@@ -34,11 +34,13 @@
 
 use crate::base::{DnaCodec, DnaError, DnaStrand, Nucleotide, StrandCollection};
 use crate::constraints::{ConstraintConfig, ConstraintValidator};
-use crate::droplet_rank::DropletSet;
+use crate::droplet_rank::{surely_survive_two_losses, DropletSet, Equation};
+use crate::parallel::parallel_map;
 use crate::stable_rng::StableRng;
 use serde::{Serialize, Deserialize};
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, VecDeque};
+use std::ops::Range;
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -128,18 +130,12 @@ impl FountainConfig {
 // Droplet — a single encoded strand with its metadata
 // ---------------------------------------------------------------------------
 
-/// A droplet is a single encoded strand produced by the fountain encoder.
-///
-/// It contains the XOR of a random subset of data segments, plus
-/// metadata needed for decoding.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Droplet {
-    /// The seed used to determine which segments were XOR'd.
-    pub seed: u64,
-    /// The XOR'd payload data.
-    pub data: Vec<u8>,
-    /// Indices of the segments that were XOR'd to produce this droplet.
-    pub segment_indices: Vec<usize>,
+/// A droplet read from a strand: the XOR of a random subset of the data's
+/// segments, and which ones.
+#[derive(Debug, Clone)]
+struct Droplet {
+    data: Vec<u8>,
+    segments: Equation,
 }
 
 // ---------------------------------------------------------------------------
@@ -292,7 +288,46 @@ pub struct FountainBatch {
 /// One file's segments and the screen its droplets must pass.
 struct DropletSource {
     segments: Vec<Vec<u8>>,
+    /// The segments again, one after the other in words.
+    words: Vec<u64>,
     validator: Option<ConstraintValidator>,
+    /// The bases that will stand before each strand, if they are known.
+    before: Vec<Nucleotide>,
+}
+
+/// Droplets of fewer segments than this are drawn one segment at a time.
+const MANY_SEGMENTS: usize = 32;
+
+/// The numbers of a file's segments, for a shuffle to change and put back.
+struct Places {
+    at: Vec<u32>,
+    changed: Vec<u32>,
+}
+
+impl Places {
+    fn new(num_segments: usize) -> Self {
+        Self { at: (0..num_segments as u32).collect(), changed: Vec::new() }
+    }
+
+    /// Gives `take` the segments that [`draw_segments`] draws, as they come.
+    fn draw(&mut self, mut rng: StableRng, degree: usize, mut take: impl FnMut(usize)) {
+        let every_place = degree > self.at.len() / 8;
+        for i in 0..degree {
+            // Place `i` is not looked at again, so it need not be written.
+            let j = rng.gen_range(i..self.at.len());
+            take(self.at[j] as usize);
+            self.at[j] = self.at[i];
+            if !every_place {
+                self.changed.push(j as u32);
+            }
+        }
+        if every_place {
+            self.at.iter_mut().zip(0..).for_each(|(at, number)| *at = number);
+        }
+        for number in self.changed.drain(..) {
+            self.at[number as usize] = number;
+        }
+    }
 }
 
 impl DropletSource {
@@ -303,27 +338,141 @@ impl DropletSource {
         draw_segments(&mut rng, self.segments.len(), degree)
     }
 
-    /// Droplet `seed`'s segments and strand, if it passes the screen.
-    fn droplet(&self, seed: u64) -> Option<(Vec<usize>, DnaStrand)> {
+    /// Droplet `seed`'s strand, if it passes the screen.
+    fn droplet(&self, seed: u64, places: &mut Places) -> Option<DnaStrand> {
         if !self.seed_passes(seed) {
             return None;
         }
-        let indices = self.segments_of(seed);
-        let strand = self.strand(seed, &indices)?;
-        Some((indices, strand))
+        let mut rng = StableRng::seed_from_u64(seed);
+        let degree = sample_degree(&mut rng, self.segments.len());
+        if degree < MANY_SEGMENTS {
+            return self.strand(seed, &draw_segments(&mut rng, self.segments.len(), degree));
+        }
+        let size = self.segments[0].len();
+        let sum = match size.div_ceil(8) {
+            2 => self.sum::<2>(rng, degree, places).to_vec(),
+            each => {
+                let mut sum = vec![0; each];
+                places.draw(rng, degree, |segment| xor_into(&mut sum, &self.words[segment * each..]));
+                sum
+            }
+        };
+        let sum: Vec<u8> = sum.into_iter().flat_map(u64::to_ne_bytes).take(size).collect();
+        self.screened(FountainCodec::droplet_to_strand(seed, &sum))
     }
 
-    /// Whether the bases that spell the seed pass the screen. More than
-    /// half of all seeds do not, and need no segments and no payload to be
-    /// refused.
+    /// The sum of droplets of `WORDS` words. One droplet in twenty sums half
+    /// of the file, and that is where the time of a large one goes.
+    fn sum<const WORDS: usize>(&self, rng: StableRng, degree: usize, places: &mut Places) -> [u64; WORDS] {
+        let mut sum = [0; WORDS];
+        let (segments, _) = self.words.as_chunks::<WORDS>();
+        places.draw(rng, degree, |segment| sum.iter_mut().zip(segments[segment]).for_each(|(sum, word)| *sum ^= word));
+        sum
+    }
+
+    /// Whether the bases that spell the seed pass the screen, after those
+    /// before them. Four seeds in five do not, and need no segments and no
+    /// payload to be refused.
     fn seed_passes(&self, seed: u64) -> bool {
-        self.validator.as_ref().is_none_or(|v| v.allows(&FountainCodec::seed_bases(seed)))
+        self.validator.as_ref().is_none_or(|v| {
+            let bases = FountainCodec::seed_bases(seed);
+            v.allows(&bases) && (self.before.is_empty() || v.allows(&[&self.before[..], &bases].concat()))
+        })
     }
 
     /// The strand for droplet `seed`, if it passes the screen.
     fn strand(&self, seed: u64, indices: &[usize]) -> Option<DnaStrand> {
-        let strand = FountainCodec::droplet_to_strand(seed, &FountainCodec::xor_segments(&self.segments, indices));
+        self.screened(FountainCodec::droplet_to_strand(seed, &FountainCodec::xor_segments(&self.segments, indices)))
+    }
+
+    fn screened(&self, strand: DnaStrand) -> Option<DnaStrand> {
         self.validator.as_ref().is_none_or(|v| v.is_valid(&strand)).then_some(strand)
+    }
+
+    /// Droplet `seed` as an equation of the file's segments.
+    fn equation(&self, seed: u64) -> Equation {
+        Equation::new(&self.segments_of(seed), self.segments.len())
+    }
+}
+
+/// The droplets that pass the codec's own screen, in the order of their
+/// seeds. Few do, and whether one does depends on no other, so many seeds are
+/// tried at once, on every core.
+struct Candidates<'s> {
+    source: &'s DropletSource,
+    start: u64,
+    /// Seeds gone through, counted from the start.
+    gone: u64,
+    /// Seeds tried, and those of them that passed and are still to come.
+    tried: u64,
+    ahead: VecDeque<(u64, DnaStrand)>,
+    passed: u64,
+}
+
+impl<'s> Candidates<'s> {
+    /// Seeds a thread tries before it asks for more.
+    const AT_ONCE: u64 = 256;
+    /// Seeds tried before the ones that passed are looked at.
+    const MOST_AHEAD: u64 = 1 << 20;
+
+    fn new(source: &'s DropletSource, start: u64) -> Self {
+        Self { source, start, gone: 0, tried: 0, ahead: VecDeque::new(), passed: 0 }
+    }
+
+    /// The seed the next droplet is looked for from.
+    fn next_seed(&self) -> u64 {
+        self.start.wrapping_add(self.gone)
+    }
+
+    /// Takes the next seed, whatever its droplet is.
+    fn skip(&mut self) -> u64 {
+        self.gone += 1;
+        self.next_seed().wrapping_sub(1)
+    }
+
+    /// The next droplet that passes, with its seed. None if `limit` seeds in
+    /// a row do not. `wanted` more are going to be asked for.
+    fn next(&mut self, limit: u64, wanted: usize) -> Option<(u64, DnaStrand)> {
+        let end = self.gone.saturating_add(limit);
+        loop {
+            while let Some((number, strand)) = self.ahead.pop_front() {
+                if number >= end {
+                    self.ahead.push_front((number, strand));
+                    self.gone = end;
+                    return None;
+                }
+                // Those before were skipped.
+                if number >= self.gone {
+                    self.gone = number + 1;
+                    return Some((self.start.wrapping_add(number), strand));
+                }
+            }
+            if self.tried >= end {
+                self.gone = end;
+                return None;
+            }
+            self.look_ahead(wanted as u64, end);
+        }
+    }
+
+    fn look_ahead(&mut self, wanted: u64, end: u64) {
+        let from = self.tried.max(self.gone);
+        // As many as it took so far.
+        let seeds = match (self.tried, self.passed) {
+            (0, _) => Self::AT_ONCE,
+            (tried, 0) => 4 * tried,
+            (tried, passed) => wanted.saturating_mul(tried.div_ceil(passed)),
+        };
+        self.tried = from.saturating_add(seeds.clamp(Self::AT_ONCE, Self::MOST_AHEAD)).min(end);
+        let parts: Vec<Range<u64>> = (from..self.tried).step_by(Self::AT_ONCE as usize).map(|at| at..(at + Self::AT_ONCE).min(self.tried)).collect();
+        let found = parallel_map(&parts, |part| {
+            let mut places = Places::new(self.source.segments.len());
+            part.clone().filter_map(|number| Some((number, self.source.droplet(self.start.wrapping_add(number), &mut places)?))).collect::<Vec<_>>()
+        });
+        for droplet in found.into_iter().flatten() {
+            self.passed += 1;
+            self.ahead.push_back(droplet);
+        }
     }
 }
 
@@ -348,6 +497,10 @@ impl FountainCodec {
     /// before its strand is built and screened; above it the screen is the
     /// cheaper of the two and goes first.
     const EQUATION_FIRST_SEGMENTS: usize = 512;
+
+    /// Files of more segments than this are first asked whether they have the
+    /// droplets they need ([`surely_survive_two_losses`]).
+    const ACCOUNT_SEGMENTS: usize = 2_048;
 
     /// How long the encoder looks for a droplet that mends much, as a
     /// multiple of [`FountainConfig::max_screening_attempts`].
@@ -483,6 +636,14 @@ impl FountainCodec {
         std::array::from_fn(|i| Nucleotide::byte_to_bases(bytes[i / 4])[i % 4])
     }
 
+    /// The seed a strand's first bases spell.
+    fn strand_seed(strand: &DnaStrand, legacy_raw: bool) -> Result<u64, DnaError> {
+        let bases = strand.bases().get(..SEED_BASES).ok_or_else(|| DnaError::DecodingError("strand too short for seed header".into()))?;
+        let bytes = Self::nucleotides_to_bytes(bases)?;
+        let encoded = u64::from_be_bytes(bytes.try_into().expect("32 bases are 8 bytes"));
+        Ok(if legacy_raw { encoded } else { Self::unpermute_seed(encoded) })
+    }
+
     /// Decode a DNA strand back to a droplet.
     fn strand_to_droplet(
         strand: &DnaStrand,
@@ -490,35 +651,10 @@ impl FountainCodec {
         segment_size: usize,
         legacy_raw: bool,
     ) -> Result<Droplet, DnaError> {
-        let bases = strand.bases();
-
-        // Seed is first 32 nucleotides (8 bytes)
-        if bases.len() < 32 {
-            return Err(DnaError::DecodingError(
-                "strand too short for seed header".into(),
-            ));
-        }
-
-        let seed_nucs = &bases[0..32];
-        let seed_bytes = Self::nucleotides_to_bytes(seed_nucs)?;
-        let encoded_seed = u64::from_be_bytes([
-            seed_bytes[0],
-            seed_bytes[1],
-            seed_bytes[2],
-            seed_bytes[3],
-            seed_bytes[4],
-            seed_bytes[5],
-            seed_bytes[6],
-            seed_bytes[7],
-        ]);
-        let seed = if legacy_raw {
-            encoded_seed
-        } else {
-            Self::unpermute_seed(encoded_seed)
-        };
+        let seed = Self::strand_seed(strand, legacy_raw)?;
 
         // Payload is everything after the seed
-        let payload_nucs = &bases[32..];
+        let payload_nucs = &strand.bases()[SEED_BASES..];
         let encoded_data = Self::nucleotides_to_bytes(payload_nucs)?;
 
         // A noisy channel (deletion/truncation) can shorten the payload
@@ -537,12 +673,8 @@ impl FountainCodec {
             Self::whiten_payload(seed, &encoded_data)
         };
 
-        Ok(Droplet {
-            seed,
-            data: data[..segment_size].to_vec(),
-            // The same generator the encoder drew them from.
-            segment_indices: segments_of(seed, num_segments),
-        })
+        // The same generator the encoder drew them from.
+        Ok(Droplet { data: data[..segment_size].to_vec(), segments: Equation::new(&segments_of(seed, num_segments), num_segments) })
     }
 
     /// The segments from their droplets, which are equations over GF(2):
@@ -555,21 +687,20 @@ impl FountainCodec {
     /// what peeling has not, which is a small part of a large file.
     fn solve(droplets: &[Droplet], num_segments: usize, segment_size: usize) -> Result<Vec<Vec<u8>>, DnaError> {
         let mut sums: Vec<Vec<u8>> = droplets.iter().map(|d| d.data[..segment_size].to_vec()).collect();
-        let mut unknown: Vec<usize> = droplets.iter().map(|d| d.segment_indices.len()).collect();
+        let mut unknown: Vec<usize> = droplets.iter().map(|d| d.segments.count()).collect();
+        // Droplets of many segments are asked, one by one: a list of all that
+        // hold a segment would be as long as they are together.
+        let (many, few): (Vec<usize>, Vec<usize>) = (0..droplets.len()).partition(|&i| matches!(droplets[i].segments, Equation::Many(_)));
         let mut found_in: Vec<Vec<usize>> = vec![Vec::new(); num_segments];
-        for (i, droplet) in droplets.iter().enumerate() {
-            for &segment in &droplet.segment_indices {
-                found_in[segment].push(i);
-            }
-        }
+        few.iter().for_each(|&i| droplets[i].segments.for_each(|segment| found_in[segment].push(i)));
 
         let mut segments: Vec<Option<Vec<u8>>> = vec![None; num_segments];
         let mut ready: BinaryHeap<Reverse<usize>> = (0..droplets.len()).filter(|&i| unknown[i] == 1).map(Reverse).collect();
         while let Some(Reverse(i)) = ready.pop() {
             // Another droplet may have given its last segment since.
-            let Some(&segment) = droplets[i].segment_indices.iter().find(|&&s| segments[s].is_none()) else { continue };
+            let Some(segment) = droplets[i].segments.find(|segment| segments[segment].is_none()) else { continue };
             let value = sums[i].clone();
-            for &holder in &found_in[segment] {
+            for &holder in found_in[segment].iter().chain(many.iter().filter(|&&i| droplets[i].segments.holds(segment))) {
                 xor_into(&mut sums[holder], &value);
                 unknown[holder] -= 1;
                 if unknown[holder] == 1 {
@@ -583,8 +714,10 @@ impl FountainCodec {
         if !left.is_empty() {
             let equations = droplets.iter().zip(sums).zip(&unknown).filter(|(_, &unknown)| unknown > 0).map(|((d, sum), _)| {
                 let mut row = vec![0u64; left.len().div_ceil(64)];
-                for column in d.segment_indices.iter().filter_map(|s| left.binary_search(s).ok()) {
-                    row[column / 64] |= 1 << (column % 64);
+                let mut set = |column: usize| row[column / 64] |= 1 << (column % 64);
+                match &d.segments {
+                    Equation::Few(_) => d.segments.for_each(|segment| left.binary_search(&segment).into_iter().for_each(&mut set)),
+                    Equation::Many(_) => (0..left.len()).filter(|&column| d.segments.holds(left[column])).for_each(set),
                 }
                 (row, sum)
             });
@@ -608,11 +741,12 @@ impl FountainCodec {
         segment_size: usize,
         legacy_raw: bool,
     ) -> Result<Vec<u8>, DnaError> {
-        let droplets = strands
-            .strands
-            .iter()
-            .map(|strand| Self::strand_to_droplet(strand, num_segments, segment_size, legacy_raw))
-            .collect::<Result<Vec<_>, _>>()?;
+        let droplet = |strand: &DnaStrand| Self::strand_to_droplet(strand, num_segments, segment_size, legacy_raw);
+        // A small file is decoded in less time than it takes to start threads.
+        let droplets = match strands.strand_count() {
+            0..4_096 => strands.strands.iter().map(droplet).collect::<Result<Vec<_>, _>>()?,
+            _ => parallel_map(&strands.strands, droplet).into_iter().collect::<Result<_, _>>()?,
+        };
         let segments = Self::solve(&droplets, num_segments, segment_size)?;
         let all_data: Vec<u8> = segments.into_iter().flatten().collect();
         if all_data.len() < 4 {
@@ -642,7 +776,10 @@ impl FountainCodec {
         let Ok(source) = self.source(data) else { return false };
         strands.strands.iter().all(|strand| {
             Self::strand_to_droplet(strand, source.segments.len(), segment_size, legacy_raw)
-                .is_ok_and(|d| d.data == Self::xor_segments(&source.segments, &d.segment_indices))
+                .is_ok_and(|mut d| {
+                    d.segments.for_each(|segment| xor_into(&mut d.data, &source.segments[segment]));
+                    d.data.iter().all(|&byte| byte == 0)
+                })
         })
     }
 
@@ -660,8 +797,21 @@ impl FountainCodec {
         let mut payload = Vec::with_capacity(4 + data.len());
         payload.extend_from_slice(&length.to_be_bytes());
         payload.extend_from_slice(data);
+        let segments = Self::segment_data(&payload, self.config.segment_size);
+        let words = |segment: &Vec<u8>| -> Vec<u64> {
+            segment
+                .chunks(8)
+                .map(|bytes| {
+                    let mut word = [0; 8];
+                    word[..bytes.len()].copy_from_slice(bytes);
+                    u64::from_ne_bytes(word)
+                })
+                .collect()
+        };
         Ok(DropletSource {
-            segments: Self::segment_data(&payload, self.config.segment_size),
+            words: segments.iter().flat_map(words).collect(),
+            segments,
+            before: Vec::new(),
             validator: self.config.screen_constraints.then(|| ConstraintValidator::new(self.config.constraint_config.clone())),
         })
     }
@@ -698,18 +848,13 @@ impl FountainCodec {
         }
 
         let mut strands = StrandCollection::new(data.len());
-        let mut seed = start_seed;
+        let mut candidates = Candidates::new(&source, start_seed);
         let max_attempts = droplet_count.saturating_mul(self.config.max_screening_attempts);
 
-        for _ in 0..max_attempts {
-            let droplet_seed = seed;
-            seed = seed.wrapping_add(1);
-            let Some((_, strand)) = source.droplet(droplet_seed) else {
-                continue;
-            };
+        while let Some((_, strand)) = candidates.next(max_attempts as u64 - candidates.gone, droplet_count - strands.strand_count()) {
             strands.push(strand);
             if strands.strand_count() == droplet_count {
-                return Ok(FountainBatch { strands, next_seed: seed });
+                return Ok(FountainBatch { strands, next_seed: candidates.next_seed() });
             }
         }
 
@@ -736,6 +881,27 @@ impl FountainCodec {
         data: &[u8],
         at_least: usize,
         losses: usize,
+        accept: impl FnMut(&DnaStrand) -> bool,
+    ) -> Result<StrandCollection, DnaError> {
+        self.encode_after(&[], data, at_least, losses, accept)
+    }
+
+    /// [`Self::encode_accepted`] for strands that will stand between `before`
+    /// and `after`, which must pass the screen as a whole.
+    pub fn encode_between(&self, before: &DnaStrand, after: &DnaStrand, data: &[u8], at_least: usize, losses: usize) -> Result<StrandCollection, DnaError> {
+        let validator = ConstraintValidator::new(self.config.constraint_config.clone());
+        let whole = |strand: &DnaStrand| DnaStrand::new([before.bases(), strand.bases(), after.bases()].concat());
+        self.encode_after(before.bases(), data, at_least, losses, |strand| validator.is_valid(&whole(strand)))
+    }
+
+    /// `accept` must refuse every strand that breaks the limits on a stretch
+    /// of bases together with those `before` it.
+    fn encode_after(
+        &self,
+        before: &[Nucleotide],
+        data: &[u8],
+        at_least: usize,
+        losses: usize,
         mut accept: impl FnMut(&DnaStrand) -> bool,
     ) -> Result<StrandCollection, DnaError> {
         if losses > Self::MOST_LOSSES {
@@ -744,38 +910,29 @@ impl FountainCodec {
                 Self::MOST_LOSSES
             )));
         }
-        let source = self.source(data)?;
+        let source = DropletSource { before: before.to_vec(), ..self.source(data)? };
         let base = self.base_droplets(data.len());
         let segments = source.segments.len();
-        let mut equations = DropletSet::new(segments);
         let mut strands = StrandCollection::new(data.len());
-        let mut seed = self.config.seed;
-        let mut next_seed = || {
-            let this = seed;
-            seed = seed.wrapping_add(1);
-            this
-        };
+        let mut candidates = Candidates::new(&source, self.config.seed);
+        let mut seeds = Vec::with_capacity(base);
         let exhausted = |what: String, attempts: usize| Err(DnaError::EncodingError(format!("{what} after {attempts} attempts")));
 
         // Candidates the codec's own screen refuses in a row, and those
         // `accept` refuses, are counted apart: a primer pair that few
         // strands suit does not use up the attempts the screen needs.
         let budget = base.saturating_mul(self.config.max_screening_attempts);
-        let (mut screened_out, mut refused) = (0, 0);
+        let mut refused = 0;
         while strands.strand_count() < base {
-            if screened_out >= budget || refused >= budget {
+            let next = (refused < budget).then(|| candidates.next(budget as u64, base - strands.strand_count())).flatten();
+            let Some((seed, strand)) = next else {
                 return exhausted(format!("constraint screening produced only {}/{base} droplets", strands.strand_count()), budget);
-            }
-            let Some((indices, strand)) = source.droplet(next_seed()) else {
-                screened_out += 1;
-                continue;
             };
-            screened_out = 0;
             if !accept(&strand) {
                 refused += 1;
                 continue;
             }
-            equations.take(&indices);
+            seeds.push(seed);
             strands.push(strand);
         }
 
@@ -785,50 +942,58 @@ impl FountainCodec {
         let budget = self.config.max_screening_attempts.saturating_mul(1_000 + 10 * segments);
         let equation_first = segments <= Self::EQUATION_FIRST_SEGMENTS;
         let patience = self.config.max_screening_attempts.saturating_mul(Self::PATIENCE);
-        let mut attempts = 0;
-        // The most the next droplet could mend; none is left when the
-        // promise holds.
-        let mut wanted = equations.wanted(losses);
-        while wanted > 0 {
-            // Every droplet is a strand to synthesize, so hold out for one
-            // that mends half of that before taking any that helps.
-            let enough = if attempts < patience { wanted.div_ceil(2) } else { 1 };
-            if attempts == budget {
-                return exhausted(
-                    format!(
-                        "no droplet that lets the file survive {losses} losses was found (rank {} of {segments} segments)",
-                        equations.rank()
-                    ),
-                    budget,
-                );
-            }
-            attempts += 1;
-            let candidate = next_seed();
-            if !source.seed_passes(candidate) {
-                continue;
-            }
-            let indices = source.segments_of(candidate);
-            if equation_first && equations.help(losses, &indices) < enough {
-                continue;
-            }
-            let Some(strand) = source.strand(candidate, &indices).filter(|s| accept(s)) else { continue };
-            if equation_first || equations.help(losses, &indices) >= enough {
-                equations.take(&indices);
-                strands.push(strand);
-                wanted = equations.wanted(losses);
-                attempts = 0;
+        // A large file nearly always has all the droplets it needs, and there
+        // is a faster way to see it than to keep account of them.
+        let enough_as_it_is = segments > Self::ACCOUNT_SEGMENTS && surely_survive_two_losses(&parallel_map(&seeds, |&seed| source.equation(seed)), segments);
+        if !enough_as_it_is {
+            let mut equations = DropletSet::new(segments);
+            seeds.iter().for_each(|&seed| equations.take(&source.segments_of(seed)));
+            let mut attempts = 0;
+            // The most the next droplet could mend; none is left when the
+            // promise holds.
+            let mut wanted = equations.wanted(losses);
+            while wanted > 0 {
+                // Every droplet is a strand to synthesize, so hold out for one
+                // that mends half of that before taking any that helps.
+                let enough = if attempts < patience { wanted.div_ceil(2) } else { 1 };
+                if attempts == budget {
+                    return exhausted(
+                        format!(
+                            "no droplet that lets the file survive {losses} losses was found (rank {} of {segments} segments)",
+                            equations.rank()
+                        ),
+                        budget,
+                    );
+                }
+                attempts += 1;
+                let candidate = candidates.skip();
+                if !source.seed_passes(candidate) {
+                    continue;
+                }
+                let indices = source.segments_of(candidate);
+                if equation_first && equations.help(losses, &indices) < enough {
+                    continue;
+                }
+                let Some(strand) = source.strand(candidate, &indices).filter(|s| accept(s)) else { continue };
+                if equation_first || equations.help(losses, &indices) >= enough {
+                    equations.take(&indices);
+                    strands.push(strand);
+                    wanted = equations.wanted(losses);
+                    attempts = 0;
+                }
             }
         }
 
-        let mut attempts = 0;
+        let mut left = budget as u64;
         while strands.strand_count() < at_least {
-            if attempts == budget {
+            let from = candidates.gone;
+            let Some((_, strand)) = candidates.next(left, at_least - strands.strand_count()) else {
                 return exhausted(format!("constraint screening produced only {}/{at_least} droplets", strands.strand_count()), budget);
-            }
-            attempts += 1;
-            if let Some((_, strand)) = source.droplet(next_seed()).filter(|(_, s)| accept(s)) {
+            };
+            left -= candidates.gone - from;
+            if accept(&strand) {
                 strands.push(strand);
-                attempts = 0;
+                left = budget as u64;
             }
         }
         Ok(strands)
@@ -934,9 +1099,7 @@ mod tests {
             .iter()
             .map(|droplet| {
                 let mut coefficients = vec![false; num_segments];
-                for &index in &droplet.segment_indices {
-                    coefficients[index] = true;
-                }
+                droplet.segments.for_each(|index| coefficients[index] = true);
                 (coefficients, droplet.data[..segment_size].to_vec())
             })
             .collect();
@@ -999,7 +1162,7 @@ mod tests {
                 .map(|k| k + 10_000 * case)
                 .map(|seed| (seed, segments_of(seed, num_segments)))
                 .filter(|(_, indices)| case % 2 == 0 || num_segments < 3 || indices.len() > 1)
-                .map(|(seed, indices)| Droplet { seed, data: FountainCodec::xor_segments(&segments, &indices), segment_indices: indices })
+                .map(|(_, indices)| Droplet { data: FountainCodec::xor_segments(&segments, &indices), segments: Equation::new(&indices, num_segments) })
                 .take(count)
                 .collect();
             let result = FountainCodec::solve(&droplets, num_segments, 3);
@@ -1062,6 +1225,75 @@ mod tests {
         let batch = codec.encode_batch(&data, 7, 40).unwrap();
         assert_eq!(batch.next_seed, 18_226);
         assert_eq!(strands_digest(&batch.strands.strands), 0xe644_45b6_e944_43c3);
+    }
+
+    /// A file over [`FountainCodec::ACCOUNT_SEGMENTS`], recorded from the
+    /// encoder that tried one seed after another.
+    #[test]
+    fn the_encoding_of_a_large_file_is_pinned() {
+        let codec = FountainCodec::new(FountainConfig::default());
+        let encoded = codec.encode_accepted(&random_bytes(40_000, 9), 0, 2, |_| true).unwrap();
+        assert_eq!((encoded.strand_count(), strands_digest(&encoded.strands)), (3_752, 0x1d0e_43cf_3661_0fa4));
+    }
+
+    /// Every seed tried in turn, each sum taken over all its segments.
+    #[test]
+    fn droplets_come_in_the_order_of_their_seeds() {
+        for (config, size) in [
+            (FountainConfig::default(), 9_000),
+            (FountainConfig { segment_size: 5, ..FountainConfig::unscreened() }, 7_000),
+            (FountainConfig { overhead: 1.05, max_screening_attempts: 10_000, seed: u64::MAX - 1_000, ..FountainConfig::high_density() }, 12_000),
+        ] {
+            let (codec, data) = (FountainCodec::new(config.clone()), random_bytes(size, 4));
+            let source = codec.source(&data).unwrap();
+            let validator = ConstraintValidator::new(config.constraint_config.clone());
+            let mut seed = config.seed;
+            let mut next = || loop {
+                let indices = segments_of(seed, source.segments.len());
+                let strand = FountainCodec::droplet_to_strand(seed, &FountainCodec::xor_segments(&source.segments, &indices));
+                seed = seed.wrapping_add(1);
+                if !config.screen_constraints || validator.is_valid(&strand) {
+                    return (strand, seed);
+                }
+            };
+            let count = codec.base_droplets(size);
+            let expected: Vec<(DnaStrand, u64)> = (0..count + 3).map(|_| next()).collect();
+            let encoded = codec.encode_accepted(&data, 0, 0, |_| true).unwrap();
+            assert!(encoded.strands[..count].iter().eq(expected[..count].iter().map(|(strand, _)| strand)));
+            let first = codec.encode_batch(&data, config.seed, count).unwrap();
+            assert_eq!(first.next_seed, expected[count - 1].1);
+            let more = codec.encode_batch(&data, first.next_seed, 3).unwrap();
+            assert!(more.strands.strands.iter().eq(expected[count..].iter().map(|(strand, _)| strand)));
+        }
+    }
+
+    /// Looking at the bases before a strand early leaves out only droplets
+    /// that are refused with them.
+    #[test]
+    fn a_strand_between_primers_is_the_first_that_passes_with_them() {
+        let codec = FountainCodec::new(FountainConfig::default());
+        let (before, after) = (DnaStrand::from_str("GGACAGGAGACGATCCGAGA").unwrap(), DnaStrand::from_str("TTCAAGTCGCTCATCCGGCG").unwrap());
+        let validator = ConstraintValidator::new(ConstraintConfig::default());
+        for size in [1, 300, 4_000] {
+            let data = random_bytes(size, 5);
+            let whole = |strand: &DnaStrand| DnaStrand::new([before.bases(), strand.bases(), after.bases()].concat());
+            let expected = codec.encode_accepted(&data, 40, 2, |strand| validator.is_valid(&whole(strand))).unwrap();
+            assert_eq!(codec.encode_between(&before, &after, &data, 40, 2).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn places_are_drawn_as_a_shuffle_draws_them() {
+        for num_segments in [40, 1_000, 5_000] {
+            let mut places = Places::new(num_segments);
+            for (seed, degree) in [MANY_SEGMENTS, num_segments / 9, num_segments / 2, num_segments].into_iter().enumerate() {
+                let rng = StableRng::seed_from_u64(seed as u64);
+                let mut drawn = Vec::new();
+                places.draw(rng.clone(), degree, |segment| drawn.push(segment));
+                assert_eq!(drawn, draw_segments(&mut rng.clone(), num_segments, degree));
+                assert!(places.at.iter().zip(0..).all(|(&at, number)| at == number), "put back after {degree} of {num_segments}");
+            }
+        }
     }
 
     fn random_bytes(size: usize, seed: u64) -> Vec<u8> {
@@ -1268,18 +1500,14 @@ mod tests {
 
     #[test]
     fn test_droplet_strand_roundtrip() {
-        let droplet = Droplet {
-            seed: 12345,
-            data: vec![0xDE, 0xAD, 0xBE, 0xEF],
-            segment_indices: vec![0, 2, 5],
-        };
+        let data = [0xDE, 0xAD, 0xBE, 0xEF];
 
-        let strand = FountainCodec::droplet_to_strand(droplet.seed, &droplet.data);
+        let strand = FountainCodec::droplet_to_strand(12345, &data);
         let recovered =
             FountainCodec::strand_to_droplet(&strand, 10, 4, false).unwrap();
 
-        assert_eq!(recovered.seed, droplet.seed);
-        assert_eq!(recovered.data, droplet.data);
+        assert_eq!(FountainCodec::strand_seed(&strand, false).unwrap(), 12345);
+        assert_eq!(recovered.data, data);
     }
 
     #[test]
@@ -1319,13 +1547,13 @@ mod tests {
             .strands
             .strands
             .iter()
-            .map(|strand| FountainCodec::strand_to_droplet(strand, 9, 16, false).unwrap().seed)
+            .map(|strand| FountainCodec::strand_seed(strand, false).unwrap())
             .collect();
         let second_seeds: Vec<u64> = second
             .strands
             .strands
             .iter()
-            .map(|strand| FountainCodec::strand_to_droplet(strand, 9, 16, false).unwrap().seed)
+            .map(|strand| FountainCodec::strand_seed(strand, false).unwrap())
             .collect();
         assert!(first_seeds.iter().all(|seed| !second_seeds.contains(seed)));
 

@@ -32,4 +32,5 @@ pub mod benchmark;
 pub mod bootstrap;
 mod droplet_rank;
 pub mod hedges;
+pub mod parallel;
 pub mod stable_rng;

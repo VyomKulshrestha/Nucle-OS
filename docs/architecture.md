@@ -1273,10 +1273,9 @@ stored, with the limit and a codec that takes it.
 | Fountain | none (64-bit seeds) | | 4,294,967,295 bytes, its 32-bit length |
 
 Fountain's cap is out of reach in practice: every droplet screens
-hundreds of candidates, each drawn from all the segments, so the time grows
-towards the square of the size. On one core of a desktop PC a store took
-0.34 s for 1,000 bytes, 3.4 s for 10,000 and 161 s for 100,000, 43 s of the
-last spent reading the file back.
+hundreds of candidates, and one in twenty of those sums half of all segments,
+so the time grows with the square of the size. See
+[DNA Fountain](#dna-fountain-erlich--zielinski-2017) for the times.
 
 Every codec but HEDGES refuses an empty file, and Reed-Solomon takes at most
 255 parity strands per stripe, since a stripe is 256 strands with at least
@@ -1723,14 +1722,37 @@ count the droplets could determine is tried, and one is accepted only if the
 file it gives has that many segments and every spare droplet agrees with it.
 
 Encoding time goes to the screens: about 560 seeds are tried for each droplet
-that passes the codec's own, and 1,500 for each that passes with its primers
-on. A seed whose own 32 bases break a limit is now refused before its segments
-are drawn, and drawing a few segments no longer lists all of them. The
-decoder's search for the next droplet to peel no longer starts over each time.
-At 16 parity strands a 100 KB file is written in 20 s where it took 308 s, and
-read in 0.34 s where it took 41 s, with the same droplets. Writing still grows
-faster than the file does, because one droplet in twenty sums half of all
-segments: 1 MB takes over 20 minutes.
+that passes the codec's own, and 1,430 for each that passes with its primers
+on. A seed whose own 32 bases break a limit, alone or after the primer before
+them, is refused before its segments are drawn: four in five are. Whether a
+droplet passes depends on no other, so many seeds are tried at once, on every
+core, and the droplets are taken in the order of their seeds as before. In a
+file of 1 MB one droplet in twenty sums 31,250 segments. Those are summed as
+they are drawn, without listing them.
+
+That a file survives any two losses used to be kept account of droplet by
+droplet, in 16 KB for each segment of a file of 1 MB. Files of more than 2,048
+segments are now asked first (`surely_survive_two_losses`): 64 random sets of
+droplets that sum to zero show for every two droplets that the file can do
+without both, or else the account is kept after all. In the decoder a droplet
+of many segments has a bit for each, where lists of them took 4 GB for a file
+of 1 MB.
+
+The droplets are the same. On a PC with 24 threads, busy with other work,
+finding them took:
+
+| File | Before | Now |
+|---:|---:|---:|
+| 100 KB | 29 s | 1.2 to 1.6 s |
+| 300 KB | | 7 to 9 s |
+| 1 MB | over 20 minutes | 75 to 128 s |
+
+and a file of 1 MB is read in 9 s. What is left is the droplets of
+half the file, 24 ns for each segment drawn. A version of the encoding whose
+largest droplet has 200 segments took 7.7 s for 1 MB in a trial, and 1.5 s to
+decode, and its droplets still survived any two losses. It would need a field in
+`FountainConfig` that files without it are read without, and a measurement of
+how many more losses such files survive.
 
 The remaining boundary is physical, not hidden software debt: these checks are
 in-silico filters, not a wet-lab synthesis or sequencing result. A finite stored
