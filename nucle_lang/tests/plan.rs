@@ -153,7 +153,7 @@ fn a_plan_ends() {
         .collect();
     let source = format!("{POOLS}{web}let x: Result<DnaFile, Str> = f0(store \"a.txt\" into hot)\n");
     let plan = compile_for_simulation(&source).unwrap();
-    assert!(plan.optimiser_notes.iter().any(|note| note.contains("follows no more than 20000 calls; what it leaves out may store")), "{:?}", plan.optimiser_notes);
+    assert!(plan.optimiser_notes.iter().any(|note| note.contains("follows no more than 20000 calls; what it leaves out has no effect")), "{:?}", plan.optimiser_notes);
 }
 
 /// The notes of the plan of `source` on what it does not list.
@@ -188,21 +188,76 @@ fn closures_from_one_literal_are_told_apart_by_what_they_captured() {
 }
 
 /// Whatever a plan does not list, a note says what kind of thing it may be, as
-/// `nucle explain` has it for the declaration.
+/// the checker has it for the call.
 #[test]
 fn a_note_names_the_effects_of_what_is_left_out() {
     let repeats = |also: &str| format!("fn maybe(r: Result<DnaFile, Str>) returns Result<DnaFile, Str> {{\n{also}    let s: Result<DnaFile, Str> = match r {{\n        Ok(f) => Ok(f),\n        Err(why) => maybe(store \"b.txt\" into hot),\n    }}\n}}\nlet r: Result<DnaFile, Str> = maybe(store \"a.txt\" into hot)\n");
     let shown = "the plan shows a call of 'maybe' that can repeat itself only once";
     assert_eq!(left_out(&repeats("")), [format!("{shown}; what it leaves out may store")]);
     assert_eq!(left_out(&repeats("    let gone: Result<Void, Str> = delete \"c.txt\" from hot confirm physical_key\n")), [format!("{shown}; what it leaves out may delete and store")]);
-    // More closures than the plan tells apart: it said nothing. The checker does
-    // not see into one that a call gives, which may do anything.
+    // More closures than the plan tells apart: it said nothing.
     let choices: String = (1..70).map(|i| format!("let k{i}: Fn() -> Void = match (store \"{i}.txt\" into hot) {{\n    Ok(f) => stores{i}(),\n    Err(why) => k{},\n}}\n", i - 1)).collect();
     let makers: String = (1..70).map(|i| format!("fn stores{i}() returns Fn() -> Void {{\n    let c: Fn() -> Void = fn() -> Void {{\n        store \"{i}.txt\" into cold\n    }}\n}}\n")).collect();
     let source = format!("{WIPES}{makers}let k0: Fn() -> Void = fn() -> Void {{\n    let x: Void = wipe()\n}}\n{choices}let x: Void = k69()\n");
-    assert_eq!(left_out(&source), ["the plan cannot tell what a call of 'k69' runs; what it leaves out may delete, store and sequence"]);
+    assert_eq!(left_out(&source), ["the plan cannot tell what a call of 'k69' runs; what it leaves out may delete and store"]);
     // An `Err` holds a message, so a call by its name is of the function.
     let source = format!("{WIPES}let x: Void = match (store \"a.txt\" into hot) {{\n    Ok(f) => quiet(),\n    Err(wipe) => wipe(),\n}}\n");
     lists(&source, &["store a.txt into hot", "if `store a.txt into hot` fails: delete a.txt from hot"]);
     assert!(left_out(&source).is_empty(), "{:?}", left_out(&source));
+}
+
+/// A note names a delete where one of the closures left out has one, and not
+/// because the checker cannot see into what a call gives. The function `wipe`
+/// is there in each program, and no closure calls it unless `first` says so.
+#[test]
+fn a_note_goes_by_the_closures_that_are_left_out() {
+    let program = |first: &str, last: &str, call: &str| {
+        let more: String = (1..70)
+            .map(|i| format!("fn mk{i}() returns Fn() -> Void {{ let c: Fn() -> Void = fn() -> Void {{ store \"b.txt\" into cold {{ coverage: {}x }} }} }}\nlet k{i}: Fn() -> Void = match (store \"b.txt\" into cold) {{ Ok(f) => mk{i}(), Err(e) => idc(k{}) }}\n", i + 3, i - 1))
+            .collect();
+        format!(
+            "{WIPES}fn idc(k: Fn() -> Void) returns Fn() -> Void {{ let c: Fn() -> Void = k }}\nfn wraps(k: Fn() -> Void) returns Fn() -> Void {{ let c: Fn() -> Void = fn() -> Void {{ let x: Void = k() }} }}\n\
+             let k0: Fn() -> Void = {first}\nlet wipes: Fn() -> Void = fn() -> Void {{ let x: Void = wipe() }}\n{more}\
+             fn mk70() returns Fn() -> Void {{ let c: Fn() -> Void = {last} }}\nlet k70: Fn() -> Void = match (store \"b.txt\" into cold) {{ Ok(f) => mk70(), Err(e) => idc(k69) }}\n{call}"
+        )
+    };
+    let stores = "fn() -> Void { store \"b.txt\" into cold }";
+    let deletes = "fn() -> Void { delete \"a.txt\" from hot confirm physical_key }";
+    // The last one is followed, so what it does has lines of its own.
+    let call = "let x: Void = k70()\n";
+    for (last, lines) in [(stores, 0), (deletes, 1)] {
+        assert_eq!(left_out(&program(stores, last, call)), ["the plan cannot tell what a call of 'k70' runs; what it leaves out may store"]);
+        assert_eq!(plan(&program(stores, last, call)).iter().filter(|line| line.contains("delete a.txt from hot")).count(), lines);
+    }
+    let note = |name: &str, may: &str| vec![format!("the plan cannot tell what a call of '{name}' runs; what it leaves out may {may}")];
+    for (first, may) in [(stores, "store"), (deletes, "delete and store"), ("fn() -> Void { let x: Void = wipe() }", "delete and store")] {
+        assert_eq!(left_out(&program(first, stores, call)), note("k70", may));
+        // Through what captured it, passed on, out of a `Result` and an enum.
+        for (call, name) in [
+            ("let w: Fn() -> Void = wraps(k70)\nlet x: Void = w()\n", "k"),
+            ("fn runs(a: Fn() -> Void) returns Void { let x: Void = a() }\nlet x: Void = runs(k70)\n", "a"),
+            ("fn runs(a: Fn() -> Void) returns Result<Str, Str> {\n    let r: Result<Fn() -> Void, Str> = Ok(a)\n    let b: Fn() -> Void = r?\n    let x: Void = b()\n    let done: Result<Str, Str> = Ok(\"x\")\n}\nlet x: Result<Str, Str> = runs(k70)\n", "b"),
+            ("enum T { Run(Fn() -> Void), Idle }\nlet t: T = T::Run(k70)\nlet x: Void = match t { Run(step) => step(), Idle => quiet() }\n", "step"),
+        ] {
+            assert_eq!(left_out(&program(first, stores, call)), note(name, may), "{call}");
+        }
+    }
+    // One among those left out that only calls what it captured.
+    let wrapped = |captured: &str| program(stores, stores, call).replace("Err(e) => idc(k0)", &format!("Err(e) => wraps({captured})"));
+    assert_eq!(left_out(&wrapped("k0")), note("k70", "store"));
+    assert_eq!(left_out(&wrapped("wipes")), note("k70", "delete and store"));
+    // What an enum's name means where a closure was written is not known where
+    // it is called, so the note goes by the whole declaration there.
+    let own = "fn runs(a: Fn() -> Void) returns Void {\n    enum Own { Run(Fn() -> Void) }\n    let x: Void = a()\n}\nlet x: Void = runs(k70)\n";
+    assert_eq!(left_out(&program(stores, stores, own)), note("a", "delete, store and sequence"));
+}
+
+/// A call that can repeat itself does what it did before, whatever else is in
+/// the declaration it comes from.
+#[test]
+fn a_note_on_a_repeated_call_goes_by_that_call() {
+    let source = format!("{WIPES}fn maybe(r: Result<DnaFile, Str>, then: Fn() -> Void) returns Result<DnaFile, Str> {{\n    let x: Void = then()\n    let s: Result<DnaFile, Str> = match r {{\n        Ok(f) => Ok(f),\n        Err(why) => maybe(store \"b.txt\" into hot, then),\n    }}\n}}\nfn both() returns Void {{\n    let x: Void = wipe()\n    let r: Result<DnaFile, Str> = maybe(store \"a.txt\" into hot, THEN)\n}}\nlet x: Void = both()\n");
+    let shown = "the plan shows a call of 'maybe' that can repeat itself only once; what it leaves out may";
+    assert_eq!(left_out(&source.replace("THEN", "fn() -> Void { }")), [format!("{shown} store")]);
+    assert_eq!(left_out(&source.replace("THEN", "fn() -> Void { let x: Void = wipe() }")), [format!("{shown} delete and store")]);
 }

@@ -68,6 +68,15 @@ impl EffectSet {
         }
     }
 
+    /// The effects that are in both.
+    pub(crate) fn in_both(self, other: Self) -> Self {
+        EffectSet {
+            synthesis: self.synthesis && other.synthesis,
+            sequencing: self.sequencing && other.sequencing,
+            destructive: self.destructive && other.destructive,
+        }
+    }
+
     /// Each kind of effect in the set.
     pub fn kinds(self) -> impl Iterator<Item = Effect> {
         [(self.destructive, Effect::Destructive), (self.synthesis, Effect::Synthesis), (self.sequencing, Effect::Sequencing)]
@@ -437,8 +446,15 @@ impl Bound {
     }
 
     /// A name that may hold anything.
-    fn unknown() -> Rc<Self> {
+    pub(crate) fn unknown() -> Rc<Self> {
         Rc::new(Bound { ty: None, closure: Some(Callable::untraced()), certain: false, unclear: None })
+    }
+
+    /// A name that holds one of these closures, or, unless that is `certain`,
+    /// something with one of them in it. `None` if there are none.
+    pub(crate) fn one_of(closures: impl IntoIterator<Item = Rc<Bound>>, certain: bool) -> Option<Rc<Bound>> {
+        let one = closures.into_iter().fold(None, |one, next| if one.is_none() { Some(next) } else { Bound::either(one, Some(next)) })?;
+        Some(Rc::new(Bound { ty: None, certain, ..(*one).clone() }))
     }
 
     fn held(&self) -> Held<&Callable> {

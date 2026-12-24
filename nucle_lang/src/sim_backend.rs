@@ -1,7 +1,7 @@
 //! Simulation backend for NucleScript programs.
 
 use crate::ast::*;
-use crate::effects::{effect_summary, function_table, EffectSet, EffectSummary, FunctionTable};
+use crate::effects::{closure_type, effect_summary, function_table, Bound, EffectSet, EffectSummary, FunctionTable, ProgramEffects, Scope};
 use crate::middle::{lower_pipeline, lower_program, query_to_mir_search, redundancy_written, MirOp};
 use crate::names::{self, first_name, Callee, Names, MAX_CALL_DEPTH};
 use crate::stored_name::stored_name;
@@ -97,6 +97,10 @@ pub fn compile_simulation(program: Program, type_report: TypeReport) -> Simulati
         program: &program,
         at: 0,
         explained: OnceCell::new(),
+        effects: OnceCell::new(),
+        bound: HashMap::new(),
+        own_enums: false,
+        left_out: Vec::new(),
         functions: &functions,
         pools: program.declarations.iter().filter_map(|decl| if let Declaration::Pool(pool) = decl { Some((pool.name.as_str(), pool)) } else { None }).collect(),
         steps: Vec::new(),
@@ -124,7 +128,9 @@ pub fn compile_simulation(program: Program, type_report: TypeReport) -> Simulati
         }
     }
 
+    let left_out: Vec<String> = planner.left_out.iter().map(|(why, may)| format!("{why}; what it leaves out {}", in_words(*may))).collect();
     let mut optimiser_notes = planner.notes;
+    optimiser_notes.extend(left_out);
     // Those about stores are the planner's, which finds them everywhere.
     optimiser_notes.extend(mir.notes.into_iter().filter(|note| !note.starts_with("optimiser raised")));
     SimulationPlan { steps: planner.steps, optimiser_notes, type_report }
@@ -151,13 +157,22 @@ const MAX_DEPTH_FOLLOWED: usize = 400;
 /// Scopes and what a call reaches are the interpreter's own rules (`names`).
 ///
 /// Where it does not follow a call, a note says so, and names what the checker
-/// says the declaration at hand may do (see [`Planner::leaves_out`]).
+/// says that call may do (see [`Planner::leaves_out`]).
 struct Planner<'p> {
     program: &'p Program,
     /// The number of the declaration at hand.
     at: usize,
     /// What the checker says each declaration may do, once that is asked for.
     explained: OnceCell<EffectSummary>,
+    /// What it says of the functions, and of the closures asked about so far,
+    /// which are kept so that no other takes the place of one.
+    effects: OnceCell<ProgramEffects>,
+    bound: HashMap<*const Literal<'p>, (Rc<Literal<'p>>, Rc<Bound>)>,
+    /// Whether a body followed so far declares an enum. What its name means to
+    /// a closure written there is not known here.
+    own_enums: bool,
+    /// Why the plan does not follow some calls, and what those may do.
+    left_out: Vec<(String, EffectSet)>,
     functions: &'p FunctionTable,
     pools: HashMap<&'p str, &'p PoolDecl>,
     steps: Vec<SimulationStep>,
@@ -230,6 +245,9 @@ enum Held<'p> {
     /// Nothing a plan goes by, and no closure: what an `Err` says, a pool that
     /// exists only while checking, or nothing at all.
     Other,
+    /// Something the plan did not keep. If it is a closure, or has one in it,
+    /// it is one of these.
+    Lost(Rc<Vec<Held<'p>>>),
     /// Anything, a closure too.
     Unknown,
 }
@@ -238,12 +256,36 @@ impl<'p> Held<'p> {
     fn either(cause: Cause, worked: Held<'p>, failed: Held<'p>) -> Held<'p> {
         let size = worked.size() + failed.size();
         if size > MAX_CHOICES {
-            return Held::Unknown;
+            return Held::lost(&[worked, failed]);
         }
         if same(&worked, &failed) {
             return worked;
         }
         Held::Either(Rc::new(Choice { cause, worked, failed, size }))
+    }
+
+    /// One of `values`, without which.
+    fn lost(values: &[Held<'p>]) -> Held<'p> {
+        let (mut closures, mut seen) = (Vec::new(), HashSet::new());
+        if values.iter().all(|held| held.closures(&mut closures, &mut seen)) { Held::Lost(Rc::new(closures)) } else { Held::Unknown }
+    }
+
+    /// Adds the closures it can be, or can have in it, to `found`. `false` if
+    /// it can be any.
+    fn closures(&self, found: &mut Vec<Held<'p>>, seen: &mut HashSet<*const Literal<'p>>) -> bool {
+        match self {
+            Held::Closure(closure) => {
+                if seen.insert(Rc::as_ptr(closure)) {
+                    found.push(self.clone());
+                }
+                true
+            }
+            Held::Variant(_, Some(held)) | Held::Attempt(_, held) => held.closures(found, seen),
+            Held::Either(choice) => choice.worked.closures(found, seen) && choice.failed.closures(found, seen),
+            Held::Lost(closures) => closures.iter().all(|held| held.closures(found, seen)),
+            Held::Unknown => false,
+            Held::Text(_) | Held::Stored(..) | Held::Pool(_) | Held::Variant(_, None) | Held::Other => true,
+        }
     }
 
     /// How many values it can be.
@@ -264,6 +306,7 @@ impl<'p> Held<'p> {
                 (Some(worked), Some(failed)) => Some(Held::either(choice.cause.clone(), worked, failed)),
                 (worked, failed) => worked.or(failed),
             },
+            Held::Lost(_) => Some(self.clone()),
             _ => Some(Held::Unknown),
         }
     }
@@ -310,6 +353,10 @@ fn same(one: &Held, other: &Held) -> bool {
                 left.extend([(&a.worked, &b.worked), (&a.failed, &b.failed)]);
                 true
             }
+            (Held::Lost(a), Held::Lost(b)) => {
+                left.extend(a.iter().zip(b.iter()));
+                a.len() == b.len()
+            }
             (Held::Other, Held::Other) | (Held::Unknown, Held::Unknown) => true,
             _ => false,
         };
@@ -330,6 +377,13 @@ enum Body<'p> {
     /// The program has one function of a name.
     Function(&'p str),
     Closure(Rc<Literal<'p>>),
+}
+
+/// What a call the plan does not follow is of.
+#[derive(Clone, Copy)]
+enum Callable<'a, 'p> {
+    Function(&'p str),
+    OneOf(&'a [Held<'p>]),
 }
 
 impl Call<'_> {
@@ -359,31 +413,117 @@ impl Literal<'_> {
 }
 
 impl<'p> Planner<'p> {
-    /// Notes that the plan does not follow something, and what the part it
-    /// leaves out may do. That is the checker's word on the whole declaration
-    /// and not the plan's on the call, so it holds whatever the plan got wrong
-    /// about the call.
-    fn leaves_out(&mut self, why: String) {
+    /// Notes that the plan does not follow a call, and what the part it leaves
+    /// out may do: what the checker says of `call`, with the closures the names
+    /// in it hold here, or of the whole declaration if it is not known what is
+    /// called.
+    fn leaves_out(&mut self, why: String, call: Option<(Callable<'_, 'p>, &[Held<'p>])>) {
         let summary = self.explained.get_or_init(|| effect_summary(self.program));
-        let may = summary.declarations.get(self.at).map_or(EffectSet::all(), |decl| decl.effects);
-        let kinds: Vec<&str> = may
-            .kinds()
-            .map(|effect| match effect {
-                Effect::Destructive => "delete",
-                Effect::Synthesis => "store",
-                Effect::Sequencing => "sequence",
-                Effect::Pure => "do nothing",
+        let at_most = summary.declarations.get(self.at).map_or(EffectSet::all(), |decl| decl.effects);
+        let known = self.left_out.iter().position(|(before, _)| *before == why);
+        // A call does no more than the declaration it is in.
+        if known.is_some_and(|known| self.left_out[known].1.union(at_most) == self.left_out[known].1) {
+            return;
+        }
+        let may = match call {
+            Some((callable, passed)) if !self.own_enums => self.may_do(callable, passed).in_both(at_most),
+            _ => at_most,
+        };
+        match known {
+            Some(known) => self.left_out[known].1 = self.left_out[known].1.union(may),
+            None => self.left_out.push((why, may)),
+        }
+    }
+
+    /// What the checker says a call may do.
+    fn may_do(&mut self, callable: Callable<'_, 'p>, passed: &[Held<'p>]) -> EffectSet {
+        // No name in a program has a space in it.
+        let mut scope = Scope::default();
+        // A closure counts where one is taken. What is in another value is
+        // known to the callee by its type.
+        let takes_a_closure = |params: &[FnParam], i: usize| params.get(i).is_some_and(|param| matches!(param.ty, TypeExpr::Fn(..)));
+        let taken: Vec<bool> = (0..passed.len())
+            .map(|i| match callable {
+                Callable::Function(name) => self.functions.get(name).is_none_or(|func| takes_a_closure(&func.params, i)),
+                Callable::OneOf(closures) => closures.iter().any(|held| !matches!(held, Held::Closure(literal) if !takes_a_closure(literal.params, i))),
             })
             .collect();
-        let may = match &kinds[..] {
-            [] => "has no effect".to_string(),
-            [one] => format!("may {one}"),
-            [first @ .., last] => format!("may {} and {last}", first.join(", ")),
+        let name = match callable {
+            Callable::Function(name) => name,
+            Callable::OneOf(closures) => {
+                let closures: Vec<Rc<Bound>> = closures.iter().filter_map(|held| self.bound(held)).collect();
+                scope.set("the closure", Bound::one_of(closures, true));
+                "the closure"
+            }
         };
-        let note = format!("{why}; what it leaves out {may}");
-        if !self.notes.contains(&note) {
-            self.notes.push(note);
+        let args = passed.iter().enumerate().map(|(i, held)| {
+            let name = format!("argument {i}");
+            scope.set(&name, if taken[i] { self.bound(held) } else { None });
+            Expr::Variable(name)
+        });
+        let call = Expr::FunctionCall { name: name.to_string(), args: args.collect(), explicit_type_args: Vec::new() };
+        self.effects().expr(&call, &scope).effects
+    }
+
+    fn effects(&self) -> &ProgramEffects {
+        self.effects.get_or_init(|| ProgramEffects::of(self.program))
+    }
+
+    /// What the checker makes of a name that holds `held`: `None` if a call
+    /// through it is not of a closure. What a `match` takes out of a value it
+    /// has no type for may do anything.
+    fn bound(&mut self, held: &Held<'p>) -> Option<Rc<Bound>> {
+        let mut closures = Vec::new();
+        let certain = match held {
+            Held::Closure(_) => true,
+            Held::Either(choice) => matches!((&choice.worked, &choice.failed), (Held::Closure(_), Held::Closure(_))),
+            Held::Lost(_) => false,
+            Held::Unknown => return Some(Bound::unknown()),
+            _ => return None,
+        };
+        if !held.closures(&mut closures, &mut HashSet::new()) {
+            return Some(Bound::unknown());
         }
+        let bounds: Vec<Rc<Bound>> = closures.iter().filter_map(|held| if let Held::Closure(literal) = held { Some(self.bound_literal(literal)) } else { None }).collect();
+        Bound::one_of(bounds, certain)
+    }
+
+    /// The same for a closure, by what its body does with what it captured.
+    /// Those among that come first, however long the chain of them is.
+    fn bound_literal(&mut self, literal: &Rc<Literal<'p>>) -> Rc<Bound> {
+        let mut waiting = vec![literal.clone()];
+        while let Some(literal) = waiting.last().cloned() {
+            if self.bound.contains_key(&Rc::as_ptr(&literal)) {
+                waiting.pop();
+                continue;
+            }
+            let mut captured = Vec::new();
+            literal.scope.iter().for_each(|(_, held)| {
+                held.closures(&mut captured, &mut HashSet::new());
+            });
+            let before = waiting.len();
+            waiting.extend(captured.into_iter().filter_map(|held| match held {
+                Held::Closure(inner) if !self.bound.contains_key(&Rc::as_ptr(&inner)) => Some(inner),
+                _ => None,
+            }));
+            if waiting.len() > before {
+                continue;
+            }
+            let mut scope = Scope::default();
+            for (name, held) in literal.scope.iter() {
+                scope.set(name, self.bound(held));
+            }
+            let binding = LetDecl {
+                name: literal.own.unwrap_or("the closure").to_string(),
+                annotation: closure_type(literal.params, literal.return_type),
+                expr: Expr::Closure { type_params: Vec::new(), params: literal.params.to_vec(), return_type: literal.return_type.clone(), body: literal.body.to_vec(), span: Span::default() },
+                span: Span::default(),
+            };
+            let (_, bound) = self.effects().let_binding(&binding, &scope);
+            self.bound.insert(Rc::as_ptr(&literal), (literal.clone(), bound));
+            waiting.pop();
+        }
+        self.bound[&Rc::as_ptr(literal)].1.clone()
     }
 
     /// What the last `let` of `body` holds.
@@ -443,8 +583,8 @@ impl<'p> Planner<'p> {
             | Declaration::Strand(_)
             | Declaration::Sequence(_)
             | Declaration::Function(_)
-            | Declaration::Enum(_)
             | Declaration::Test(_) => {}
+            Declaration::Enum(_) => self.own_enums |= !self.calls.is_empty(),
         }
         None
     }
@@ -634,12 +774,16 @@ impl<'p> Planner<'p> {
                 let failed = self.on(Side::Of(choice.cause.clone(), false), |planner| planner.arms(&choice.failed, arms, scope));
                 Held::either(choice.cause.clone(), worked, failed)
             }
-            _ => {
-                for arm in arms {
-                    let side = Side::Variant(arm.variant.clone().unwrap_or_else(|| "_".to_string()));
-                    self.on(side, |planner| planner.expr(&arm.body, &names::in_arm(scope, arm, Some(Held::Unknown))));
-                }
-                Held::Unknown
+            unknown => {
+                let payload = if matches!(unknown, Held::Lost(_)) { unknown } else { Held::Unknown };
+                let gives: Vec<Held> = arms
+                    .iter()
+                    .map(|arm| {
+                        let side = Side::Variant(arm.variant.clone().unwrap_or_else(|| "_".to_string()));
+                        self.on(side, |planner| planner.expr(&arm.body, &names::in_arm(scope, arm, Some(payload.clone()))))
+                    })
+                    .collect();
+                Held::lost(&gives)
             }
         }
     }
@@ -655,9 +799,14 @@ impl<'p> Planner<'p> {
     fn call_here(&mut self, name: &'p str, passed: &[Held<'p>], scope: &Names<Held<'p>>) -> Held<'p> {
         let held = match scope.get(name) {
             Some(Held::Closure(closure)) => names::Held::Closure(closure),
+            Some(Held::Lost(closures)) if !closures.is_empty() => {
+                let closures = closures.clone();
+                self.leaves_out(cannot_tell(name), Some((Callable::OneOf(&closures), passed)));
+                return Held::Unknown;
+            }
             // The function of that name, if this is no closure.
             Some(Held::Unknown) => {
-                self.leaves_out(format!("the plan cannot tell what a call of '{}' runs", first_name(name)));
+                self.leaves_out(cannot_tell(name), None);
                 names::Held::NoClosure
             }
             _ => names::Held::NoClosure,
@@ -686,7 +835,10 @@ impl<'p> Planner<'p> {
             None
         };
         if let Some(why) = limit {
-            self.leaves_out(why);
+            match &call.of {
+                Body::Function(name) => self.leaves_out(why, Some((Callable::Function(name), passed))),
+                Body::Closure(closure) => self.leaves_out(why, Some((Callable::OneOf(&[Held::Closure(closure.clone())]), passed))),
+            }
             return Held::Unknown;
         }
         self.followed += 1;
@@ -812,6 +964,27 @@ impl<'p> Planner<'p> {
             planner.step(SimulationStep::Retrieve { pool, query: query_to_mir_search(&op.query) });
             Held::Unknown
         });
+    }
+}
+
+fn cannot_tell(name: &str) -> String {
+    format!("the plan cannot tell what a call of '{}' runs", first_name(name))
+}
+
+fn in_words(may: EffectSet) -> String {
+    let kinds: Vec<&str> = may
+        .kinds()
+        .map(|effect| match effect {
+            Effect::Destructive => "delete",
+            Effect::Synthesis => "store",
+            Effect::Sequencing => "sequence",
+            Effect::Pure => "do nothing",
+        })
+        .collect();
+    match &kinds[..] {
+        [] => "has no effect".to_string(),
+        [one] => format!("may {one}"),
+        [first @ .., last] => format!("may {} and {last}", first.join(", ")),
     }
 }
 
