@@ -1,6 +1,6 @@
 === archive_fn.nsl === OK
 NucleScript diagnostics:
-6:5: warning [E-STORE-SYNTHESIS-WITHOUT-SIMULATE]: store 'plan' has Synthesis effect; use simulate store for no-hardware execution
+6:5: warning [E-STORE-SYNTHESIS-WITHOUT-SIMULATE]: store 'plan' puts the file's strands into the pool, in software. On hardware that is DNA synthesis (`nucle hardware export` writes the order). `simulate store` tries the file at the pool's error rate and keeps nothing
 
 
 ╔══════════════════════════════════════╗
@@ -22,7 +22,7 @@ NucleScript diagnostics:
 === END archive_fn.nsl ===
 === control_flow.nsl === OK
 NucleScript diagnostics:
-23:5: warning [E-STORE-SYNTHESIS-WITHOUT-SIMULATE]: store 'sample_a.txt' has Synthesis effect; use simulate store for no-hardware execution
+23:5: warning [E-STORE-SYNTHESIS-WITHOUT-SIMULATE]: store 'sample_a.txt' puts the file's strands into the pool, in software. On hardware that is DNA synthesis (`nucle hardware export` writes the order). `simulate store` tries the file at the pool's error rate and keeps nothing
 
 ✓ store into archive: Stored 'archive/sample_a.txt' (30 bytes → 2 data + 4 parity = 6 strands, 3.00× redundancy, primer=P0000, version=1)
 
@@ -47,7 +47,7 @@ NucleScript diagnostics:
 === critical_redundancy_warning.nsl === OK
 NucleScript diagnostics:
 2:1: warning [E-POOL-LOW-REDUNDANCY]: pool 'archive' has 1x redundancy; critical files should use at least 2x
-8:1: warning [E-STORE-SYNTHESIS-WITHOUT-SIMULATE]: store 'sample_a.txt' has Synthesis effect; use simulate store for no-hardware execution
+8:1: warning [E-STORE-SYNTHESIS-WITHOUT-SIMULATE]: store 'sample_a.txt' puts the file's strands into the pool, in software. On hardware that is DNA synthesis (`nucle hardware export` writes the order). `simulate store` tries the file at the pool's error rate and keeps nothing
 8:1: warning [E-STORE-CRITICAL-LOW-REDUNDANCY]: store 'sample_a.txt' is tagged critical but uses only 1x redundancy
 
 ✓ store into archive: Stored 'archive/sample_a.txt' (30 bytes → 2 data + 4 parity = 6 strands, 3.00× redundancy, primer=P0000, version=1)
@@ -105,7 +105,7 @@ Positions w/ errors: 0 of 4
 === END hero.nsl ===
 === minimal.nsl === OK
 NucleScript diagnostics:
-8:1: warning [E-STORE-SYNTHESIS-WITHOUT-SIMULATE]: store 'sample_a.txt' has Synthesis effect; use simulate store for no-hardware execution
+8:1: warning [E-STORE-SYNTHESIS-WITHOUT-SIMULATE]: store 'sample_a.txt' puts the file's strands into the pool, in software. On hardware that is DNA synthesis (`nucle hardware export` writes the order). `simulate store` tries the file at the pool's error rate and keeps nothing
 
 ✓ store into archive: Stored 'archive/sample_a.txt' (30 bytes → 2 data + 4 parity = 6 strands, 3.00× redundancy, primer=P0000, version=1)
 ✓ retrieve from archive where : 1 match(es)
@@ -131,8 +131,8 @@ NucleScript diagnostics:
 === END minimal.nsl ===
 === multi_store_search.nsl === OK
 NucleScript diagnostics:
-8:1: warning [E-STORE-SYNTHESIS-WITHOUT-SIMULATE]: store 'sample_a.txt' has Synthesis effect; use simulate store for no-hardware execution
-12:1: warning [E-STORE-SYNTHESIS-WITHOUT-SIMULATE]: store 'sample_b.txt' has Synthesis effect; use simulate store for no-hardware execution
+8:1: warning [E-STORE-SYNTHESIS-WITHOUT-SIMULATE]: store 'sample_a.txt' puts the file's strands into the pool, in software. On hardware that is DNA synthesis (`nucle hardware export` writes the order). `simulate store` tries the file at the pool's error rate and keeps nothing
+12:1: warning [E-STORE-SYNTHESIS-WITHOUT-SIMULATE]: store 'sample_b.txt' puts the file's strands into the pool, in software. On hardware that is DNA synthesis (`nucle hardware export` writes the order). `simulate store` tries the file at the pool's error rate and keeps nothing
 
 ✓ store into archive: Stored 'archive/sample_a.txt' (30 bytes → 2 data + 4 parity = 6 strands, 3.00× redundancy, primer=P0000, version=1)
 ✓ store into archive: Stored 'archive/sample_b.txt' (30 bytes → 2 data + 4 parity = 6 strands, 3.00× redundancy, primer=P0001, version=1)
@@ -253,7 +253,7 @@ Positions w/ errors: 0 of 2
 === END probabilistic_recovery.nsl ===
 === retrieve_query.nsl === OK
 NucleScript diagnostics:
-8:1: warning [E-STORE-SYNTHESIS-WITHOUT-SIMULATE]: store 'sample_a.txt' has Synthesis effect; use simulate store for no-hardware execution
+8:1: warning [E-STORE-SYNTHESIS-WITHOUT-SIMULATE]: store 'sample_a.txt' puts the file's strands into the pool, in software. On hardware that is DNA synthesis (`nucle hardware export` writes the order). `simulate store` tries the file at the pool's error rate and keeps nothing
 
 ✓ store into archive: Stored 'archive/sample_a.txt' (30 bytes → 2 data + 4 parity = 6 strands, 3.00× redundancy, primer=P0000, version=1)
 ✓ retrieve from archive where tag:medical size<10485760: 1 match(es)
@@ -320,7 +320,7 @@ Only simulated, and not in the pool: archive/sample_a.txt
 === END simulate_store.nsl ===
 === store.nsl === OK
 NucleScript diagnostics:
-8:1: warning [E-STORE-SYNTHESIS-WITHOUT-SIMULATE]: store 'sample_a.txt' has Synthesis effect; use simulate store for no-hardware execution
+8:1: warning [E-STORE-SYNTHESIS-WITHOUT-SIMULATE]: store 'sample_a.txt' puts the file's strands into the pool, in software. On hardware that is DNA synthesis (`nucle hardware export` writes the order). `simulate store` tries the file at the pool's error rate and keeps nothing
 
 ✓ store into archive: Stored 'archive/sample_a.txt' (30 bytes → 2 data + 4 parity = 6 strands, 3.00× redundancy, primer=P0000, version=1)
 
@@ -491,7 +491,7 @@ type check failed:
 === END strand_constraints.nsl ===
 === yinyang_schema.nsl === OK
 NucleScript diagnostics:
-8:1: warning [E-STORE-SYNTHESIS-WITHOUT-SIMULATE]: store 'sample_a.txt' has Synthesis effect; use simulate store for no-hardware execution
+8:1: warning [E-STORE-SYNTHESIS-WITHOUT-SIMULATE]: store 'sample_a.txt' puts the file's strands into the pool, in software. On hardware that is DNA synthesis (`nucle hardware export` writes the order). `simulate store` tries the file at the pool's error rate and keeps nothing
 
 ✓ store into archive: Stored 'archive/sample_a.txt' (30 bytes → 1 data + 3 parity = 4 strands, 4.00× redundancy, primer=P0000, version=1)
 

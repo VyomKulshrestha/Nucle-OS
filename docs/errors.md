@@ -149,7 +149,7 @@ A diagnostic that a generic body raises only for one concrete profile is reporte
 
 | Code | Level | Meaning |
 |------|-------|---------|
-| `E-STORE-SYNTHESIS-WITHOUT-SIMULATE` | warning | A non-`simulate` `store` has a `Synthesis` effect — real hardware submission, not a dry run. |
+| `E-STORE-SYNTHESIS-WITHOUT-SIMULATE` | warning | A `store` has the effect `Synthesis`. `nucle run` puts the file's strands into the pool, in software: no DNA is made and nothing is ordered. On hardware the same line is DNA synthesis, which costs money and cannot be undone, so the checker points at each one; `nucle hardware export` writes the order for them. A store that is meant needs no change. `simulate store` is for trying a file out: it sends the strands through the pool's errors, says whether the file came back, and keeps nothing. |
 | `E-STORE-POOL-UNDECLARED` | error | `store ... into <pool>` references an undeclared pool. Includes a "did you mean X?" suggestion. |
 | `E-STORE-POOL-SIMULATED` | error | `store ... into <pool>`, or a pipeline's `store into <pool>`, names a pool that `simulate`, `synthesise`, `sequence` or `consensus_vote` gave back, or one declared in the body of a function or a closure. Such a pool exists only while checking and holds no files. Also reported for a call that passes one to a function or closure that is certain to store into it; where the store is in a `match` arm or a loop over a pool's files, and may never run, it fails when it does. |
 | `E-DELETE-POOL-SIMULATED` | error | The same for a `delete`, which never finds its file in such a pool. |

@@ -4223,7 +4223,7 @@ impl TypeChecker {
         let effect = operation_effect(&Operation::Store(store.clone()));
         if effect == Effect::Synthesis && !store.simulate {
             self.report.warning(store.span, "E-STORE-SYNTHESIS-WITHOUT-SIMULATE", format!(
-                "store '{}' has Synthesis effect; use simulate store for no-hardware execution",
+                "store '{}' puts the file's strands into the pool, in software. On hardware that is DNA synthesis (`nucle hardware export` writes the order). `simulate store` tries the file at the pool's error rate and keeps nothing",
                 store.file
             ));
         }
