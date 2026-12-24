@@ -360,11 +360,30 @@ fn assemble(data: usize, votes: &Votes, otherwise: Option<&Votes>) -> Result<Arc
         let stored: Vec<Option<Vec<u8>>> = (0..parity).map(|j| row(PARITY_FROM + PARITY_PER_STRIPE * s + j)).collect();
         let arrived = received.iter().chain(&stored).flatten().count();
         let corrected = ReedSolomon::new(RsConfig::new(parity)).decode_block(&received, &stored).map_err(|_| {
+            if mixed(votes) {
+                return format!("the strands of two archive headers are mixed, and nothing tells them apart: both have {data} data rows");
+            }
             format!("the archive header is incomplete: {arrived} of {} strands were read of a part that needs {rows} right", rows + parity)
         })?;
         table.extend(corrected.into_iter().flatten());
     }
     ArchiveHeader::from_table(&table).map_err(|e| e.to_string())
+}
+
+/// Whether half the rows or more have two contents, the second with at least
+/// half the votes of the first. Reads that decode as what they are not make
+/// a row or two like that.
+fn mixed(votes: &Votes) -> bool {
+    let mut rows: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
+    for ((number, _), &votes) in votes {
+        rows.entry(*number).or_default().push(votes);
+    }
+    let two = |votes: &mut Vec<usize>| {
+        votes.sort_unstable_by_key(|&votes| std::cmp::Reverse(votes));
+        votes.len() > 1 && 2 * votes[1] >= votes[0]
+    };
+    let count = rows.len();
+    2 * rows.values_mut().filter_map(|votes| two(votes).then_some(())).count() >= count
 }
 
 /// The rows of version 3 headers that `reads` have, and how many strands
@@ -528,6 +547,24 @@ mod tests {
         let (whole, problems) = merged(read);
         assert_eq!(whole.unwrap().files.len(), 43);
         assert!(problems[0].contains("2 of 6 strands"), "{problems:?}");
+    }
+
+    /// A row of one and a row of the other pass for each other's damage.
+    #[test]
+    fn two_headers_of_one_size_that_cannot_be_told_apart_are_said_to_be_mixed() {
+        let of = |name: &str| {
+            let mut header = header(3);
+            header.files.iter_mut().for_each(|f| f.name = format!("{name}/{}", f.name));
+            header
+        };
+        let [ours, theirs] = [of("ours"), of("others")].map(|header| header_strands_of(&header, 10).unwrap());
+        let error = (0..20)
+            .find_map(|from| read_header(&ours.iter().chain(&theirs).cycle().skip(from).step_by(3).take(ours.len() + theirs.len()).cloned().collect::<Vec<_>>()).err())
+            .unwrap();
+        assert!(error.contains("two archive headers are mixed") && error.contains("both have 10 data rows"), "{error}");
+        // One of them, short of strands, is not.
+        let error = read_header(&ours[4..]).unwrap_err();
+        assert!(error.contains("9 of 13 strands"), "{error}");
     }
 
     /// A header of an earlier release among reads of something else. Every

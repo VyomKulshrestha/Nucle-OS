@@ -2363,10 +2363,10 @@ header says how many rows it has, so headers that differ in that number are
 told apart. A header for a tube that holds others is written with empty rows
 at its end until no other has as many (`header::header_strands_of`), which
 `nucle hardware order --in-tube` does; on its own it reads the same. Of two
-that do have one size, the first that can be read says what all its strands
-are, and what is left is the other's. `restore` and `bootstrap inspect` list
-the files of all the headers they can read, and say when there is one they
-cannot.
+that do have one size, the one with more reads can often be read, and what is
+left is then the other's. If not, the error says that two are mixed.
+`restore` and `bootstrap inspect` list the files of all the headers they can
+read, and say when there is one they cannot.
 
 **Versions 1 and 2** are still read. They follow the two-level layout the DNA
 Data Storage Alliance described in its 2024 specifications, though not its
