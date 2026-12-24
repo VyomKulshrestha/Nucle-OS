@@ -565,7 +565,9 @@ that it is a `Result` holding this and that, or a value of a certain enum. What
 `?` or a pattern takes out, and what a call returns, is then a closure known by
 its ceiling, one that may do anything if its type names no ceiling, or a value
 that is none. The rules hold a closure to the ceiling where it goes into the
-value or is returned, so the ceiling can be believed where it comes out.
+value or is returned, so the ceiling can be believed where it comes out. In a
+run it takes the ceiling on at the same places, as it does in a `let`, and
+keeps it, so `program_ceilings_sound` covers what it does after it came out.
 
 | Theorem | Promise |
 |---|---|

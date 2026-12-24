@@ -142,8 +142,8 @@ def VExpr.value (P : Program) (ρ : Env) (worked : Bool) : VExpr → Option Val
   | .pool p => some (.pool p)
   | .outcome b => some (if worked then .ok (.base b) else .err (.base "Str"))
   | .lit b => some (.base b)
-  | .ok _ _ a => (lookup ρ a).map .ok
-  | .err _ _ a => (lookup ρ a).map .err
+  | .ok t _ a => (lookup ρ a).map fun v => .ok (v.underCeiling t.ceiling)
+  | .err _ e a => (lookup ρ a).map fun v => .err (v.underCeiling e.ceiling)
   | .variant e tag (some a) =>
     match P.payload e tag, lookup ρ a with
     | some t, some v => some (.variant e tag (v.underCeiling t.ceiling))

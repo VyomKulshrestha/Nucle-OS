@@ -364,9 +364,10 @@ inductive EvalV (P : Program) (ρ : Env) : VExpr → Val → Prop
   | outcomeOk {b} : EvalV P ρ (.outcome b) (.ok (.base b))
   | outcomeErr {b} : EvalV P ρ (.outcome b) (.err (.base "Str"))
   | lit {b} : EvalV P ρ (.lit b) (.base b)
-  | ok {t e a v} : lookup ρ a = some v → EvalV P ρ (.ok t e a) (.ok v)
-  | err {t e a v} : lookup ρ a = some v → EvalV P ρ (.err t e a) (.err v)
-  /-- A closure takes on the ceiling the enum names for it. -/
+  /-- A closure takes on the ceiling its type has in the `Result`. -/
+  | ok {t e a v} : lookup ρ a = some v → EvalV P ρ (.ok t e a) (.ok (v.underCeiling t.ceiling))
+  | err {t e a v} : lookup ρ a = some v → EvalV P ρ (.err t e a) (.err (v.underCeiling e.ceiling))
+  /-- The same for the one the enum names for it. -/
   | variant {e tag a t v} : P.payload e tag = some t → lookup ρ a = some v →
       EvalV P ρ (.variant e tag (some a)) (.variant e tag (v.underCeiling t.ceiling))
   | empty {e tag t} : P.payload e tag = some t → EvalV P ρ (.variant e tag none) (.variant e tag (.base "Void"))
@@ -393,11 +394,11 @@ inductive End where
   | gave (v : Val)
 
 /-- A value given back by something that returns a `t`: for a `Result`, one
-that is none yet is an `Ok`. -/
+that is none yet goes into an `Ok`, a closure under the ceiling it has there. -/
 def Ty.wrap : Ty → Val → Val
   | .result _ _ _, .ok v => .ok v
   | .result _ _ _, .err v => .err v
-  | .result _ _ _, v => .ok v
+  | .result t _ _, v => .ok (v.underCeiling t.ceiling)
   | _, v => v
 
 /-- What a call gets from a body that returns a `t`, given how the body ended.
@@ -1343,10 +1344,10 @@ theorem evalV_ok {P Φ Γ ρ σ ex v} (henv : EnvOk P Φ Γ ρ σ) (hex : ValueO
   | lit => exact ValOk.base
   | ok hl =>
     cases hex with
-    | ok ha => exact ValOk.ok (ha.value fun _ hb => henv.at hl hb).1
+    | ok ha => exact ValOk.ok (ha.value fun _ hb => henv.at hl hb).2
   | err hl =>
     cases hex with
-    | err ha => exact ValOk.err (ha.value fun _ hb => henv.at hl hb).1
+    | err ha => exact ValOk.err (ha.value fun _ hb => henv.at hl hb).2
   | variant hp hl =>
     cases hex with
     | variant hp' ha =>
@@ -1534,8 +1535,8 @@ theorem ReturnOk.value {P Φ Γ} {σ : Param → Effs} {T a v} (h : ReturnOk Γ 
       | err h => exact ValOk.err h
     | _ => exact h
   | @wrapped t e rem _ _ _ hr h =>
-    have h := (h.value hv).1
-    have hw : (Ty.result t e rem).wrap v = .ok v := by
+    have ⟨h, h'⟩ := h.value hv
+    have hw : (Ty.result t e rem).wrap v = .ok (v.underCeiling t.ceiling) := by
       cases v with
       | ok w => cases hk : t.kind <;> rw [hk] at h hr <;> first | cases hr | skip
                 all_goals first | cases h | (rename_i c; cases c <;> cases h)
@@ -1543,7 +1544,7 @@ theorem ReturnOk.value {P Φ Γ} {σ : Param → Effs} {T a v} (h : ReturnOk Γ 
                  all_goals first | cases h | (rename_i c; cases c <;> cases h)
       | _ => rfl
     rw [hw]
-    exact ValOk.ok h
+    exact ValOk.ok h'
 
 /-- What a statement run in a body that returns a `T` has done, and gives
 back, is within its rules: every event is within its effects (with the
@@ -1957,8 +1958,8 @@ theorem evalV_confirmed {P ρ ex v} (hρ : EnvConfirmed ρ) (h : EvalV P ρ ex v
   | outcomeOk => exact ValConfirmed.ok ValConfirmed.base
   | outcomeErr => exact ValConfirmed.err ValConfirmed.base
   | lit => exact ValConfirmed.base
-  | ok hl => exact ValConfirmed.ok (hρ.find hl)
-  | err hl => exact ValConfirmed.err (hρ.find hl)
+  | ok hl => exact ValConfirmed.ok ((hρ.find hl).underCeiling _)
+  | err hl => exact ValConfirmed.err ((hρ.find hl).underCeiling _)
   | variant _ hl => exact ValConfirmed.variant ((hρ.find hl).underCeiling _)
   | empty => exact ValConfirmed.variant ValConfirmed.base
 
@@ -1981,7 +1982,7 @@ theorem End.value_confirmed {e : End} {T : Ty} {v : Val} (hv : e.value T = some 
 
 theorem ValConfirmed.wrap {v} (h : ValConfirmed v) (T : Ty) : ValConfirmed (T.wrap v) := by
   cases T with
-  | result => cases v <;> first | exact h | exact ValConfirmed.ok h
+  | result => cases v <;> first | exact h | exact ValConfirmed.ok (h.underCeiling _)
   | _ => exact h
 
 theorem closureEnv_confirmed {ρ ρa ρ' x own ps r body ks} (hρ : EnvConfirmed ρ)
@@ -2665,12 +2666,12 @@ theorem evalV_has {P θ Δ ρ ex v t} (he : EnvShaped P θ Δ ρ) (h : EvalV P �
     cases ht with
     | ok hy hf =>
       simp only [Ty.res, Ty.subst]
-      exact Has.ok (by decide) (Has.fits (TyFits.subst hf) (he.at hy hl))
+      exact Has.ok (by decide) ((Has.fits (TyFits.subst hf) (he.at hy hl)).underCeiling _)
   | err hl =>
     cases ht with
     | err hy hf =>
       simp only [Ty.res, Ty.subst]
-      exact Has.err (by decide) (Has.fits (TyFits.subst hf) (he.at hy hl))
+      exact Has.err (by decide) ((Has.fits (TyFits.subst hf) (he.at hy hl)).underCeiling _)
   | variant hp hl =>
     cases ht with
     | variant hvs hp' hy hf =>
@@ -2780,7 +2781,7 @@ theorem End.value_has {P ρ cs body t e θ} {T : Ty} {v : Val} (h : Eval P ρ cs
     | _ => cases hv
 
 theorem Has.not_result {P θ} {t : Ty} {v : Val} (h : Has P (t.subst θ) v) (hr : t.kind.isResult = false) (T : Ty) (e : Ty)
-    (rem : List Name) : (Ty.result T e rem).wrap v = .ok v := by
+    (rem : List Name) : (Ty.result T e rem).wrap v = .ok (v.underCeiling T.ceiling) := by
   have hc := h.conforms
   cases v with
   | ok w =>
@@ -2811,7 +2812,7 @@ theorem ReturnShaped.has {P θ t} {T : Ty} {v : Val} (h : ReturnShaped t T) (hv 
   | wrapped hr hin hf =>
     rw [hv.not_result hr]
     simp only [Ty.subst]
-    exact Has.ok hin (Has.fits (TyFits.subst hf) hv)
+    exact Has.ok hin ((Has.fits (TyFits.subst hf) hv).underCeiling _)
 
 /-- A closure's body is shaped in the environment a shaped call runs it in. -/
 theorem closure_shaped {P θ Δ ρ g k ts r own ps r' body ρ' ks args ρa} (he : EnvShaped P θ Δ ρ)
