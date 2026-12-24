@@ -126,6 +126,22 @@ impl Value {
             (TypeExpr::Strand | TypeExpr::Sequence | TypeExpr::Recovery, _) => true,
         }
     }
+
+    /// What it is, for a message.
+    pub fn kind(&self) -> String {
+        match self {
+            Value::DnaFile { .. } => "a file".to_string(),
+            Value::Deleted { .. } | Value::Unit => "nothing".to_string(),
+            Value::Str(_) => "a text".to_string(),
+            Value::PoolRef(name) => format!("the pool '{name}'"),
+            Value::SimulatedPool => "a simulated pool".to_string(),
+            Value::Result(Ok(inner)) => format!("a Result that holds {}", inner.kind()),
+            Value::Result(Err(_)) => "a Result that failed".to_string(),
+            Value::EnumInstance { of, variant, .. } => format!("{}::{variant}", of.name),
+            Value::Enum(of) => format!("the enum '{}'", of.name),
+            Value::Closure(_) => "a closure".to_string(),
+        }
+    }
 }
 
 /// Whether two types are of one kind: the same but for the ceilings on their

@@ -16,7 +16,7 @@
 //! of the function it is in.
 
 use crate::ast::*;
-use crate::effects::{effect_satisfies_annotation, function_table, FunctionTable};
+use crate::effects::{effect_satisfies_annotation, effect_summary, function_table, EffectSet, FunctionTable};
 use crate::middle::{lower_pipeline, redundancy_written, MirOp};
 use crate::names::{self, BuiltIn, Callee, Held, Names, MAX_CALL_DEPTH};
 use crate::query::{self, StoredFile};
@@ -76,10 +76,11 @@ pub struct RunTrace {
     /// far as the VFS too, and whether it worked: `store hot/a.txt`. A plan
     /// names the same ones (`sim_backend`).
     pub attempts: Vec<(String, bool)>,
-    /// Every point where the interpreter met a value the type checker
-    /// should have ruled out: a `?` on something that is not a `Result`, a
-    /// `match` with no arm for its value, a value of the wrong shape bound
-    /// to an annotated name, passed as an argument or returned.
+    /// What the run met that the checker should have ruled out, and stopped
+    /// at: an operation beyond its confirmation, its report or a ceiling, a `?`
+    /// on something that is not a `Result`, a `match` with no arm for its
+    /// value, a value of the wrong shape bound to an annotated name, passed as
+    /// an argument or returned. One at most, since the run ends there.
     pub faults: Vec<String>,
     /// Why and at which line the run stopped at a `match` on a value of
     /// another enum with the name of the one in sight, if it did. The checker
@@ -111,6 +112,8 @@ thread_local! {
     static CURRENT_DECLARATION: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The ceilings of every closure call in progress, outermost first.
     static CEILINGS: std::cell::RefCell<Vec<FnEffectAnnotation>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// What `nucle explain` reports for each of the program's declarations.
+    static REPORTED: std::cell::RefCell<Vec<EffectSet>> = const { std::cell::RefCell::new(Vec::new()) };
     /// The enums the program declares at its top level. One a body declares
     /// is in that body's scope (`Value::Enum`), and hides any other of its
     /// name.
@@ -129,15 +132,41 @@ pub fn take_run_trace() -> RunTrace {
     RUN_TRACE.with(|t| std::mem::take(&mut *t.borrow_mut()))
 }
 
-/// Records an operation about to reach the VFS, and a fault for each
-/// closure call in progress whose ceiling it exceeds.
-fn observe(effect: Effect, confirmed: bool, target: String) {
+/// The one gate every operation goes through before it does anything. The
+/// checker promised that each carries its own confirmation, is one that
+/// `nucle explain` reports for the declaration that is running, and stays
+/// within the ceiling of every slot the closures that are running came through.
+/// The run holds itself to that by what it has in hand: the operation, the
+/// report, and the ceilings that travel with a closure's value. If the checker
+/// was wrong about the program, for a reason nobody thought of, it stops here.
+fn allowed(effect: Effect, confirmed: bool, what: &str) -> Result<(), Failure> {
+    let at = CURRENT_DECLARATION.with(|d| d.get());
+    let reported = REPORTED.with(|r| r.borrow().get(at).copied().unwrap_or_default());
+    let exceeded = CEILINGS.with(|c| c.borrow().iter().copied().find(|&c| !effect_satisfies_annotation(effect, c)));
+    let why = if !confirmed {
+        "it does not carry the confirmation it needs".to_string()
+    } else if !reported.allows(effect) {
+        format!("`nucle explain` does not report a {effect} effect for the statement that led to it")
+    } else if let Some(ceiling) = exceeded {
+        format!("a closure that is running was held to `confirm {}`", ceiling.keyword())
+    } else {
+        return Ok(());
+    };
+    Err(fault(format!("the run stopped before {what}: {why}. Nothing of that was done")))
+}
+
+/// Lets a store or a delete through the gate, or stops the run, and keeps for
+/// the trace that it reached the VFS.
+fn observe(effect: Effect, confirmed: bool, target: String) -> Result<(), Failure> {
+    let what = match effect {
+        Effect::Destructive => format!("a delete of '{target}'"),
+        Effect::Pure => format!("a simulated store of '{target}'"),
+        _ => format!("a store of '{target}'"),
+    };
+    allowed(effect, confirmed, &what)?;
     let declaration = CURRENT_DECLARATION.with(|d| d.get());
-    let exceeded: Vec<FnEffectAnnotation> = CEILINGS.with(|c| c.borrow().iter().copied().filter(|&c| !effect_satisfies_annotation(effect, c)).collect());
-    for ceiling in exceeded {
-        fault(format!("a {} operation on {} ran inside a closure limited to {:?}", effect, target, ceiling));
-    }
     RUN_TRACE.with(|t| t.borrow_mut().effects.push(ObservedEffect { declaration, effect, confirmed, target }));
+    Ok(())
 }
 
 /// `value` as bound into a slot of type `ty`: a closure entering a
@@ -170,17 +199,22 @@ fn payload_type<'a>(of: &'a EnumDecl, variant: &str) -> Option<Option<&'a TypeEx
     of.variants.iter().find(|v| v.name == variant).map(|v| v.payload.as_ref())
 }
 
-fn fault(message: String) {
-    RUN_TRACE.with(|t| t.borrow_mut().faults.push(message));
+/// Stops the run where it met something the checker should have refused, and
+/// keeps it for the trace. No program can catch it.
+fn fault(what: String) -> Failure {
+    let message = format!("{what}. `nucle check` should have refused this program: that it did not is a fault of the checker, so please report it with the program");
+    RUN_TRACE.with(|t| t.borrow_mut().faults.push(what));
+    Failure::Stop(message)
 }
 
-/// Records a fault when `value` is not one `ty` allows; `what` names where
-/// it was found. A declared pool must also have the profile a concrete
-/// `Pool<Profile>` names.
-fn check_conforms(value: &Value, ty: &TypeExpr, pools: &HashMap<String, PoolDecl>, what: impl FnOnce() -> String) {
-    if has_wrong_profile(value, ty, pools) || !value.conforms_to(ty) {
-        fault(format!("{} is {:?}, which {:?} does not allow", what(), value, ty));
+/// `value` in the place `what` names, which takes a `ty`, or a stop if it is not
+/// one. A declared pool must also have the profile a concrete `Pool<Profile>`
+/// names.
+fn placed(value: Value, ty: &TypeExpr, pools: &HashMap<String, PoolDecl>, what: impl FnOnce() -> String) -> Result<Value, Failure> {
+    if has_wrong_profile(&value, ty, pools) || !value.conforms_to(ty) {
+        return Err(fault(format!("the run stopped at {}: it is {}, where the program says {}. Nothing was done with it", what(), value.kind(), crate::docgen::render_type(ty))));
     }
+    Ok(bound_into(value, ty))
 }
 
 fn has_wrong_profile(value: &Value, ty: &TypeExpr, pools: &HashMap<String, PoolDecl>) -> bool {
@@ -248,6 +282,7 @@ fn run_on_this_thread(os: &mut NucleOS, program: &Program, test: Option<usize>, 
     let mut steps = Vec::new();
     RUN_TRACE.with(|t| *t.borrow_mut() = RunTrace::default());
     CEILINGS.with(|c| c.borrow_mut().clear());
+    REPORTED.with(|r| *r.borrow_mut() = effect_summary(program).declarations.into_iter().map(|decl| decl.effects).collect());
     NAMES_USED.with(|n| n.borrow_mut().clear());
     simulated::take();
     let enums = |of: &[Declaration]| -> Vec<Rc<EnumDecl>> {
@@ -307,29 +342,18 @@ fn eval_expr(
         Expr::Try(inner) => match eval_expr(inner, env, funcs, pools, os, base_dir, steps) {
             EvalOutcome::Value(Value::Result(Ok(v))) => EvalOutcome::Value(*v),
             EvalOutcome::Value(Value::Result(Err(msg))) => EvalOutcome::Err(msg),
-            // Unreachable for a program that passed type-checking (`?`'s
-            // operand is guaranteed Result-shaped by `check_try`) --
-            // passed through defensively rather than panicking.
-            other => {
-                if let EvalOutcome::Value(value) = &other {
-                    fault(format!("`?` applied to {:?}, which is not a Result", value));
-                }
-                other
-            }
+            EvalOutcome::Value(value) => fault(format!("the run stopped at a `?` on {}, which is not a Result", value.kind())).into(),
+            failed => failed,
         },
-        Expr::StoreExpr(op) => EvalOutcome::Value(Value::Result(exec_store(op, env, pools, os, base_dir, steps).map(Box::new))),
-        Expr::DeleteExpr(op) => EvalOutcome::Value(Value::Result(exec_delete(op, env, os, steps).map(Box::new))),
+        Expr::StoreExpr(op) => as_result(exec_store(op, env, pools, os, base_dir, steps)),
+        Expr::DeleteExpr(op) => as_result(exec_delete(op, env, os, steps)),
         Expr::Ok(inner) => match eval_expr(inner, env, funcs, pools, os, base_dir, steps) {
             EvalOutcome::Value(v) => EvalOutcome::Value(Value::Result(Ok(Box::new(v)))),
             failed => failed,
         },
         Expr::Err(inner) => match eval_expr(inner, env, funcs, pools, os, base_dir, steps) {
             EvalOutcome::Value(Value::Str(message)) => EvalOutcome::Value(Value::Result(Err(message))),
-            EvalOutcome::Value(value) => {
-                // Unreachable for a program that passed type-checking.
-                fault(format!("Err(...) built from {:?}, which is not a Str", value));
-                EvalOutcome::Err("internal error: Err(...)'s payload was not a Str value".to_string())
-            }
+            EvalOutcome::Value(value) => fault(format!("the run stopped at an Err(...) of {}, which is not a Str", value.kind())).into(),
             failed => failed,
         },
         // Evaluates the scrutinee, then dispatches by variant name to
@@ -348,16 +372,19 @@ fn eval_expr(
         // through `?` if so.
         Expr::EnumConstruct { enum_name, variant, payload } => {
             let Some(of) = enum_in_sight(enum_name, env) else {
-                // Unreachable for a program that passed type-checking.
-                fault(format!("no enum '{enum_name}' is in sight of {enum_name}::{variant}"));
-                return EvalOutcome::Stop(format!("internal error: undeclared enum '{enum_name}' reached execution"));
+                return fault(format!("the run stopped at {enum_name}::{variant}, where no enum '{enum_name}' is in sight")).into();
             };
             let payload = match payload.as_deref().map(|inner| eval_expr(inner, env, funcs, pools, os, base_dir, steps)) {
                 // A closure takes on the ceiling this enum names for it.
-                Some(EvalOutcome::Value(v)) => Some(Box::new(match payload_type(&of, variant) {
-                    Some(Some(ty)) => bound_into(v, ty),
-                    _ => v,
-                })),
+                Some(EvalOutcome::Value(value)) => {
+                    let Some(Some(ty)) = payload_type(&of, variant) else {
+                        return fault(format!("the run stopped at {enum_name}::{variant}, which carries nothing and was given {}", value.kind())).into();
+                    };
+                    match placed(value, ty, pools, || format!("what {enum_name}::{variant} carries")) {
+                        Ok(value) => Some(Box::new(value)),
+                        Err(stop) => return stop.into(),
+                    }
+                }
                 Some(failed) => return failed,
                 None => None,
             };
@@ -410,11 +437,30 @@ fn eval_expr(
         // binding loop is already fully generic), which `Source::resolve`
         // then picks up for a `store`/`delete` referencing it by name.
         Expr::StringLiteral(s) => EvalOutcome::Value(Value::Str(s.clone())),
-        // Everything else (`SimulatePool`/`SynthesizePool`/`SequencePool`/
-        // `Number`/`BinaryOp`/`Not`) exists only while checking: the
-        // checker has worked out all there is to know about it, and a
-        // placeholder stands for it here.
-        _ => EvalOutcome::Value(Value::Unit),
+        // These exist only while checking: the checker has worked out all
+        // there is to know about them, and a placeholder stands for each
+        // here. Of the two that would cost something on hardware no more is
+        // done than to ask whether they may.
+        Expr::SynthesizePool { source, confirmed, .. } => of_hardware(Effect::Synthesis, *confirmed, format!("a synthesis of '{source}'")),
+        Expr::SequencePool { source, confirmed, .. } => of_hardware(Effect::Sequencing, *confirmed, format!("a sequencing of '{source}'")),
+        Expr::SimulatePool { .. } | Expr::Number(_) | Expr::BinaryOp { .. } | Expr::Chain { .. } | Expr::Not(_) => EvalOutcome::Value(Value::Unit),
+    }
+}
+
+fn of_hardware(effect: Effect, confirmed: bool, what: String) -> EvalOutcome {
+    match allowed(effect, confirmed, &what) {
+        Ok(()) => EvalOutcome::Value(Value::Unit),
+        Err(stop) => stop.into(),
+    }
+}
+
+/// What a `store` or `delete` came to as a value: its failure is an `Err` the
+/// program can go on with, and a stop is not.
+fn as_result(done: Result<Value, Failure>) -> EvalOutcome {
+    match done {
+        Ok(value) => EvalOutcome::Value(Value::Result(Ok(Box::new(value)))),
+        Err(Failure::Err(message)) => EvalOutcome::Value(Value::Result(Err(message))),
+        Err(stop) => stop.into(),
     }
 }
 
@@ -443,16 +489,8 @@ fn eval_match(
                 EvalOutcome::Stop(why)
             }
         },
-        // Unreachable for a program that passed type-checking
-        // (`check_match` guarantees the scrutinee is Result- or
-        // enum-shaped) -- passed through defensively rather than
-        // panicking.
-        other => {
-            if let EvalOutcome::Value(value) = &other {
-                fault(format!("`match` on {:?}, which is neither a Result nor an enum", value));
-            }
-            other
-        }
+        EvalOutcome::Value(value) => fault(format!("the run stopped at a `match` on {}, which is neither a Result nor an enum", value.kind())).into(),
+        failed => failed,
     }
 }
 
@@ -532,10 +570,7 @@ fn eval_call(
     match callee {
         Callee::Closure(closure) | Callee::Either(closure, _) => call_closure(name, closure, arg_values, funcs, pools, os, base_dir, steps),
         Callee::Function(func) => call_user_function(func, arg_values, funcs, pools, os, base_dir, steps),
-        Callee::BuiltIn(_) | Callee::Nothing => {
-            fault(format!("call to '{}', which names no function or closure in scope", name));
-            EvalOutcome::Err(format!("internal error: undeclared function '{}' reached execution", name))
-        }
+        Callee::BuiltIn(_) | Callee::Nothing => fault(format!("the run stopped at a call of '{name}', which is no function or closure here")).into(),
     }
 }
 
@@ -565,13 +600,7 @@ fn run_match_arm(
         .find(|a| a.variant.as_deref() == Some(variant))
         .or_else(|| arms.iter().find(|a| a.variant.is_none()));
     let Some(arm) = arm else {
-        // Unreachable post-typecheck (`check_match`'s exhaustiveness check
-        // and `of_another_enum` between them guarantee a matching arm or a
-        // wildcard) -- a runtime error rather than a panic, matching this
-        // codebase's existing "defensive, not a panic" convention for
-        // post-typecheck invariants.
-        fault(format!("`match` has no arm for variant '{}'", variant));
-        return EvalOutcome::Stop(format!("internal error: no match arm for variant '{}' reached execution", variant));
+        return fault(format!("the run stopped at a `match` that has no arm for the variant '{variant}'")).into();
     };
     eval_expr(&arm.body, &names::in_arm(env, arm, payload), funcs, pools, os, base_dir, steps)
 }
@@ -597,11 +626,8 @@ fn holds_no_files(pool: &str) -> String {
 
 /// The declaration of the pool called `name`. Only the program's own pools
 /// exist when it runs, not one declared inside a function.
-fn declared_pool<'a>(name: &str, pools: &'a HashMap<String, PoolDecl>) -> Result<&'a PoolDecl, String> {
-    pools.get(name).ok_or_else(|| {
-        fault(format!("store into '{name}', which is not a pool the program declares at its top level"));
-        format!("pool '{name}' is not declared at the program's top level")
-    })
+fn declared_pool<'a>(name: &str, pools: &'a HashMap<String, PoolDecl>) -> Result<&'a PoolDecl, Failure> {
+    pools.get(name).ok_or_else(|| fault(format!("the run stopped before a store into '{name}', which is not a pool the program declares at its top level. Nothing of that was done")))
 }
 
 /// The file a `store` or `delete` works on, with its name resolved.
@@ -708,16 +734,16 @@ fn tried(what: &str, source: &Source, pool: &str, worked: bool) {
 /// Every store a program runs ends here: a statement's, an expression's and
 /// a pipeline's. Gives back where the file went and what was in it, or why
 /// it failed, which is logged either way.
-fn store_file(source: &Source, pool: &str, settings: &StoreSettings, os: &mut NucleOS, base_dir: &Path, steps: &mut Vec<String>) -> Result<(String, Vec<u8>), String> {
+fn store_file(source: &Source, pool: &str, settings: &StoreSettings, os: &mut NucleOS, base_dir: &Path, steps: &mut Vec<String>) -> Result<(String, Vec<u8>), Failure> {
     let stored = store_file_here(source, pool, settings, os, base_dir, steps);
     tried("store", source, pool, stored.is_ok());
     stored
 }
 
-fn store_file_here(source: &Source, pool: &str, settings: &StoreSettings, os: &mut NucleOS, base_dir: &Path, steps: &mut Vec<String>) -> Result<(String, Vec<u8>), String> {
+fn store_file_here(source: &Source, pool: &str, settings: &StoreSettings, os: &mut NucleOS, base_dir: &Path, steps: &mut Vec<String>) -> Result<(String, Vec<u8>), Failure> {
     let failed = |steps: &mut Vec<String>, msg: String| {
         steps.push(format!("✗ store into {pool}: {msg}"));
-        Err(msg)
+        Err(Failure::Err(msg))
     };
     let data = match source.read(os, base_dir) {
         Ok(data) => data,
@@ -726,7 +752,7 @@ fn store_file_here(source: &Source, pool: &str, settings: &StoreSettings, os: &m
     let path = source.path_in(pool);
     let redundancy = redundancy_written(settings.profile, settings.coverage, settings.redundancy);
 
-    observe(if settings.simulate { Effect::Pure } else { Effect::Synthesis }, true, path.clone());
+    observe(if settings.simulate { Effect::Pure } else { Effect::Synthesis }, true, path.clone())?;
     let codec = codec_to_vfs_kind(settings.codec);
     let written = if settings.simulate {
         let channel = Channel { profile: settings.profile, coverage: settings.coverage, redundancy, codec };
@@ -768,15 +794,15 @@ fn store_file_here(source: &Source, pool: &str, settings: &StoreSettings, os: &m
 }
 
 /// `store <file> into <pool> { ... }`, as a statement or an expression.
-fn exec_store(op: &StoreOp, env: &Names<Value>, pools: &HashMap<String, PoolDecl>, os: &mut NucleOS, base_dir: &Path, steps: &mut Vec<String>) -> Result<Value, String> {
+fn exec_store(op: &StoreOp, env: &Names<Value>, pools: &HashMap<String, PoolDecl>, os: &mut NucleOS, base_dir: &Path, steps: &mut Vec<String>) -> Result<Value, Failure> {
     let source = Source::resolve(&op.file, env);
-    let pool = resolve_pool(&op.pool, env).ok_or_else(|| holds_no_files(&op.pool)).and_then(|name| declared_pool(name, pools));
-    let pool = match pool {
-        Ok(pool) => pool,
-        Err(msg) => {
+    let pool = match resolve_pool(&op.pool, env) {
+        Some(name) => declared_pool(name, pools)?,
+        None => {
+            let msg = holds_no_files(&op.pool);
             steps.push(format!("✗ store into {}: {}", op.pool, msg));
-            tried("store", &source, resolve_pool(&op.pool, env).unwrap_or(&op.pool), false);
-            return Err(msg);
+            tried("store", &source, &op.pool, false);
+            return Err(Failure::Err(msg));
         }
     };
     // The checker refuses this for a pool named outright; one a parameter
@@ -785,7 +811,7 @@ fn exec_store(op: &StoreOp, env: &Names<Value>, pools: &HashMap<String, PoolDecl
         let msg = format!("retain: {years}y was asked for, but pool '{}' declares no storage conditions; add e.g. `storage: encapsulated at 4C`", pool.name);
         steps.push(format!("✗ store into {}: {}", pool.name, msg));
         tried("store", &source, &pool.name, false);
-        return Err(msg);
+        return Err(Failure::Err(msg));
     }
     let redundancy = op.options.redundancy.unwrap_or(pool.redundancy);
     let settings = StoreSettings {
@@ -803,19 +829,19 @@ fn exec_store(op: &StoreOp, env: &Names<Value>, pools: &HashMap<String, PoolDecl
 }
 
 /// `delete <file> from <pool> confirm ...`, as a statement or an expression.
-fn exec_delete(op: &DeleteOp, env: &Names<Value>, os: &mut NucleOS, steps: &mut Vec<String>) -> Result<Value, String> {
+fn exec_delete(op: &DeleteOp, env: &Names<Value>, os: &mut NucleOS, steps: &mut Vec<String>) -> Result<Value, Failure> {
     let source = Source::resolve(&op.file, env);
     let pool = resolve_pool(&op.pool, env);
-    let deleted = pool.ok_or_else(|| holds_no_files(&op.pool)).and_then(|pool| {
+    let deleted = pool.ok_or_else(|| Failure::Err(holds_no_files(&op.pool))).and_then(|pool| {
         let path = source.find_in(pool, os)?;
-        observe(Effect::Destructive, op.confirmed, path.clone());
+        observe(Effect::Destructive, op.confirmed, path.clone())?;
         // A file from another pool stands for the one of its name in this one.
         let by_file = if let Source::Stored(from, simulated) = &source { Some(*simulated && *from == path) } else { None };
         if simulated::is_meant(&path, by_file, os) {
-            return simulated::delete(&path).map(|result| (result, os.catalog.contains_name(&path)));
+            return simulated::delete(&path).map(|result| (result, os.catalog.contains_name(&path))).map_err(Failure::Err);
         }
         simulated::really_deleted(&path);
-        os.dna_delete(&path).map(|result| (result, false)).map_err(|err| match path.rsplit_once('/') {
+        os.dna_delete(&path).map(|result| (result, false)).map_err(|err| Failure::Err(match path.rsplit_once('/') {
             // A pool written by an earlier version has the file name alone.
             // It could be another file, so it is left for the program to ask
             // for by that name.
@@ -823,7 +849,7 @@ fn exec_delete(op: &DeleteOp, env: &Names<Value>, os: &mut NucleOS, steps: &mut 
                 format!("{err}; there is a '{pool}/{name}', the name earlier versions kept such a file under: if that is the one, delete \"{name}\"")
             }
             _ => err,
-        })
+        }))
     });
     let pool = pool.unwrap_or(&op.pool);
     tried("delete", &source, pool, deleted.is_ok());
@@ -837,23 +863,25 @@ fn exec_delete(op: &DeleteOp, env: &Names<Value>, os: &mut NucleOS, steps: &mut 
             });
             Ok(Value::Deleted { filename: result.filename, strands_removed: result.strands_removed })
         }
-        Err(msg) => {
+        Err(Failure::Err(msg)) => {
             steps.push(format!("✗ delete from {pool}: {msg}"));
-            Err(msg)
+            Err(Failure::Err(msg))
         }
+        Err(stop) => Err(stop),
     }
 }
 
 /// A `pipeline`, step by step (see `middle::lower_pipeline`): each store,
 /// and each `verify roundtrip` reading back what was stored before it. One
 /// that stores nothing has nothing to verify either.
-fn exec_pipeline(pipeline: &PipelineDecl, env: &Names<Value>, pools: &HashMap<String, PoolDecl>, os: &mut NucleOS, base_dir: &Path, steps: &mut Vec<String>) -> Result<(), String> {
+fn exec_pipeline(pipeline: &PipelineDecl, env: &Names<Value>, pools: &HashMap<String, PoolDecl>, os: &mut NucleOS, base_dir: &Path, steps: &mut Vec<String>) -> Result<(), Failure> {
     for step in &pipeline.steps {
         if let PipelineStep::Store { pool } = step {
-            if let Err(msg) = resolve_pool(pool, env).ok_or_else(|| holds_no_files(pool)).and_then(|name| declared_pool(name, pools)) {
+            let Some(name) = resolve_pool(pool, env) else {
                 RUN_TRACE.with(|t| t.borrow_mut().attempts.push((format!("pipeline {}", pipeline.name), false)));
-                return Err(msg);
-            }
+                return Err(Failure::Err(holds_no_files(pool)));
+            };
+            declared_pool(name, pools)?;
         }
     }
     let ops = lower_pipeline(pipeline, |name| resolve_pool(name, env).and_then(|name| pools.get(name)).cloned());
@@ -871,7 +899,7 @@ fn exec_pipeline(pipeline: &PipelineDecl, env: &Names<Value>, pools: &HashMap<St
             MirOp::VerifyRoundtrip { file, pool } => {
                 let path = pool_path(&pool, &file);
                 if stored.get(&path) != Some(&os.dna_read(&path)?) {
-                    return Err(format!("roundtrip verification failed for '{path}'"));
+                    return Err(Failure::Err(format!("roundtrip verification failed for '{path}'")));
                 }
                 steps.push(format!("✓ verify roundtrip: '{path}' recovered exactly"));
             }
@@ -992,10 +1020,10 @@ fn call_user_function(
             func.name, MAX_CALL_DEPTH
         ));
     };
-    let passed = func.params.iter().zip(args).map(|(param, arg)| {
-        check_conforms(&arg, &param.ty, pools, || format!("argument '{}' of '{}'", param.name, func.name));
-        bound_into(arg, &param.ty)
-    });
+    let passed = match passed_to(&func.params, args, pools, || format!("'{}'", func.name)) {
+        Ok(passed) => passed,
+        Err(stop) => return stop.into(),
+    };
     let mut env = names::in_function(&func.params, passed);
     TEST.with(|t| {
         let (functions, enums) = &*t.borrow();
@@ -1005,38 +1033,52 @@ fn call_user_function(
     });
     let outcome = exec_function_body(&func.body, &mut env, funcs, pools, os, base_dir, steps);
 
-    // A `?` inside this function's own body resolves entirely within
-    // this call -- the caller sees an ordinary (wrapped) Result value at
-    // the call site, never an automatic propagation of its own. Whether
-    // wrapping is needed at all depends on which of the two tail shapes
-    // `check_function`'s return-type validation allows actually ran:
-    // still-wrapped (`let x: Result<T,E> = store f into p`, no `?`,
-    // already a `Value::Result`) needs none; already-unwrapped (`let x:
-    // T = <fallible>?`) needs its plain `T` value wrapped into `Ok(T)`
-    // here, at the boundary, matching `typeck::TypeChecker::
-    // check_function`'s doc comment for exactly this function.
-    let returned = match outcome {
-        EvalOutcome::Err(msg) if matches!(func.return_type, TypeExpr::Result(_, _)) => {
-            caught();
-            EvalOutcome::Value(Value::Result(Err(msg)))
+    given_back(outcome, &func.return_type, pools, || format!("'{}'", func.name))
+}
+
+/// The arguments of a call of `callee` as its parameters take them.
+fn passed_to(params: &[FnParam], args: Vec<Value>, pools: &HashMap<String, PoolDecl>, callee: impl Fn() -> String) -> Result<Vec<Value>, Failure> {
+    let pass = |(param, arg): (&FnParam, Value)| {
+        // 1.0 took any value but a closure for a parameter that is a `Void`,
+        // which carries nothing. What names a file or a pool still does.
+        if param.ty == TypeExpr::Void {
+            match arg {
+                Value::Closure(_) => {}
+                Value::Result(_) | Value::EnumInstance { .. } | Value::Enum(_) => return Ok(Value::Unit),
+                arg => return Ok(arg),
+            }
         }
-        // Not reachable for a program that passed type-checking (`?` is
-        // only valid inside a `Result`-returning function) -- passed
-        // through as a genuine short-circuit rather than silently
-        // swallowed, if it ever is.
-        EvalOutcome::Err(msg) => EvalOutcome::Err(msg),
-        EvalOutcome::Stop(msg) => EvalOutcome::Stop(msg),
+        placed(arg, &param.ty, pools, || format!("argument '{}' of {}", param.name, callee()))
+    };
+    params.iter().zip(args).map(pass).collect()
+}
+
+/// What a call of `callee` comes to, from what its body did.
+///
+/// A `?` inside the body resolves entirely within this call: the caller sees an
+/// ordinary (wrapped) Result at the call site, never a propagation of its own.
+/// The last `let` may hold a Result already (`let x: Result<T, E> = store f into
+/// p`), which is given back as it is, or what a `?` took out of one (`let x: T =
+/// <fallible>?`), which is wrapped into `Ok(T)` here, as `check_function` says.
+fn given_back(outcome: EvalOutcome, return_type: &TypeExpr, pools: &HashMap<String, PoolDecl>, callee: impl Fn() -> String) -> EvalOutcome {
+    let fallible = matches!(return_type, TypeExpr::Result(_, _));
+    let value = match outcome {
+        EvalOutcome::Err(msg) if fallible => {
+            caught();
+            Value::Result(Err(msg))
+        }
         // The checker lets a `Void` function's body end on any binding,
         // so its last value is not what it returns: `Void` is.
-        EvalOutcome::Value(_) if func.return_type == TypeExpr::Void => EvalOutcome::Value(Value::Unit),
-        EvalOutcome::Value(Value::Result(r)) => EvalOutcome::Value(Value::Result(r)),
-        EvalOutcome::Value(v) if matches!(func.return_type, TypeExpr::Result(_, _)) => EvalOutcome::Value(Value::Result(Ok(Box::new(v)))),
-        EvalOutcome::Value(v) => EvalOutcome::Value(v),
+        EvalOutcome::Value(_) if *return_type == TypeExpr::Void => Value::Unit,
+        EvalOutcome::Value(value @ Value::Result(_)) => value,
+        EvalOutcome::Value(value) if fallible => Value::Result(Ok(Box::new(value))),
+        EvalOutcome::Value(value) => value,
+        failed => return failed,
     };
-    if let EvalOutcome::Value(value) = &returned {
-        check_conforms(value, &func.return_type, pools, || format!("the value '{}' returned", func.name));
+    match placed(value, return_type, pools, || format!("the value {} returned", callee())) {
+        Ok(value) => EvalOutcome::Value(value),
+        Err(stop) => stop.into(),
     }
-    returned
 }
 
 /// Calls a closure -- a close mirror of `call_user_function`, except it
@@ -1069,10 +1111,10 @@ fn call_closure(
     };
     let Closure { own_name, params, return_type, body, captured_env, ceilings } = closure;
     let own = own_name.as_deref().map(|own_name| (own_name, Value::Closure(Box::new(closure.clone()))));
-    let passed = params.iter().zip(args).map(|(param, arg)| {
-        check_conforms(&arg, &param.ty, pools, || format!("argument '{}' of closure '{}'", param.name, name));
-        bound_into(arg, &param.ty)
-    });
+    let passed = match passed_to(params, args, pools, || format!("closure '{name}'")) {
+        Ok(passed) => passed,
+        Err(stop) => return stop.into(),
+    };
     let mut env = names::in_closure(captured_env, own, params, passed);
     CEILINGS.with(|c| c.borrow_mut().extend_from_slice(ceilings));
     let outcome = exec_function_body(body, &mut env, funcs, pools, os, base_dir, steps);
@@ -1081,24 +1123,7 @@ fn call_closure(
         let keep = stack.len() - ceilings.len();
         stack.truncate(keep);
     });
-    // Same tail-wrapping logic as `call_user_function`'s own boundary --
-    // see its doc comment for the full rationale.
-    let returned = match outcome {
-        EvalOutcome::Err(msg) if matches!(return_type, TypeExpr::Result(_, _)) => {
-            caught();
-            EvalOutcome::Value(Value::Result(Err(msg)))
-        }
-        EvalOutcome::Err(msg) => EvalOutcome::Err(msg),
-        EvalOutcome::Stop(msg) => EvalOutcome::Stop(msg),
-        EvalOutcome::Value(_) if *return_type == TypeExpr::Void => EvalOutcome::Value(Value::Unit),
-        EvalOutcome::Value(Value::Result(r)) => EvalOutcome::Value(Value::Result(r)),
-        EvalOutcome::Value(v) if matches!(return_type, TypeExpr::Result(_, _)) => EvalOutcome::Value(Value::Result(Ok(Box::new(v)))),
-        EvalOutcome::Value(v) => EvalOutcome::Value(v),
-    };
-    if let EvalOutcome::Value(value) = &returned {
-        check_conforms(value, return_type, pools, || format!("the value closure '{}' returned", name));
-    }
-    returned
+    given_back(outcome, return_type, pools, || format!("closure '{name}'"))
 }
 
 /// `retrieve from <pool> where ...`, as a statement or an expression. Never
@@ -1199,8 +1224,7 @@ fn exec_declaration_here(
         Declaration::For(for_decl) if for_decl.files_of.is_some() => run_files_loop(for_decl, env, funcs, pools, os, base_dir, steps)?,
         // The checker resolves both away, in every body it returns.
         Declaration::If(_) | Declaration::For(_) => {
-            fault("an `if` or a `for` over a list was still in the program when it ran".to_string());
-            return Err(Failure::Stop("internal error: an unresolved `if` or `for` reached execution".to_string()));
+            return Err(fault("the run stopped at an `if` or a `for` over a list that the checker left in the program".to_string()));
         }
         Declaration::Enum(decl) => {
             env.insert(names::of_enum(&decl.name), Value::Enum(Rc::new(decl.clone())));
@@ -1231,8 +1255,14 @@ fn exec_let(
     steps: &mut Vec<String>,
 ) -> Result<Value, Failure> {
     let value = eval_expr(&binding.expr, env, funcs, pools, os, base_dir, steps).into_value()?;
-    check_conforms(&value, &binding.annotation, pools, || format!("'{}'", binding.name));
-    let mut value = bound_into(value, &binding.annotation);
+    let mut value = match &binding.expr {
+        // 1.0 took a name of any type for what `retrieve` gives, which is
+        // nothing, and one for a pool of another profile. It dropped the name,
+        // so it stands for nothing here: for no file and no pool.
+        Expr::RetrieveExpr(_) => Value::Unit,
+        Expr::Variable(_) if has_wrong_profile(&value, &binding.annotation, pools) => Value::SimulatedPool,
+        _ => placed(value, &binding.annotation, pools, || format!("'{}'", binding.name))?,
+    };
     if let (Expr::Closure { .. }, Value::Closure(closure)) = (&binding.expr, &mut value) {
         closure.own_name = Some(binding.name.clone());
     }

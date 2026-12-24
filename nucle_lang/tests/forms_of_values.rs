@@ -377,16 +377,12 @@ fn a_value_under_the_type_of_another_is_refused_or_does_no_harm() {
         // Some mismatches are warnings, as 1.0 took them, and leave nothing to
         // go wrong: a value for a `Void` parameter, which is lost, and a name
         // for what `retrieve` gives or for a pool of another profile, which
-        // then stands for nothing, so that no program can use it.
-        let warned = plan.type_report.diagnostics.iter().any(|d| match d.code.as_str() {
-            "E-ARG-TYPE-MISMATCH" => place == &"argument" && row.starts_with("Void "),
-            "E-BINDING-TYPE-MISMATCH" => place == &"let" && trace.faults.len() == 1,
-            _ => false,
-        });
+        // then stands for nothing. The run knows them for what they are, and
+        // would stop at any other.
         let summary = nucle_lang::effects::effect_summary(&plan.program);
         let deletes = |effect| effect == nucle_lang::Effect::Destructive;
         let unreported = trace.effects.iter().any(|seen| deletes(seen.effect) && !deletes(summary.declarations[seen.declaration].effect));
-        Some((unreported || !warned && !trace.faults.is_empty()).then(|| format!("{row}, {place}: {:?}", trace.faults)))
+        Some((unreported || !trace.faults.is_empty()).then(|| format!("{row}, {place}: {:?}", trace.faults)))
     });
     let _ = std::fs::remove_dir_all(&dir);
     let accepted = found.iter().flatten().count();

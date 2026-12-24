@@ -49,6 +49,16 @@ impl EffectSet {
         }
     }
 
+    /// Whether an operation with `effect` is one of them. `Pure` always is.
+    pub fn allows(self, effect: Effect) -> bool {
+        match effect {
+            Effect::Pure => true,
+            Effect::Synthesis => self.synthesis,
+            Effect::Sequencing => self.sequencing,
+            Effect::Destructive => self.destructive,
+        }
+    }
+
     /// No effect at all.
     pub fn is_empty(self) -> bool {
         !self.synthesis && !self.sequencing && !self.destructive

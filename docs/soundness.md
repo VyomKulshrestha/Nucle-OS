@@ -28,6 +28,14 @@ The last section says where each stops.
    `E-ENUM-NAME-CLASH`: a value of another enum of the same name can reach a
    `match` there, which then stops the run ([below](#two-enums-of-one-name)).
 
+The rules that the checker applies are proved to keep these promises for the
+language [the core below](#the-machine-checked-core) models, and the checker
+itself, for the whole language, is tested against them with generated programs.
+Whatever the checker has missed, the run enforces them: every operation is held
+to its confirmation, to the report and to the ceilings of the closures that are
+running before it does anything, and every value to the type its place says
+([how](#what-the-run-enforces)).
+
 ## The effect rules
 
 An expression or declaration may perform any of three effects: Synthesis,
@@ -215,18 +223,44 @@ the checker warned of.
 - every store and delete that reaches the VFS, with its effect, whether its
   source carried its confirmation, and which top-level declaration was
   running;
-- a fault whenever a value fails its declared type (`Value::conforms_to`)
-  at a binding, argument or return, including a declared pool whose profile
-  is not the one a `Pool<Profile>` names, and whenever `?` or `match` meets
-  a value it should not;
-- a fault whenever an operation runs inside a closure call whose ceiling it
-  exceeds. A closure takes on the ceiling of every slot it is bound into (for
-  an enum's payload, the slot of the declaration in sight), and the
-  interpreter keeps the ceilings of the closure calls in progress.
+- a fault, if the run met something the checker should have refused, and
+  stopped there.
+
+### What the run enforces
+
+`nucle run` and `nucle test` do not take the checker's word. The run stops,
+with a fault,
+
+- before a store, a delete, a `synthesise` or a `sequence` that lacks its
+  confirmation, that `nucle explain` does not report for the top-level
+  declaration or the `test` that is running, or that exceeds the ceiling of a
+  closure call in progress. A closure takes on the ceiling of every slot its
+  value comes through: a `let`, a parameter, a return type, an `Ok`, an enum's
+  payload;
+- where a value is not of the type its place says (`Value::conforms_to`): at a
+  `let`, an argument, a return or an enum's payload, including a declared pool
+  whose profile is not the one a `Pool<Profile>` names, and where `?` or
+  `match` meets a value it cannot take, or a call a name that is nothing to
+  call.
+
+The confirmation is the one written with the operation, and a ceiling travels
+with the closure, so neither depends on what the checker took a name to mean.
+The message says what the run was about to do, that nothing of it was done, and
+that the program is one to report. No `match` and no `?` can catch such a stop,
+and a kept pool is left as it was before the run, as after any run that fails.
+
+A value that can do nothing in the wrong place does not stop a run that 1.0
+finished: what `retrieve` gives or a pool of another profile under a name of any
+type, which then stands for nothing, and a value for a parameter that is a
+`Void`, unless it is a closure.
+
+`nucle_lang/tests/held_to_its_promises.rs` runs programs that the checker
+refuses, without the checker, and finds each stopped with its file still there.
 
 `nucle_lang/tests/soundness.rs` runs programs and checks each trace against
 the promises: no unconfirmed delete ran, no declaration exceeded its
-reported effect, and no fault was recorded. It runs two sets of programs:
+reported effect, and no fault was recorded, so a run that had to stop is a
+failed test. It runs two sets of programs:
 
 - every shipped example in `docs/examples` that compiles: 30 of the 31,
   which ran 48 stores and deletes between them;
