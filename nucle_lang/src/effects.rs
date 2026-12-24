@@ -1838,6 +1838,41 @@ pub fn effect_summary(program: &Program) -> EffectSummary {
     EffectSummary { declarations }
 }
 
+/// What `nucle explain` says of `program`, as it is written: of each of its
+/// declarations, at least what a run is held to.
+///
+/// That is the report of the program once the checker has resolved it, which is
+/// what runs. A report of the program as it is written counts the branches it
+/// does not take as well, and comes from a walk through its `if`s and loops of
+/// its own, so neither stands in for the other.
+pub fn explained(program: &Program) -> EffectSummary {
+    let mut summary = effect_summary(program);
+    let (report, checked) = crate::typeck::check_and_desugar(program);
+    // `nucle test` runs a program with a failed `assert`.
+    if report.diagnostics.iter().any(|d| d.level == DiagnosticLevel::Error && d.code != "E-ASSERTION-FAILED") {
+        return summary;
+    }
+    for (decl, runs) in checked.declarations.iter().zip(effect_summary(&checked).declarations) {
+        let Some(written) = written_in(program, decl).and_then(|at| summary.declarations.get_mut(at)) else { continue };
+        written.effects = written.effects.union(runs.effects);
+        written.effect = written.effects.worst();
+        written.confirmation_required |= runs.confirmation_required;
+        written.confirmed &= runs.confirmed;
+        written.asks_for_confirmation |= runs.asks_for_confirmation;
+    }
+    summary
+}
+
+/// Which declaration of `program` one of the checked program comes from: itself,
+/// or the `if`, the loop or the `import` it was written in.
+pub fn written_in(program: &Program, checked: &Declaration) -> Option<usize> {
+    let of = checked.span();
+    program.declarations.iter().position(|decl| {
+        let around = decl.span();
+        (around.line, around.column) <= (of.line, of.column) && (of.end_line, of.end_column) <= (around.end_line, around.end_column)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

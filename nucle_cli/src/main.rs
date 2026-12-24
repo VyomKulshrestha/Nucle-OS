@@ -2252,7 +2252,7 @@ fn cmd_explain(source: &str, json: bool) {
         }
     };
 
-    let summary = nucle_lang::effects::effect_summary(&program);
+    let summary = nucle_lang::effects::explained(&program);
     let mir_program = nucle_lang::middle::lower_program(&program);
     let notes = mir_program.notes;
 

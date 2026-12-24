@@ -26,7 +26,7 @@
 //! run as `nucle test` runs them.
 
 use nucle_codec::stable_rng::StableRng;
-use nucle_lang::effects::effect_summary;
+use nucle_lang::effects::{effect_summary, explained, written_in};
 use nucle_lang::{
     compile, compile_for_simulation, execute_program, execute_test, pool_path, take_run_trace, CompileError, Declaration, Effect, Lexer, Parser, RunTrace,
     SimulationStep, When,
@@ -64,8 +64,8 @@ fn run_monitored(source: &str, base_dir: &Path, spare: &NucleOS) -> Option<Outco
     };
     let promised = effect_summary(&plan.program);
     // As the program is written, with its `if`s and loops unresolved.
-    let as_written = effect_summary(&Parser::new(Lexer::new(source).tokenize().unwrap()).parse_program().unwrap());
-    let explained = as_written.declarations.iter().filter(|d| d.kind != "function").map(|d| rank(d.effect)).max().unwrap_or(0);
+    let written = Parser::new(Lexer::new(source).tokenize().unwrap()).parse_program().unwrap();
+    let (as_written, explained) = (effect_summary(&written), explained(&written));
     let mut os = NucleOS::new(1);
     os.primers = spare.primers.clone();
     // A run may stop early (a delete of a file an earlier delete already
@@ -93,13 +93,16 @@ fn run_monitored(source: &str, base_dir: &Path, spare: &NucleOS) -> Option<Outco
         if seen.effect == Effect::Destructive && !seen.confirmed {
             violations.push(format!("delete of {} ran without confirm physical_key", seen.target));
         }
-        if rank(seen.effect) > explained {
-            violations.push(format!("a {} operation on {} ran that nucle explain does not report anywhere", seen.effect, seen.target));
+        let at = written_in(&written, &plan.program.declarations[seen.declaration]).expect("every declaration of a checked program was written");
+        for (what, reported) in [("nucle explain", &explained.declarations[at]), ("the report of the program as written", &as_written.declarations[at])] {
+            if rank(seen.effect) > rank(reported.effect) {
+                violations.push(format!("a {} operation on {} ran in {} '{}', which is {} per {what}", seen.effect, seen.target, reported.kind, reported.name, reported.effect));
+            }
         }
         let declared = &promised.declarations[seen.declaration];
         if rank(seen.effect) > rank(declared.effect) {
             violations.push(format!(
-                "declaration {} ({} '{}') is {} per nucle explain but ran a {} operation on {}",
+                "declaration {} ({} '{}') is {} per the report of the checked program but ran a {} operation on {}",
                 seen.declaration, declared.kind, declared.name, declared.effect, seen.effect, seen.target
             ));
         }
