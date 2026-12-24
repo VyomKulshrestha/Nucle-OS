@@ -69,6 +69,13 @@ program, is logged below and recorded by running the test with
 
 ## Log
 
+- **24 December 2026, NucleOS v0.1.99:** less memory for HEDGES files. What a
+  read decodes to is the same as before.
+  - Restoring a 10 KB file with 40 parity strands from 4 nanopore reads of
+    each strand took 1,721 MB and takes 437; from 10 reads, 1,085 MB and 465.
+    `nucle parity` for it at 3 reads took 1,802 MB and takes 410.
+  - For programs that use the library: `HedgesCodec::new` refuses more than 30
+    context bits or 4,092 bytes in a strand.
 - **24 December 2026, NucleOS v0.1.99:** run-time fixes to reading a pool
   back from a sequencer's reads. The checker's record of the 33 programs in
   the 1.0 corpus is unchanged.
