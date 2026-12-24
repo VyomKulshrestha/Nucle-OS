@@ -1198,7 +1198,7 @@ impl NucleOS {
                         // one that did not decode.
                         reads.iter().flat_map(of).for_each(|strand| had_reads[strand] = true);
                         let reads: Vec<DnaStrand> = reads.into_iter().map(|read| read.sequence).collect();
-                        groups = PoolReads::find(&reads, pair, &entry, fountain_config.as_ref()).as_a_read_sorts(strands);
+                        groups = PoolReads::find(&reads, pair, &entry, fountain_config.as_ref(), true).as_a_read_sorts(strands);
                     } else {
                         for read in reads {
                             if let Some(untagged) = pair.untag_strand(&read.sequence) {
@@ -1763,7 +1763,9 @@ impl NucleOS {
         let mut entries: Vec<(u64, &PoolEntry)> = self.pool.entries().collect();
         entries.sort_unstable_by_key(|(id, _)| *id);
         let reads: Vec<&DnaStrand> = entries.into_iter().map(|(_, entry)| &entry.strand).collect();
-        PoolReads::find(&reads, primer_pair, entry, fountain_config)
+        // Every file and version has had a pair of its own.
+        let alone = self.primers_used < 2;
+        PoolReads::find(&reads, primer_pair, entry, fountain_config, alone)
     }
 
     /// The real decode pipeline (retrieval → sorting → consensus/RS →

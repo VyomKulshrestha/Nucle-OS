@@ -2016,12 +2016,14 @@ none: reads arrive shuffled, with nothing saying which strand each came from.
 following the candidate-then-verify shape of Rashtchian et al., "Clustering
 Billions of Reads for DNA Data Storage" (NeurIPS 2017). Each read becomes a
 MinHash sketch of its 8-mers. Locality-sensitive hashing over 32 single-value
-bands proposes candidate pairs, and a banded edit distance confirms each one
+bands proposes candidate pairs, and the edit distance confirms each one
 before union-find merges it, so a hash collision alone never joins two
 strands. A bucket can hold reads of several strands (strands that share an
 index or a motif land together), so each read in a bucket is checked against
 one representative of every cluster already in that bucket, up to 32, rather
-than against its neighbour in the bucket. `realdata::evaluate_blind` pools
+than against its neighbour in the bucket. The buckets of a band are worked on
+at once, on every core, and the edit distance is counted 64 bases at a time
+(`nucle_ecc::distance`, Myers 1999). `realdata::evaluate_blind` pools
 and shuffles every read, clusters, takes the length-aware consensus of each
 cluster (at most 64 reads, since agreement saturates long before that; a
 single read stands as its own guess), and counts references recovered

@@ -16,8 +16,11 @@ use nucle_codec::base::{DnaStrand, Nucleotide};
 use nucle_codec::stable_rng::StableRng;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::fmt;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
+use std::sync::Mutex;
 
 /// Configuration for the repair pipeline.
 #[derive(Debug, Clone)]
@@ -283,7 +286,7 @@ pub fn consensus_then_rs_decode<'a>(
     layout: impl Into<StrandLayout<'a>>,
 ) -> Vec<DnaStrand> {
     let layout = layout.into();
-    let (data, parity) = vote_file(data_groups, parity_groups, layout);
+    let (data, parity) = vote_file(data_groups, parity_groups, layout, &KnownVotes::default());
     rs_decode_slots(&strands_of(&data.strands), &strands_of(&parity.strands), layout).strands.into_iter().flatten().map(Cow::into_owned).collect()
 }
 
@@ -302,6 +305,41 @@ struct Voted<'g> {
     certainty: Vec<f64>,
 }
 
+/// The votes of groups of reads, for a file that is tried with its reads sorted
+/// in several ways: most groups are the same in all of them, and voting takes
+/// longer than the rest.
+#[derive(Default)]
+pub struct KnownVotes(Mutex<HashMap<GroupId, Option<(DnaStrand, f64)>>>);
+
+/// Two hashes of a group's reads, and the length of its strand.
+type GroupId = ([u64; 2], Option<usize>);
+
+impl KnownVotes {
+    fn vote(&self, reads: &[DnaStrand], length: Option<usize>) -> Option<(DnaStrand, f64)> {
+        let id = [0u8, 1].map(|half| {
+            let mut hasher = DefaultHasher::new();
+            half.hash(&mut hasher);
+            for read in reads {
+                hasher.write_usize(read.len());
+                read.bases().chunks(32).for_each(|bases| hasher.write_u64(bases.iter().fold(0, |bits, base| bits << 2 | u64::from(base.to_bits()))));
+            }
+            hasher.finish()
+        });
+        let key = (id, length);
+        if let Some(known) = self.0.lock().ok().and_then(|votes| votes.get(&key).cloned()) {
+            return known;
+        }
+        let vote = vote_of_length(reads, length).map(|vote| {
+            let (strand, certainty) = Voted::without_the_bases_votes(vote);
+            (strand.into_owned(), certainty)
+        });
+        if let Ok(mut votes) = self.0.lock() {
+            votes.insert(key, vote.clone());
+        }
+        vote
+    }
+}
+
 impl<'g> Voted<'g> {
     fn of(votes: Vec<Option<(Cow<'g, DnaStrand>, f64)>>) -> Self {
         let certainty = votes.iter().map(|vote| vote.as_ref().map_or(1.0, |(_, certainty)| *certainty)).collect();
@@ -314,19 +352,20 @@ impl<'g> Voted<'g> {
     }
 
     /// The votes of groups whose strands were written with these lengths.
-    fn to_lengths(groups: &'g [Vec<DnaStrand>], lengths: &[usize]) -> Self {
+    fn to_lengths(groups: &'g [Vec<DnaStrand>], lengths: &[usize], known: &KnownVotes) -> Self {
         Self::of(for_each_group(groups, |i, reads| match reads {
             [read] if !read.is_empty() && lengths.get(i).is_none_or(|&len| len == read.len()) => Some((Cow::Borrowed(read), 1.0)),
-            _ => vote_of_length(reads, lengths.get(i).copied()).map(Self::without_the_bases_votes),
+            [] => None,
+            _ => known.vote(reads, lengths.get(i).copied()).map(|(strand, certainty)| (Cow::Owned(strand), certainty)),
         }))
     }
 }
 
 /// Both halves of a file voted, to the lengths its layout gives.
-fn vote_file<'g>(data_groups: &'g [Vec<DnaStrand>], parity_groups: &'g [Vec<DnaStrand>], layout: StrandLayout) -> (Voted<'g>, Voted<'g>) {
+fn vote_file<'g>(data_groups: &'g [Vec<DnaStrand>], parity_groups: &'g [Vec<DnaStrand>], layout: StrandLayout, known: &KnownVotes) -> (Voted<'g>, Voted<'g>) {
     let to_the_usual = |groups| Voted::of(vote_groups(groups).into_iter().map(|vote| vote.map(Voted::without_the_bases_votes)).collect());
     match (layout.data_lengths, layout.parity_lengths()) {
-        (Some(data), Some(parity)) => (Voted::to_lengths(data_groups, data), Voted::to_lengths(parity_groups, &parity)),
+        (Some(data), Some(parity)) => (Voted::to_lengths(data_groups, data, known), Voted::to_lengths(parity_groups, &parity, known)),
         _ => (to_the_usual(data_groups), to_the_usual(parity_groups)),
     }
 }
@@ -728,8 +767,19 @@ pub fn retry_decode_within<'a, 'g>(
     limit: RetryLimit,
     is_valid: impl FnMut(&[Slot], bool) -> bool,
 ) -> Retried<'g> {
+    retry_decode_knowing(&KnownVotes::default(), (data_groups, parity_groups), layout, limit, is_valid)
+}
+
+/// The same with the votes that are known from earlier tries.
+pub fn retry_decode_knowing<'a, 'g>(
+    known: &KnownVotes,
+    (data_groups, parity_groups): (&'g [Vec<DnaStrand>], &'g [Vec<DnaStrand>]),
+    layout: impl Into<StrandLayout<'a>>,
+    limit: RetryLimit,
+    is_valid: impl FnMut(&[Slot], bool) -> bool,
+) -> Retried<'g> {
     let layout = layout.into();
-    let (data, parity) = vote_file(data_groups, parity_groups, layout);
+    let (data, parity) = vote_file(data_groups, parity_groups, layout, known);
     retry_voted(data, parity, layout, limit, is_valid)
 }
 
@@ -747,7 +797,7 @@ pub fn retry_decode_written<'a, 'g>(
     is_valid: impl FnMut(&[Slot], bool) -> bool,
 ) -> Retried<'g> {
     let of = |groups: &'g [Vec<DnaStrand>], lengths: &[usize], place: fn(usize) -> Place| {
-        let voted = Voted::to_lengths(groups, lengths);
+        let voted = Voted::to_lengths(groups, lengths, &KnownVotes::default());
         let strands = voted.strands.into_iter().enumerate().map(|(i, vote)| holds(place(i), vote?)).collect();
         Voted { strands, ..voted }
     };

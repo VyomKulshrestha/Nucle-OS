@@ -15,6 +15,7 @@ pub mod fountain_code;
 pub mod hedges_strands;
 pub mod consensus;
 pub mod cluster;
+pub mod distance;
 pub use nucle_codec::parallel;
 pub mod pipeline;
 pub mod polish;
