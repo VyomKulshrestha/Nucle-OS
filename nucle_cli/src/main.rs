@@ -2013,6 +2013,16 @@ fn cmd_bench(file: Option<&str>, profile: &str, json: bool) {
     }
 }
 
+/// What `nucle benchmark` runs on when it is given no file: the fixtures of
+/// `docs/examples`, built in, so that they are the same files wherever it
+/// runs.
+const BENCHMARK_FILES: [(&str, &[u8]); 4] = [
+    ("small_text.txt", include_bytes!("../../docs/examples/fixtures/small_text.txt")),
+    ("archive.bin", include_bytes!("../../docs/examples/fixtures/archive.bin")),
+    ("sample.fasta", include_bytes!("../../docs/examples/fixtures/sample.fasta")),
+    ("image.png", include_bytes!("../../docs/examples/fixtures/image.png")),
+];
+
 fn cmd_benchmark(file: Option<&str>, profile: &str, redundancy: usize, json: bool) {
     let hw_profile = parse_hw_profile(profile);
 
@@ -2025,22 +2035,7 @@ fn cmd_benchmark(file: Option<&str>, profile: &str, redundancy: usize, json: boo
             }
         }
     } else {
-        let paths = vec![
-            "docs/examples/fixtures/small_text.txt",
-            "docs/examples/fixtures/archive.bin",
-            "docs/examples/fixtures/sample.fasta",
-            "docs/examples/fixtures/image.png",
-        ];
-        let mut list = Vec::new();
-        for p in paths {
-            match fs::read(p) {
-                Ok(d) => list.push((p.to_string(), d)),
-                Err(_) => {
-                    list.push((p.to_string(), b"Fallback bench data".to_vec()));
-                }
-            }
-        }
-        list
+        BENCHMARK_FILES.iter().map(|(name, data)| (name.to_string(), data.to_vec())).collect()
     };
 
     let mut results = Vec::new();
