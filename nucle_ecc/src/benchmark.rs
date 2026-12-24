@@ -17,8 +17,7 @@
 //!   order. Subsets nest: the reads kept at a cap of 5 are among those kept
 //!   at 10. A strand with fewer reads than the cap keeps them all.
 
-use crate::consensus::build_consensus;
-use crate::polish::polish;
+use crate::consensus::{build_consensus, build_consensus_with_length};
 use crate::realdata::{edit_distance, ReadCluster, RealDataError};
 use nucle_codec::base::{DnaStrand, Nucleotide};
 use nucle_codec::stable_rng::StableRng;
@@ -60,14 +59,17 @@ impl Decoder {
 }
 
 /// Rebuild one strand of `length` bases with every [`Decoder`], in the order
-/// of [`Decoder::ALL`], and say how long each took from the reads. They
-/// share the vote, which is most of the work.
+/// of [`Decoder::ALL`], and say how long each took. Each is called as anyone
+/// using this crate calls it, so that a change to either is scored as it is.
 fn decode(reads: &[DnaStrand], length: usize) -> [(Option<DnaStrand>, Duration); 2] {
-    let start = Instant::now();
-    let voted = build_consensus(reads).map(|r| r.sequence);
-    let vote_time = start.elapsed();
-    let polished = voted.as_ref().map(|v| polish(v, reads, Some(length)));
-    [(voted, vote_time), (polished, start.elapsed())]
+    Decoder::ALL.map(|decoder| {
+        let start = Instant::now();
+        let rebuilt = match decoder {
+            Decoder::Vote => build_consensus(reads),
+            Decoder::VoteAndPolish => build_consensus_with_length(reads, length),
+        };
+        (rebuilt.map(|r| r.sequence), start.elapsed())
+    })
 }
 
 /// What one decoder recovered at one cap.
@@ -622,15 +624,6 @@ mod tests {
 
     fn shipped_sample() -> Vec<ReadCluster> {
         parse_cnr(include_str!("../tests/fixtures/cnr/Centers.txt"), include_str!("../tests/fixtures/cnr/Clusters.txt")).unwrap()
-    }
-
-    #[test]
-    fn the_decoders_are_the_ones_the_crate_exports() {
-        for c in shipped_sample().iter().filter(|c| !c.reads.is_empty()).take(10) {
-            let [vote, polished] = decode(&c.reads, c.reference.len()).map(|(s, _)| s.unwrap());
-            assert_eq!(vote, build_consensus(&c.reads).unwrap().sequence);
-            assert_eq!(polished, crate::consensus::build_consensus_with_length(&c.reads, c.reference.len()).unwrap().sequence);
-        }
     }
 
     #[test]

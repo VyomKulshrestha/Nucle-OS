@@ -209,23 +209,29 @@ def against_ours(row, decoder, cap, best):
     return figure if gap is None else f"{figure} ({gap[0]:+.2f} to {gap[1]:+.2f})"
 
 
+def refreshed():
+    """The page with the tables the results give."""
+    before, _, rest = PAGE.read_text(encoding="utf-8").partition(BEGIN)
+    _, _, after = rest.partition(END)
+    return f"{before}{BEGIN}\n\n{tables()}\n\n{END}{after}"
+
+
+def write():
+    PAGE.write_text(refreshed(), encoding="utf-8", newline="\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--write", action="store_true", help=f"replace the tables in {PAGE.name}")
     parser.add_argument("--check", action="store_true", help="exit with 1 if the page's tables differ from the results")
     args = parser.parse_args()
-    text = tables()
-    if not (args.write or args.check):
-        print(text)
-        return
-    page = PAGE.read_text(encoding="utf-8")
-    before, _, rest = page.partition(BEGIN)
-    _, _, after = rest.partition(END)
-    fresh = f"{before}{BEGIN}\n\n{text}\n\n{END}{after}"
     if args.write:
-        PAGE.write_text(fresh, encoding="utf-8", newline="\n")
-    elif fresh != page:
-        sys.exit(f"{PAGE.name} is out of date: run python scripts/benchmark/report.py --write")
+        write()
+    elif args.check:
+        if refreshed() != PAGE.read_text(encoding="utf-8"):
+            sys.exit(f"{PAGE.name} is out of date: run python scripts/benchmark/report.py --write")
+    else:
+        print(tables())
 
 
 if __name__ == "__main__":

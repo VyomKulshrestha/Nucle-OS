@@ -6,6 +6,11 @@ For each pool this prepares the reads (adapters.py), runs `nucle_ecc`'s
 `read_benchmark` example on them in release mode, writes
 `scripts/benchmark/results/<dataset>.<pool>.json`, and deletes the prepared
 copy. `report.py` turns the results into the tables of docs/benchmark.md.
+After a change to the vote or the polish, one command brings all of our rows
+and what is said of their differences from other decoders up to date:
+
+    python scripts/benchmark/run.py --keep --write
+
 Rows of an existing result are replaced or added to, so a pool can be scored
 a few caps at a time.
 
@@ -20,6 +25,7 @@ import sys
 
 import adapters
 import pairs
+import report
 from fetch import HERE, default_data_dir
 
 RESULTS = HERE / "results"
@@ -55,6 +61,7 @@ def main():
     parser.add_argument("--threads", type=int, default=4, help="decoding threads (default: %(default)s)")
     parser.add_argument("--idle", action="store_true", help="nothing else is running, so the times are worth quoting")
     parser.add_argument("--caps", help="only these caps, such as all,5,10; other rows of an existing result stay")
+    parser.add_argument("--write", action="store_true", help="then put the new tables in docs/benchmark.md")
     parser.add_argument("--keep", action="store_true", help="keep the prepared copy; the next run of the same adapters uses it")
     args = parser.parse_args()
     if args.runner and not args.version:
@@ -74,6 +81,8 @@ def main():
         pairs.add_pairs(result, fates)
         if not args.keep:
             shutil.rmtree(folder)
+    if args.write:
+        report.write()
 
 
 if __name__ == "__main__":
