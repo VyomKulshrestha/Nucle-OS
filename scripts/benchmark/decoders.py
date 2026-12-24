@@ -35,6 +35,9 @@ THREADS = 4
 # they need to start.
 ENVIRONMENT = {k: v for k, v in os.environ.items() if k.upper() in ("PATH", "SYSTEMROOT", "SYSTEMDRIVE", "TEMP", "TMP", "LANG")}
 
+# Nor do they get at what is waiting on our standard input.
+APART = {"stdin": subprocess.DEVNULL, **POLITE}
+
 
 def blocks(path):
     """The reads of each strand in a file laid out like Clusters.txt."""
@@ -44,7 +47,7 @@ def blocks(path):
 def bbs(program, reads, length, folder):
     with open(folder / "answers.txt", "w") as out:
         # Warnings about strands it could not finish go to stderr.
-        subprocess.run([*program, str(reads), "-l", str(length), "-t", str(THREADS)], stdout=out, stderr=subprocess.DEVNULL, check=True, env=ENVIRONMENT, **POLITE)
+        subprocess.run([*program, str(reads), "-l", str(length), "-t", str(THREADS)], stdout=out, stderr=subprocess.DEVNULL, check=True, env=ENVIRONMENT, **APART)
     return folder / "answers.txt"
 
 
@@ -67,7 +70,7 @@ def cpl(program, reads, length, folder):
             files[i].write("\n".join([placeholder, "*" * 29, *group]) + "\n\n\n")
     for f in files:
         f.close()
-    running = [subprocess.Popen([*program, str(p / "in.txt"), str(p)], stdout=subprocess.DEVNULL, env=ENVIRONMENT, **POLITE) for p in parts]
+    running = [subprocess.Popen([*program, str(p / "in.txt"), str(p)], stdout=subprocess.DEVNULL, env=ENVIRONMENT, **APART) for p in parts]
     if any([r.wait() for r in running]):
         raise RuntimeError("cpl failed")
     answers = [""] * strands
@@ -95,7 +98,7 @@ def acor(program, reads, length, folder):
             out.writelines(f"pool\t{number}\t{i}\t{read}\t{read}\t\t{length}\n" for i, read in enumerate(group))
     # The seed only orders the reads of a cluster; 32 hex digits are what it takes.
     command = [*program, "run", "--data", linux(data), "--no-aim", "--threads", str(THREADS), "--seeds", f"{2021:032x}", "--results", linux(results)]
-    subprocess.run(command, stdout=subprocess.DEVNULL, check=True, env=ENVIRONMENT, **POLITE)
+    subprocess.run(command, stdout=subprocess.DEVNULL, check=True, env=ENVIRONMENT, **APART)
     # The runner keeps a copy of its own under .internal.
     (predictions,) = (p for p in results.rglob("pred.tsv") if ".internal" not in p.parts)
     answers = [""] * strands
@@ -114,7 +117,7 @@ def trellis_bma(program, reads, length, folder):
     # One thread each: the numerical libraries would otherwise take them all.
     environment = {**ENVIRONMENT, "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "NUMBA_NUM_THREADS": "1", "MPLCONFIGDIR": str(folder)}
     python, source = program
-    running = [subprocess.Popen([python, str(HERE / "trellis_bma.py"), source, str(reads), str(length), str(i), str(THREADS), str(s)], env=environment, **POLITE) for i, s in enumerate(shares)]
+    running = [subprocess.Popen([python, str(HERE / "trellis_bma.py"), source, str(reads), str(length), str(i), str(THREADS), str(s)], env=environment, **APART) for i, s in enumerate(shares)]
     if any([r.wait() for r in running]):
         raise RuntimeError("trellis_bma failed")
     each = [list(adapters.lines(s)) for s in shares]

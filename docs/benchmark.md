@@ -88,8 +88,9 @@ ACOR give the same answers every time.
 
 On all reads of `cnr`, against ACOR's Table S1:
 
-- ACOR gives 94.33%, the published figure to the last digit.
-- CPL gives 94.95% against 95.01%; it makes random choices.
+- ACOR gives 94.33% every time, the published figure to the last digit.
+- CPL gives 94.95% and 94.88% in two runs, against 95.01%; it makes random
+  choices.
 - BBS gives 95.96% against 94.77%. The difference is the program: the table
   was made with BBS's first version, written in C++, as the command line in
   its supplement shows, and BBS has been rewritten in Rust since. Version
@@ -214,7 +215,7 @@ runs with few copies, by 0.04 to 0.4 points.
 
 **Where it is ahead.** On Illumina reads of strands that were made with many
 deletions. In the ageing series it recovers more than BBS on every pool from
-GenScript, by 0.3 to 1.2 points with all reads and 5 to 10 points at three
+GenScript, by 0.3 to 1.2 points with all reads and 4.5 to 10 points at three
 reads per strand, and by less on most from Twist. The low-fidelity
 `erp173549` runs go the same way at three and five reads. On R10.4.1 reads
 with super-accurate calls the two are within 0.3 points of each other.
