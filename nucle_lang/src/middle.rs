@@ -410,7 +410,7 @@ mod tests {
 
     #[test]
     fn lowers_pipeline_to_store_call() {
-        let pool = PoolDecl { name: "archive".into(), codec: Codec::Ternary, redundancy: 3, profile: Profile::Illumina, storage: None, span: Span::default(), doc: None };
+        let pool = PoolDecl { name: "archive".into(), codec: Codec::Ternary, redundancy: 3, profile: Profile::Illumina, storage: None, given_twice: Vec::new(), span: Span::default(), doc: None };
         let pipeline = PipelineDecl {
             name: "backup".into(),
             steps: vec![

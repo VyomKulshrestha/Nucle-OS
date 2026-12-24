@@ -136,3 +136,16 @@ fn tags_are_kept_with_the_file() {
     assert_eq!(found(&steps), ["renamed.txt"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Of `tag: "a", tags: ["b"]` only the last was kept, without a word.
+#[test]
+fn a_file_has_every_tag_it_is_given() {
+    let (dir, _) = files(2);
+    let store = "store \"f00.txt\" into hot { tag: \"a\", tags: [\"b\", \"c\"], coverage: 4x, tag: \"d\" }\nstore \"f01.txt\" into hot { tags: [\"b\"] }\n";
+    for (tag, expected) in [("a", vec!["f00.txt"]), ("b", vec!["f00.txt", "f01.txt"]), ("c", vec!["f00.txt"]), ("d", vec!["f00.txt"])] {
+        let source = format!("{POOLS}{store}retrieve from hot where {{ tag = \"{tag}\" }}\n");
+        assert_eq!(found(&run(&dir, &source).1), expected, "{tag}");
+        assert!(nucle_lang::check_source(&source).diagnostics.iter().all(|d| d.code != "E-OPTION-REPEATED"));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

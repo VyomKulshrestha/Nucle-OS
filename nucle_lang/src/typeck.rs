@@ -788,6 +788,7 @@ impl TypeChecker {
                 self.check_assert(assert);
             }
             Declaration::Operation(Operation::Decode(decode)) => {
+                self.check_given_twice(&decode.given_twice);
                 if decode.expect_recovery_gt.is_some_and(|p| !(0.0..100.0).contains(&p)) {
                     self.report.error(decode.span, "E-DECODE-EXPECT-INVALID", "decode reads can only expect recovery above a percentage from 0 up to, but not including, 100");
                 }
@@ -1450,7 +1451,17 @@ impl TypeChecker {
                 ));
             }
         }
+        self.check_given_twice(&pool.given_twice);
         self.pools.insert(pool.name.clone(), pool.clone());
+    }
+
+    fn check_given_twice(&mut self, options: &[GivenTwice]) {
+        for GivenTwice { option, values, span } in options {
+            let Some((last, before)) = values.split_last() else { continue };
+            self.report.warning(*span, "E-OPTION-REPEATED", format!(
+                "'{option}' is given {} times, as {} and {last}; the last one counts, {last}", values.len(), before.join(", ")
+            ));
+        }
     }
 
     /// `enum Name { Variant1, Variant2(Type), ... }`. `Result`
@@ -4208,6 +4219,7 @@ impl TypeChecker {
     }
 
     fn check_store(&mut self, store: &StoreOp) {
+        self.check_given_twice(&store.options.given_twice);
         let effect = operation_effect(&Operation::Store(store.clone()));
         if effect == Effect::Synthesis && !store.simulate {
             self.report.warning(store.span, "E-STORE-SYNTHESIS-WITHOUT-SIMULATE", format!(
@@ -4235,6 +4247,7 @@ impl TypeChecker {
                 // real `pool` declaration -- there is no separate span to
                 // point to, so borrow the enclosing `store`'s.
                 storage: None,
+                given_twice: Vec::new(),
                 span: store.span,
                 doc: None,
             }
@@ -4799,6 +4812,7 @@ mod tests {
                     redundancy: 3,
                     profile: Profile::Illumina,
                     storage: None,
+                    given_twice: Vec::new(),
                     span: Span::default(),
                     doc: None,
                 }),
@@ -4842,6 +4856,7 @@ mod tests {
                     redundancy: 3,
                     profile: Profile::Illumina,
                     storage: None,
+                    given_twice: Vec::new(),
                     span: Span::default(),
                     doc: None,
                 }),
@@ -4872,6 +4887,7 @@ mod tests {
                     redundancy: 3,
                     profile: Profile::Twist,
                     storage: None,
+                    given_twice: Vec::new(),
                     span: Span::default(),
                     doc: None,
                 }),
@@ -4903,6 +4919,7 @@ mod tests {
                     redundancy: 3,
                     profile: Profile::Twist,
                     storage: None,
+                    given_twice: Vec::new(),
                     span: Span::default(),
                     doc: None,
                 }),
@@ -4940,6 +4957,7 @@ mod tests {
                     redundancy: 3,
                     profile: Profile::Illumina,
                     storage: None,
+                    given_twice: Vec::new(),
                     span: Span::default(),
                     doc: None,
                 }),

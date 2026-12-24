@@ -523,8 +523,10 @@ impl Parser {
         let mut redundancy = None;
         let mut profile = None;
         let mut storage = None;
+        let mut given = Given::default();
 
         while !self.check(TokenKind::RBrace) {
+            let at = self.index;
             let key = self.expect_ident_any("pool property")?;
             self.expect(TokenKind::Colon, "':' after pool property")?;
             match key.to_ascii_lowercase().as_str() {
@@ -548,6 +550,7 @@ impl Parser {
                 }
                 other => return Err(self.error_previous(format!("unknown pool property '{}'", other))),
             }
+            self.note(&mut given, at, 2);
             self.consume_comma();
         }
         self.expect(TokenKind::RBrace, "'}' after pool schema")?;
@@ -558,6 +561,7 @@ impl Parser {
             redundancy: redundancy.unwrap_or(1),
             profile: profile.ok_or_else(|| self.error_here("pool missing profile"))?,
             storage,
+            given_twice: given.twice(),
             span: self.span_since(start),
             doc,
         })
@@ -1256,27 +1260,55 @@ impl Parser {
     fn parse_store_options(&mut self) -> Result<StoreOptions, ParseError> {
         self.expect(TokenKind::LBrace, "'{' to start store options")?;
         let mut options = StoreOptions::default();
+        let mut given = Given::default();
         while !self.check(TokenKind::RBrace) {
+            let at = self.index;
             if self.check_ident("expect") {
                 self.advance();
                 self.expect_ident_text("recovery")?;
                 self.expect(TokenKind::Gt, "'>' after recovery")?;
                 options.expect_recovery_gt = Some(self.expect_percent("recovery percentage")?);
+                self.note(&mut given, at, 3);
             } else {
                 let key = self.expect_ident_any("store option")?;
                 self.expect(TokenKind::Colon, "':' after store option")?;
                 match key.to_ascii_lowercase().as_str() {
                     "redundancy" => options.redundancy = Some(self.expect_multiplier("redundancy multiplier")?),
                     "coverage" => options.coverage = Some(self.expect_multiplier("coverage multiplier")?),
-                    "tag" | "tags" => options.tags = self.parse_string_list()?,
+                    // A file has every tag it is given.
+                    "tag" | "tags" => {
+                        options.tags.extend(self.parse_string_list()?);
+                        self.consume_comma();
+                        continue;
+                    }
                     "retain" => options.retain_years = Some(self.expect_suffixed_number("retention, e.g. 1000y", &['y'])?),
                     other => return Err(self.error_previous(format!("unknown store option '{}'", other))),
                 }
+                self.note(&mut given, at, 2);
             }
             self.consume_comma();
         }
         self.expect(TokenKind::RBrace, "'}' after store options")?;
+        options.given_twice = given.twice();
         Ok(options)
+    }
+
+    /// Notes the option written from token `at` to here, whose value comes
+    /// after `skip` tokens.
+    fn note(&self, given: &mut Given, at: usize, skip: usize) {
+        let text = |tokens: &[Token]| {
+            let words: Vec<&str> = tokens
+                .iter()
+                .filter_map(|token| match &token.kind {
+                    TokenKind::Ident(text) | TokenKind::Number(text) => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            words.join(" ")
+        };
+        let option = text(&self.tokens[at..at + skip]).to_ascii_lowercase();
+        let value = text(&self.tokens[at + skip..self.index]);
+        given.0.push((option, value, self.span_since((self.tokens[at].line, self.tokens[at].column))));
     }
 
     /// `decode` `reads` StringLiteral `against` StringLiteral
@@ -1290,14 +1322,17 @@ impl Parser {
         self.expect_ident_text("against")?;
         let references = self.expect_string("references file")?;
         let (mut blind, mut limit, mut expect_recovery_gt) = (false, None, None);
+        let mut given = Given::default();
         if self.check(TokenKind::LBrace) {
             self.advance();
             while !self.check(TokenKind::RBrace) {
+                let at = self.index;
                 if self.check_ident("expect") {
                     self.advance();
                     self.expect_ident_text("recovery")?;
                     self.expect(TokenKind::Gt, "'>' after recovery")?;
                     expect_recovery_gt = Some(self.expect_percent("recovery percentage")?);
+                    self.note(&mut given, at, 3);
                 } else if self.check_ident("blind") {
                     self.advance();
                     blind = true;
@@ -1312,12 +1347,13 @@ impl Parser {
                         }
                         other => return Err(self.error_previous(format!("unknown decode option '{}'; expected blind, limit or expect recovery", other))),
                     }
+                    self.note(&mut given, at, 2);
                 }
                 self.consume_comma();
             }
             self.expect(TokenKind::RBrace, "'}' after decode options")?;
         }
-        Ok(DecodeReadsOp { reads, references, blind, limit, expect_recovery_gt, span: self.span_since(start) })
+        Ok(DecodeReadsOp { reads, references, blind, limit, expect_recovery_gt, given_twice: given.twice(), span: self.span_since(start) })
     }
 
     #[inline(never)]
@@ -1584,6 +1620,29 @@ impl Parser {
     fn error_previous(&self, message: impl Into<String>) -> ParseError {
         let token = &self.tokens[self.index.saturating_sub(1)];
         ParseError { line: token.line, column: token.column, message: message.into() }
+    }
+}
+
+/// The options of a declaration or an operation with their values, as they are
+/// written.
+#[derive(Default)]
+struct Given(Vec<(String, String, Span)>);
+
+impl Given {
+    /// Those given different values.
+    fn twice(self) -> Vec<GivenTwice> {
+        let mut found: Vec<GivenTwice> = Vec::new();
+        for (option, value, span) in self.0 {
+            match found.iter_mut().find(|before| before.option == option) {
+                Some(before) => {
+                    before.values.push(value);
+                    before.span = span;
+                }
+                None => found.push(GivenTwice { option, values: vec![value], span }),
+            }
+        }
+        found.retain(|given| given.values.iter().any(|value| *value != given.values[0]));
+        found
     }
 }
 

@@ -182,6 +182,8 @@ pub struct PoolDecl {
     /// Required by any `store ... { retain: Ny }` into this pool.
     #[serde(default)]
     pub storage: Option<StorageSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub given_twice: Vec<GivenTwice>,
     #[serde(default)]
     pub span: Span,
     /// The `///` doc comment immediately preceding this declaration, if
@@ -672,6 +674,8 @@ pub struct DecodeReadsOp {
     /// comes back exactly (from the blind decode, when there is one).
     #[serde(default)]
     pub expect_recovery_gt: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub given_twice: Vec<GivenTwice>,
     #[serde(default)]
     pub span: Span,
 }
@@ -734,10 +738,22 @@ pub struct StoreOp {
     pub span: Span,
 }
 
+/// An option that is written more than once with different values. Only the
+/// last one counts, and `typeck` warns of the others.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GivenTwice {
+    pub option: String,
+    /// As they are written, in order.
+    pub values: Vec<String>,
+    /// The last one's place.
+    pub span: Span,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct StoreOptions {
     pub redundancy: Option<usize>,
     pub coverage: Option<usize>,
+    /// Of every `tag:` and `tags:`.
     pub tags: Vec<String>,
     pub expect_recovery_gt: Option<f64>,
     /// `retain: 1000y` -- the stored file must stay recoverable for this
@@ -745,6 +761,8 @@ pub struct StoreOptions {
     /// time against the strands actually written.
     #[serde(default)]
     pub retain_years: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub given_twice: Vec<GivenTwice>,
 }
 
 /// A pool's storage conditions: `storage: encapsulated at 4C`.

@@ -26,6 +26,7 @@ Codes are grouped by which declaration/operation they check, matching
 
 | Code | Level | Meaning |
 |------|-------|---------|
+| `E-OPTION-REPEATED` | warning | An option of a pool, a `store` or a `decode reads` is written more than once with different values, such as `redundancy: 3x, redundancy: 5x`. Names them all; the last one counts. `tag` and `tags` can be written as often as you like: a file gets every tag. |
 | `E-POOL-DUPLICATE` | error | Two `pool` declarations use the same name in one program. |
 | `E-STORAGE-TEMPERATURE` | error / warning | A pool's `storage: ... at <T>C` is below absolute zero (error), or above 100 °C, where strands break within days and the decay extrapolation means nothing (warning). |
 | `E-POOL-LOW-REDUNDANCY` | warning | A pool declares `redundancy: 1x`. Critical files should use at least `2x` so Reed-Solomon has parity to recover from. |

@@ -157,3 +157,28 @@ fn test_check_suggests_similar_function_name_on_typo() {
         diagnostic.message
     );
 }
+
+/// The last of two values counts, as it always has, and the others are said to
+/// be lost.
+#[test]
+fn an_option_given_twice_is_warned_of() {
+    let repeated = |source: &str| -> Vec<(usize, String)> {
+        nucle_lang::check_source(source).diagnostics.into_iter().filter(|d| d.code == "E-OPTION-REPEATED").map(|d| (d.span.line, d.message)).collect()
+    };
+    let says = |option: &str, values: &str, last: &str| format!("'{option}' is given {values} and {last}; the last one counts, {last}");
+    let pool = "pool p: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }\n";
+    for (source, line, message) in [
+        ("pool p: DnaPool { codec: Ternary, redundancy: 3x, profile: Illumina, redundancy: 5x }\n".to_string(), 1, says("redundancy", "2 times, as 3x", "5x")),
+        ("pool p: DnaPool { codec: Ternary,\n codec: Hedges, redundancy: 3x, profile: Illumina }\n".to_string(), 2, says("codec", "2 times, as Ternary", "Hedges")),
+        ("pool p: DnaPool { codec: Ternary, redundancy: 3x, profile: Illumina, profile: Twist, profile: IDT }\n".to_string(), 1, says("profile", "3 times, as Illumina, Twist", "IDT")),
+        ("pool p: DnaPool { codec: Ternary, redundancy: 3x, profile: Illumina, storage: silica at 4C, storage: bone at -20C }\n".to_string(), 1, says("storage", "2 times, as silica at 4C", "bone at -20C")),
+        (format!("{pool}store \"a.txt\" into p {{ coverage: 4x, coverage: 9x }}\n"), 2, says("coverage", "2 times, as 4x", "9x")),
+        (format!("{pool}let r: Result<DnaFile, Str> = store \"a.txt\" into p {{ retain: 10y, retain: 5y }}\n"), 2, says("retain", "2 times, as 10y", "5y")),
+        (format!("{pool}store \"a.txt\" into p {{ expect recovery > 90%, expect recovery > 99% }}\n"), 2, says("expect recovery", "2 times, as 90%", "99%")),
+        ("decode reads \"r\" against \"s\" { limit: 5, limit: 9 }\n".to_string(), 1, says("limit", "2 times, as 5", "9")),
+    ] {
+        assert_eq!(repeated(&source), [(line, message)], "{source}");
+    }
+    // Nothing is lost of one that is given the same value again.
+    assert!(repeated("pool p: DnaPool { codec: Ternary, redundancy: 3x, profile: Illumina, redundancy: 3x }\n").is_empty());
+}

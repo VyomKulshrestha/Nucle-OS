@@ -468,6 +468,7 @@ mod tests {
                     redundancy: 3,
                     profile: Profile::Twist,
                     storage: None,
+                    given_twice: Vec::new(),
                     span: Span::default(),
                     doc: None,
                 }),
