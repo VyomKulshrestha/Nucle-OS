@@ -69,6 +69,121 @@ program, is logged below and recorded by running the test with
 
 ## Log
 
+- **24 December 2026, NucleOS v0.1.99:** fixes to error rates, plans, limits
+  and simulated stores, programs that are accepted now, and new warnings.
+  - Limits. Expressions, blocks and types can be nested 128 deep in one
+    another. A closure takes two of those levels, one for itself and one for the
+    statement in it, so about 64 fit in one another. `!` and `?` are counted
+    apart, up to 256 on one expression. Past that the program is refused with
+    `E-PARSE-ERROR`. Before, a few thousand levels ended the compiler or the
+    language server, and a few hundred did so in a browser. This is a new error
+    for a program nested deeper than that, which 1.0 took if it had the stack for
+    it. The terms of `a && b && c` are a list and not counted: a chain can have
+    any number of them, where some thousands ended the compiler.
+  - A `match` on a `match` on a `match` is checked in time proportional to its
+    size. Each level took twice as long as the one before: 20 of them took ten
+    seconds.
+  - A size in a query past the largest number of 64 bits
+    (`size > 18446744073709551615mb`) counts as that number. It ended a debug
+    build, and wrapped around to a smaller one in a release build.
+  - A program that calls itself without end from inside an
+    expression stops with "exceeded the maximum call depth" however deep the
+    expression is. It could end the process first.
+  - Error rates hold across calls. A `Pool<Nanopore>` parameter or return type
+    without a rate has its profile's, 5%, and a call's result has the rate the
+    function's body comes to. The same holds of a closure bound by a `let` and of
+    a pool in a `Result`. What a closure gives back that is a parameter, or that a
+    call returned, has its profile's rate or an unknown one, whatever its type
+    says. 1.0 took every rate that was left out for 0% and believed every one that
+    was written.
+    - run-time fix: an `if` on such a parameter takes the branch for the pool it
+      has. In
+
+          fn plan_for(noisy: Pool<Nanopore>) returns Void {
+              if noisy > 1.0 { store "a.txt" into deep } else { store "a.txt" into shallow }
+          }
+
+      1.0 took the rate for 0% and stored into `shallow`; the file goes into
+      `deep` now. A program that means `shallow` says so in the comparison, as in
+      `if noisy > 10.0`. What is wrong in the branch that is taken now is an
+      error. 1.0 warned of it, with `E-IF-UNTAKEN-BRANCH`. What the branch does
+      counts too: a function whose `if` now takes the branch that deletes fits no
+      `confirm hardware` ceiling, and a call of it is refused
+      (`E-FN-EFFECT-ARG-MISMATCH`), as one is where the branch lacks a
+      confirmation.
+    - new warnings: `E-ARG-RATE-MISMATCH`, a pool passed where the type allows
+      fewer errors; `E-RETURN-RATE-MISMATCH`, a body that gives back more than
+      its type says; `E-RATE-UNKNOWN`, a condition, assertion or type that needs
+      a rate nothing gives. An `assert` or an annotated rate that held only
+      because of the 0% is a warning in `nucle check` and `nucle run`. Such an
+      `assert` in a `test` fails that test.
+    - of the 33 programs of the 1.0 corpus one gets a new warning:
+      generic_pool_recovery passes a pool at 5% to a parameter of 0.35%.
+  - Programs that 1.0 refused are accepted: a `let` can be used by its type
+    wherever its value comes from. An enum, a `Result` or a pool from a `?` or a
+    `match` could not be matched, unwrapped or voted on; another name for a pool
+    was no pool, and one for a declared pool was dropped; a function could not
+    use a top-level name for a `let` of its own; `Err(why)` in an inner `match`
+    did not know its `Result`; a quoted path was no `File` in `Ok(...)`, an
+    enum's variant or an arm; `retain` was refused for a pool parameter; a
+    function could not give back a `seq` it writes.
+  - New warnings for what 1.0 dropped or ignored without a word:
+    `E-ENUM-UNKNOWN`, a type nothing declares (`name: Flie`), which the parser
+    takes for an enum's name; `E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH` for a payload
+    nothing declares (`Job::Named(nmae)`), after which the binding was gone;
+    `E-BINDING-TYPE-MISMATCH` for `let p: Pool<Nanopore> = a` where `a` is
+    declared with another profile, and for `let hit: Strand = retrieve ...`;
+    `E-ARG-TYPE-MISMATCH` for a value given to a `Void` parameter, which carries
+    nothing.
+  - Two more kinds of program that always failed are rejected: a `delete` from a
+    pool that exists only while checking (`E-DELETE-POOL-SIMULATED`), and a store
+    into or a delete from a pool declared in the body of a function or a closure,
+    which does not exist when the program runs. Declaring one there is the new
+    warning `E-POOL-NESTED`.
+  - `nucle plan` lists what `nucle run` does, in the order it does it. It gave
+    the statements first and then everything reached through a `let`, named a
+    parameter where a run uses the file and the pool passed for it, and left out
+    an operation written as an argument, a statement in a function, a second
+    name for a pool and a loop over a pool's files. The arms of a `match` on
+    something only the run knows are listed as alternatives, as in
+    ``if `store a.txt into hot` fails: store b.txt into cold``.
+  - `nucle test` refuses a program with a false `assert` outside of its tests, as
+    `nucle check` does. It said that every test had passed.
+  - `consensus_vote` of a pool that is a consensus already leaves its error rate
+    as it is, with the new warning `E-CONSENSUS-REPEATED`. Each vote took the
+    rate down again, as if it had new reads: three votes at 10x turned 5% into
+    0.0002%. An `assert` that held only because of it is a warning, and an `if`
+    goes by the rate the pool has.
+  - `simulate` of a pool under a profile with fewer errors than the pool has draws
+    the new warning `E-SIMULATE-CLEANER`, which names both rates. The result has
+    the profile's, as before.
+  - `expect recovery > P%` on a store is compared with what the store can reach:
+    the share of strands the simulator leaves without a read at its `coverage`,
+    and its parity. `E-STORE-UNSATISFIABLE-RECOVERY` was given for Nanopore at 1x
+    above 99.5% alone, and is now given wherever a file that fills one stripe
+    falls short, and for a target of 100% or more, which nothing exceeds. Only
+    strands without a read are counted, and not errors in the reads.
+    `nucle run` says so for a file too large for its target. It is still stored.
+  - New warning `E-PROTECT-UNMET`: a file protected for a guarantee is stored with
+    a `coverage` that leaves more errors than the guarantee has.
+  - `nucle explain` and `nucle doc` say `NO CONFIRMATION NEEDED` of a store, where
+    they said `CONFIRMED` of one nobody had confirmed.
+  - The file of a `simulate store` is never in the pool, in memory or
+    kept with `--pool-dir`. It became the file's current version there, so a file
+    the pool really held was read from noisy strands afterwards, or not at all,
+    and a kept pool was saved like that. The program still finds the simulated
+    file, copies it and deletes it. A real file of the same name stays, and is the
+    one `retrieve` and `files of` find; the `DnaFile` the simulated store gave, and
+    the name if the program has not really stored the file itself, stand for the
+    simulated one. After each simulated store the run says whether the file came
+    back, and from how many reads per strand, and its last lines name the files
+    that were only simulated. The pool status counts them no longer.
+  - A run on a kept pool that neither stores nor deletes does not save the pool.
+  - `nucle check`, the language server and the playground report every statement
+    that does not parse, up to 20, where they stopped at the first. Some errors
+    that only followed from another in the same `let` are gone, such as
+    `E-RETURN-TYPE-NOT-RESULT` for a last `let` that is wrong itself; the program
+    is refused as before.
 - **24 December 2026, NucleOS v0.1.99:** run-time fixes to `retrieve` and
   to where a program's files go.
   - `retrieve ... where` lists the files that meet every condition.
