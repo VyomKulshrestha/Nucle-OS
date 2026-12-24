@@ -135,14 +135,21 @@ impl Executor {
 
     /// Execute a plan against the given NucleOS instance, with `files` for
     /// those it names outside the pool.
+    ///
+    /// The steps after one that failed are not done, and their results say so: a
+    /// plan can store a file under a new name and then delete the old one. What
+    /// the steps before it did stays done.
     pub fn execute_with(os: &mut NucleOS, plan: &Plan, files: &dyn Files) -> ExecutionReport {
         let mut step_results = Vec::new();
-        let mut all_success = true;
+        let mut failed = None;
 
-        for call in &plan.steps {
-            let result = Self::execute_tool(os, call, files);
-            if !result.success {
-                all_success = false;
+        for (i, call) in plan.steps.iter().enumerate() {
+            let result = match failed {
+                Some(step) => ToolResult::err(&format!("not done, because step {step} failed")),
+                None => Self::execute_tool(os, call, files),
+            };
+            if !result.success && failed.is_none() {
+                failed = Some(i + 1);
             }
             step_results.push(StepResult {
                 tool: call.tool.as_str().to_string(),
@@ -153,7 +160,7 @@ impl Executor {
         ExecutionReport {
             plan_description: plan.description.clone(),
             step_results,
-            success: all_success,
+            success: failed.is_none(),
         }
     }
 
@@ -372,15 +379,20 @@ impl Executor {
     // Convenience: plan + execute in one call
     // -----------------------------------------------------------------------
 
-    /// Parse a natural language command, plan it, and execute it.
+    /// Parse a natural language command, plan it, and execute it, unless it
+    /// deletes: no one is there to be asked, so [`Self::run_with`] has to be told.
     pub fn run(os: &mut NucleOS, command: &str) -> Result<ExecutionReport, String> {
-        let plan = Planner::plan(command)?;
-        Ok(Self::execute(os, &plan))
+        Self::run_with(os, command, &Folder::current(), false)
     }
 
-    /// The same with `files` for those that the command names outside the pool.
-    pub fn run_with(os: &mut NucleOS, command: &str, files: &dyn Files) -> Result<ExecutionReport, String> {
+    /// The same with `files` for those that the command names outside the pool,
+    /// and with `confirm` for a command that may delete a file, which takes every
+    /// version of it.
+    pub fn run_with(os: &mut NucleOS, command: &str, files: &dyn Files, confirm: bool) -> Result<ExecutionReport, String> {
         let plan = Planner::plan(command)?;
+        if let Some(name) = plan.deletes().filter(|_| !confirm) {
+            return Err(format!("nothing was deleted: this removes '{name}' and every stored version; confirm it with Executor::run_with"));
+        }
         Ok(Self::execute_with(os, &plan, files))
     }
 }
@@ -436,7 +448,7 @@ mod tests {
     fn a_plan_reads_and_writes_the_files_of_its_folder() {
         let (mut os, folder) = (NucleOS::new(10), folder("reads"));
         let mut run = |command: &str| {
-            let report = Executor::run_with(&mut os, command, &folder).unwrap();
+            let report = Executor::run_with(&mut os, command, &folder, false).unwrap();
             (report.success, report.step_results[0].result.message.clone())
         };
         assert!(run("store a.txt").1.ends_with("from the file 'a.txt'"));
@@ -447,6 +459,44 @@ mod tests {
             assert!(!done && message.contains(says), "{command}: {message}");
         }
         std::fs::remove_dir_all(folder.0).unwrap();
+    }
+
+    /// A store that fails, and then a delete of the original.
+    #[test]
+    fn nothing_is_done_after_a_step_that_failed() {
+        let (mut os, folder) = (NucleOS::new(10), folder("stops"));
+        os.dna_write("old.txt", b"the only copy", 2).unwrap();
+        let store = |path: &str| ToolCall::new(ToolName::StoreFile).arg("filename", path).arg("path", path);
+        let delete = ToolCall::new(ToolName::DeleteFile).arg("filename", "old.txt");
+        let plan = Plan::new("Move").step(store("a.txt")).step(store("missing.txt")).step(delete.clone()).step(ToolCall::new(ToolName::ListFiles));
+        let report = Executor::execute_with(&mut os, &plan, &folder);
+        assert!(!report.success);
+        assert_eq!(report.step_results.iter().map(|step| step.result.success).collect::<Vec<_>>(), [true, false, false, false]);
+        assert_eq!(report.step_results.iter().map(|step| step.tool.as_str()).collect::<Vec<_>>(), ["store_file", "store_file", "delete_file", "list_files"]);
+        for step in &report.step_results[2..] {
+            assert_eq!(step.result.message, "not done, because step 2 failed");
+        }
+        assert_eq!(os.dna_read("old.txt").unwrap(), b"the only copy");
+        // In the other order both are done.
+        assert!(Executor::execute_with(&mut os, &Plan::new("Move").step(store("a.txt")).step(delete), &folder).success);
+        assert!(os.dna_read("old.txt").is_err());
+        std::fs::remove_dir_all(folder.0).unwrap();
+    }
+
+    /// No one is in front of a library call to be asked.
+    #[test]
+    fn a_sentence_deletes_only_if_the_caller_says_so() {
+        let mut os = NucleOS::new(10);
+        os.dna_write("a.txt", b"kept", 2).unwrap();
+        for refused in [Executor::run(&mut os, "delete a.txt"), Executor::run_with(&mut os, "delete a.txt", &Folder::current(), false)] {
+            let why = refused.unwrap_err();
+            assert!(why.contains("'a.txt' and every stored version") && why.contains("run_with"), "{why}");
+        }
+        assert_eq!(os.dna_read("a.txt").unwrap(), b"kept");
+        // Anything else needs no such word, and a delete that has it is done.
+        assert!(Executor::run_with(&mut os, "retrieve a.txt", &Folder::current(), false).unwrap().success);
+        assert!(Executor::run_with(&mut os, "delete a.txt", &Folder::current(), true).unwrap().success);
+        assert!(os.dna_read("a.txt").is_err());
     }
 
     /// A program that makes its own calls is told what is wrong with them. They
@@ -501,7 +551,7 @@ mod tests {
         assert!(data.contains("notes.txt"), "list should contain notes.txt, got: {}", data);
 
         // Delete
-        let report = Executor::run(&mut os, "delete notes.txt").unwrap();
+        let report = Executor::run_with(&mut os, "delete notes.txt", &Folder::current(), true).unwrap();
         assert!(report.success);
 
         // List again — empty

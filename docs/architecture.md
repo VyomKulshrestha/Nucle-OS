@@ -2807,10 +2807,14 @@ search do not wait for others that change the pool, and make none where there is
 none. A retrieve does not wait to read either, and records what it found as
 `nucle retrieve` does.
 
-A program can use the tools without sentences (`nucle tools` lists them):
-`Executor::execute` runs a `Plan` of `ToolCall`s, and `Executor::execute_with`
-takes a `Files`, through which every file outside the pool is read and written.
-There a `delete_file` asks for nothing, as `NucleOS::dna_delete` does not.
+A program can give a sentence to `Executor::run`, which refuses a delete, since no
+one is there to be asked; `Executor::run_with` takes a `confirm` for that. It can
+also use the tools without sentences (`nucle tools` lists them): `Executor::execute`
+runs a `Plan` of `ToolCall`s in order. If a step fails, those after it are not done
+and are reported so, and what those before it did stays done. A `delete_file` that
+a program puts in a plan itself asks for nothing, as `NucleOS::dna_delete` does not.
+`Executor::execute_with` takes a `Files`, through which every file outside the pool is
+read and written.
 
 ## Hardware Bridge and Provider Boundaries
 

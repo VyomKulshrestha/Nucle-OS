@@ -51,6 +51,11 @@ impl Plan {
         self.steps.len()
     }
 
+    /// The first file that the plan deletes, if it does.
+    pub fn deletes(&self) -> Option<&str> {
+        self.steps.iter().find(|call| call.tool == ToolName::DeleteFile).map(|call| call.get_arg("filename").unwrap_or_default())
+    }
+
     /// Whether the plan is empty.
     pub fn is_empty(&self) -> bool {
         self.steps.is_empty()

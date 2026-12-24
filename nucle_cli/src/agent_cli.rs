@@ -109,8 +109,8 @@ fn sentence(words: &[String], confirm: bool) -> (String, bool) {
 /// Runs `plan`. If a step of it fails the pool is not saved, so it is what it
 /// was.
 fn run(plan: &Plan, confirm: bool, pool: &PoolAt) -> Result<ExecutionReport, String> {
-    if let Some(call) = plan.steps.iter().find(|call| call.tool == ToolName::DeleteFile && !confirm) {
-        return Err(format!("nothing was deleted: this removes '{}' and every stored version; rerun with --confirm", call.get_arg("filename").unwrap_or_default()));
+    if let Some(name) = plan.deletes().filter(|_| !confirm) {
+        return Err(format!("nothing was deleted: this removes '{name}' and every stored version; rerun with --confirm"));
     }
     if !plan.steps.iter().any(|call| call.tool.changes_pool()) {
         let mut os = try_open_pool(pool.dir, pool.passphrase)?;
