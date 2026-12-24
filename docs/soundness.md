@@ -280,8 +280,8 @@ reported effect, and no fault was recorded. It runs two sets of programs:
   closure in twenty is given a ceiling its body does not fit, so the
   checker's rejections are exercised too. Some functions take a closure
   without a ceiling and pass it on to one that has a ceiling, by name or
-  inside a closure of their own. Of the 300, 166 were accepted; they ran
-  1,493 stores and 192 deletes.
+  inside a closure of their own. Of the 300, 146 were accepted; they ran
+  1,097 stores and 185 deletes.
 
 A longer run of 5,000 programs (`NSL_SOUNDNESS_PROGRAMS=5000`) on 24
 December 2026 accepted 2,633, ran 22,418 stores and 3,146 deletes, and broke
