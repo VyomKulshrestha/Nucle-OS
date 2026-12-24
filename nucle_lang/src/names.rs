@@ -23,7 +23,7 @@
 //! - A call runs the closure its name holds. If the name holds something
 //!   else, or nothing, the call is to the program's function of that name.
 
-use crate::ast::{Declaration, Expr, FileArg, FnParam, MatchArm, Operation, PipelineStep};
+use crate::ast::{Declaration, Expr, FileArg, FnParam, LetDecl, MatchArm, Operation, PipelineStep};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -244,6 +244,51 @@ pub(crate) const MAX_CALL_DEPTH: usize = 64;
 /// The scope a function's body starts in, given what the call passes.
 pub(crate) fn in_function<V>(params: &[FnParam], passed: impl IntoIterator<Item = V>) -> Names<V> {
     params.iter().map(|param| &param.name).zip(passed).collect()
+}
+
+/// Which `let` of `body` holds what a call of it gives back: the last one that
+/// runs, whatever comes after it. The checkers of types and of effects, the plan
+/// and the run all ask here, so that none can take another for it.
+///
+/// A program as it is written may end in an `if` or a loop over a list, and then
+/// has one for each way through. The checker resolves those, so a body that has
+/// been checked has one at most.
+pub(crate) fn given_back(body: &[Declaration]) -> Vec<&LetDecl> {
+    fn last_of<'a>(body: &'a [Declaration], found: &mut Vec<&'a LetDecl>) -> bool {
+        body.iter().rev().any(|decl| match decl {
+            Declaration::Let(binding) => {
+                found.push(binding);
+                true
+            }
+            _ if crate::typeck::never_runs(decl).is_some() => false,
+            Declaration::If(d) => {
+                let then = last_of(&d.then_branch, found);
+                last_of(d.else_branch.as_deref().unwrap_or_default(), found) && then
+            }
+            // A list can be empty. A pass over the files of a pool keeps what
+            // it binds.
+            Declaration::For(d) if d.files_of.is_none() => last_of(&d.body, found) && !d.items.is_empty(),
+            Declaration::For(_)
+            | Declaration::Import(_)
+            | Declaration::Pool(_)
+            | Declaration::Strand(_)
+            | Declaration::Sequence(_)
+            | Declaration::Enum(_)
+            | Declaration::Function(_)
+            | Declaration::Pipeline(_)
+            | Declaration::Operation(_)
+            | Declaration::Test(_) => false,
+        })
+    }
+    let mut found = Vec::new();
+    last_of(body, &mut found);
+    found
+}
+
+/// Whether `decl` is the `let` that `body` gives back, for a walk that comes to
+/// it.
+pub(crate) fn gives_back(given: &[&LetDecl], decl: &Declaration) -> bool {
+    matches!(decl, Declaration::Let(binding) if given.iter().any(|last| std::ptr::eq(*last, binding)))
 }
 
 /// The scope a closure's body starts in: `written_in` is the one the literal

@@ -1286,15 +1286,16 @@ fn exec_function_body(
     base_dir: &Path,
     steps: &mut Vec<String>,
 ) -> EvalOutcome {
-    let mut last = Value::Unit;
+    let given = names::given_back(body);
+    let mut gives = Value::Unit;
     for decl in body {
         match exec_declaration(decl, env, funcs, pools, os, base_dir, steps) {
-            Ok(Some(value)) => last = value,
-            Ok(None) => {}
+            Ok(Some(value)) if names::gives_back(&given, decl) => gives = value,
+            Ok(_) => {}
             Err(failure) => return failure.into(),
         }
     }
-    EvalOutcome::Value(last)
+    EvalOutcome::Value(gives)
 }
 
 /// `for f in files of pool { ... }`: runs the body once for each file the

@@ -653,8 +653,11 @@ fn archive_with_fallback() returns Result<DnaFile, Str> {
   `Result<_, E>` with a matching `E` (`E-TRY-OUTSIDE-RESULT-FN`/
   `E-TRY-ERROR-TYPE-MISMATCH` otherwise) -- there is no top-level `?`, and
   no coercion between different `Err` types.
-- **A function's tail `let` is its implicit return**, same convention as
-  a `Pool<...>`-returning function. Two valid shapes: still-wrapped (the
+- **A function's last `let` is its implicit return**, and a closure's: a
+  `strand`, a `seq` or a statement after it changes nothing. A body with no
+  `let` gives back the last strand or sequence it declares. A function that
+  returns a `Pool<...>` or a `Result` has to end in the `let`. For a `Result`
+  there are two valid shapes: still-wrapped (the
   tail's own annotation is `Result<T, E>`, matching the function's
   declared return type exactly) or already-unwrapped via `?` (the tail's
   annotation is just `T`) -- a successful unwrapped tail is automatically

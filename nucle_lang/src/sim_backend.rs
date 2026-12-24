@@ -539,15 +539,17 @@ impl<'p> Planner<'p> {
         self.bound[&Rc::as_ptr(literal)].1.clone()
     }
 
-    /// What the last `let` of `body` holds.
+    /// What `body` gives back (`names::given_back`).
     fn block(&mut self, body: &'p [Declaration], scope: &mut Names<Held<'p>>) -> Held<'p> {
-        let mut last = Held::Other;
+        let given = names::given_back(body);
+        let mut gives = Held::Other;
         for decl in body {
-            if let Some(held) = self.declaration(decl, scope) {
-                last = held;
+            match self.declaration(decl, scope) {
+                Some(held) if names::gives_back(&given, decl) => gives = held,
+                _ => {}
             }
         }
-        last
+        gives
     }
 
     fn declaration(&mut self, decl: &'p Declaration, scope: &mut Names<Held<'p>>) -> Option<Held<'p>> {

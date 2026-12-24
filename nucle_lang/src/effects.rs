@@ -1607,22 +1607,23 @@ impl Walk<'_> {
         params.iter().map(|param| FnParam { name: param.name.clone(), ty: self.meant(&param.ty, scope) }).collect()
     }
 
-    /// Holds what a body gives back, its last binding, to the ceilings its
+    /// Holds what a body gives back (`names::given_back`) to the ceilings its
     /// return type names. The binding was held to its own type. `inside` is
     /// the scope the body ends in.
     fn gives(&self, return_type: &TypeExpr, body: &[Declaration], inside: &Scope, span: Span) {
-        let last = body.iter().rev().find_map(|decl| if let Declaration::Let(binding) = decl { inside.get(&binding.name).and_then(|bound| bound.ty.clone()) } else { None });
+        let given: Vec<Option<TypeExpr>> = names::given_back(body).into_iter().map(|last| inside.get(&last.name).and_then(|bound| bound.ty.clone())).collect();
         // A `Result`'s value may have been unwrapped, and is wrapped again on
         // the way out.
-        let expected = match (return_type, &last) {
-            (TypeExpr::Result(ok, _), Some(last)) if !matches!(last, TypeExpr::Result(..)) => ok,
-            _ => return_type,
+        let expected = |last: &TypeExpr| match return_type {
+            TypeExpr::Result(ok, _) if !matches!(last, TypeExpr::Result(..)) => (**ok).clone(),
+            _ => return_type.clone(),
         };
-        if let Some(last) = &last {
-            self.program.enums.follow(Some(last), expected);
+        for last in given.iter().flatten() {
+            self.program.enums.follow(Some(last), &expected(last));
         }
         let Some(checking) = self.checking else { return };
-        if names_a_ceiling(return_type) && !last.is_some_and(|last| same_ceilings(expected, &last)) {
+        let holds = !given.is_empty() && given.iter().all(|last| last.as_ref().is_some_and(|last| same_ceilings(&expected(last), last)));
+        if names_a_ceiling(return_type) && !holds {
             checking.cannot_tell(format!("the checker cannot tell that this gives back a {}", crate::docgen::render_type(return_type)), span);
         }
     }

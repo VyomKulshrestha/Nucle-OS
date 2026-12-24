@@ -176,10 +176,11 @@ struct Walk<'p> {
 }
 
 impl<'p> Walk<'p> {
-    /// Walks `body`, leaving what it binds in `scope`; gives back what its
-    /// last `let` holds.
+    /// Walks `body`, leaving what it binds in `scope`, and gives back what it
+    /// does (`names::given_back`).
     fn block(&mut self, body: &'p [Declaration], scope: &mut Scope<'p>) -> Held<'p> {
-        let mut last = Held::Unknown;
+        let given = names::given_back(body);
+        let mut gives = Held::Unknown;
         for decl in body {
             match decl {
                 Declaration::Pool(pool) if self.in_body => {
@@ -200,11 +201,14 @@ impl<'p> Walk<'p> {
                         Expr::Closure { params, return_type, body, .. } => self.closure(Some(&binding.name), params, return_type, body, scope),
                         expr => self.expr(expr, scope, binding.span),
                     };
-                    last = bound(&binding.annotation, value);
-                    if let (Held::Pool(_), false) = (&last, self.inside) {
+                    let held = bound(&binding.annotation, value);
+                    if let (Held::Pool(_), false) = (&held, self.inside) {
                         self.outer_pools.insert(&binding.name, Held::Pool(PoolKind::Simulated));
                     }
-                    scope.insert(&binding.name, last.clone());
+                    scope.insert(&binding.name, held.clone());
+                    if names::gives_back(&given, decl) {
+                        gives = held;
+                    }
                 }
                 Declaration::Operation(Operation::Store(op)) => self.store(op, scope),
                 Declaration::Operation(Operation::Delete(op)) => self.delete(op, scope),
@@ -245,7 +249,7 @@ impl<'p> Walk<'p> {
                 | Declaration::Enum(_) => {}
             }
         }
-        last
+        gives
     }
 
     /// The scope a function's body starts in.

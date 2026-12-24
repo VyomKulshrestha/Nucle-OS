@@ -543,9 +543,12 @@ fn left_uncalled(func: FunctionDecl) -> Declaration {
     Declaration::If(IfDecl { condition: Expr::Number(f64::NEG_INFINITY), then_branch: vec![Declaration::Function(func)], else_branch: None, span })
 }
 
-/// The last declaration of a checked body that runs.
-fn last_that_runs(body: &[Declaration]) -> Option<&Declaration> {
-    body.iter().rev().find(|decl| never_runs(decl).is_none())
+/// The `let` a checked body gives back, if nothing that runs comes after it,
+/// which a function or a closure that returns a pool or a `Result` has always
+/// had to end in.
+fn ends_in(body: &[Declaration]) -> Option<&LetDecl> {
+    let last = body.iter().rev().find(|decl| never_runs(decl).is_none())?;
+    names::given_back(body).into_iter().find(|given| names::gives_back(&[given], last))
 }
 
 /// Takes the code that never runs out of a checked program. A function in a
@@ -2859,30 +2862,24 @@ impl TypeChecker {
         // Mirrors `check_function`'s return validation, including the
         // "unwrapped tail auto-wraps at the boundary" rule for Result.
         let ok = match return_type {
-            TypeExpr::Result(expected_ok, expected_err) => match last_that_runs(&desugared_body) {
-                Some(Declaration::Let(last_binding))
+            TypeExpr::Result(expected_ok, expected_err) => match ends_in(&desugared_body) {
+                Some(last_binding)
                     if matches!(last_binding.expr, Expr::Try(_))
                         || (matches!(last_binding.expr, Expr::Match { .. }) && !matches!(last_binding.annotation, TypeExpr::Result(_, _))) =>
                 {
                     same_but_rates(expected_ok, &last_binding.annotation)
                 }
-                Some(Declaration::Let(last_binding)) => closure_checker
+                Some(last_binding) => closure_checker
                     .result_bindings
                     .get(&last_binding.name)
                     .is_some_and(|(ok, err)| same_but_rates(expected_ok, ok) && same_but_rates(expected_err, err)),
-                _ => false,
+                None => false,
             },
-            TypeExpr::Pool(expected) => match last_that_runs(&desugared_body) {
-                Some(Declaration::Let(last_binding)) => {
-                    closure_checker.pool_bindings.get(&last_binding.name).is_some_and(|actual| actual.state == expected.state)
-                }
-                _ => false,
-            },
+            TypeExpr::Pool(expected) => ends_in(&desugared_body)
+                .and_then(|last_binding| closure_checker.pool_bindings.get(&last_binding.name))
+                .is_some_and(|actual| actual.state == expected.state),
             TypeExpr::Void => true,
-            expected => desugared_body.iter().rev().find_map(|declaration| match declaration {
-                Declaration::Let(binding) => Some(Some(&binding.annotation).filter(|_| closure_checker.binds(binding))),
-                _ => None,
-            }) == Some(Some(expected)),
+            expected => closure_checker.given_back(&desugared_body).is_some_and(|(actual, _)| actual == Some(expected)),
         };
 
         self.check_rate_given_back(return_type, &closure_checker, &desugared_body, "this closure");
@@ -3111,17 +3108,32 @@ impl TypeChecker {
         rate
     }
 
+    /// The type of what a body this checker has been through gives back, unless
+    /// its `let` does not hold what it says, and where that is written. A body
+    /// without a `let` gives back the last strand or sequence it declares, which
+    /// exists only for the checker.
+    fn given_back<'a>(&self, body: &'a [Declaration]) -> Option<(Option<&'a TypeExpr>, Span)> {
+        if let Some(last) = names::given_back(body).first() {
+            return Some((Some(&last.annotation).filter(|_| self.binds(last)), last.span));
+        }
+        body.iter().rev().find_map(|declaration| match declaration {
+            Declaration::Sequence(sequence) => Some((Some(&TypeExpr::Sequence), sequence.span)),
+            Declaration::Strand(strand) => Some((Some(&TypeExpr::Strand), strand.span)),
+            _ => None,
+        })
+    }
+
     /// Whether the last `let` of a body this checker has been through has an
     /// error of its own.
     fn tail_is_wrong(&self, body: &[Declaration]) -> bool {
-        let Some(Declaration::Let(last)) = last_that_runs(body) else { return false };
+        let Some(last) = ends_in(body) else { return false };
         self.report.diagnostics.iter().any(|d| d.level == DiagnosticLevel::Error && is_within(d.span, last.span))
     }
 
     /// The pool the last `let` of a body this checker has been through holds,
     /// by itself or in a `Result`, and where that `let` is.
     fn pool_at_the_end(&self, body: &[Declaration]) -> Option<(PoolType, Span)> {
-        let Some(Declaration::Let(last)) = last_that_runs(body) else { return None };
+        let last = ends_in(body)?;
         let pool = match (self.pool_bindings.get(&last.name), self.result_bindings.get(&last.name)) {
             (Some(pool), _) => pool.as_type(),
             (None, Some((TypeExpr::Pool(pool), _))) => pool.clone(),
@@ -4047,8 +4059,8 @@ impl TypeChecker {
         // there's no reliable inferred value to compare against without
         // inventing semantics the AST doesn't otherwise support.
         if let (TypeExpr::Pool(expected), false) = (&func.return_type, tail_is_wrong) {
-            match last_that_runs(&desugared_body) {
-                Some(Declaration::Let(last_binding)) => {
+            match ends_in(&desugared_body) {
+                Some(last_binding) => {
                     match body_checker.pool_bindings.get(&last_binding.name) {
                         Some(actual) => {
                             if actual.state != expected.state {
@@ -4085,8 +4097,8 @@ impl TypeChecker {
         // function auto-wraps a successful unwrapped tail into `Ok(...)`
         // at the call boundary (see `codegen::call_user_function`).
         if let (TypeExpr::Result(expected_ok, expected_err), false) = (&func.return_type, tail_is_wrong) {
-            match last_that_runs(&desugared_body) {
-                Some(Declaration::Let(last_binding))
+            match ends_in(&desugared_body) {
+                Some(last_binding)
                     if matches!(last_binding.expr, Expr::Try(_))
                         || (matches!(last_binding.expr, Expr::Match { .. }) && !matches!(last_binding.annotation, TypeExpr::Result(_, _))) =>
                 {
@@ -4114,7 +4126,7 @@ impl TypeChecker {
                         ));
                     }
                 }
-                Some(Declaration::Let(last_binding)) => match body_checker.result_bindings.get(&last_binding.name) {
+                Some(last_binding) => match body_checker.result_bindings.get(&last_binding.name) {
                     Some((actual_ok, actual_err)) => {
                         if !same_but_rates(expected_ok, actual_ok) || !same_but_rates(expected_err, actual_err) {
                             self.report.error(last_binding.span, "E-RETURN-TYPE-RESULT-MISMATCH", format!(
@@ -4146,12 +4158,7 @@ impl TypeChecker {
         // (operations after it do not replace it). Pool and Result have
         // richer validation above; ordinary values compare directly.
         if !tail_is_wrong && !matches!(func.return_type, TypeExpr::Void | TypeExpr::Pool(_) | TypeExpr::Result(_, _)) {
-            let actual = desugared_body.iter().rev().find_map(|declaration| match declaration {
-                Declaration::Let(binding) => Some((Some(&binding.annotation).filter(|_| body_checker.binds(binding)), binding.span)),
-                Declaration::Sequence(sequence) => Some((Some(&TypeExpr::Sequence), sequence.span)),
-                Declaration::Strand(strand) => Some((Some(&TypeExpr::Strand), strand.span)),
-                _ => None,
-            });
+            let actual = body_checker.given_back(&desugared_body);
             if actual.is_none_or(|(actual, _)| actual != Some(&func.return_type)) {
                 let (actual, span) = actual.unwrap_or((None, func.span));
                 let produced = actual.map_or("no value".to_string(), crate::docgen::render_type);
