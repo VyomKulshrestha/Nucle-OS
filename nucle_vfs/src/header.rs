@@ -582,15 +582,14 @@ impl Rows {
             let first = found.len();
             while found.len() < first + OF_ONE_SIZE {
                 let header = read.next().map(Ok).unwrap_or_else(|| {
-                    if found.len() == first {
-                        return assemble(data, &votes, None);
-                    }
                     // What is left are the rows of another header of this
                     // size, short of those that are the same in both. Taking
                     // these from one read before can give that one again.
+                    let before = &found[first..];
                     let is_new = |header: &ArchiveHeader| !headers.iter().any(|(_, read)| read.as_ref() == Ok(header));
                     let with_those_of = |(_, rows): &(usize, Votes)| assemble(data, &votes, Some(rows)).ok().filter(is_new);
-                    found[first..].iter().rev().find_map(with_those_of).map_or_else(|| assemble(data, &votes, None), Ok)
+                    let header = before.iter().rev().find_map(with_those_of).map_or_else(|| assemble(data, &votes, None), Ok);
+                    header.or_else(|why| told_apart(data, &votes, before).into_iter().find(is_new).ok_or(why))
                 });
                 match header {
                     Err(why) => {
@@ -634,8 +633,7 @@ impl Rows {
             let pairs = sizes[0].iter().zip(&sizes[1]).chain(known.iter().zip(&row.1));
             pairs.filter(|(known, read)| known != read).count()
         };
-        let of_number = |rows: &Votes| rows.range((row.0, Vec::new())..).next().filter(|((number, _), _)| *number == row.0).map(|((_, known), _)| known.clone());
-        !self.sure.contains(&(data, row.clone())) && found.iter().any(|(size, rows)| of_number(rows).is_some_and(|known| wrong(*size, &known) <= WRONG))
+        !self.sure.contains(&(data, row.clone())) && found.iter().any(|(size, rows)| rows_numbered(rows, row.0).any(|(known, _)| wrong(*size, known) <= WRONG))
     }
 
     /// How many strands the header has that most of the rows are of, but no
@@ -655,13 +653,15 @@ impl Rows {
     }
 }
 
+/// The contents that a row has in `votes`, and how many votes each.
+fn rows_numbered(votes: &Votes, number: u16) -> impl Iterator<Item = (&Vec<u8>, &usize)> {
+    votes.range((number, Vec::new())..).take_while(move |((n, _), _)| *n == number).map(|((_, row), votes)| (row, votes))
+}
+
 /// The header with `data` data rows that has most of `votes`; rows without
 /// any are taken to be as in `otherwise`.
 fn assemble(data: usize, votes: &Votes, otherwise: Option<&Votes>) -> Result<ArchiveHeader, String> {
-    let most = |votes: &Votes, number: u16| {
-        let versions = votes.range((number, Vec::new())..).take_while(|((n, _), _)| *n == number);
-        versions.max_by_key(|(_, &votes)| votes).map(|((_, row), _)| row.clone())
-    };
+    let most = |votes: &Votes, number: u16| rows_numbered(votes, number).max_by_key(|(_, &votes)| votes).map(|(row, _)| row.clone());
     let row = |number: usize| most(votes, number as u16).or_else(|| most(otherwise?, number as u16));
     let mut table = Vec::with_capacity(data * ROW_BYTES);
     for (s, first) in (0..data).step_by(STRIPE_ROWS).enumerate() {
@@ -672,13 +672,163 @@ fn assemble(data: usize, votes: &Votes, otherwise: Option<&Votes>) -> Result<Arc
         let arrived = received.iter().chain(&stored).flatten().count();
         let corrected = ReedSolomon::new(RsConfig::new(parity)).decode_block(&received, &stored).map_err(|_| {
             if mixed(votes) {
-                return format!("the strands of two archive headers are mixed, and nothing tells them apart: both have {data} data rows");
+                return format!("the strands of two archive headers are mixed, and too few were read to tell them apart: both have {data} data rows");
             }
             format!("the archive header is incomplete: {arrived} of {} strands were read of a part that needs {rows} right", rows + parity)
         })?;
         table.extend(corrected.into_iter().flatten());
     }
     ArchiveHeader::from_table(&table).map_err(|e| e.to_string())
+}
+
+/// The headers with `data` data rows that `votes` are of, where no more were
+/// for the rows of one than for those of another. The parity rows of a header
+/// agree with its data rows alone. Rows that are the same in a header `before`
+/// are missing in `votes`.
+///
+/// If the strand of a row was read of one header and not of another, what the
+/// row says is wrong for that other. So rows with fewer contents than others
+/// have are also tried as if they had not been read, up to two at a time.
+fn told_apart(data: usize, votes: &Votes, before: &[(usize, Votes)]) -> Vec<ArchiveHeader> {
+    /// Contents of a row that are tried.
+    const MOST: usize = 8;
+    /// For how long rows are left out, by the square of how many there are.
+    const TRIES: usize = 20_000;
+    let contents = |number: usize| -> Vec<(&[u8], usize)> {
+        let of_number = |votes| -> Vec<(&[u8], usize)> { rows_numbered(votes, number as u16).map(|(row, &votes)| (row.as_slice(), votes)).collect() };
+        let mut contents = of_number(votes);
+        for (row, _) in before.iter().flat_map(|(_, rows)| of_number(rows)) {
+            if !contents.iter().any(|(known, _)| *known == row) {
+                contents.push((row, 0));
+            }
+        }
+        contents.sort_by_key(|&(_, votes)| std::cmp::Reverse(votes));
+        contents.truncate(MOST);
+        contents
+    };
+    let mut stripes = Vec::new();
+    for (s, first) in (0..data).step_by(STRIPE_ROWS).enumerate() {
+        let rows = STRIPE_ROWS.min(data - first);
+        let numbers = (first..first + rows).chain((0..parity_rows(rows)).map(|j| PARITY_FROM + PARITY_PER_STRIPE * s + j));
+        let contents: Vec<_> = numbers.map(contents).collect();
+        let most = contents.iter().map(Vec::len).max().unwrap_or(0);
+        let mut few: Vec<usize> = (0..contents.len()).filter(|&row| (1..most).contains(&contents[row].len())).collect();
+        few.sort_by_key(|&row| contents[row].len());
+        let pairs = few.iter().enumerate().flat_map(|(i, &a)| few[i + 1..].iter().map(move |&b| vec![a, b]));
+        let left_out = std::iter::once(Vec::new()).chain(few.iter().map(|&row| vec![row])).chain(pairs);
+        let mut stripe: Vec<(usize, Vec<Vec<u8>>)> = Vec::new();
+        for left_out in left_out.take((TRIES / contents.len().pow(2)).clamp(1, 64)) {
+            let mut contents = contents.clone();
+            left_out.into_iter().for_each(|row| contents[row].clear());
+            for found in agreeing(&contents, rows) {
+                if !stripe.iter().any(|(_, known)| *known == found.1) {
+                    stripe.push(found);
+                }
+            }
+        }
+        if stripe.is_empty() {
+            return Vec::new();
+        }
+        stripe.sort_by_key(|&(votes, _)| std::cmp::Reverse(votes));
+        stripes.push(stripe);
+    }
+    // Which stripes are of one header, their reads say.
+    let headers = (0..stripes.iter().map(Vec::len).max().unwrap_or(0)).filter_map(|nth| {
+        let table: Vec<u8> = stripes.iter().flat_map(|stripe| stripe[nth.min(stripe.len() - 1)].1.concat()).collect();
+        ArchiveHeader::from_table(&table).ok()
+    });
+    headers.collect()
+}
+
+/// Every choice of one of the `contents` of each row of a stripe, data rows
+/// first, whose parity rows are those of its data rows, with the votes it has.
+/// A data row without any content is worked out.
+///
+/// Parity is linear, and to add in its field is to add bits without carry. So
+/// each row is its first content, plus the difference to another or not, and
+/// which differences to add is what as many equations say as the parity rows
+/// have bits.
+fn agreeing(contents: &[Vec<(&[u8], usize)>], rows: usize) -> Vec<(usize, Vec<Vec<u8>>)> {
+    /// Equations there must be over the unknowns, so that no choice agrees by
+    /// chance, and choices looked at, in powers of two.
+    const SPARE: usize = 32;
+    const MOST_CHOICES: usize = 10;
+    let parity: Vec<usize> = (rows..contents.len()).filter(|&row| !contents[row].is_empty()).collect();
+    let zero = [0; ROW_BYTES];
+    let first = |row: usize| contents[row].first().map_or(&zero[..], |(content, _)| content);
+    let sum = |a: &[u8], b: &[u8]| -> Vec<u8> { a.iter().zip(b).map(|(a, b)| a ^ b).collect() };
+    // Which content of a row each unknown puts in, or a bit of a row that was
+    // not read.
+    let mut unknowns: Vec<(usize, Option<usize>, Vec<u8>)> = Vec::new();
+    for (row, contents) in contents.iter().enumerate() {
+        unknowns.extend(contents.iter().enumerate().skip(1).map(|(which, (content, _))| (row, Some(which), sum(first(row), content))));
+        if contents.is_empty() && row < rows {
+            unknowns.extend((0..8 * ROW_BYTES).map(|bit| (row, None, (0..ROW_BYTES).map(|byte| if byte == bit / 8 { 1 << (bit % 8) } else { 0 }).collect())));
+        }
+    }
+    if unknowns.len() + SPARE > 8 * ROW_BYTES * parity.len() {
+        return Vec::new();
+    }
+    let code = ReedSolomon::new(RsConfig::new(contents.len() - rows));
+    // What the parity rows read differ by from those of the data rows.
+    let differ = |data: &[Vec<u8>], read: &dyn Fn(usize) -> Vec<u8>| -> Vec<u8> {
+        let encoded = code.encode_block(data).unwrap_or_default();
+        parity.iter().flat_map(|&row| sum(&encoded[row - rows], &read(row))).collect()
+    };
+    // Each with the unknowns it is the sum of.
+    let mut independent: Vec<(usize, Vec<u8>, Vec<bool>)> = Vec::new();
+    let mut nothing: Vec<Vec<bool>> = Vec::new();
+    let reduce = |independent: &[(usize, Vec<u8>, Vec<bool>)], bits: &mut Vec<u8>, of: &mut Vec<bool>| {
+        for (bit, others, their) in independent {
+            if bits[bit / 8] >> (bit % 8) & 1 == 1 {
+                bits.iter_mut().zip(others).for_each(|(bits, other)| *bits ^= other);
+                of.iter_mut().zip(their).for_each(|(of, their)| *of ^= their);
+            }
+        }
+        (0..8 * bits.len()).find(|bit| bits[bit / 8] >> (bit % 8) & 1 == 1)
+    };
+    for (i, (row, _, difference)) in unknowns.iter().enumerate() {
+        let mut data = vec![zero.to_vec(); rows];
+        if let Some(changed) = data.get_mut(*row) {
+            changed.clone_from(difference);
+        }
+        let mut bits = differ(&data, &|read| if read == *row { difference.clone() } else { zero.to_vec() });
+        let mut of: Vec<bool> = (0..unknowns.len()).map(|unknown| unknown == i).collect();
+        match reduce(&independent, &mut bits, &mut of) {
+            Some(bit) => independent.push((bit, bits, of)),
+            None => nothing.push(of),
+        }
+    }
+    let mut bits = differ(&(0..rows).map(|row| first(row).to_vec()).collect::<Vec<_>>(), &|row| first(row).to_vec());
+    let mut one = vec![false; unknowns.len()];
+    if reduce(&independent, &mut bits, &mut one).is_some() || nothing.len() > MOST_CHOICES {
+        return Vec::new();
+    }
+    // Adding what makes no difference to the parity gives the other choices.
+    let mut choices: Vec<(usize, Vec<Vec<u8>>)> = Vec::new();
+    for others in 0..1usize << nothing.len() {
+        let mut added = one.clone();
+        for (_, more) in nothing.iter().enumerate().filter(|(i, _)| others >> i & 1 == 1) {
+            added.iter_mut().zip(more).for_each(|(added, more)| *added ^= more);
+        }
+        let mut chosen = vec![0; contents.len()];
+        let mut stripe: Vec<Vec<u8>> = (0..rows).map(|row| first(row).to_vec()).collect();
+        let mut is_one = true;
+        for ((row, which, difference), _) in unknowns.iter().zip(&added).filter(|(_, &added)| added) {
+            if let Some(which) = which {
+                is_one &= chosen[*row] == 0;
+                chosen[*row] = *which;
+            }
+            if let Some(content) = stripe.get_mut(*row) {
+                *content = sum(content, difference);
+            }
+        }
+        if is_one {
+            let votes = contents.iter().zip(&chosen).filter_map(|(contents, &which)| Some(contents.get(which)?.1)).sum();
+            choices.push((votes, stripe));
+        }
+    }
+    choices
 }
 
 /// Whether half the rows or more have two contents, the second with at least
@@ -1000,7 +1150,31 @@ mod tests {
         assert!(problems[0].contains("2 of 6 strands"), "{problems:?}");
     }
 
-    /// A row of one and a row of the other pass for each other's damage.
+    /// Headers of one size, each strand read as often: by the most reads, a
+    /// row of one passes for damage of the other. The parity rows of each
+    /// agree with its own data rows alone.
+    #[test]
+    fn headers_of_one_size_read_as_often_are_told_apart_by_their_parity() {
+        let of = |name: &str| {
+            let mut header = header(3);
+            header.files.iter_mut().for_each(|f| f.name = format!("{name}/{}", f.name));
+            header
+        };
+        let headers = ["ours", "others", "a third"].map(of);
+        let strands = headers.each_ref().map(|header| header_strands_of(header, 10).unwrap());
+        for of_them in [2, 3] {
+            for lost in 0..strands[0].len() {
+                // Of each, another strand was not read.
+                let read: Vec<DnaStrand> = (0..of_them).flat_map(|i| strands[i].iter().enumerate().filter(move |(at, _)| *at != (lost + 5 * i) % 13)).map(|(_, strand)| strand.clone()).collect();
+                let step = if read.len().is_multiple_of(5) { 7 } else { 5 };
+                let shuffled: Vec<DnaStrand> = (0..read.len()).map(|i| read[i * step % read.len()].clone()).collect();
+                let found = read_headers(&shuffled);
+                assert!(found.len() == of_them && headers[..of_them].iter().all(|header| found.contains(&Ok(header.clone()))), "{of_them}, {lost}: {found:?}");
+            }
+        }
+    }
+
+    /// With too few strands of either, the error says that there are two.
     #[test]
     fn two_headers_of_one_size_that_cannot_be_told_apart_are_said_to_be_mixed() {
         let of = |name: &str| {
@@ -1009,9 +1183,7 @@ mod tests {
             header
         };
         let [ours, theirs] = [of("ours"), of("others")].map(|header| header_strands_of(&header, 10).unwrap());
-        let error = (0..20)
-            .find_map(|from| read_header(&ours.iter().chain(&theirs).cycle().skip(from).step_by(3).take(ours.len() + theirs.len()).cloned().collect::<Vec<_>>()).err())
-            .unwrap();
+        let error = read_header(&[&ours[4..], &theirs[4..]].concat()).unwrap_err();
         assert!(error.contains("two archive headers are mixed") && error.contains("both have 10 data rows"), "{error}");
         // One of them, short of strands, is not.
         let error = read_header(&ours[4..]).unwrap_err();
@@ -1215,7 +1387,7 @@ mod tests {
             }
             DnaStrand::new(read)
         };
-        let reads: Vec<DnaStrand> = known.iter().flat_map(|strand| std::iter::repeat(strand).take(300)).map(&mut noisy).collect();
+        let reads: Vec<DnaStrand> = known.iter().flat_map(|strand| std::iter::repeat_n(strand, 300)).map(&mut noisy).collect();
         assert_eq!(of_no_header(&reads, &known, &codec), 0);
     }
 

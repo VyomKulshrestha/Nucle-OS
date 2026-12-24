@@ -1839,7 +1839,7 @@ mod tests {
     /// though their headers have strands that are alike.
     #[test]
     fn archives_that_are_all_listed_leave_no_reads_over() {
-        for (seed, copies) in [(0, &[60, 12][..]), (1, &[12, 60]), (2, &[50, 12, 25])] {
+        for (seed, copies) in [(0, &[60, 12][..]), (1, &[12, 60]), (2, &[50, 12, 25]), (3, &[25, 25, 25])] {
             let mut reads = Vec::new();
             for (archive, &copies) in (0u32..).zip(copies) {
                 let mut os = NucleOS::new(4);
