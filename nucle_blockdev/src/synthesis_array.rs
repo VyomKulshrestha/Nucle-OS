@@ -34,7 +34,7 @@
 //! illustrative (not verified) default.
 
 use crate::device::{BlockDevice, BlockDeviceError};
-use crate::persistence::{blocks_to_save, check_version, saved_blocks, Origin, Stored};
+use crate::persistence::{blocks_to_save, check_version, parse, saved_blocks, Origin, Stored};
 use crate::ImageDevice;
 use crate::support::{self, PackedGroups, StoredGroups};
 use nucle_codec::base::DnaStrand;
@@ -213,8 +213,7 @@ impl Stored for SynthesisArrayBlockDevice {
 
     fn from_json(bytes: &[u8]) -> Result<Self, Unusable> {
         check_version(bytes)?;
-        let image: SynthesisArrayImage =
-            serde_json::from_slice(bytes).map_err(|e| format!("failed to parse device image: {e}"))?;
+        let image: SynthesisArrayImage = parse(bytes)?;
         let blocks = saved_blocks(image.blocks, image.packed_blocks, image.config.coverage_depth)?;
         if image.backend != "synthesis-array" {
             return Err(Unusable::Damaged(format!("invalid synthesis-array image backend '{}'", image.backend)));

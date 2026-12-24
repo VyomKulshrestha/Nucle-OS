@@ -43,7 +43,7 @@
 //! are caller-supplied with an illustrative (not verified) default.
 
 use crate::device::{BlockDevice, BlockDeviceError};
-use crate::persistence::{blocks_to_save, check_version, saved_blocks, Origin, Stored};
+use crate::persistence::{blocks_to_save, check_version, parse, saved_blocks, Origin, Stored};
 use crate::ImageDevice;
 use crate::support::{self, PackedGroups, StoredGroups};
 use nucle_codec::base::DnaStrand;
@@ -177,8 +177,7 @@ impl Stored for RewritableNanoporeBlockDevice {
 
     fn from_json(bytes: &[u8]) -> Result<Self, Unusable> {
         check_version(bytes)?;
-        let image: RewritableNanoporeImage =
-            serde_json::from_slice(bytes).map_err(|e| format!("failed to parse device image: {e}"))?;
+        let image: RewritableNanoporeImage = parse(bytes)?;
         let blocks = saved_blocks(image.blocks, image.packed_blocks, image.config.coverage_depth)?;
         if image.backend != "rewritable-nanopore" {
             return Err(Unusable::Damaged(format!("invalid rewritable-nanopore image backend '{}'", image.backend)));
@@ -347,7 +346,7 @@ mod tests {
             Ok(_) => panic!("malformed image should not load"),
             Err(err) => err,
         };
-        assert!(err.contains("failed to parse device image"));
+        assert!(err.contains("does not parse as a device image"));
         let _ = std::fs::remove_file(&path);
     }
 

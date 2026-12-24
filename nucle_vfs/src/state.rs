@@ -206,17 +206,8 @@ fn first_format() -> u32 {
     1
 }
 
-/// Why a document is no state. A checksum says whether it is damaged
-/// ([`nucle_durable::load`]). Without one, a whole JSON document in which a
-/// field is missing is no damaged state either: a wrong byte or a lost end does
-/// not leave that.
 fn does_not_parse(json: &[u8], e: serde_json::Error) -> Unusable {
-    let why = format!("it does not parse as pool state: {e}");
-    let lacks_a_field = e.is_data() && e.to_string().starts_with("missing field");
-    if lacks_a_field && !nucle_durable::is_sealed(json) && serde_json::from_slice::<serde::de::IgnoredAny>(json).is_ok() {
-        return Unusable::Foreign(format!("{why}. Every pool has that field, so something other than a release of nucle saved this one"));
-    }
-    Unusable::Damaged(why)
+    Unusable::does_not_parse(json, "pool state", &e)
 }
 
 /// Which save a state is, without its strands if that can be told: a document

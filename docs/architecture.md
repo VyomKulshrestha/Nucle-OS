@@ -2280,7 +2280,7 @@ a new number: `the_fields_of_format_2_do_not_change` in `state.rs` compares the
 names and types in a saved state with a list. And a state that matches its
 checksum is what was saved, so if it does not read, that is an error, for a
 block-device image too. The file and its copy stay as they are. The same goes
-for a state without a checksum that is whole JSON and lacks a field.
+for a state or an image without a checksum that is whole JSON and lacks a field.
 
 A state whose numbers cannot be right costs the file they are about and not the
 pool. Counts used to be allocated for on the state's word: one of 4,000,000,000

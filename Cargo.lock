@@ -1361,6 +1361,8 @@ name = "nucle_durable"
 version = "0.1.0"
 dependencies = [
  "fd-lock",
+ "serde",
+ "serde_json",
  "sha2",
 ]
 

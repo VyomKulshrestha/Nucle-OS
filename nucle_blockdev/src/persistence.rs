@@ -48,13 +48,17 @@ pub(crate) fn saved_blocks(blocks: Blocks, packed: PackedBlocks, coverage_depth:
     packed.into_iter().map(|block| block.map(|block| block.unpack(coverage_depth)).transpose()).collect()
 }
 
+pub(crate) fn parse<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, Unusable> {
+    serde_json::from_slice(bytes).map_err(|e| Unusable::does_not_parse(bytes, "a device image", &e))
+}
+
 /// The version of an image, refused if it is one this release cannot read.
 pub(crate) fn check_version(bytes: &[u8]) -> Result<(), Unusable> {
     #[derive(Deserialize)]
     struct Version {
         format_version: u32,
     }
-    let Version { format_version } = serde_json::from_slice(bytes).map_err(|e| format!("failed to parse device image: {e}"))?;
+    let Version { format_version } = parse(bytes)?;
     match format_version {
         TERNARY_BLOCKS | HEDGES_BLOCKS => Ok(()),
         0 => Err("unsupported image version 0".to_string().into()),
@@ -118,7 +122,7 @@ fn lock_path(path: &Path) -> PathBuf {
 fn header(path: &Path) -> Result<Option<Loaded<ImageHeader>>, String> {
     nucle_durable::load(path, |bytes| {
         check_version(bytes)?;
-        let header: ImageHeader = serde_json::from_slice(bytes).map_err(|e| format!("failed to parse device image: {e}"))?;
+        let header: ImageHeader = parse(bytes)?;
         Ok(ImageHeader { image: nucle_durable::fingerprint(bytes), ..header })
     })
     .map_err(|e| format!("failed to read the device image: {e}"))
@@ -334,6 +338,38 @@ mod tests {
         }
         image["format_version"] = 1.into();
         std::fs::write(path, serde_json::to_vec_pretty(&image).unwrap()).unwrap();
+    }
+
+    /// An image that is whole and lacks a field is not one this release wrote,
+    /// and not a damaged one. The older copy would hide the last write, and
+    /// the next one would replace it.
+    #[test]
+    fn an_image_that_lacks_a_field_is_refused_and_left_as_it_is() {
+        let path = scratch("lacks_a_field").join("disk.json");
+        let mut array = array(2);
+        for lba in [0, 1] {
+            array.write_block(lba, &[7; 16]).unwrap();
+            array.save(&path).unwrap();
+        }
+        let previous = std::fs::read(nucle_durable::previous_path(&path)).unwrap();
+        for (of, field) in [("", "format_version"), ("", "backend"), ("", "config"), ("/config", "block_size"), ("/packed_blocks/0", "original_size")] {
+            let mut image = json(&nucle_durable::previous_path(&path));
+            image.as_object_mut().unwrap().remove("sha256");
+            assert!(image.pointer_mut(of).unwrap().as_object_mut().unwrap().remove(field).is_some(), "{field}");
+            let image = image.to_string();
+            let sealed = nucle_durable::seal_with(image.len(), |out| out.write_all(image.as_bytes())).unwrap();
+            for bytes in [image.into_bytes(), sealed] {
+                std::fs::write(&path, &bytes).unwrap();
+                for err in [
+                    SynthesisArrayBlockDevice::load(&path).err().map(|e| e.to_string()),
+                    crate::update_image(&path, |device| device.write_block(0, &[9; 16]).map_err(|e| e.to_string())).err(),
+                ] {
+                    let err = err.unwrap_or_else(|| panic!("without {field} it was opened"));
+                    assert!(err.contains(&format!("missing field `{field}`")) && err.contains("disk.json.previous"), "{field}: {err}");
+                }
+                assert!(std::fs::read(&path).unwrap() == bytes && std::fs::read(nucle_durable::previous_path(&path)).unwrap() == previous, "{field}");
+            }
+        }
     }
 
     /// Those releases go by the format version. They would read the new

@@ -9,3 +9,5 @@ description = "Files that survive a crash or a power cut: flushed, checksummed, 
 [dependencies]
 fd-lock = { workspace = true }
 sha2 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

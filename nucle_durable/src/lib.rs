@@ -262,6 +262,19 @@ impl Unusable {
             foreign => foreign,
         }
     }
+
+    /// Why a document that should be `what`, "a device image" for instance, is
+    /// none. A checksum says whether it is damaged ([`load`]). Without one, a
+    /// whole JSON document in which a field is missing is not damaged either: a
+    /// wrong byte or a lost end does not leave that.
+    pub fn does_not_parse(json: &[u8], what: &str, e: &serde_json::Error) -> Self {
+        let why = format!("it does not parse as {what}: {e}");
+        let lacks_a_field = e.is_data() && e.to_string().starts_with("missing field");
+        if lacks_a_field && !is_sealed(json) && serde_json::from_slice::<serde::de::IgnoredAny>(json).is_ok() {
+            return Self::Foreign(format!("{why}. No release of nucle leaves that field out, so something else saved it"));
+        }
+        Self::Damaged(why)
+    }
 }
 
 impl From<String> for Unusable {
