@@ -312,6 +312,101 @@ fn used_in_block(block: &[Declaration], name: &str) -> bool {
     })
 }
 
+/// What a pass has worked out about bodies it went into from the calls to
+/// them, and how far down it is.
+///
+/// Such a pass has every body on the stack until those it calls are done, so
+/// it stops at a depth: that of all the bodies' nesting together. What it then
+/// finds for the bodies on the way is short of what lies further down, and
+/// would not be from a call nearer the top. So a result that was cut short is
+/// kept with the depth it was found at, and stands only from there down.
+#[derive(Debug)]
+pub(crate) struct Followed<K, V> {
+    known: HashMap<K, (V, Option<usize>)>,
+    limit: usize,
+    depth: usize,
+    /// Whether anything below the body at hand was left out.
+    cut: bool,
+}
+
+/// What a call itself adds to the depth.
+const CALL_HEIGHT: usize = 8;
+
+impl<K: Eq + Hash + Clone, V: Clone> Followed<K, V> {
+    pub(crate) fn up_to(limit: usize) -> Self {
+        Followed { known: HashMap::new(), limit, depth: 0, cut: false }
+    }
+
+    pub(crate) fn known(&mut self, key: &K) -> Option<V> {
+        let (value, cut_at) = self.known.get(key)?;
+        if cut_at.is_some_and(|depth| self.depth < depth) {
+            return None;
+        }
+        self.cut |= cut_at.is_some();
+        Some(value.clone())
+    }
+
+    /// Goes into `body`, unless that is too far down. What it gives back is for
+    /// [`Followed::leave`].
+    pub(crate) fn enter(&mut self, body: &[Declaration]) -> Option<(usize, bool)> {
+        let height = CALL_HEIGHT + height(body);
+        if self.depth + height > self.limit {
+            self.cut = true;
+            return None;
+        }
+        self.depth += height;
+        Some((height, std::mem::take(&mut self.cut)))
+    }
+
+    pub(crate) fn leave(&mut self, key: K, value: V, (height, cut_before): (usize, bool)) {
+        self.depth -= height;
+        self.known.insert(key, (value, self.cut.then_some(self.depth)));
+        self.cut |= cut_before;
+    }
+}
+
+/// How deep the declarations, expressions and closures of a block nest.
+pub(crate) fn height(block: &[Declaration]) -> usize {
+    let tallest = |heights: &mut dyn Iterator<Item = usize>| heights.max().unwrap_or(0);
+    let inside = |decl: &Declaration| match decl {
+        Declaration::Let(d) => height_of(&d.expr),
+        Declaration::Operation(Operation::Assert(op)) => height_of(&op.condition),
+        Declaration::If(d) => height_of(&d.condition).max(height(&d.then_branch)).max(height(d.else_branch.as_deref().unwrap_or_default())),
+        Declaration::For(d) => height(&d.body),
+        Declaration::Test(d) => height(&d.body),
+        Declaration::Function(d) => height(&d.body),
+        Declaration::Operation(_)
+        | Declaration::Pipeline(_)
+        | Declaration::Import(_)
+        | Declaration::Pool(_)
+        | Declaration::Strand(_)
+        | Declaration::Sequence(_)
+        | Declaration::Enum(_) => 0,
+    };
+    1 + tallest(&mut block.iter().map(inside))
+}
+
+fn height_of(expr: &Expr) -> usize {
+    let tallest = |exprs: &[Expr]| exprs.iter().map(height_of).max().unwrap_or(0);
+    1 + match expr {
+        Expr::FunctionCall { args, .. } => tallest(args),
+        Expr::Closure { body, .. } => height(body),
+        Expr::BinaryOp { left, right, .. } => height_of(left).max(height_of(right)),
+        Expr::Not(inner) | Expr::Try(inner) | Expr::Ok(inner) | Expr::Err(inner) => height_of(inner),
+        Expr::EnumConstruct { payload, .. } => payload.as_deref().map_or(0, height_of),
+        Expr::Match { scrutinee, arms } => arms.iter().map(|arm| height_of(&arm.body)).fold(height_of(scrutinee), usize::max),
+        Expr::SimulatePool { .. }
+        | Expr::SynthesizePool { .. }
+        | Expr::SequencePool { .. }
+        | Expr::Variable(_)
+        | Expr::StringLiteral(_)
+        | Expr::Number(_)
+        | Expr::StoreExpr(_)
+        | Expr::RetrieveExpr(_)
+        | Expr::DeleteExpr(_) => 0,
+    }
+}
+
 fn file_is(file: &FileArg, name: &str) -> bool {
     matches!(file, FileArg::Name(file) if file == name)
 }

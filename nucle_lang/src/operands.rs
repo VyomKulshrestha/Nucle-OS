@@ -23,10 +23,28 @@ use crate::typeck::{did_you_mean, in_uncalled_function, suggest_name, Diagnostic
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+/// How far a pool is followed through the functions it is passed to (see
+/// `names::Followed`). What one further down does with it is only found when
+/// the program runs.
+const MAX_DEPTH_FOLLOWED: usize = 256;
+
 /// Adds this pass's diagnostics for `program`, which has been checked and
 /// has no `if` or list `for` left in it, to `report`.
 pub fn check(program: &Program, report: &mut TypeReport) {
-    let mut walk = Walk { functions: functions_in(&program.declarations), ..Walk::default() };
+    let mut walk = Walk {
+        functions: functions_in(&program.declarations),
+        pools: HashSet::new(),
+        outer_pools: Scope::new(),
+        findings: Vec::new(),
+        following: None,
+        uncertain: false,
+        followed: names::Followed::up_to(MAX_DEPTH_FOLLOWED),
+        within: HashSet::new(),
+        literals: 0,
+        inside: false,
+        in_body: false,
+        uncalled: None,
+    };
     let mut scope = Scope::new();
     walk.block(&program.declarations, &mut scope);
     for finding in walk.findings {
@@ -109,7 +127,6 @@ struct Followed {
     stores: bool,
 }
 
-#[derive(Default)]
 struct Walk<'p> {
     functions: HashMap<String, &'p FunctionDecl>,
     pools: HashSet<String>,
@@ -123,9 +140,10 @@ struct Walk<'p> {
     following: Option<bool>,
     /// The code at hand may never run.
     uncertain: bool,
-    /// Calls already followed, by callee and the pools passed; `None` while
-    /// one is in progress.
-    followed: HashMap<(String, Vec<Option<PoolKind>>), Option<Followed>>,
+    /// Calls already followed, by callee and the pools passed.
+    followed: names::Followed<(String, Vec<Option<PoolKind>>), Followed>,
+    /// Those being followed.
+    within: HashSet<(String, Vec<Option<PoolKind>>)>,
     literals: usize,
     /// In a body or a `test`, whose names are not the program's.
     inside: bool,
@@ -349,17 +367,22 @@ impl<'p> Walk<'p> {
     fn follow(&mut self, callee: String, body: &'p [Declaration], mut scope: Scope<'p>, kinds: &[Option<PoolKind>]) -> Followed {
         const NOTHING: Followed = Followed { returns: PoolKind::Unknown, stores: false };
         let key = (callee, kinds.to_vec());
-        if let Some(known) = self.followed.get(&key) {
-            // A call to itself adds nothing the first one does not.
-            return known.unwrap_or(NOTHING);
+        if let Some(known) = self.followed.known(&key) {
+            return known;
         }
-        self.followed.insert((key.0.clone(), key.1.clone()), None);
+        // A call to itself adds nothing the first one does not.
+        if self.within.contains(&key) {
+            return NOTHING;
+        }
+        let Some(entered) = self.followed.enter(body) else { return NOTHING };
+        self.within.insert(key.clone());
         let outer = (self.following.replace(false), std::mem::take(&mut self.uncertain), std::mem::replace(&mut self.inside, true));
         let last = self.block(body, &mut scope);
         let stores = self.following == Some(true);
         (self.following, self.uncertain, self.inside) = outer;
         let followed = Followed { returns: if let Held::Pool(kind) = last { kind } else { PoolKind::Unknown }, stores };
-        self.followed.insert(key, Some(followed));
+        self.within.remove(&key);
+        self.followed.leave(key, followed, entered);
         followed
     }
 

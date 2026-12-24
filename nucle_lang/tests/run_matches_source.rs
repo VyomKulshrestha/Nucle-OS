@@ -511,6 +511,29 @@ fn calling_a_function_declared_inside_another_is_rejected() {
     assert_eq!(errors("test \"t\" {\n  fn inner() returns Void { store \"a.txt\" into hot }\n  let x: Void = inner()\n}\n"), Vec::<String>::new());
 }
 
+/// A pool is followed through functions, but not down any number of them: a long
+/// enough chain ended the compiler. What is found does not hang on which end of
+/// the chain is looked at first.
+#[test]
+fn a_pool_is_followed_through_functions_only_so_far() {
+    let chain = |n: usize| -> String {
+        (0..n).map(|i| format!("fn f{i}(t: Pool<Illumina>) returns Void {{ let x: Void = f{}(t) }}\n", i + 1)).collect::<String>()
+            + &format!("fn f{n}(t: Pool<Illumina>) returns Void {{ store \"a.txt\" into t }}\n")
+    };
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(move || {
+            assert_eq!(errors(&format!("{}let x: Void = f0(noisy)\n", chain(10))), ["E-STORE-POOL-SIMULATED"]);
+            let long = chain(3_000);
+            assert_eq!(errors(&format!("{long}let x: Void = f0(noisy)\n")), Vec::<String>::new());
+            // The first call goes as deep as it can, past the second's function.
+            assert_eq!(errors(&format!("{long}let x: Void = f2970(noisy)\nlet y: Void = f2990(noisy)\n")), ["E-STORE-POOL-SIMULATED"]);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 #[test]
 fn a_store_into_a_simulated_pool_is_rejected() {
     let put = "fn put(t: Pool<Illumina>) returns Void { store \"a.txt\" into t }\n";
