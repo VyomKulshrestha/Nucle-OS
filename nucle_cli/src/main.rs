@@ -4144,8 +4144,11 @@ fn cmd_pipeline(files: usize, size: usize, profile: &str, coverage: usize, copie
     let mut failure_details: Vec<(usize, String)> = Vec::new();
     let total_start = Instant::now();
 
-    // Progress bar width
+    // Progress goes to stderr: a bar, or a line now and then for a file.
     let bar_width = 40;
+    const SECONDS_BETWEEN_LINES: u64 = 15;
+    let at_terminal = std::io::IsTerminal::is_terminal(&std::io::stderr());
+    let mut told = 0;
 
     for i in 0..files {
         // Generate unique random data per file
@@ -4188,16 +4191,21 @@ fn cmd_pipeline(files: usize, size: usize, profile: &str, coverage: usize, copie
             }
         }
 
-        // Progress bar
-        if !json {
-            let done = i + 1;
-            let pct = done * 100 / files;
+        // A file whose reads need more than their numbers to be sorted, or that
+        // does not come back, takes many times as long as another.
+        let done = i + 1;
+        let spent = total_start.elapsed().as_secs();
+        let so_far = format!("{done}/{files}, {recovered} back, {failed} lost, {spent} s, about {} s left", spent * (files - done) as u64 / done as u64);
+        if at_terminal {
             let filled = done * bar_width / files;
             let bar: String = "█".repeat(filled) + &"░".repeat(bar_width - filled);
-            eprint!("\r  [{}] {:>3}% ({}/{})", bar, pct, done, files);
+            eprint!("\r  [{bar}] {so_far}   ");
+        } else if done == files || spent >= told + SECONDS_BETWEEN_LINES {
+            told = spent;
+            eprintln!("  {so_far}");
         }
     }
-    if !json {
+    if at_terminal {
         eprintln!(); // newline after progress bar
     }
 
