@@ -108,6 +108,7 @@ pub fn compile_simulation(program: Program, type_report: TypeReport) -> Simulati
             planner.step(SimulationStep::Pool { name: pool.name.clone(), profile: pool.profile.to_string(), redundancy: pool.redundancy });
         }
         planner.declaration(declaration, &mut scope);
+        planner.look_at_left_out();
         let Declaration::Let(binding) = declaration else { continue };
         if let Some(MirOp::ProbabilisticBind { name, state, error_rate_percent, effect }) =
             simulated.next_if(|op| matches!(op, MirOp::ProbabilisticBind { name, .. } if *name == binding.name))
@@ -154,10 +155,19 @@ const MAX_CALLS_FOLLOWED: usize = 20_000;
 /// as many as the loops of a program write out, and be called as often.
 const MAX_STEPS: usize = 250_000;
 
-/// How deep the expressions and bodies around a call can be, one in another,
-/// for a plan to follow it. A run has the stack for all the calls it allows
-/// (`codegen::RUN_STACK`); a plan is made on the caller's, in a browser too.
-const MAX_DEPTH_FOLLOWED: usize = 400;
+/// How many calls left out of one declaration a plan asks about one by one.
+/// Beyond that they are taken for all that the declaration may do.
+const MAX_LEFT_OUT_APART: usize = 256;
+
+/// How deep the expressions and loops around a call can be, one in another and
+/// over all the functions on the way, for a plan to follow it. A run has the
+/// stack for all the calls it allows (`codegen::RUN_STACK`); a plan is made on
+/// the caller's, 1 MB in a browser. `tests/nesting.rs` has it do with less.
+const MAX_DEPTH_FOLLOWED: usize = 300;
+
+/// How many of those a loop over files counts for, which takes more of the stack
+/// than an expression does.
+const DEPTH_OF_A_LOOP: usize = 2;
 
 /// Follows the program from the top, the way the interpreter runs it, and
 /// notes each operation it comes to instead of doing it.
@@ -188,6 +198,8 @@ struct Planner<'p> {
     own_enums: bool,
     /// Why the plan does not follow some calls, and what those may do.
     left_out: Vec<(String, EffectSet)>,
+    /// Those of the declaration at hand, for which that is still to be asked.
+    unseen: Vec<LeftOut<'p>>,
     functions: &'p FunctionTable,
     pools: HashMap<&'p str, &'p PoolDecl>,
     steps: Vec<SimulationStep>,
@@ -400,6 +412,14 @@ fn same(one: &Held, other: &Held) -> bool {
     true
 }
 
+/// The body that a call runs.
+struct Called<'p> {
+    body: &'p [Declaration],
+    returns: &'p TypeExpr,
+    /// What the names in it hold when it starts.
+    inside: Names<Held<'p>>,
+}
+
 /// A call the plan is following: of what, and with which arguments.
 struct Call<'p> {
     of: Body<'p>,
@@ -413,10 +433,43 @@ enum Body<'p> {
 }
 
 /// What a call the plan does not follow is of.
-#[derive(Clone, Copy)]
-enum Callable<'a, 'p> {
+enum Callable<'p> {
     Function(&'p str),
-    OneOf(&'a [Held<'p>]),
+    OneOf(Rc<Vec<Held<'p>>>),
+}
+
+/// A call the plan does not follow.
+struct LeftOut<'p> {
+    /// Where `Planner::left_out` says why.
+    why: usize,
+    /// Of what, and with which closures: `None` where that is not known, and
+    /// `None` in the place of an argument that is no closure.
+    call: Option<(Callable<'p>, Vec<Option<Held<'p>>>)>,
+}
+
+impl LeftOut<'_> {
+    /// Whether `other` does nothing that this may not do.
+    fn covers(&self, other: &Self) -> bool {
+        let all = |one: &[Held], other: &[Held]| one.len() == other.len() && one.iter().zip(other).all(|(one, other)| same(one, other));
+        let closure = |(one, other): (&Option<Held>, &Option<Held>)| match (one, other) {
+            (Some(one), Some(other)) => same(one, other),
+            (None, None) => true,
+            _ => false,
+        };
+        self.why == other.why
+            && match (&self.call, &other.call) {
+                (None, _) => true,
+                (Some(_), None) => false,
+                (Some((of, passed)), Some((other_of, other_passed))) => {
+                    let same_body = match (of, other_of) {
+                        (Callable::Function(one), Callable::Function(other)) => one == other,
+                        (Callable::OneOf(one), Callable::OneOf(other)) => all(one, other),
+                        _ => false,
+                    };
+                    same_body && passed.len() == other_passed.len() && passed.iter().zip(other_passed).all(closure)
+                }
+            }
+    }
 }
 
 impl Call<'_> {
@@ -455,6 +508,7 @@ impl<'p> Planner<'p> {
             bound: HashMap::new(),
             own_enums: false,
             left_out: Vec::new(),
+            unseen: Vec::new(),
             tables,
             functions: &tables.functions,
             pools: tables.pools.iter().map(|(name, pool)| (name.as_str(), &**pool)).collect(),
@@ -515,41 +569,53 @@ impl<'p> Planner<'p> {
         self.name(span, pool, Role::Pool, scope);
     }
 
-    /// Notes that the plan does not follow a call, and what the part it leaves
-    /// out may do: what the checker says of `call`, with the closures the names
-    /// in it hold here, or of the whole declaration if it is not known what is
-    /// called.
-    fn leaves_out(&mut self, why: String, call: Option<(Callable<'_, 'p>, &[Held<'p>])>) {
-        let summary = self.explained.get_or_init(|| effect_summary(self.program));
-        let at_most = summary.declarations.get(self.at).map_or(EffectSet::all(), |decl| decl.effects);
+    /// Notes that the plan does not follow a call. What the part it leaves out
+    /// may do is asked when the declaration at hand is done
+    /// ([`Planner::look_at_left_out`]): the checker takes stack for every level
+    /// of a closure's body, and this may be as deep in a program as a plan goes.
+    fn leaves_out(&mut self, why: String, call: Option<(Callable<'p>, &[Held<'p>])>) {
         let known = self.left_out.iter().position(|(before, _)| *before == why);
-        // A call does no more than the declaration it is in.
-        if known.is_some_and(|known| self.left_out[known].1.union(at_most) == self.left_out[known].1) {
-            return;
+        let why = known.unwrap_or_else(|| {
+            self.left_out.push((why, EffectSet::default()));
+            self.left_out.len() - 1
+        });
+        let call = call.filter(|_| !self.own_enums && self.unseen.len() < MAX_LEFT_OUT_APART).map(|(callable, passed)| {
+            // A closure counts where one is taken. What is in another value is
+            // known to the callee by its type.
+            let takes_a_closure = |params: &[FnParam], i: usize| params.get(i).is_some_and(|param| matches!(param.ty, TypeExpr::Fn(..)));
+            let taken = |i: usize| match &callable {
+                Callable::Function(name) => self.functions.get(*name).is_none_or(|func| takes_a_closure(&func.params, i)),
+                Callable::OneOf(closures) => closures.iter().any(|held| !matches!(held, Held::Closure(literal) if !takes_a_closure(literal.params, i))),
+            };
+            let closures = passed.iter().enumerate().map(|(i, held)| taken(i).then(|| held.clone())).collect();
+            (callable, closures)
+        });
+        let left_out = LeftOut { why, call };
+        if !self.unseen.iter().any(|before| before.covers(&left_out)) {
+            self.unseen.push(left_out);
         }
-        let may = match call {
-            Some((callable, passed)) if !self.own_enums => self.may_do(callable, passed).in_both(at_most),
-            _ => at_most,
-        };
-        match known {
-            Some(known) => self.left_out[known].1 = self.left_out[known].1.union(may),
-            None => self.left_out.push((why, may)),
+    }
+
+    /// Asks what the calls left out of the declaration at hand may do: what the
+    /// checker says of a call, with the closures the names in it held there, or
+    /// of the whole declaration if it is not known what is called.
+    fn look_at_left_out(&mut self) {
+        for LeftOut { why, call } in std::mem::take(&mut self.unseen) {
+            let summary = self.explained.get_or_init(|| effect_summary(self.program));
+            let at_most = summary.declarations.get(self.at).map_or(EffectSet::all(), |decl| decl.effects);
+            // A call does no more than the declaration it is in.
+            if self.left_out[why].1.union(at_most) == self.left_out[why].1 {
+                continue;
+            }
+            let may = call.map_or(at_most, |(callable, passed)| self.may_do(&callable, &passed).in_both(at_most));
+            self.left_out[why].1 = self.left_out[why].1.union(may);
         }
     }
 
     /// What the checker says a call may do.
-    fn may_do(&mut self, callable: Callable<'_, 'p>, passed: &[Held<'p>]) -> EffectSet {
+    fn may_do(&mut self, callable: &Callable<'p>, passed: &[Option<Held<'p>>]) -> EffectSet {
         // No name in a program has a space in it.
         let mut scope = Scope::default();
-        // A closure counts where one is taken. What is in another value is
-        // known to the callee by its type.
-        let takes_a_closure = |params: &[FnParam], i: usize| params.get(i).is_some_and(|param| matches!(param.ty, TypeExpr::Fn(..)));
-        let taken: Vec<bool> = (0..passed.len())
-            .map(|i| match callable {
-                Callable::Function(name) => self.functions.get(name).is_none_or(|func| takes_a_closure(&func.params, i)),
-                Callable::OneOf(closures) => closures.iter().any(|held| !matches!(held, Held::Closure(literal) if !takes_a_closure(literal.params, i))),
-            })
-            .collect();
         let name = match callable {
             Callable::Function(name) => name,
             Callable::OneOf(closures) => {
@@ -560,7 +626,7 @@ impl<'p> Planner<'p> {
         };
         let args = passed.iter().enumerate().map(|(i, held)| {
             let name = format!("argument {i}");
-            scope.set(&name, if taken[i] { self.bound(held) } else { None });
+            scope.set(&name, held.as_ref().and_then(|held| self.bound(held)));
             Expr::Variable(name)
         });
         let call = Expr::FunctionCall { name: name.to_string(), args: args.collect(), explicit_type_args: Vec::new() };
@@ -643,21 +709,53 @@ impl<'p> Planner<'p> {
 
     fn declaration(&mut self, decl: &'p Declaration, scope: &mut Names<Held<'p>>) -> Option<Held<'p>> {
         match decl {
-            Declaration::Let(binding) => {
-                let own = Some(binding.name.as_str());
-                let held = match &binding.expr {
-                    Expr::Closure { params, return_type, body, .. } => literal(own, params, return_type, body, scope),
-                    expr => {
-                        let around = std::mem::replace(&mut self.binding, binding.span);
-                        let held = self.expr(expr, scope);
-                        self.binding = around;
-                        held
-                    }
-                };
-                let held = bound(&binding.annotation, held);
-                scope.insert(&binding.name, held.clone());
-                return Some(held);
+            Declaration::Let(binding) => Some(self.let_binding(binding, scope)),
+            Declaration::For(for_decl) => {
+                self.files_loops(for_decl, scope);
+                None
             }
+            _ => {
+                self.statement(decl, scope);
+                None
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn let_binding(&mut self, binding: &'p LetDecl, scope: &mut Names<Held<'p>>) -> Held<'p> {
+        let held = match &binding.expr {
+            Expr::Closure { params, return_type, body, .. } => literal(Some(binding.name.as_str()), params, return_type, body, scope),
+            expr => {
+                let around = std::mem::replace(&mut self.binding, binding.span);
+                let held = self.expr(expr, scope);
+                self.binding = around;
+                held
+            }
+        };
+        let held = bound(&binding.annotation, held);
+        scope.insert(&binding.name, held.clone());
+        held
+    }
+
+    #[inline(never)]
+    fn files_loops(&mut self, for_decl: &'p ForDecl, scope: &Names<Held<'p>>) {
+        self.depth += DEPTH_OF_A_LOOP;
+        let pool = for_decl.files_of.as_deref().unwrap_or_default();
+        if matches!(scope.get(pool), Some(Held::Either(_))) {
+            self.sides_of(&[pool], scope, &mut |planner, scope| {
+                planner.files_loop(for_decl, scope);
+                Held::Unknown
+            });
+        } else {
+            self.files_loop(for_decl, scope);
+        }
+        self.depth -= DEPTH_OF_A_LOOP;
+    }
+
+    /// A declaration that has no others in it, nor a value.
+    #[inline(never)]
+    fn statement(&mut self, decl: &'p Declaration, scope: &mut Names<Held<'p>>) {
+        match decl {
             Declaration::Operation(Operation::Store(op)) => {
                 self.store(op, scope);
             }
@@ -679,15 +777,11 @@ impl<'p> Planner<'p> {
                     Held::Unknown
                 });
             }
-            Declaration::For(for_decl) => {
-                self.sides_of(&[for_decl.files_of.as_deref().unwrap_or_default()], scope, &mut |planner, scope| {
-                    planner.files_loop(for_decl, scope);
-                    Held::Unknown
-                });
-            }
             // An `if` is down to the branch it takes. The rest declare
             // something, or are worked out by the checker.
             Declaration::If(_)
+            | Declaration::Let(_)
+            | Declaration::For(_)
             | Declaration::Operation(Operation::Assert(_) | Operation::Decode(_))
             | Declaration::Import(_)
             | Declaration::Strand(_)
@@ -703,7 +797,6 @@ impl<'p> Planner<'p> {
                 }
             }
         }
-        None
     }
 
     /// `for f in files of pool`.
@@ -839,7 +932,10 @@ impl<'p> Planner<'p> {
                 self.name(self.binding, arg, Role::Value, scope);
             }
         }
-        let passed: Vec<Held> = args.iter().map(|arg| self.expr(arg, scope)).collect();
+        let mut passed: Vec<Held> = Vec::with_capacity(args.len());
+        for arg in args {
+            passed.push(self.expr(arg, scope));
+        }
         self.call(name, passed, scope)
     }
 
@@ -971,16 +1067,39 @@ impl<'p> Planner<'p> {
             Some(BuiltIn::ConsensusVote) => return Held::Simulated(PoolState::Recovered),
             None => {}
         }
+        if !matches!(scope.get(name), Some(Held::Either(_))) {
+            return self.call_here(name, &passed, scope);
+        }
         self.sides_of(&[name], scope, &mut |planner, scope| planner.call_here(name, &passed, scope))
     }
 
+    /// This is on the stack for every call around the one that is followed, and
+    /// leaves what comes before the body to a function that has then returned.
     fn call_here(&mut self, name: &'p str, passed: &[Held<'p>], scope: &Names<Held<'p>>) -> Held<'p> {
+        let mut called = match self.what_it_calls(name, passed, scope) {
+            Ok(called) => called,
+            Err(gives) => return gives,
+        };
+        let last = self.block(called.body, &mut called.inside);
+        self.calls.pop();
+        match called.returns {
+            TypeExpr::Result(..) => self.as_result(last, name),
+            // Whatever the body ends on is lost.
+            TypeExpr::Void => Held::Other,
+            _ => last,
+        }
+    }
+
+    /// The body that a call of `name` runs, now the last of `calls`, or what the
+    /// call gives if it is not followed.
+    #[inline(never)]
+    fn what_it_calls(&mut self, name: &'p str, passed: &[Held<'p>], scope: &Names<Held<'p>>) -> Result<Box<Called<'p>>, Held<'p>> {
         let held = match scope.get(name) {
             Some(Held::Closure(closure)) => names::Held::Closure(closure),
             Some(Held::Lost(closures)) if !closures.is_empty() => {
                 let closures = closures.clone();
-                self.leaves_out(cannot_tell(name), Some((Callable::OneOf(&closures), passed)));
-                return Held::Unknown;
+                self.leaves_out(cannot_tell(name), Some((Callable::OneOf(closures), passed)));
+                return Err(Held::Unknown);
             }
             // The function of that name, if this is no closure.
             Some(Held::Unknown) => {
@@ -989,14 +1108,14 @@ impl<'p> Planner<'p> {
             }
             _ => names::Held::NoClosure,
         };
-        let (of, body, returns, mut inside) = match names::callee(name, held, self.functions) {
+        let (of, body, returns, inside) = match names::callee(name, held, self.functions) {
             Callee::Closure(closure) | Callee::Either(closure, _) => {
                 let itself = closure.own.map(|own| (own, Held::Closure(closure.clone())));
                 (Body::Closure(closure.clone()), closure.body, closure.return_type, names::in_closure(&closure.scope, itself, closure.params, as_passed(closure.params, passed)))
             }
             Callee::Function(func) => (Body::Function(name), &func.body[..], &func.return_type, names::in_function(&func.params, as_passed(&func.params, passed))),
-            Callee::BuiltIn(_) => return Held::Other,
-            Callee::Nothing => return Held::Unknown,
+            Callee::BuiltIn(_) => return Err(Held::Other),
+            Callee::Nothing => return Err(Held::Unknown),
         };
         // One that comes to itself again, with the same arguments, from an arm
         // that may not run could do so for ever, and has been shown. One that
@@ -1011,27 +1130,20 @@ impl<'p> Planner<'p> {
         } else if self.steps.len() >= MAX_STEPS {
             Some(format!("the plan follows no calls after {MAX_STEPS} steps"))
         } else if self.depth > MAX_DEPTH_FOLLOWED {
-            Some(format!("the plan follows no calls from more than {MAX_DEPTH_FOLLOWED} expressions deep"))
+            Some(format!("the plan follows no calls from more than {MAX_DEPTH_FOLLOWED} loops and expressions deep"))
         } else {
             None
         };
         if let Some(why) = limit {
             match &call.of {
                 Body::Function(name) => self.leaves_out(why, Some((Callable::Function(name), passed))),
-                Body::Closure(closure) => self.leaves_out(why, Some((Callable::OneOf(&[Held::Closure(closure.clone())]), passed))),
+                Body::Closure(closure) => self.leaves_out(why, Some((Callable::OneOf(Rc::new(vec![Held::Closure(closure.clone())])), passed))),
             }
-            return Held::Unknown;
+            return Err(Held::Unknown);
         }
         self.followed += 1;
         self.calls.push(call);
-        let last = self.block(body, &mut inside);
-        self.calls.pop();
-        match returns {
-            TypeExpr::Result(..) => self.as_result(last, name),
-            // Whatever the body ends on is lost.
-            TypeExpr::Void => Held::Other,
-            _ => last,
-        }
+        Ok(Box::new(Called { body, returns, inside }))
     }
 
     /// A function that returns a `Result` wraps what it ends on. Whether the

@@ -53,28 +53,36 @@ fn parse(source: &str) -> Result<Program, String> {
     Parser::new(Lexer::new(source).tokenize().unwrap()).parse_program().map_err(|e| e.to_string())
 }
 
-fn in_a_stack_of(megabytes: usize, run: impl FnOnce() + Send + 'static) {
-    std::thread::Builder::new().stack_size(megabytes << 20).spawn(run).unwrap().join().unwrap();
+/// The smallest stack there is, in KB: the 1 MB that a browser gives.
+///
+/// The GNU toolchain on Windows gets less. Built with it, nothing here takes more
+/// than 640 KB, and the same code takes more with Microsoft's, which has larger
+/// frames in a build without optimisations: what took 910 KB with the one, and
+/// passed, ran out of 1 MB with the other. With 768 KB it is seen here first, with
+/// a third to spare.
+const SMALLEST_STACK: usize = if cfg!(all(windows, target_env = "gnu")) { 768 } else { 1024 };
+
+fn in_a_stack_of(kilobytes: usize, run: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new().stack_size(kilobytes << 10).spawn(run).unwrap().join().unwrap();
 }
 
-/// Runs in the 1 MB that a browser gives, the smallest stack there is. A build
-/// without optimisations has to do with that too, though it takes several times
-/// what one with takes: see `parser::MAX_NESTING`. What it takes is not the same
-/// everywhere, so it is held to 1 MB on Windows, where the most that anything
-/// here needs is 910 KB, and has elsewhere the 2 MB that every test gets.
+/// A build without optimisations has to do with the smallest stack too, though
+/// it takes several times what one with takes: see `parser::MAX_NESTING`. What it
+/// takes is not the same everywhere, so it is held to that on Windows, where it is
+/// measured, and has elsewhere the 2 MB that every test gets.
 fn in_the_smallest_stack(run: impl FnOnce() + Send + 'static) {
-    in_a_stack_of(if cfg!(debug_assertions) && !cfg!(windows) { 2 } else { 1 }, run);
+    in_a_stack_of(if cfg!(debug_assertions) && !cfg!(windows) { 2048 } else { SMALLEST_STACK }, run);
 }
 
 /// Brackets with nothing to say, as a fuzzer or a broken generator writes
 /// them. Any one of these ended the process.
 ///
-/// They have 1 MB, in a build without optimisations too. The tests of such a
-/// build get 2 MB each, and the same parser takes more on some machines than on
-/// others: it had grown to 1.95 MB here, and ended the tests on a Mac.
+/// They have the smallest stack, in a build without optimisations too. The tests
+/// of such a build get 2 MB each, and the same parser takes more on some machines
+/// than on others: it had grown to 1.95 MB here, and ended the tests on a Mac.
 #[test]
 fn nesting_without_end_is_an_ordinary_error() {
-    in_a_stack_of(1, || {
+    in_a_stack_of(SMALLEST_STACK, || {
         let says = |message: &str| {
             message.contains(&format!("nested more than {MAX_NESTING} deep")) || message.contains(&format!("more than {MAX_HEIGHT} operators and levels of nesting"))
         };
@@ -96,11 +104,11 @@ fn nesting_without_end_is_an_ordinary_error() {
     });
 }
 
-/// The parser and the formatter have room in 1 MB for the deepest program they
+/// The parser and the formatter have room in the smallest stack for the deepest program they
 /// take, in a build without optimisations as well.
 #[test]
 fn the_deepest_program_is_read_in_a_megabyte() {
-    in_a_stack_of(1, || {
+    in_a_stack_of(SMALLEST_STACK, || {
         for (what, step, form) in forms() {
             let source = |n: usize| format!("{PRELUDE}{}", form(n));
             let limit = MAX_NESTING.checked_div(step).unwrap_or(MAX_HEIGHT);
@@ -119,7 +127,7 @@ fn the_deepest_program_is_read_in_a_megabyte() {
 /// one writes can have as many as it likes, in no more stack than two.
 #[test]
 fn a_chain_can_have_thousands_of_terms() {
-    in_a_stack_of(1, || {
+    in_a_stack_of(SMALLEST_STACK, || {
         let terms = |link: &str, term: &str| vec![term; 5_000].join(link);
         let store = "store \"Cargo.toml\" into archive";
         for (condition, holds) in [
@@ -229,13 +237,12 @@ fn a_program_within_the_limit_goes_through_everything() {
     });
 }
 
-/// The number of nested calls is limited, but not what each of them adds to
-/// the stack: an expression as deep as the parser takes, for every call.
-#[test]
-fn endless_recursion_from_deep_inside_an_expression_is_an_ordinary_error() {
+/// Functions that call themselves from the bottom of an expression, or of loops,
+/// as deep as the parser takes.
+fn endless(also: &[&str]) -> Vec<String> {
     let deep = |open: &str, inner: &str, close: &str, n: usize| format!("{}{inner}{}", open.repeat(n), close.repeat(n));
     let arms = |inner: &str, n: usize| deep("match m { One(a) => quiet(), Two => ", inner, " }", n);
-    for body in [
+    let mut bodies = vec![
         // One arm was enough in a build without optimisations.
         format!("let t: Void = {}", arms("again(m)", 1)),
         format!("let t: Void = {}", arms("again(m)", 120)),
@@ -243,8 +250,31 @@ fn endless_recursion_from_deep_inside_an_expression_is_an_ordinary_error() {
         format!("let t: Void = {}", arms("run(fn() -> Void { let u: Void = again(m) })", 60)),
         format!("let k: Fn(M) -> Void = fn(m: M) -> Void {{ let u: Void = {} }}\n    let t: Void = k(m)", arms("k(m)", 110)),
         deep("for f in files of archive { ", "let t: Void = again(m)", " }", 120),
-    ] {
-        let source = format!("{PRELUDE}store \"Cargo.toml\" into archive\nfn again(m: M) returns Void {{\n    {body}\n}}\nlet t: Void = again(M::Two)\n");
+    ];
+    bodies.extend(also.iter().map(|before| format!("{before}\n    let t: Void = {}", arms("again(m)", 100))));
+    bodies.iter().map(|body| format!("{PRELUDE}store \"Cargo.toml\" into archive\nfn again(m: M) returns Void {{\n    {body}\n}}\nlet t: Void = again(M::Two)\n")).collect()
+}
+
+/// A loop over files adds as much to the stack of a plan as anything, and what a
+/// call it leaves out may do is not looked up from the bottom.
+#[test]
+fn a_plan_of_endless_recursion_from_deep_inside_is_one_that_stops() {
+    in_the_smallest_stack(|| {
+        // The check follows the calls of the last one as well, for what `y` is.
+        for source in endless(&["let k: Fn(Void) -> Void = fn(y: Void) -> Void { store y into archive }\n    let u: Void = k(\"Cargo.toml\")"]) {
+            let found = check_source(&source);
+            assert!(found.ok, "{:?}\n{source}", found.diagnostics);
+            let plan = compile_for_simulation(&source).unwrap();
+            assert!(plan.optimiser_notes.iter().any(|note| note.starts_with("the plan ")), "{:?}\n{source}", plan.optimiser_notes);
+        }
+    });
+}
+
+/// The number of nested calls is limited, but not what each of them adds to
+/// the stack: an expression as deep as the parser takes, for every call.
+#[test]
+fn endless_recursion_from_deep_inside_an_expression_is_an_ordinary_error() {
+    for source in endless(&[]) {
         let mut plan = compile(&source).unwrap_or_else(|e| panic!("{e}\n{source}"));
         let why = execute_program(&mut NucleOS::new(1), &mut plan, std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap_err();
         assert!(why.contains("exceeded the maximum call depth of 64"), "{why}\n{source}");

@@ -2452,12 +2452,24 @@ impl TypeChecker {
         // Checked once, here: asking first whether it is a `Result` and then
         // whether it is an enum took twice as long for every level.
         if let Expr::Match { .. } = expr {
-            return match self.check_match(expr, span)? {
-                TypeExpr::Result(ok_ty, err_ty) => Some(ScrutineeKind::Result { ok_ty: *ok_ty, err_ty: *err_ty }),
-                TypeExpr::Enum(name) => self.enums.get(&name).cloned().map(|decl| ScrutineeKind::UserEnum { decl }),
-                _ => None,
-            };
+            let ty = self.check_match(expr, span)?;
+            return self.kind_of(ty);
         }
+        self.infer_unmatched_kind(expr, span)
+    }
+
+    #[inline(never)]
+    fn kind_of(&self, ty: TypeExpr) -> Option<ScrutineeKind> {
+        match ty {
+            TypeExpr::Result(ok_ty, err_ty) => Some(ScrutineeKind::Result { ok_ty: *ok_ty, err_ty: *err_ty }),
+            TypeExpr::Enum(name) => self.enums.get(&name).cloned().map(|decl| ScrutineeKind::UserEnum { decl }),
+            _ => None,
+        }
+    }
+
+    /// The same for anything but a `match`.
+    #[inline(never)]
+    fn infer_unmatched_kind(&mut self, expr: &Expr, span: Span) -> Option<ScrutineeKind> {
         // Reuses the EXISTING, unchanged `infer_result_expr` first --
         // Result resolution is completely unaffected by user enums; every
         // expr shape it already recognizes (StoreExpr/DeleteExpr/Ok/Err/
@@ -2515,13 +2527,49 @@ impl TypeChecker {
         };
 
         let expected = self.expected.take();
+        let declared_variants = self.scrutinized(scrutinee, span)?;
+        self.check_arm_list(arms, &declared_variants, span);
+
+        // Type-check each present arm's body, in source order.
+        // `declared_variants` is static context known up front (the
+        // scrutinee's own type), which is what makes the old two-arm
+        // "hand Err the Ok arm's context" trick generalize cleanly to N
+        // arms with no incremental accumulator needed -- see
+        // `check_match_arm_general`'s own doc comment.
+        let mut resolved: Vec<(Span, TypeExpr)> = Vec::new();
+        let mut any_failed = false;
+        for arm in arms {
+            let pattern_ty = arm.variant.as_ref().and_then(|n| declared_variants.iter().find(|v| &v.name == n)).and_then(|v| v.payload_ty.clone());
+            let around = self.in_scope();
+            self.bind_arm(arm, &declared_variants);
+            self.expected = expected.clone();
+            let checked = self.check_match_arm_general(&arm.body, arm.binding.as_deref(), pattern_ty.as_ref(), &declared_variants, arm.span);
+            self.back_to(around);
+            match checked {
+                Some(ty) => resolved.push((arm.span, ty)),
+                None => any_failed = true,
+            }
+        }
+        if any_failed || resolved.is_empty() {
+            return None;
+        }
+        self.join_arms(&resolved)
+    }
+
+    /// The variants that a `match` on `scrutinee` chooses between.
+    #[inline(never)]
+    fn scrutinized(&mut self, scrutinee: &Expr, span: Span) -> Option<Vec<VariantSignature>> {
         let Some(kind) = self.infer_scrutinee_kind(scrutinee, span) else {
             self.report.error(span, "E-MATCH-UNRECOGNIZED-SCRUTINEE", "'match' can only scrutinize a Result<T, E>-typed expression or a declared enum-typed expression");
             return None;
         };
-        let declared_variants = kind.variants();
+        Some(kind.variants())
+    }
 
-        // Pass 1: shape-check the arm list itself -- unknown variant
+    /// Checks a `match`'s arms apart from their bodies.
+    #[inline(never)]
+    fn check_arm_list(&mut self, arms: &[MatchArm], declared_variants: &[VariantSignature], span: Span) {
+        // Shape-check the arm list itself -- unknown variant
         // names, a wildcard that isn't last, duplicate arms for the same
         // variant -- independent of body types.
         let mut wildcard_seen = false;
@@ -2546,42 +2594,21 @@ impl TypeChecker {
             }
         }
 
-        // Pass 2: exhaustiveness -- every declared variant needs a named
+        // Exhaustiveness -- every declared variant needs a named
         // arm, unless a wildcard covers whatever's missing.
         if !wildcard_seen {
-            for v in &declared_variants {
+            for v in declared_variants {
                 if !seen_names.contains(&v.name) {
                     self.report.error(span, "E-MATCH-NON-EXHAUSTIVE", format!("match is missing an arm for variant '{}'", v.name));
                 }
             }
         }
+    }
 
-        // Pass 3: type-check each present arm's body, in source order.
-        // `declared_variants` is static context known up front (the
-        // scrutinee's own type), which is what makes the old two-arm
-        // "hand Err the Ok arm's context" trick generalize cleanly to N
-        // arms with no incremental accumulator needed -- see
-        // `check_match_arm_general`'s own doc comment.
-        let mut resolved: Vec<(Span, TypeExpr)> = Vec::new();
-        let mut any_failed = false;
-        for arm in arms {
-            let pattern_ty = arm.variant.as_ref().and_then(|n| declared_variants.iter().find(|v| &v.name == n)).and_then(|v| v.payload_ty.clone());
-            let around = self.in_scope();
-            self.bind_arm(arm, &declared_variants);
-            self.expected = expected.clone();
-            let checked = self.check_match_arm_general(&arm.body, arm.binding.as_deref(), pattern_ty.as_ref(), &declared_variants, arm.span);
-            self.back_to(around);
-            match checked {
-                Some(ty) => resolved.push((arm.span, ty)),
-                None => any_failed = true,
-            }
-        }
-        if any_failed || resolved.is_empty() {
-            return None;
-        }
-
-        // Pass 4: unify all resolved arm types -- generalizes the old
-        // 2-way Ok/Err equality check to N arms.
+    /// Unifies all resolved arm types -- generalizes the old
+    /// 2-way Ok/Err equality check to N arms.
+    #[inline(never)]
+    fn join_arms(&mut self, resolved: &[(Span, TypeExpr)]) -> Option<TypeExpr> {
         // Two pools in the same state join at the worse error rate, so a
         // match whose arms recover at different coverages is typed by
         // the noise it can actually guarantee.
@@ -2838,18 +2865,27 @@ impl TypeChecker {
                 self.check_fn_typed_arg(params, ret, payload_expr, &format!("{enum_name}::{variant}"), &HashMap::new(), span);
                 Some(TypeExpr::Enum(enum_name.to_string()))
             }
-            (Some(expected_ty), Some(payload_expr)) => match self.infer_payload_type(payload_expr, Some(expected_ty), span) {
-                Some(ref ty) if same_but_rates(expected_ty, ty) => {
-                    if let (TypeExpr::Pool(expected), TypeExpr::Pool(given)) = (expected_ty, ty) {
-                        self.check_argument_rate(expected, given.error_rate_percent, &format!("what '{enum_name}::{variant}' carries"), span);
-                    }
-                    Some(TypeExpr::Enum(enum_name.to_string()))
+            (Some(expected_ty), Some(payload_expr)) => {
+                let ty = self.infer_payload_type(payload_expr, Some(expected_ty), span);
+                self.is_payload(&format!("{enum_name}::{variant}"), expected_ty, payload_expr, ty, complaints, span).then(|| TypeExpr::Enum(enum_name.to_string()))
+            }
+        }
+    }
+
+    /// Whether `ty`, that of `payload`, is what the variant `of` takes.
+    #[inline(never)]
+    fn is_payload(&mut self, of: &str, expected_ty: &TypeExpr, payload: &Expr, ty: Option<TypeExpr>, complaints: usize, span: Span) -> bool {
+        match ty {
+            Some(ref ty) if same_but_rates(expected_ty, ty) => {
+                if let (TypeExpr::Pool(expected), TypeExpr::Pool(given)) = (expected_ty, ty) {
+                    self.check_argument_rate(expected, given.error_rate_percent, &format!("what '{of}' carries"), span);
                 }
-                ty => {
-                    self.wrong_payload(&format!("'{enum_name}::{variant}'"), expected_ty, payload_expr, ty, complaints, span);
-                    None
-                }
-            },
+                true
+            }
+            ty => {
+                self.wrong_payload(&format!("'{of}'"), expected_ty, payload, ty, complaints, span);
+                false
+            }
         }
     }
 
@@ -2889,6 +2925,20 @@ impl TypeChecker {
     /// parameter, and a `Str` anywhere else. A recovered pool is a `Recovery`
     /// where one is expected, as it is for a parameter.
     fn infer_payload_type(&mut self, expr: &Expr, expected: Option<&TypeExpr>, span: Span) -> Option<TypeExpr> {
+        // One in another, however many: past what only the others need.
+        let plain = match expr {
+            Expr::EnumConstruct { .. } => !matches!(expected, Some(TypeExpr::Fn(..) | TypeExpr::Recovery)),
+            Expr::Ok(_) | Expr::Err(_) => !matches!(expected, Some(TypeExpr::Fn(..) | TypeExpr::Recovery | TypeExpr::Result(..))),
+            _ => false,
+        };
+        if plain {
+            return self.infer_value_type(expr, span);
+        }
+        self.infer_payload_as(expr, expected, span)
+    }
+
+    #[inline(never)]
+    fn infer_payload_as(&mut self, expr: &Expr, expected: Option<&TypeExpr>, span: Span) -> Option<TypeExpr> {
         if matches!(expr, Expr::StringLiteral(_)) && expected == Some(&TypeExpr::File) {
             return Some(TypeExpr::File);
         }
@@ -2949,6 +2999,29 @@ impl TypeChecker {
     /// strings, a bare bound variable, `?`, a validated function/closure
     /// call, a nested match, or a Result/enum/Pool-shaped expression.
     fn infer_value_type(&mut self, expr: &Expr, span: Span) -> Option<TypeExpr> {
+        match expr {
+            Expr::Match { .. } => self.check_match(expr, span),
+            Expr::EnumConstruct { enum_name, variant, payload } => self.check_enum_construct(enum_name, variant, payload.as_deref(), span),
+            Expr::Ok(_) | Expr::Err(_) => self.infer_wrapped(expr, span),
+            _ => self.infer_plain_value(expr, span),
+        }
+    }
+
+    #[inline(never)]
+    fn infer_wrapped(&mut self, expr: &Expr, span: Span) -> Option<TypeExpr> {
+        let made = match expr {
+            Expr::Ok(inner) => self.check_ok_expr(inner, None, span),
+            Expr::Err(inner) => self.check_err_expr(inner, None, span),
+            _ => None,
+        };
+        match made {
+            Some((ok, err)) => Some(TypeExpr::Result(Box::new(ok), Box::new(err))),
+            None => self.infer_expr(expr, span).map(|pool| TypeExpr::Pool(pool.as_type())),
+        }
+    }
+
+    #[inline(never)]
+    fn infer_plain_value(&mut self, expr: &Expr, span: Span) -> Option<TypeExpr> {
         if matches!(expr, Expr::StringLiteral(_)) {
             return Some(TypeExpr::Str);
         }
@@ -2972,12 +3045,6 @@ impl TypeChecker {
                 return Some(TypeExpr::Result(Box::new(ok.clone()), Box::new(err.clone())));
             }
             return self.bindings.get(name).map(|b| b.annotation.clone());
-        }
-        if matches!(expr, Expr::Match { .. }) {
-            return self.check_match(expr, span);
-        }
-        if let Expr::EnumConstruct { enum_name, variant, payload } = expr {
-            return self.check_enum_construct(enum_name, variant, payload.as_deref(), span);
         }
         if let Some((ok, err)) = self.infer_result_expr(expr, span) {
             return Some(TypeExpr::Result(Box::new(ok), Box::new(err)));
