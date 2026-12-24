@@ -432,6 +432,12 @@ struct Instances {
     waiting: Option<Rc<RefCell<VecDeque<Instance>>>>,
     /// How many branches that their `if` does not take this check is inside.
     untaken: usize,
+    /// Going by what 1.0 took for a closure: a name for one or a literal, of
+    /// the type as it is written.
+    as_1_0: bool,
+    /// In a body that 1.0 would not have come to with these profiles, since a
+    /// call on the way was wrong to it.
+    beyond_1_0: bool,
 }
 
 /// One generic body to check with the profiles a call gives it
@@ -442,6 +448,8 @@ struct Instance {
     key: String,
     callee: Rc<FunctionDecl>,
     substitution: HashMap<String, PoolState>,
+    /// Whether 1.0 made it too.
+    in_1_0: bool,
     /// A checker holding the scope the body starts from.
     scope: TypeChecker,
     /// How a diagnostic in the body reaches the call at the root, from the
@@ -2958,8 +2966,9 @@ impl TypeChecker {
             passed.push(None);
         }
         // Now that the pools among them have said what each type parameter is.
+        let mut in_1_0 = true;
         for (expected_params, expected_return, arg) in closures {
-            self.check_fn_typed_arg(expected_params, expected_return, arg, name, &substitution, span);
+            in_1_0 &= self.check_fn_typed_arg(expected_params, expected_return, arg, name, &substitution, span);
         }
         for t in type_params {
             if !substitution.contains_key(t) {
@@ -2974,7 +2983,7 @@ impl TypeChecker {
             if let Some(closure) = self.generic_closures.get(name).cloned() {
                 let mut scope = closure.scope.clone();
                 scope.generic_closures.insert(name, closure.clone());
-                self.check_instantiation(scope, &format!("closure {}", closure.number), &closure.decl, &substitution, span);
+                self.check_instantiation(scope, &format!("closure {}", closure.number), &closure.decl, &substitution, in_1_0, span);
             }
         }
         let returns = substitute(return_type, &substitution);
@@ -3244,13 +3253,17 @@ impl TypeChecker {
     /// `types` is what the call's type parameters stand for as far as that is
     /// known. A closure of the type as it is written fits too: a generic one
     /// has type parameters of its own, which are the same if their names are.
-    fn check_fn_typed_arg(&mut self, expected_params: &[TypeExpr], expected_return: &TypeExpr, arg: &Expr, param_name: &str, types: &HashMap<String, PoolState>, span: Span) {
+    /// That is all 1.0 took, and only a closure's name or literal; gives back
+    /// whether this is one.
+    fn check_fn_typed_arg(&mut self, expected_params: &[TypeExpr], expected_return: &TypeExpr, arg: &Expr, param_name: &str, types: &HashMap<String, PoolState>, span: Span) -> bool {
         let before = self.report.diagnostics.len();
+        let mut taken_in_1_0 = false;
         match self.closure_or_value_type(arg, span) {
             Some(TypeExpr::Fn(actual_params, actual_return, _)) => {
                 let as_written = actual_params == expected_params && *actual_return == *expected_return;
                 let for_this_call = || actual_params.iter().eq(expected_params.iter().map(|ty| substitute(ty, types)).collect::<Vec<_>>().iter()) && *actual_return == substitute(expected_return, types);
-                if !as_written && !for_this_call() {
+                taken_in_1_0 = as_written && matches!(arg, Expr::Variable(_) | Expr::Closure { .. });
+                if !taken_in_1_0 && (self.instances.as_1_0 || !as_written && !for_this_call()) {
                     self.report.error(span, "E-ARG-TYPE-MISMATCH", format!(
                         "argument for parameter '{}' expects Fn({}) -> {}, but got Fn({}) -> {}",
                         param_name,
@@ -3268,6 +3281,7 @@ impl TypeChecker {
                 }
             }
         }
+        taken_in_1_0
     }
 
     /// `span` is the enclosing declaration's span (a `let` binding, or a
@@ -3413,13 +3427,14 @@ impl TypeChecker {
                     } else if param.ty != TypeExpr::Void {
                         self.check_value_argument(&param.ty, arg, &param.name, span);
                     } else {
-                        self.check_void_argument(arg, &param.name, func.body.is_empty() && !self.functions.contains_key(name), span);
+                        self.check_void_argument(arg, &param.name, BuiltIn::named(name).is_some(), span);
                     }
                 }
                 // Now that the pools among them have said what each type
                 // parameter is.
+                let mut taken_in_1_0 = true;
                 for (expected_params, expected_return, arg, param) in closures {
-                    self.check_fn_typed_arg(expected_params, expected_return, arg, param, &substitution, span);
+                    taken_in_1_0 &= self.check_fn_typed_arg(expected_params, expected_return, arg, param, &substitution, span);
                 }
 
                 // `consensus_vote`'s result genuinely depends on its
@@ -3453,7 +3468,7 @@ impl TypeChecker {
                 }
                 if !func.type_params.is_empty() {
                     let scope = self.function_body_checker(self.declared_with.get(name).cloned().unwrap_or_else(|| self.constants()));
-                    self.check_instantiation(scope, "function", &func, &substitution, span);
+                    self.check_instantiation(scope, "function", &func, &substitution, taken_in_1_0, span);
                 }
 
                 let returns = substitute(&func.return_type, &substitution);
@@ -3813,6 +3828,7 @@ impl TypeChecker {
         declared: &str,
         callee: &Rc<FunctionDecl>,
         substitution: &HashMap<String, PoolState>,
+        taken_in_1_0: bool,
         span: Span,
     ) {
         if substitution.is_empty() || substitution.values().any(|state| matches!(state, PoolState::Var(_))) {
@@ -3821,7 +3837,8 @@ impl TypeChecker {
         let mut bound: Vec<String> = substitution.iter().map(|(t, state)| format!("{} = {}", t, state)).collect();
         bound.sort();
         let instance = format!("{}<{}>", callee.name, bound.join(", "));
-        let key = format!("{declared} {}:{} {instance}", callee.span.line, callee.span.column);
+        let in_1_0 = taken_in_1_0 && !self.instances.beyond_1_0;
+        let key = format!("{declared} {}:{} {instance} {in_1_0}", callee.span.line, callee.span.column);
         // By position, so that a closure bound in the body is the same one
         // when the body is checked again.
         let call = format!("{}:{} {instance} at {}:{}", callee.span.line, callee.span.column, span.line, span.column);
@@ -3833,7 +3850,7 @@ impl TypeChecker {
             return;
         }
         let mut path = vec![Step::Call { instance, call: span }];
-        let mut found = Instance { key, callee: callee.clone(), substitution: substitution.clone(), scope, path: Vec::new() };
+        let mut found = Instance { key, callee: callee.clone(), substitution: substitution.clone(), in_1_0, scope, path: Vec::new() };
         if let Some(waiting) = &self.instances.waiting {
             path.extend((0..self.instances.untaken).map(|_| Step::Untaken));
             found.path = path;
@@ -3852,7 +3869,7 @@ impl TypeChecker {
         let mut checked: HashMap<String, usize> = HashMap::new();
         let waiting = Rc::new(RefCell::new(VecDeque::from([root])));
         loop {
-            let Some(Instance { key, callee, substitution, scope, path }) = waiting.borrow_mut().pop_front() else { return };
+            let Some(Instance { key, callee, substitution, in_1_0, scope, path }) = waiting.borrow_mut().pop_front() else { return };
             let untaken = path.iter().filter(|step| matches!(step, Step::Untaken)).count();
             // Inside a branch not taken, a branch not taken reports nothing.
             if untaken > 1 || checked.get(&key).is_some_and(|&before| before <= untaken) {
@@ -3889,12 +3906,12 @@ impl TypeChecker {
             let mut generic_around: HashMap<String, Vec<String>> = scope.generic_closures.iter().map(|(name, closure)| (name.to_string(), closure.decl.type_params.clone())).collect();
             callee.params.iter().for_each(|param| drop(generic_around.remove(&param.name)));
             with_profiles(&mut body, &substitution, &mut generic_around);
-            let mut found = raised(check(&params(substitute), &HashMap::new(), body, Instances { as_declared: as_declared.clone(), waiting: Some(waiting.clone()), ..Default::default() }));
+            let mut found = raised(check(&params(substitute), &HashMap::new(), body, Instances { as_declared: as_declared.clone(), waiting: Some(waiting.clone()), beyond_1_0: !in_1_0, ..Default::default() }));
             // 1.0 left the types of closures as they are written, so a pool of
             // another profile went into one unseen. What it took is warned of.
-            if found.iter().any(|d| d.level == DiagnosticLevel::Error) {
-                let in_1_0 = check(&params(substitute_pool_state), &substitution, callee.body.clone(), Instances { as_declared, waiting: Some(Rc::default()), ..Default::default() });
-                if !raised(in_1_0).iter().any(|d| d.level == DiagnosticLevel::Error) {
+            if in_1_0 && found.iter().any(|d| d.level == DiagnosticLevel::Error) {
+                let then = check(&params(substitute_pool_state), &substitution, callee.body.clone(), Instances { as_declared, waiting: Some(Rc::default()), as_1_0: true, ..Default::default() });
+                if !raised(then).iter().any(|d| d.level == DiagnosticLevel::Error) {
                     found.iter_mut().for_each(|d| d.level = DiagnosticLevel::Warning);
                 }
             }

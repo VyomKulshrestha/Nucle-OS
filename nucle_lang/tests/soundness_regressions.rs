@@ -1323,3 +1323,13 @@ fn a_built_in_function_is_not_the_programs_own() {
     assert_eq!(all_three(&src), (vec![], 1, 1, vec![]), "{src}");
 }
 
+/// What a call passes a closure that only this version takes is an error where
+/// it is wrong in the body, as it was to 1.0.
+#[test]
+fn a_pool_of_another_profile_is_refused_where_1_0_refused_the_call() {
+    let src = "pool hot: DnaPool { codec: Ternary, redundancy: 3x, profile: Illumina }\npool cold: DnaPool { codec: Ternary, redundancy: 2x, profile: Twist }\nfn g<P>(p: Pool<P>, k: Fn(Pool<P>) -> Void) returns Void { let t: Void = k(hot) }\nCALLlet t: Void = g(cold, fn(q: Pool<Twist>) -> Void { store \"a.txt\" into q })\n";
+    assert_eq!(all_three(&src.replace("CALL", "")).0, ["E-ARG-TYPE-MISMATCH"]);
+    // Also further down, behind a call that is right.
+    let through = src.replace("CALL", "fn h<P>(p: Pool<P>, k: Fn(Pool<P>) -> Void) returns Void { let t: Void = g(p, k) }\n").replace("= g(cold, fn", "= h(cold, fn");
+    assert_eq!(all_three(&through).0, ["E-ARG-TYPE-MISMATCH"]);
+}
