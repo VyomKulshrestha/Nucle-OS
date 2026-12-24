@@ -297,9 +297,10 @@ impl HardwareProfile {
     }
 
     /// Of an array pool's substitutions, the share that sits in the
-    /// molecules taken from the tube. In the runs of 5 to 50 copies, two
-    /// reads share substitutions 0.33 to 0.55 times as often as insertions
-    /// in the high-fidelity pool and 0.55 to 0.61 times in the other.
+    /// molecules taken from the tube. Two reads share substitutions 0.26 to
+    /// 0.55 times as often as insertions in the high-fidelity runs of 2 to 25
+    /// copies, and 0.57 to 0.62 times in the low-fidelity runs of 5 to 50
+    /// (`channel_check --undiluted`).
     fn substitutions_in_molecule(&self) -> f64 {
         if *self == HardwareProfile::ArrayLowFidelity { 0.60 } else { 0.45 }
     }

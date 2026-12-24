@@ -72,7 +72,7 @@ number, so it stays what it was. `nanopore-sup` can be chosen in the CLI only.
 | Errors of Twist's molecules and Illumina's reads | DNAformer's first file, Illumina reads (Bar-Lev et al. 2025). The two cannot be told apart in it; they are split as in `array-hifi`, whose pool Twist made too |
 | Errors of `nanopore` | Clustered Nanopore Reads (Srinivasavaradhan et al. 2021) |
 | Errors of `nanopore-sup` | DNA-MGC+, PromethION R10.4.1 (Khabbaz et al. 2026), less the errors its Illumina reads show too |
-| Errors of the array pools | the 1,000-copy runs of ERP173549 (Gimpel et al. 2026); which substitutions sit in the molecule, its runs of 5 to 50 copies |
+| Errors of the array pools | the 1,000-copy runs of ERP173549 (Gimpel et al. 2026). The share of substitutions that sits in the molecule, 45% and 60%, was set by hand from all eight diluted runs, which give 26 to 55% and 57 to 62% (below) |
 | Amounts of Twist's strands | reads per strand in one pool from each of four laboratories, below |
 | Amounts of the array pools | the runs of 1,000, 25 and 5 copies, and of 1,000, 50 and 5. For the low-fidelity pool a spread of 0.70 with 60% weak fits as well as the 0.60 with 100% used |
 
@@ -103,30 +103,60 @@ of the spread, except in that last one, so it is not simulated.
 The runs of ERP173549 were diluted to 2 to 50 copies of each strand. The
 copies named are not the molecules that were sequenced. Two reads of one
 molecule share the insertions it was made with, so how often two reads of a
-strand share one says how many molecules it had
-(`channel_check --undiluted`). Counted so, from strands of ordinary amount and
-without looking at the ones that are missing, the high-fidelity runs had more
-molecules than named, and the low-fidelity runs of 25 and 50 fewer:
+strand share one, over how often they do in the undiluted pool, says how many
+molecules it had. Counted so, from strands of ordinary amount and without
+looking at the ones that are missing:
 
-| ERP173549 | Copies named | Molecules counted | Lacks, real | Simulated |
-|---|---:|---:|---:|---:|
-| high fidelity | 1,000 | taken as 1,000 | 0.7 (0.6-0.9)% | 0.7 (0.6-0.9)% |
-| high fidelity | 25 | 38.7 (31.6-51.9) | 1.1 (0.9-1.3)% | 1.0 (0.8-1.2)% |
-| high fidelity, not fitted | 10 | 11.2 (9.7-13.2) | 3.2 (2.9-3.5)% | 3.5 (3.2-3.9)% |
-| high fidelity | 5 | 6.8 (5.9-8.0) | 5.8 (5.4-6.3)% | 5.9 (5.5-6.3)% |
-| high fidelity, not fitted | 2 | 3.2 (2.6-3.8) | 13.1 (12.5-13.8)% | 13.1 (12.5-13.7)% |
-| low fidelity | 1,000 | taken as 1,000 | 0.6 (0.5-0.8)% | 0.9 (0.7-1.1)% |
-| low fidelity | 50 | 20.9 (19.6-22.4) | 3.9 (3.5-4.3)% | 3.5 (3.2-3.8)% |
-| low fidelity, not fitted | 25 | 17.7 (16.8-18.8) | 4.5 (4.2-4.9)% | 4.0 (3.7-4.4)% |
-| low fidelity, not fitted | 10 | 7.5 (7.2-7.9) | 9.5 (8.9-10.0)% | 9.1 (8.6-9.7)% |
-| low fidelity | 5 | 5.4 (5.0-5.8) | 12.9 (12.3-13.5)% | 12.8 (12.2-13.5)% |
+```bash
+cargo run --release -p nucle_vfs --example channel_check -- \
+    --pool DIR/erp173549/prepared/hifi_5 --undiluted DIR/erp173549/prepared/hifi_1000
+```
 
-With the molecules counted, the simulated pools lose what the real ones do.
-With the copies named they would lose too many at 2 copies in the first pool
-(22.5%) and too few at 50 in the second (1.7%). `--copies` therefore means molecules
-that are amplified and read, not what a dilution was meant to hold. The
-low-fidelity runs were checked by qPCR, at 12.5 copies for 10 and 52 for 50, so
-qPCR counts molecules that the reads do not show; we do not know why.
+```text
+hifi_2: 3.2 molecules per strand (2.6-3.8); 0.39 of the substitutions in them
+hifi_5: 6.8 molecules per strand (5.9-8.0); 0.55 of the substitutions in them
+hifi_10: 11.2 molecules per strand (9.7-13.2); 0.47 of the substitutions in them
+hifi_25: 38.7 molecules per strand (31.6-51.9); 0.26 of the substitutions in them
+lofi_5: 5.4 molecules per strand (5.0-5.8); 0.57 of the substitutions in them
+lofi_10: 7.5 molecules per strand (7.2-7.9); 0.62 of the substitutions in them
+lofi_25: 17.7 molecules per strand (16.8-18.8); 0.60 of the substitutions in them
+lofi_50: 20.9 molecules per strand (19.6-22.4); 0.61 of the substitutions in them
+```
+
+The high-fidelity runs had more molecules than named, and the low-fidelity runs
+of 25 and 50 fewer. `scripts/channel/fit_yield.py` counts them and fits the
+amounts to them.
+
+**With `--copies` set to what a tube was diluted to, the simulation lacks 0.4 to
+1.7 times the strands that the real pool does** (the last column against the real
+one). With the molecules counted it is within 0.5 points.
+
+| ERP173549 | Copies named | Molecules counted | Lacks, real | Simulated from those | From the other runs | `--copies` as named |
+|---|---:|---:|---:|---:|---:|---:|
+| high fidelity | 1,000 | taken as 1,000 | 0.7 (0.6-0.9)% | 0.7 (0.6-0.9)% | | |
+| high fidelity | 25 | 38.7 (31.6-51.9) | 1.1 (0.9-1.3)% | 1.0 (0.8-1.2)% | 1.7% | 1.6% |
+| high fidelity, not fitted | 10 | 11.2 (9.7-13.2) | 3.2 (2.9-3.5)% | 3.5 (3.2-3.9)% | 2.8% | 4.1% |
+| high fidelity | 5 | 6.8 (5.9-8.0) | 5.8 (5.4-6.3)% | 5.9 (5.5-6.3)% | 5.5% | 8.3% |
+| high fidelity, not fitted | 2 | 3.2 (2.6-3.8) | 13.1 (12.5-13.8)% | 13.1 (12.5-13.7)% | 19.8% | 22.5% |
+| low fidelity | 1,000 | taken as 1,000 | 0.6 (0.5-0.8)% | 0.9 (0.7-1.1)% | | |
+| low fidelity | 50 | 20.9 (19.6-22.4) | 3.9 (3.5-4.3)% | 3.5 (3.2-3.8)% | 2.5% | 1.7% |
+| low fidelity, not fitted | 25 | 17.7 (16.8-18.8) | 4.5 (4.2-4.9)% | 4.0 (3.7-4.4)% | 5.2% | 2.8% |
+| low fidelity, not fitted | 10 | 7.5 (7.2-7.9) | 9.5 (8.9-10.0)% | 9.1 (8.6-9.7)% | 8.1% | 7.2% |
+| low fidelity | 5 | 5.4 (5.0-5.8) | 12.9 (12.3-13.5)% | 12.8 (12.2-13.5)% | 13.6% | 14.2% |
+
+In the rows marked "not fitted" the run took no part in fitting the amounts,
+but its molecules were counted from its own reads. So those rows test the
+spread and the weak share, and not the count. "From the other runs" is the
+stricter test: the molecules follow from the copies named, by the relation that
+the pool's three other runs have, so in the rows not fitted nothing of the run
+itself is used. It gives 0.6 to 1.6 times what the real pools lack. (For the
+low-fidelity pool it was made with the fit's own best pair, a spread of 0.70
+with 60% weak.)
+
+`--copies` therefore means molecules that are amplified and read, not what a
+dilution was meant to hold. The low-fidelity runs were checked by qPCR, at 12.5
+copies for 10 and 52 for 50, so qPCR counts molecules that the reads do not
+show; we do not know why.
 
 An outside check: Gimpel et al. 2023 find 24% of the sequences of an
 electrochemical pool (spread 1.30) lost at 10 copies after one half-life. This
@@ -231,20 +261,22 @@ base for base from at most that many of its reads, of all strands ordered:
 | DNA-MGC+, PromethION, super-accurate (b); errors | 0.4 (0.3-0.5) / 0.2 (0.1-0.2) | 35.6 (33.9-37.3) / 39.0 (37.3-40.8) | 90.7 (89.6-91.7) / 91.4 (90.3-92.3) | 98.2 (97.7-98.7) / 98.6 (98.1-99.0) | 98.9 (98.4-99.2) / 99.5 (99.1-99.7) | 98.9 (98.5-99.2) / 99.5 (99.1-99.7) |
 | LCRC low cost, MinION, super-accurate (b); none | 0.1 (0.1-0.2) / 0.6 (0.5-0.7) | 32.6 (30.9-34.3) / 34.8 (33.1-36.5) | 89.6 (88.5-90.6) / 88.9 (87.7-89.9) | 99.0 (98.6-99.3) / 98.1 (97.5-98.5) | 99.7 (99.5-99.9) / 98.7 (98.2-99.0) | 99.8 (99.5-99.9) / 98.7 (98.2-99.0) |
 | ERP173549, high fidelity, 1,000 copies; errors, amounts | 0.7 (0.6-0.9) / 0.7 (0.6-0.9) | 90.0 (88.9-91.0) / 87.3 (86.0-88.4) | 99.1 (98.7-99.4) / 99.2 (98.8-99.5) | 99.4 (99.0-99.6) / 99.2 (98.8-99.5) | 99.4 (99.0-99.6) / 99.2 (98.8-99.5) | 99.4 (99.1-99.7) / 99.2 (98.8-99.5) |
-| ERP173549, high fidelity, 25 copies; amounts | 1.1 (0.9-1.3) / 1.0 (0.8-1.2) | 86.7 (85.5-87.9) / 87.6 (86.4-88.8) | 97.9 (97.3-98.4) / 98.3 (97.8-98.7) | 98.8 (98.3-99.1) / 98.9 (98.4-99.2) | 99.0 (98.5-99.3) / 99.0 (98.5-99.3) | 99.0 (98.5-99.3) / 99.0 (98.5-99.3) |
-| ERP173549, high fidelity, 10 copies; none | 3.2 (2.9-3.5) / 3.5 (3.2-3.9) | 83.6 (82.2-84.9) / 85.0 (83.7-86.2) | 94.2 (93.3-95.0) / 94.8 (94.0-95.6) | 95.8 (95.1-96.5) / 95.5 (94.7-96.2) | 97.0 (96.3-97.5) / 96.0 (95.2-96.6) | 97.3 (96.7-97.8) / 96.2 (95.4-96.8) |
-| ERP173549, high fidelity, 5 copies; amounts | 5.8 (5.4-6.3) / 5.9 (5.5-6.3) | 80.4 (79.0-81.8) / 82.4 (81.0-83.7) | 90.0 (88.9-91.0) / 91.0 (90.0-92.0) | 91.5 (90.5-92.5) / 92.1 (91.1-93.0) | 92.9 (92.0-93.8) / 92.6 (91.6-93.5) | 93.7 (92.8-94.5) / 93.1 (92.2-94.0) |
-| ERP173549, high fidelity, 2 copies; none | 13.1 (12.5-13.8) / 13.1 (12.5-13.7) | 77.7 (76.2-79.2) / 76.1 (74.5-77.6) | 83.7 (82.4-85.0) / 82.5 (81.1-83.8) | 84.8 (83.4-86.0) / 83.0 (81.6-84.3) | 85.6 (84.3-86.8) / 83.7 (82.3-85.0) | 86.1 (84.8-87.3) / 84.1 (82.7-85.3) |
+| ERP173549, high fidelity, 25 copies; amounts, count, share (c) | 1.1 (0.9-1.3) / 1.0 (0.8-1.2) | 86.7 (85.5-87.9) / 87.6 (86.4-88.8) | 97.9 (97.3-98.4) / 98.3 (97.8-98.7) | 98.8 (98.3-99.1) / 98.9 (98.4-99.2) | 99.0 (98.5-99.3) / 99.0 (98.5-99.3) | 99.0 (98.5-99.3) / 99.0 (98.5-99.3) |
+| ERP173549, high fidelity, 10 copies; count, share (c) | 3.2 (2.9-3.5) / 3.5 (3.2-3.9) | 83.6 (82.2-84.9) / 85.0 (83.7-86.2) | 94.2 (93.3-95.0) / 94.8 (94.0-95.6) | 95.8 (95.1-96.5) / 95.5 (94.7-96.2) | 97.0 (96.3-97.5) / 96.0 (95.2-96.6) | 97.3 (96.7-97.8) / 96.2 (95.4-96.8) |
+| ERP173549, high fidelity, 5 copies; amounts, count, share (c) | 5.8 (5.4-6.3) / 5.9 (5.5-6.3) | 80.4 (79.0-81.8) / 82.4 (81.0-83.7) | 90.0 (88.9-91.0) / 91.0 (90.0-92.0) | 91.5 (90.5-92.5) / 92.1 (91.1-93.0) | 92.9 (92.0-93.8) / 92.6 (91.6-93.5) | 93.7 (92.8-94.5) / 93.1 (92.2-94.0) |
+| ERP173549, high fidelity, 2 copies; count, share (c) | 13.1 (12.5-13.8) / 13.1 (12.5-13.7) | 77.7 (76.2-79.2) / 76.1 (74.5-77.6) | 83.7 (82.4-85.0) / 82.5 (81.1-83.8) | 84.8 (83.4-86.0) / 83.0 (81.6-84.3) | 85.6 (84.3-86.8) / 83.7 (82.3-85.0) | 86.1 (84.8-87.3) / 84.1 (82.7-85.3) |
 | ERP173549, low fidelity, 1,000 copies; errors, amounts | 0.6 (0.5-0.8) / 0.9 (0.7-1.1) | 18.5 (17.1-19.9) / 14.4 (13.2-15.7) | 87.4 (86.2-88.5) / 88.1 (86.9-89.2) | 96.6 (95.8-97.2) / 97.2 (96.5-97.7) | 97.3 (96.7-97.8) / 97.8 (97.2-98.3) | 97.6 (97.0-98.1) / 97.8 (97.2-98.3) |
-| ERP173549, low fidelity, 50 copies; amounts | 3.9 (3.5-4.3) / 3.5 (3.2-3.8) | 13.8 (12.6-15.1) / 16.0 (14.8-17.4) | 70.3 (68.6-71.9) / 72.7 (71.0-74.2) | 83.3 (81.9-84.6) / 84.9 (83.6-86.2) | 87.4 (86.2-88.5) / 88.8 (87.6-89.8) | 88.8 (87.6-89.9) / 90.4 (89.3-91.4) |
-| ERP173549, low fidelity, 25 copies; none | 4.5 (4.2-4.9) / 4.0 (3.7-4.4) | 15.1 (13.8-16.4) / 14.5 (13.3-15.8) | 69.0 (67.3-70.6) / 69.1 (67.4-70.7) | 81.5 (80.1-82.9) / 81.6 (80.2-83.0) | 86.0 (84.8-87.2) / 86.3 (85.1-87.5) | 87.5 (86.3-88.7) / 88.5 (87.3-89.6) |
-| ERP173549, low fidelity, 10 copies; none | 9.5 (8.9-10.0) / 9.1 (8.6-9.7) | 13.3 (12.1-14.6) / 12.3 (11.2-13.5) | 53.9 (52.1-55.7) / 55.1 (53.3-56.8) | 66.6 (64.9-68.3) / 65.8 (64.0-67.4) | 72.6 (71.0-74.2) / 71.9 (70.3-73.5) | 77.3 (75.8-78.8) / 76.3 (74.8-77.8) |
-| ERP173549, low fidelity, 5 copies; amounts | 12.9 (12.3-13.5) / 12.8 (12.2-13.5) | 12.9 (11.8-14.2) / 12.9 (11.8-14.2) | 49.2 (47.5-51.0) / 49.8 (48.0-51.6) | 61.2 (59.5-63.0) / 58.9 (57.2-60.7) | 67.3 (65.6-69.0) / 63.8 (62.1-65.5) | 71.9 (70.3-73.5) / 68.7 (67.0-70.3) |
+| ERP173549, low fidelity, 50 copies; amounts, count, share (c) | 3.9 (3.5-4.3) / 3.5 (3.2-3.8) | 13.8 (12.6-15.1) / 16.0 (14.8-17.4) | 70.3 (68.6-71.9) / 72.7 (71.0-74.2) | 83.3 (81.9-84.6) / 84.9 (83.6-86.2) | 87.4 (86.2-88.5) / 88.8 (87.6-89.8) | 88.8 (87.6-89.9) / 90.4 (89.3-91.4) |
+| ERP173549, low fidelity, 25 copies; count, share (c) | 4.5 (4.2-4.9) / 4.0 (3.7-4.4) | 15.1 (13.8-16.4) / 14.5 (13.3-15.8) | 69.0 (67.3-70.6) / 69.1 (67.4-70.7) | 81.5 (80.1-82.9) / 81.6 (80.2-83.0) | 86.0 (84.8-87.2) / 86.3 (85.1-87.5) | 87.5 (86.3-88.7) / 88.5 (87.3-89.6) |
+| ERP173549, low fidelity, 10 copies; count, share (c) | 9.5 (8.9-10.0) / 9.1 (8.6-9.7) | 13.3 (12.1-14.6) / 12.3 (11.2-13.5) | 53.9 (52.1-55.7) / 55.1 (53.3-56.8) | 66.6 (64.9-68.3) / 65.8 (64.0-67.4) | 72.6 (71.0-74.2) / 71.9 (70.3-73.5) | 77.3 (75.8-78.8) / 76.3 (74.8-77.8) |
+| ERP173549, low fidelity, 5 copies; amounts, count, share (c) | 12.9 (12.3-13.5) / 12.8 (12.2-13.5) | 12.9 (11.8-14.2) / 12.9 (11.8-14.2) | 49.2 (47.5-51.0) / 49.8 (48.0-51.6) | 61.2 (59.5-63.0) / 58.9 (57.2-60.7) | 67.3 (65.6-69.0) / 63.8 (62.1-65.5) | 71.9 (70.3-73.5) / 68.7 (67.0-70.3) |
 
 (a) Its publishers kept only reads whose first 12 bases are right, about a third
 of them, which the simulation does not do. (b) The pools are not Twist's, and
 were simulated as if they were, because it is the reading that is compared:
 GenScript made DNA-MGC+'s, and LCRC does not name the maker of its low-cost one.
+(c) The run's molecules were counted from its own reads, and it is one of the
+eight that the share of substitutions in the molecule was set from.
 
 The intervals hold chance alone. What else is between a real pool and its
 simulation:
@@ -301,5 +333,10 @@ LCRC's would give fewer files back:
 | Illumina | 4 | planned | 100 (96-100) at 23 parity | 100 (96-100) at 29 parity |
 | Illumina | 10 | planned | 100 (96-100) at 9 parity | 100 (96-100) at 14 parity |
 | Nanopore | 10 | planned | 100 (93-100) at 39 parity | 100 (93-100) at 54 parity |
+
+The rows at 10 copies are if anything too kind. An estimate made apart from this
+program, from the share of strands that real pools lack, gives about 80 files of
+100 for Illumina at 4 reads and parity 4, as here, but 27 to 45 at 10 copies,
+where the simulation gives 56.
 
 `nucle parity` plans the parity for a depth and a number of copies.

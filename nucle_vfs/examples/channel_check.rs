@@ -6,12 +6,17 @@
 //! ```
 //!
 //! `--made` names the synthesis and `--read` the instrument, by profile.
+//! `--rates 30.6,12.7,21.0` scales the instrument's substitutions, insertions
+//! and deletions so that the reads have these per 1,000 bases, to see what of
+//! a difference is the error rate.
 //!
 //! With `--undiluted path/to/pool` the reads are of a dilution of that pool,
 //! and the molecules each strand had in it are counted instead: two reads of
 //! one molecule share the insertions it was made with, so how often reads
 //! share them, over how often they do in the undiluted pool, says how many
-//! molecules there were. Strands without a read play no part in it.
+//! molecules there were. Strands without a read play no part in it. Where
+//! substitutions are shared less often than insertions, the others were made
+//! after the molecules were taken, or in reading.
 //!
 //! The folder holds `Centers.txt` and `Clusters.txt` in the layout of
 //! Microsoft's Clustered Nanopore Reads. The strands in it are sent through
@@ -20,11 +25,12 @@
 //! are 95%: Wilson's for shares of strands, a bootstrap over strands for
 //! errors. Reads past 30 for a strand are counted but not looked at.
 
-use nucle_codec::base::{DnaStrand, StrandCollection};
+use nucle_codec::base::DnaStrand;
 use nucle_codec::stable_rng::StableRng;
 use nucle_ecc::parallel::parallel_map;
 use nucle_ecc::pipeline::vote_groups_of_lengths;
-use nucle_synth::noise::{NoiseEngine, SimulationConfig};
+use nucle_synth::molecules::{sequence, Instrument, Run};
+use nucle_synth::noise::SimulationConfig;
 use nucle_synth::profiles::HardwareProfile;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -238,16 +244,18 @@ fn read_clusters(folder: &str, strands: usize, rng: &mut StableRng) -> Vec<Clust
 }
 
 /// Molecules per strand of a diluted pool, from the strands that have 0.7 to
-/// 1.4 times the average reads in the pool it was diluted from.
-fn molecules_per_strand(strands: &[DnaStrand], diluted: &[Cluster], whole: &[Cluster]) -> Figure {
+/// 1.4 times the average reads in the pool it was diluted from, and the share
+/// of substitutions that sit in the molecules.
+fn molecules_per_strand(strands: &[DnaStrand], diluted: &[Cluster], whole: &[Cluster]) -> (Figure, f64) {
     let mean = whole.iter().map(|c| c.count).sum::<usize>() as f64 / strands.len() as f64;
     let usual: Vec<(usize, f64)> = whole.iter().map(|c| c.count as f64 / mean).enumerate().filter(|(_, share)| (0.7..1.4).contains(share)).collect();
     let shared = |clusters: &[Cluster]| {
         let tallies = parallel_map(&usual, |&(i, _)| tally(&strands[i], &clusters[i]));
-        bootstrap(&tallies, |t| total(t, |t| t.shared[1]) / total(t, |t| t.met[1]))
+        [1, 0].map(|kind: usize| bootstrap(&tallies, |t| total(t, |t| t.shared[kind]) / total(t, |t| t.met[kind])))
     };
-    let (background, _, _) = shared(whole);
-    let (found, low, high) = shared(diluted);
+    let [(background, _, _), (of_substitutions, _, _)] = shared(whole);
+    let [(found, low, high), (substitutions, _, _)] = shared(diluted);
+    let above = |shared: f64, background: f64| (shared - background) / (1.0 - background);
     // The chance that two reads are of one molecule, if strands got
     // Poisson-distributed numbers of molecules, `copies` on average.
     let one_molecule = |copies: f64| {
@@ -264,7 +272,7 @@ fn molecules_per_strand(strands: &[DnaStrand], diluted: &[Cluster], whole: &[Clu
         sum / read
     };
     let copies = |seen: f64| {
-        let target = (seen - background) / (1.0 - background);
+        let target = above(seen, background);
         let (mut few, mut many) = (0.1f64, 600.0f64);
         for _ in 0..40 {
             let middle = (few * many).sqrt();
@@ -272,7 +280,7 @@ fn molecules_per_strand(strands: &[DnaStrand], diluted: &[Cluster], whole: &[Clu
         }
         few
     };
-    (copies(found), copies(high), copies(low))
+    ((copies(found), copies(high), copies(low)), above(substitutions, of_substitutions) / above(found, background))
 }
 
 fn main() {
@@ -285,8 +293,8 @@ fn main() {
     let real = read_clusters(&folder, strands.len(), &mut rng);
     if let Some(undiluted) = option("--undiluted") {
         let whole = read_clusters(&undiluted, strands.len(), &mut rng);
-        let (molecules, low, high) = molecules_per_strand(&strands, &real, &whole);
-        println!("{folder}: {molecules:.1} molecules per strand ({low:.1}-{high:.1})");
+        let ((molecules, low, high), in_molecule) = molecules_per_strand(&strands, &real, &whole);
+        println!("{folder}: {molecules:.1} molecules per strand ({low:.1}-{high:.1}); {in_molecule:.2} of the substitutions in them");
         return;
     }
     let depth = real.iter().map(|c| c.count).sum::<usize>() as f64 / strands.len() as f64;
@@ -300,14 +308,27 @@ fn main() {
         sequencing_profile: read,
         ..SimulationConfig::realistic(read, depth.round().max(1.0) as u32, seed).with_copies(copies)
     };
-    let mut simulated = vec![Cluster::default(); strands.len()];
-    // In parts, since every read takes memory.
-    for (part, some) in strands.chunks(500).enumerate() {
-        let run = SimulationConfig { seed: seed ^ (part as u64) << 32, ..config.clone() };
-        for read in NoiseEngine::new(run).simulate(&StrandCollection::from_strands(some.to_vec(), 0)).pool.strands {
-            simulated[part * 500 + read.source].add(|| Some(read.sequence), &mut rng);
+    let (synthesis, mut instrument) = (made.synthesis(), read.instrument());
+    let run = |instrument: &Instrument, rng: &mut StableRng| {
+        let mut simulated = vec![Cluster::default(); strands.len()];
+        // In parts, since every read takes memory.
+        for (part, some) in strands.chunks(500).enumerate() {
+            let run = Run { seed: seed ^ (part as u64) << 32, reads: f64::from(config.coverage_depth), copies, breaks_per_nt: 0.0 };
+            for read in sequence(some, &synthesis, instrument, run).reads {
+                simulated[part * 500 + read.source].add(|| Some(read.sequence), rng);
+            }
         }
+        simulated
+    };
+    if let Some(wanted) = option("--rates") {
+        let wanted: Vec<f64> = wanted.split(',').map(|r| r.parse().expect("--rates takes three numbers")).collect();
+        let first = figures(&strands, &run(&instrument, &mut rng));
+        let by = |kind: usize| wanted[kind] / first.iter().find(|(name, _)| name.starts_with(["substitutions", "insertions", "deletions"][kind])).expect("a figure").1 .0;
+        instrument.errors.features = instrument.errors.features.with_substitutions_times(by(0));
+        instrument.errors.insertion *= by(1);
+        instrument.errors.deletion *= by(2);
     }
+    let simulated = run(&instrument, &mut rng);
 
     println!("{folder}: {} strands, {depth:.1} reads per strand; simulated: {}, {copies} copies per strand, read by {}\n", strands.len(), made.name(), read.name());
     println!("| | Real pool | Simulated |\n|---|---:|---:|");
