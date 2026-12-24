@@ -115,6 +115,33 @@ fn a_declared_pool_has_no_error_rate_and_no_reads() {
 }
 
 /// Functions can be called above their declaration, and pools not used.
+/// A pool that stands above is not "declared further down" because a `let` has
+/// taken its name, whether or not that went well.
+#[test]
+fn a_pool_whose_name_a_let_has_taken_is_not_declared_too_late() {
+    let hot = "pool hot: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }\n";
+    let uses = [
+        "store \"a.txt\" into hot",
+        "delete \"a.txt\" from hot confirm physical_key",
+        "retrieve from hot",
+        "for f in files of hot { }",
+        "let n: Pool<Illumina> = simulate hot under Illumina",
+        "let n: Pool<Illumina> = sequence hot via Illumina confirm sequencing",
+        "let n: Pool<Twist> = synthesise hot via Twist confirm synthesis",
+        "pipeline p { encode \"a.txt\" using Ternary, protect with redundancy 4x, store into hot }",
+    ];
+    for used in uses {
+        // The `let` has an error, and that is the first one.
+        let found = errors(&format!("{hot}fn f() returns Void {{\n    let hot: Str = 3\n    {used}\n}}\n"));
+        assert!(matches!(&found[..], [_, one] if one.contains("'hot' is not the pool declared on line 1 here: a `let` has taken the name, and that has an error")), "{used}: {found:?}");
+        let found = errors(&format!("{hot}fn f() returns Void {{\n    let hot: Str = \"b\"\n    {used}\n}}\n"));
+        assert!(matches!(&found[..], [one] if one.contains("'hot' is a Str here")), "{used}: {found:?}");
+        // On one line with it.
+        let found = errors(&format!("{used} {hot}"));
+        assert!(matches!(&found[..], [one] if one.contains("'hot' is declared further down, on line 1")), "{used}: {found:?}");
+    }
+}
+
 #[test]
 fn a_pool_that_is_declared_too_late_is_said_to_be() {
     let late = "pool late: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }\n";

@@ -256,8 +256,8 @@ struct TypeChecker {
     /// The enums the program declares at its top level, those further down
     /// than what is being checked included.
     program_enums: Rc<HashSet<String>>,
-    /// The line of each pool the program declares, in the same way.
-    program_pools: Rc<HashMap<String, usize>>,
+    /// Where each pool the program declares is, in the same way.
+    program_pools: Rc<HashMap<String, Span>>,
     /// What the function called last gives back, with the error rate its body
     /// comes to: `infer_expr` only gives back a pool, and this is for a
     /// `Result` that has one in it.
@@ -738,7 +738,7 @@ impl TypeChecker {
         crate::loops::shorten(&mut program.declarations, &mut self.report);
         NEXT_NUMBER.with(|n| n.set(0));
         self.program_enums = Rc::new(enum_names(&program.declarations));
-        self.program_pools = Rc::new(program.declarations.iter().filter_map(|decl| if let Declaration::Pool(pool) = decl { Some((pool.name.clone(), pool.span.line)) } else { None }).collect());
+        self.program_pools = Rc::new(program.declarations.iter().filter_map(|decl| if let Declaration::Pool(pool) = decl { Some((pool.name.clone(), pool.span)) } else { None }).collect());
         self.predeclare_functions(&program);
         let mut declarations = self.check_block(program.declarations);
         self.functions_predeclared = false;
@@ -1436,7 +1436,7 @@ impl TypeChecker {
         if !self.is_pool(pool) {
             self.report.error(for_decl.span, "E-FOR-POOL-UNDECLARED", format!(
                 "'for {} in files of {}': {}",
-                for_decl.binding, pool, self.undeclared_pool(pool)
+                for_decl.binding, pool, self.undeclared_pool(pool, for_decl.span)
             ));
         }
         let outside = self.in_scope();
@@ -3467,12 +3467,7 @@ impl TypeChecker {
     fn argument_type(&mut self, arg: &Expr, span: Span) -> Option<TypeExpr> {
         match arg {
             Expr::StringLiteral(_) => Some(TypeExpr::Str),
-            Expr::Variable(name) => self.bindings.get(name).map(|binding| binding.annotation.clone())
-                .or_else(|| self.result_bindings.get(name).map(|(ok, err)| TypeExpr::Result(Box::new(ok.clone()), Box::new(err.clone()))))
-                .or_else(|| self.enum_bindings.get(name).map(|name| TypeExpr::Enum(name.clone())))
-                .or_else(|| self.pool_bindings.get(name).map(|pool| TypeExpr::Pool(pool.as_type())))
-                .or_else(|| self.strands.contains_key(name).then_some(TypeExpr::Strand))
-                .or_else(|| self.sequences.contains_key(name).then_some(TypeExpr::Sequence)),
+            Expr::Variable(name) => self.type_called(name),
             Expr::FunctionCall { name, args, .. } => self.called_argument_type(arg, name, args, span),
             Expr::Try(inner) => self.check_try(inner, span),
             Expr::Match { .. } => self.check_match(arg, span),
@@ -3780,7 +3775,7 @@ impl TypeChecker {
         match expr {
             Expr::SimulatePool { pool, profile } => {
                 if !self.is_pool(pool) {
-                    self.report.error(span, "E-POOL-UNDECLARED", format!("simulate source pool {}", self.undeclared_pool(pool)));
+                    self.report.error(span, "E-POOL-UNDECLARED", format!("simulate source pool {}", self.undeclared_pool(pool, span)));
                     return None;
                 }
                 self.check_simulated_rate(pool, *profile, span);
@@ -3791,7 +3786,7 @@ impl TypeChecker {
             }
             Expr::SynthesizePool { source, profile, .. } => {
                 if !self.is_pool(source) {
-                    self.report.error(span, "E-POOL-UNDECLARED", format!("synthesise source pool {}", self.undeclared_pool(source)));
+                    self.report.error(span, "E-POOL-UNDECLARED", format!("synthesise source pool {}", self.undeclared_pool(source, span)));
                     return None;
                 }
                 Some(ProbPoolType::new(
@@ -3801,7 +3796,7 @@ impl TypeChecker {
             }
             Expr::SequencePool { source, profile, .. } => {
                 if !self.is_pool(source) {
-                    self.report.error(span, "E-POOL-UNDECLARED", format!("sequence source pool {}", self.undeclared_pool(source)));
+                    self.report.error(span, "E-POOL-UNDECLARED", format!("sequence source pool {}", self.undeclared_pool(source, span)));
                     return None;
                 }
                 Some(ProbPoolType::new(
@@ -3818,7 +3813,7 @@ impl TypeChecker {
                     None
                 } else {
                     let message = if self.program_pools.contains_key(name) {
-                        format!("pool {}", self.undeclared_pool(name))
+                        format!("pool {}", self.undeclared_pool(name, span))
                     } else {
                         format!("variable '{}' is undeclared{}", name, did_you_mean(self.suggest_pool_name(name)))
                     };
@@ -3876,13 +3871,32 @@ impl TypeChecker {
         suggest_name(target, &candidates)
     }
 
-    /// `'x' is not declared`, for a pool that is not in sight, and whether that
-    /// is because it is declared further down.
-    fn undeclared_pool(&self, name: &str) -> String {
-        match self.program_pools.get(name) {
-            Some(line) if *line > 0 => format!("'{name}' is declared further down, on line {line}: a pool can only be used below its declaration, by functions too"),
-            _ => format!("'{name}' is not declared{}", did_you_mean(self.suggest_pool_name(name))),
+    /// `'x' is not declared`, for a pool that is not in sight where `span` is, or
+    /// why it is not: something else has the name, or it is declared further
+    /// down.
+    fn undeclared_pool(&self, name: &str, span: Span) -> String {
+        if let Some(ty) = self.type_called(name) {
+            return format!("'{}' is a {} here, and no pool", names::first_name(name), crate::docgen::render_type(&ty));
         }
+        match self.program_pools.get(name).filter(|at| at.line > 0) {
+            Some(at) if (at.line, at.column) > (span.line, span.column) => {
+                format!("'{name}' is declared further down, on line {}: a pool can only be used below its declaration, by functions too", at.line)
+            }
+            // Its `let` was refused, and what it was to hold is not known.
+            Some(at) => format!("'{name}' is not the pool declared on line {} here: a `let` has taken the name, and that has an error", at.line),
+            None => format!("'{name}' is not declared{}", did_you_mean(self.suggest_pool_name(name))),
+        }
+    }
+
+    /// The type of the value that has the name `name`. A pool the program
+    /// declares is none of these.
+    fn type_called(&self, name: &str) -> Option<TypeExpr> {
+        self.bindings.get(name).map(|binding| binding.annotation.clone())
+            .or_else(|| self.result_bindings.get(name).map(|(ok, err)| TypeExpr::Result(Box::new(ok.clone()), Box::new(err.clone()))))
+            .or_else(|| self.enum_bindings.get(name).map(|name| TypeExpr::Enum(name.clone())))
+            .or_else(|| self.pool_bindings.get(name).map(|pool| TypeExpr::Pool(pool.as_type())))
+            .or_else(|| self.strands.contains_key(name).then_some(TypeExpr::Strand))
+            .or_else(|| self.sequences.contains_key(name).then_some(TypeExpr::Sequence))
     }
 
     /// `'x' is not declared`, for a name of any kind.
@@ -4665,7 +4679,7 @@ impl TypeChecker {
         } else if let Some(pool) = self.pools.get(&store.pool).cloned() {
             pool
         } else {
-            self.report.error(store.span, "E-STORE-POOL-UNDECLARED", format!("store target pool {}", self.undeclared_pool(&store.pool)));
+            self.report.error(store.span, "E-STORE-POOL-UNDECLARED", format!("store target pool {}", self.undeclared_pool(&store.pool, store.span)));
             return;
         };
         let redundancy = store.options.redundancy.unwrap_or(pool.redundancy);
@@ -4759,7 +4773,7 @@ impl TypeChecker {
 
     fn check_delete(&mut self, delete: &DeleteOp) {
         if !self.is_pool(&delete.pool) {
-            self.report.error(delete.span, "E-DELETE-POOL-UNDECLARED", format!("delete target pool {}", self.undeclared_pool(&delete.pool)));
+            self.report.error(delete.span, "E-DELETE-POOL-UNDECLARED", format!("delete target pool {}", self.undeclared_pool(&delete.pool, delete.span)));
         }
         if !delete_has_required_confirmation(delete) {
             self.report.error(delete.span, "E-DELETE-UNCONFIRMED", format!(
@@ -4771,7 +4785,7 @@ impl TypeChecker {
 
     fn check_retrieve(&mut self, retrieve: &RetrieveOp) {
         if !self.is_pool(&retrieve.pool) {
-            self.report.error(retrieve.span, "E-RETRIEVE-POOL-UNDECLARED", format!("retrieve source pool {}", self.undeclared_pool(&retrieve.pool)));
+            self.report.error(retrieve.span, "E-RETRIEVE-POOL-UNDECLARED", format!("retrieve source pool {}", self.undeclared_pool(&retrieve.pool, retrieve.span)));
         }
         for condition in &retrieve.query {
             let Some(why) = crate::query::never_holds(condition) else { continue };
@@ -4805,7 +4819,7 @@ impl TypeChecker {
                     saw_store = true;
                     self.note_void(pool, Role::Pool, pipeline.span);
                     if !self.is_pool(pool) {
-                        self.report.error(pipeline.span, "E-PIPELINE-POOL-UNDECLARED", format!("pipeline '{}' stores into an undeclared pool: {}", pipeline.name, self.undeclared_pool(pool)));
+                        self.report.error(pipeline.span, "E-PIPELINE-POOL-UNDECLARED", format!("pipeline '{}' stores into an undeclared pool: {}", pipeline.name, self.undeclared_pool(pool, pipeline.span)));
                     }
                 }
                 PipelineStep::VerifyRoundtrip => {}
