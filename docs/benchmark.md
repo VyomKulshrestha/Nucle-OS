@@ -184,7 +184,47 @@ This helps no decoder here, since none of the five looks at the reads of
 more than one strand at a time. It would help one that does. It does make
 reads harder to assign: one that fits two strands equally well is left out.
 
+## Where the comparison is not like for like
+
+- The quoted figures are ACOR's Table S1, by ACOR's authors, who ran the
+  other decoders themselves. Clusters, reads and the definition of recovery
+  are the same as here, and so is the count of errors left. They shuffled
+  the reads of a strand, we keep file order, and CPL looked at 32 reads at
+  most. The BBS in it is an older program than the one we ran.
+- `dnaformer` keeps only reads whose first 12 bases are right, and `mgcplus`
+  only those whose last four are, by the way their publishers sorted them.
+  That helps every decoder.
+- In `erp173549`, `ageing`, `mgcplus` and `lcrc` we gave reads to strands
+  with the references at hand. Real reads have to be clustered first, which
+  loses strands these tables do not show.
+- Our polish was written with the first 2,000 strands of `cnr` in view and
+  checked on the two `erp173549` runs with 1,000 copies per strand. It had
+  not seen the other pools, and nothing was changed after they were scored.
+- These are strands, not files. A codec's outer code repairs some wrong and
+  missing strands, and how many differs from codec to codec.
+
 ## Results
+
+**Where NucleOS loses.** On noisy nanopore reads. BBS is ahead on every
+MinION pool with R9.4.1 or fast base calls, by 1.5 to 2.2 points on `cnr`,
+0.6 to 0.7 on `dnaformer` and 3.6 to 5.0 on the fast calls of `lcrc`, all
+reads used, and by up to 10 points at three reads per strand. On `cnr` CPL
+is ahead of it as well. BBS is also ahead on the high-fidelity `erp173549`
+runs with few copies, by 0.04 to 0.4 points.
+
+**Where it is ahead.** On Illumina reads of strands that were made with many
+deletions. In the ageing series it recovers more than BBS on every pool from
+GenScript, by 0.3 to 1.2 points with all reads and 5 to 10 points at three
+reads per strand, and by less on most from Twist. The low-fidelity
+`erp173549` runs go the same way at three and five reads. On R10.4.1 reads
+with super-accurate calls the two are within 0.3 points of each other.
+
+**What no decoder can mend.** Of the low-fidelity `erp173549` strands diluted
+to 5 nominal copies, 1,457 of 11,293 have no read, and of the rest the best
+decoder gets 80% right with a hundred reads each. Those reads are copies of
+a few molecules and repeat their errors. The two `erp173549` runs quoted in
+the README and in architecture.md are the ones with 1,000 copies, the
+easiest of the ten.
 
 <!-- tables: scripts/benchmark/report.py --write -->
 
@@ -251,6 +291,7 @@ reads harder to assign: one that fits two strands equally well is left out.
 | Microsoft CNR | **NucleOS, vote** | run here | 82.14 | 0.341 |
 | Microsoft CNR | BMALA | quoted | 78.00 | 0.636 |
 | Microsoft CNR | VS | quoted | 8.65 | 7.197 |
+| DNAFormer nanopore | BBS | run here | 98.90 | 0.115 |
 | DNAFormer nanopore | BBS | quoted | 98.75 | 0.126 |
 | DNAFormer nanopore | ACOR | quoted | 98.75 | 0.140 |
 | DNAFormer nanopore | CPL | quoted | 98.44 | 0.128 |
@@ -316,13 +357,14 @@ Recovered exactly, % of the strands with a read. All run here on the same reads.
 | ERP173549, low fidelity, 1000 copies per strand | 86.72 | 83.00 (-4.30 to -3.14) | 11.86 | 77.60 |  |
 | ERP173549, low fidelity, 5 copies per strand | 55.16 | 52.90 (-2.79 to -1.75) |  | 49.42 |  |
 
-### NucleOS and BBS on all 41 pools
+### NucleOS and BBS on all 42 pools
 
 NucleOS / BBS, in the same form as above.
 
 | Pool | 3 reads | 5 reads | 10 reads | all reads |
 | --- | ---: | ---: | ---: | ---: |
 | Clustered Nanopore Reads, MinION | 31.93 / **37.52** (+4.69 to +6.49) | 71.43 / **74.13** (+1.86 to +3.53) | 90.65 / **92.69** (+1.55 to +2.54) | 94.10 / **95.96** (+1.48 to +2.24) |
+| DNAformer, MinION R9.4.1 | 57.70 / **67.51** (+9.56 to +10.06) | 86.14 / **91.35** (+5.04 to +5.39) | 96.84 / **98.06** (+1.14 to +1.30) | 98.23 / **98.90** (+0.60 to +0.72) |
 | ERP173549, high fidelity, 1000 copies per strand | 99.22 / **99.46** (+0.12 to +0.34) | 99.63 / **99.76** (+0.04 to +0.21) | 99.73 / 99.78 (-0.02 to +0.11) | 99.74 / 99.79 (-0.01 to +0.12) |
 | ERP173549, high fidelity, 25 copies per strand | 97.62 / **98.13** (+0.35 to +0.67) | 98.73 / **99.04** (+0.19 to +0.43) | 99.29 / **99.46** (+0.07 to +0.27) | 99.43 / **99.53** (+0.04 to +0.18) |
 | ERP173549, high fidelity, 10 copies per strand | 95.17 / **95.90** (+0.55 to +0.91) | 97.33 / **97.73** (+0.26 to +0.54) | 98.19 / **98.58** (+0.25 to +0.54) | 98.71 / **98.98** (+0.15 to +0.38) |
@@ -363,7 +405,7 @@ NucleOS / BBS, in the same form as above.
 | Ageing series, Twist, GC content 50%, aged 2 days | **96.24** / 95.19 (-1.31 to -0.79) | **98.78** / 98.60 (-0.27 to -0.10) | 98.94 / 98.91 (-0.07 to +0.00) | **99.40** / 99.14 (-0.37 to -0.15) |
 | Ageing series, Twist, GC content 50%, aged 4 days | **96.09** / 94.77 (-1.58 to -1.04) | **98.75** / 98.57 (-0.28 to -0.07) | 98.96 / 98.91 (-0.10 to +0.02) | **99.47** / 99.23 (-0.34 to -0.13) |
 | Ageing series, Twist, GC content 50%, aged 7 days | **95.59** / 94.83 (-1.04 to -0.48) | **98.82** / 98.65 (-0.27 to -0.08) | 99.04 / 99.01 (-0.08 to +0.03) | **99.47** / 99.27 (-0.29 to -0.09) |
-| **Pools ahead beyond chance** | 25 / 12 | 22 / 11 | 13 / 8 | 24 / 10 |
+| **Pools ahead beyond chance** | 25 / 13 | 22 / 12 | 13 / 9 | 24 / 11 |
 
 ### NucleOS by reads per strand
 
