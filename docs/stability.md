@@ -69,6 +69,46 @@ program, is logged below and recorded by running the test with
 
 ## Log
 
+- **24 December 2026, NucleOS v0.1.99:** larger files, faster and in less
+  memory, and Fountain files that hold wrong droplets.
+  - A Fountain file with wrong droplets is read as long as enough right ones
+    are left and can be told from them, in files up to 43 KB without any
+    parity. It took parity, or luck: of 3,000 damaged Fountain pools v0.1.98
+    reads 1,529 and this release 2,934. `nucle restore` does the same, also
+    when droplets were lost. A file of 20 KB that nothing can read takes over
+    a minute to refuse, as before.
+  - Storing a Fountain file uses all cores, up to 16 threads: 1 MB takes a
+    minute or two, where it took over 20. The droplets are the same.
+  - `nucle store --codec hedges` takes files up to 266,338,304 bytes at the
+    default parity; it was 1,040,384. A file of more than 65,536 strands,
+    parity included, numbers them with three bytes and has strands of 160
+    bases, not 152. Smaller files are written as before. No earlier release
+    can read one.
+  - Reading a 10 MB ternary file back takes 9.5 seconds and 535 MB, where it
+    took 41.5 seconds and 1,712 MB. Storing into a pool of 1,000 files takes
+    270 ms, where it took 441.
+  - A read no longer adds an entry for every strand to the pool's state, which
+    made it larger for good. `nucle retrieve --json` has `observed_errors`,
+    with the strands compared, the strands with errors and their average share
+    of wrong bases, where it had `observed_error_distribution`. Pools with the
+    old list open, and the next save drops it.
+  - A pool's `state.json`, or a block-device image, that matches its checksum
+    and does not read is refused with the reason, and left as it is. So is a
+    pool's state without a checksum that lacks a field. It was taken for
+    damaged: the copy of the save before was opened, and the next save dropped
+    the newer one. It takes another build of nucle to write such a file. Torn
+    and damaged files are handled as before.
+  - A number in `state.json` that cannot be right costs the file it is about,
+    which the error names, and not the pool. A strand count of 4,000,000,000
+    ended the program with an allocation of 96 GB, and some other numbers did
+    too or cost the whole pool.
+  - A pool gives out at most 65,536 primer pairs, one for each store and never
+    again. Past that `store` is refused, and the files can still be read.
+  - For programs that use the library: `HedgesConfig` has `index_bytes`,
+    strand numbers are `u32`, `retry_decode_within` tells its check whether
+    many sets are being tried, and `Recovered` and `Retried` borrow the strands
+    that needed no correction. `HedgesCodec::new` refuses numbers of other than
+    2 or 3 bytes.
 - **24 December 2026, NucleOS v0.1.99:** less memory for HEDGES files. What a
   read decodes to is the same as before.
   - Restoring a 10 KB file with 40 parity strands from 4 nanopore reads of
