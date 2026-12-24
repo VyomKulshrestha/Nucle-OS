@@ -108,16 +108,32 @@ impl PrimerPair {
     /// `MAX_PRIMER_ERROR_FRACTION`.
     fn find_primer_end(haystack: &[Nucleotide], primer: &[Nucleotide]) -> Option<usize> {
         let nominal = primer.len();
+        // Nothing else is as near as the primer itself.
+        if haystack.starts_with(primer) {
+            return Some(nominal);
+        }
         let max_errors = (nominal as f64 * MAX_PRIMER_ERROR_FRACTION).ceil() as usize;
 
         let lo = nominal.saturating_sub(MAX_PRIMER_SHIFT);
         let hi = (nominal + MAX_PRIMER_SHIFT).min(haystack.len());
 
-        let mut best: Option<(usize, usize)> = None; // (end position, edit distance)
-        for end in lo..=hi {
-            let dist = edit_distance(primer, &haystack[..end]);
-            if best.is_none_or(|(_, best_dist)| dist < best_dist) {
-                best = Some((end, dist));
+        // Levenshtein distances (substitution, insertion and deletion each
+        // cost 1) from every start of the primer to `haystack[..end]`. The
+        // last of them, end by end, is the distance to each candidate.
+        let mut distances: Vec<usize> = (0..=nominal).collect();
+        let mut best = (lo == 0).then_some((0, nominal)); // (end position, edit distance)
+        for end in 1..=hi {
+            let mut shorter_both = std::mem::replace(&mut distances[0], end);
+            for i in 1..=nominal {
+                let distance = if primer[i - 1] == haystack[end - 1] {
+                    shorter_both
+                } else {
+                    1 + shorter_both.min(distances[i - 1]).min(distances[i])
+                };
+                shorter_both = std::mem::replace(&mut distances[i], distance);
+            }
+            if end >= lo && best.is_none_or(|(_, best_dist)| distances[nominal] < best_dist) {
+                best = Some((end, distances[nominal]));
             }
         }
 
@@ -129,7 +145,7 @@ impl PrimerPair {
     /// which is appended). Returns the start index of that occurrence in
     /// `haystack`'s own orientation.
     fn find_primer_start_from_end(haystack: &[Nucleotide], primer: &[Nucleotide]) -> Option<usize> {
-        let reversed_haystack: Vec<Nucleotide> = haystack.iter().rev().copied().collect();
+        let reversed_haystack: Vec<Nucleotide> = haystack.iter().rev().take(primer.len() + MAX_PRIMER_SHIFT).copied().collect();
         let reversed_primer: Vec<Nucleotide> = primer.iter().rev().copied().collect();
         let end_from_reversed = Self::find_primer_end(&reversed_haystack, &reversed_primer)?;
         Some(haystack.len() - end_from_reversed)
@@ -375,6 +391,44 @@ mod tests {
             fnv(h, &pair.reverse.bases().iter().map(|n| n.to_bits()).collect::<Vec<u8>>())
         });
         assert_eq!(digest, 0x53a3_bbe1_9aeb_b6ef);
+    }
+
+    /// A primer ends where it did when each candidate end had a table of its
+    /// own, whatever edits are in it.
+    #[test]
+    fn a_primer_is_found_where_it_was() {
+        let end_of = |haystack: &[Nucleotide], primer: &[Nucleotide]| {
+            let nominal = primer.len();
+            let most = (nominal as f64 * MAX_PRIMER_ERROR_FRACTION).ceil() as usize;
+            let ends = nominal.saturating_sub(MAX_PRIMER_SHIFT)..=(nominal + MAX_PRIMER_SHIFT).min(haystack.len());
+            let best = ends.map(|end| (edit_distance(primer, &haystack[..end]), end)).min();
+            best.filter(|&(distance, _)| distance <= most).map(|(_, end)| end)
+        };
+        let mut rng = StableRng::seed_from_u64(5);
+        let (mut found, mut lost) = (0, 0);
+        for case in 0..4_000 {
+            let length = [20, 20, 3, 0, 33][case % 5];
+            let primer = PrimerLibrary::random_primer(&mut rng, length).bases().to_vec();
+            let mut haystack = primer.clone();
+            haystack.extend_from_slice(PrimerLibrary::random_primer(&mut rng, 30).bases());
+            for _ in 0..rng.gen_range(0..8) {
+                let (at, base) = (rng.gen_range(0..haystack.len().min(length + 1)), Nucleotide::ALL[rng.gen_range(0..4)]);
+                match rng.gen_range(0..3) {
+                    0 => haystack[at] = base,
+                    1 => haystack.insert(at, base),
+                    _ => drop(haystack.remove(at)),
+                }
+            }
+            haystack.truncate(rng.gen_range(0..haystack.len() + 1).max(case % 40));
+            let expected = end_of(&haystack, &primer);
+            assert_eq!(PrimerPair::find_primer_end(&haystack, &primer), expected, "{primer:?} in {haystack:?}");
+            let (mut from_the_end, mut reversed) = (haystack.clone(), primer.clone());
+            from_the_end.reverse();
+            reversed.reverse();
+            assert_eq!(PrimerPair::find_primer_start_from_end(&from_the_end, &reversed), expected.map(|end| haystack.len() - end));
+            if expected.is_some() { found += 1 } else { lost += 1 }
+        }
+        assert!(found > 500 && lost > 500, "{found} found, {lost} not");
     }
 
     #[test]
