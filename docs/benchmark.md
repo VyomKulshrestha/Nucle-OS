@@ -102,8 +102,11 @@ On all reads of `cnr`, against ACOR's Table S1:
   two ends of a read. We have not run the C++ version, whose build
   downloads two other libraries, so that this is the reason rests on those
   notes.
-- Trellis BMA leaves 7.4 wrong bases per strand on strands 2,001 to 2,100
-  with ten reads each, where its authors' notebook shows 8.0.
+- Trellis BMA gives 70.6% on strands 2,001 to 3,000, where BBS's paper
+  reports 69.6% for it on all of them. With ten reads per strand it leaves
+  7.4 wrong bases per strand on strands 2,001 to 2,100, where its authors'
+  notebook shows 8.0. It needs about half an hour for 1,000 strands, so it was
+  not run on more.
 
 That ACOR and CPL agree is also the check on our own scoring.
 
