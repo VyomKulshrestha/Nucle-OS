@@ -1223,7 +1223,10 @@ fn run_cleanup() returns Void {
   stores and deletes needs both `confirm hardware` and `confirm
   physical_key`, so it fits neither ceiling, and the check sees through
   the functions a closure calls, including the closures those functions
-  bind themselves. A closure returned by a function, or bound to one
+  bind themselves. An `Ok(...)` or an enum's variant holds a closure to the
+  ceiling its type names, as a parameter does: `Ok(fn() -> Void { ... })` for a
+  `Result<Fn() -> Void confirm hardware, Str>`, or `run(make())`, where `make`
+  gives back a closure. A closure returned by a function, or bound to one
   through an unannotated `Fn` type, cannot be seen into, so it fits a
   ceiling only if the type it comes through declares one. A `Fn`
   parameter without a ceiling fits none either, passed on by name or

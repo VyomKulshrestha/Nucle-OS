@@ -127,7 +127,8 @@ about real (not simulated) stores instead.
 
 **Ceilings.** Binding a closure `c` into a slot with ceiling `k` (passing
 it to an annotated parameter, `let`-binding it with an annotated type, or
-putting it in an enum variant whose payload is a `Fn` type with a ceiling)
+putting it in an enum variant or an `Ok` whose payload is a `Fn` type with a
+ceiling)
 requires E(c) ⊆ allowed(k), where allowed(`hardware`) = {Synthesis,
 Sequencing}, allowed(`synthesis`) = {Synthesis}, allowed(`sequencing`) =
 {Sequencing} and allowed(`physical_key`) = {Destructive}, and requires every
@@ -136,7 +137,12 @@ parameter counts as every effect, not ∅: whatever closure a caller passes
 for it would run under `k`, so `c` fits only if it calls none. The checker
 reports `E-FN-EFFECT-ARG-MISMATCH` otherwise. Calling the parameter can
 then be trusted to stay within `k` without seeing the closure, because
-every closure that can reach it was checked where it was bound.
+every closure that can reach it was checked where it was bound. A value that is
+put together in place is held to its slot piece by piece: what an `Ok` holds to
+what the slot has there, each arm of a `match` to all of it, and an `Err`, which
+has no closure, to nothing. `nucle_lang/tests/closures_in_values.rs` puts
+closures with every effect through every ceiling, from 12 sources into 12 kinds
+of slot, and compares the checker with what is known of the closure there.
 
 The rules live in `nucle_lang/src/effects.rs` (`Walk`, which matches every
 form of expression and declaration with no catch-all arm, `Scope` and

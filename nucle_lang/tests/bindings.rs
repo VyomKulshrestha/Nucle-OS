@@ -114,8 +114,10 @@ fn an_arm_can_leave_out_what_the_binding_says() {
     );
     // The error side of another `Result` than the one matched on.
     does("fn act(r: Result<DnaFile, Str>) returns Result<Str, Str> {\n    let s: Result<Str, Str> = match r {\n        Ok(f) => Ok(\"kept\"),\n        Err(why) => Err(why),\n    }\n}\nlet x: Result<Str, Str> = act(store \"a.txt\" into a)\n", &["a/a.txt"]);
-    // It is for the arm and not for what the arm passes on.
-    let found = errors("fn takes(r: Result<DnaFile, Str>) returns Result<Str, Str> {\n    let s: Result<Str, Str> = Ok(\"x\")\n}\nfn act(p: Plan) returns Void {\n    let s: Result<Str, Str> = match p {\n        Retry => takes(Err(\"no\")),\n        _ => Ok(\"x\"),\n    }\n}\n");
+    // It is for the arm and not for what is in it: an argument goes by its
+    // parameter, and what is matched on by nothing.
+    does("fn takes(r: Result<DnaFile, Str>) returns Result<Str, Str> {\n    let s: Result<Str, Str> = Ok(\"x\")\n}\nfn act(p: Plan) returns Void {\n    let s: Result<Str, Str> = match p {\n        Retry => takes(Err(\"no\")),\n        _ => Ok(\"x\"),\n    }\n}\n", &[]);
+    let found = errors("fn act(p: Plan) returns Void {\n    let s: Result<Str, Str> = match p {\n        Retry => match Err(\"no\") { Ok(x) => Ok(\"y\"), Err(why) => Err(why) },\n        _ => Ok(\"x\"),\n    }\n}\n");
     assert!(found.iter().any(|e| e.starts_with("E-ERR-CONSTRUCTOR-AMBIGUOUS")), "{found:?}");
 }
 

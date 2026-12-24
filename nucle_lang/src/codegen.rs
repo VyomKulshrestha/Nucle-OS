@@ -138,8 +138,9 @@ fn observe(effect: Effect, confirmed: bool, target: String) {
 }
 
 /// `value` as bound into a slot of type `ty`: a closure entering a
-/// `Fn(...) -> T confirm ...` slot takes on that ceiling, and nothing at
-/// all in a `Pool<...>` slot is a pool that exists only while checking.
+/// `Fn(...) -> T confirm ...` slot takes on that ceiling, in an `Ok` too, and
+/// nothing at all in a `Pool<...>` slot is a pool that exists only while
+/// checking.
 fn bound_into(value: Value, ty: &TypeExpr) -> Value {
     match (value, ty) {
         (Value::Closure(mut closure), TypeExpr::Fn(_, _, Some(ceiling))) => {
@@ -147,6 +148,7 @@ fn bound_into(value: Value, ty: &TypeExpr) -> Value {
             Value::Closure(closure)
         }
         (Value::Unit, TypeExpr::Pool(_)) => Value::SimulatedPool,
+        (Value::Result(Ok(inner)), TypeExpr::Result(ok, _)) => Value::Result(Ok(Box::new(bound_into(*inner, ok)))),
         (value, _) => value,
     }
 }

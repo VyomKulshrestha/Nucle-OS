@@ -2532,11 +2532,41 @@ impl TypeChecker {
         if matches!(expr, Expr::StringLiteral(_)) && expected == Some(&TypeExpr::File) {
             return Some(TypeExpr::File);
         }
-        // The name of a pool stands for the pool.
-        if let (Expr::Variable(_), Some(TypeExpr::Pool(_))) = (expr, expected) {
-            return self.infer_pool_argument(expr, span).map(|pool| TypeExpr::Pool(pool.as_type()));
+        let result = |(ok, err)| TypeExpr::Result(Box::new(ok), Box::new(err));
+        match (expr, expected) {
+            // The name of a pool stands for the pool.
+            (Expr::Variable(_), Some(TypeExpr::Pool(_))) => self.infer_pool_argument(expr, span).map(|pool| TypeExpr::Pool(pool.as_type())),
+            // A closure is of the type that is expected if it takes and gives
+            // back the same. What it may do is `effects::check`'s to look at,
+            // which holds it to a ceiling there.
+            (_, Some(expected @ TypeExpr::Fn(params, returns, _))) => {
+                let ty = self.closure_or_value_type(expr, span)?;
+                let fits = matches!(&ty, TypeExpr::Fn(p, r, _) if p == params && r == returns);
+                Some(if fits { expected.clone() } else { ty })
+            }
+            (Expr::Ok(inner), Some(TypeExpr::Result(..))) => self.check_ok_expr(inner, expected, span).map(result),
+            (Expr::Err(inner), Some(TypeExpr::Result(..))) => self.check_err_expr(inner, expected, span).map(result),
+            (Expr::Match { .. }, Some(_)) => {
+                self.expected = expected.cloned();
+                self.check_match(expr, span)
+            }
+            _ => self.infer_value_type(expr, span),
         }
-        self.infer_value_type(expr, span)
+    }
+
+    /// The type of `expr` where a closure is expected: a literal, a name for
+    /// one, or what a call, a `?` or a `match` gives.
+    fn closure_or_value_type(&mut self, expr: &Expr, span: Span) -> Option<TypeExpr> {
+        match expr {
+            // Of a generic closure only the signature is compared: its own
+            // type parameters are the same if their names are.
+            Expr::Closure { params, return_type, .. } => Some(closure_type(params, return_type)),
+            Expr::Variable(name) => match self.closures.get(name) {
+                Some((_, params, returns)) => Some(TypeExpr::Fn(params.clone(), Box::new(returns.clone()), None)),
+                None => self.infer_value_type(expr, span),
+            },
+            _ => self.infer_value_type(expr, span),
+        }
     }
 
     /// Infers a value type for constructors and match arms: scalar
@@ -2984,7 +3014,11 @@ impl TypeChecker {
     /// `File` arguments as well as `Str`; every other shape is exact.
     fn check_value_argument(&mut self, expected: &TypeExpr, arg: &Expr, param_name: &str, span: Span) {
         let before = self.report.diagnostics.len();
-        let actual = self.argument_type(arg, span);
+        let actual = match (arg, expected) {
+            // With what the parameter says of it.
+            (Expr::Ok(_) | Expr::Err(_) | Expr::Match { .. }, TypeExpr::Result(..)) => self.infer_payload_type(arg, Some(expected), span),
+            _ => self.argument_type(arg, span),
+        };
         // A `Recovery` guarantee is supplied as a recovered pool: the
         // `Pool<Recovered>` bindings packages export as recovery profiles.
         let compatible = actual.as_ref().is_some_and(|actual| {
@@ -3069,29 +3103,18 @@ impl TypeChecker {
         }
     }
 
-    /// Validates one `Fn(...)`-typed argument -- either a bare
-    /// `Expr::Variable` naming an already-bound closure (looked up in
-    /// `self.closures`) or an inline `Expr::Closure` literal, whose body
-    /// `check_closures` checks -- against the parameter's
+    /// Validates one `Fn(...)`-typed argument -- the name of a closure, an
+    /// inline literal, whose body `check_closures` checks, or a call, a `?` or
+    /// a `match` that gives one -- against the parameter's
     /// declared signature. Reuses `E-ARG-TYPE-MISMATCH` for both "wrong
     /// signature" and "not a closure at all" -- the same code an ordinary
     /// mismatched argument already reports. A ceiling on the parameter is
     /// `effects::check`'s to enforce.
     fn check_fn_typed_arg(&mut self, expected_params: &[TypeExpr], expected_return: &TypeExpr, arg: &Expr, param_name: &str, span: Span) {
-        let actual = match arg {
-            // Only the signature matters for this structural comparison
-            // -- `type_params` is dropped. A generic closure argument's
-            // own `Var`s are compared by name via `PartialEq` (`Var("T")
-            // == Var("T")`), the same structural check that already lets
-            // two identically-named-but-independently-declared type
-            // parameters compare equal elsewhere in this file.
-            Expr::Variable(name) => self.closures.get(name).cloned().map(|(_, params, ret)| (params, ret)),
-            Expr::Closure { params, return_type, .. } => Some((params.iter().map(|p| p.ty.clone()).collect(), return_type.clone())),
-            _ => None,
-        };
-        match actual {
-            Some((actual_params, actual_return)) => {
-                if actual_params != expected_params || &actual_return != expected_return {
+        let before = self.report.diagnostics.len();
+        match self.closure_or_value_type(arg, span) {
+            Some(TypeExpr::Fn(actual_params, actual_return, _)) => {
+                if actual_params != expected_params || *actual_return != *expected_return {
                     self.report.error(span, "E-ARG-TYPE-MISMATCH", format!(
                         "argument for parameter '{}' expects Fn({}) -> {}, but got Fn({}) -> {}",
                         param_name,
@@ -3102,8 +3125,11 @@ impl TypeChecker {
                     ));
                 }
             }
-            None => {
-                self.report.error(span, "E-ARG-TYPE-MISMATCH", format!("argument for parameter '{}' must be a closure", param_name));
+            _ => {
+                // Unless what is wrong with it has been said.
+                if !self.report.has_errors_since(before) {
+                    self.report.error(span, "E-ARG-TYPE-MISMATCH", format!("argument for parameter '{}' must be a closure", param_name));
+                }
             }
         }
     }
