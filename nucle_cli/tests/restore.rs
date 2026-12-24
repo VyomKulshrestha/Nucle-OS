@@ -66,6 +66,27 @@ fn a_hedges_file_comes_back_from_reads_of_its_order_sheet() {
     assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("carried the primer sites given"));
 }
 
+/// The header of an earlier release does not name the files' primers. What
+/// that takes is said while it is done, and not on standard output.
+#[test]
+fn a_search_for_the_primers_of_files_is_announced() {
+    use nucle_vfs::syscall::{CodecKind, NucleOS};
+    let dir = scratch("old_header");
+    let mut os = NucleOS::new(4);
+    os.dna_write_with_codec("notes.txt", b"kept since", 2, CodecKind::Ternary).unwrap();
+    let mut header = os.archive_header();
+    header.files.iter_mut().for_each(|file| (file.primer, file.rs_parity) = (None, None));
+    let strands = os.pool.all_strands().into_iter().cloned().chain(header.to_strands().unwrap());
+    let fasta: String = strands.enumerate().map(|(i, strand)| format!(">{i}\n{strand}\n")).collect();
+    std::fs::write(dir.join("old.fasta"), fasta).unwrap();
+    let out = nucle().arg("--json").arg("restore").arg(dir.join("old.fasta")).arg("--out").arg(dir.join("out")).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("does not say which primers each file has") && said.contains("first 64 primer pairs for 1 file(s)"), "{said}");
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["files"][0]["restored"], true);
+}
+
 /// `restore` used to rebuild HEDGES files only.
 #[test]
 fn a_ternary_file_comes_back_from_reads_that_run_both_ways() {

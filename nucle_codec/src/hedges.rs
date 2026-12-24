@@ -369,15 +369,29 @@ impl HedgesCodec {
         if confidence.len() != consensus.len() {
             return self.decode_read(consensus);
         }
+        self.decode_with_costs(consensus, &self.costs_of(confidence))
+    }
+
+    /// The payload that explains a consensus best, whatever its checksum: of
+    /// strands that hold the same and were voted as one, which disagree in
+    /// the bases of their numbers and checksums. Not to be trusted by itself.
+    pub fn likeliest_payload(&self, consensus: &DnaStrand, confidence: &[f64]) -> Option<Vec<u8>> {
+        if confidence.len() != consensus.len() {
+            return None;
+        }
+        let (bits, _) = self.search(consensus.bases(), &self.costs_of(confidence), self.strand_len(), |_| true)?;
+        let bytes = bits_to_bytes(&bits);
+        Some(bytes[self.config.index_bytes..bytes.len() - 1].to_vec())
+    }
+
+    /// What it costs to call each base of a consensus wrong.
+    fn costs_of(&self, confidence: &[f64]) -> Vec<EditCosts> {
         let floor = CONSENSUS_ERROR_FLOOR;
-        let costs: Vec<EditCosts> = confidence
-            .iter()
-            .map(|&c| {
-                let wrong = (1.0 - c).clamp(floor, 0.5);
-                EditCosts::for_channel(wrong, wrong, 0.0).with_deletion(self.config.costs.deletion)
-            })
-            .collect();
-        self.decode_with_costs(consensus, &costs)
+        let cost = |&c: &f64| {
+            let wrong = (1.0 - c).clamp(floor, 0.5);
+            EditCosts::for_channel(wrong, wrong, 0.0).with_deletion(self.config.costs.deletion)
+        };
+        confidence.iter().map(cost).collect()
     }
 
     fn decode_with_costs(&self, read: &DnaStrand, costs: &[EditCosts]) -> Option<(u32, Vec<u8>)> {
@@ -621,6 +635,29 @@ mod tests {
             }
         }
         out
+    }
+
+    /// Strands with one payload, voted as one, disagree in the bases of their
+    /// number and checksum. The payload is what they agree on, whether the
+    /// number has two bytes or three.
+    #[test]
+    fn the_payload_of_strands_voted_as_one_is_found() {
+        let payload: Vec<u8> = (0..16).map(|i| 200 - 11 * i).collect();
+        for strands in [3, 70_000] {
+            let codec = HedgesCodec::new(HedgesConfig::default().numbering(strands));
+            let one = codec.strand_for(1, &payload);
+            let other = codec.strand_for(2, &payload);
+            // Half the reads for each, and one read more for the first.
+            let confidence: Vec<f64> = one.bases().iter().zip(other.bases()).map(|(a, b)| if a == b { 1.0 } else { 0.52 }).collect();
+            assert!(confidence.iter().filter(|&&c| c < 1.0).count() > 2);
+            let mut mixed = one.bases().to_vec();
+            let last = mixed.len() - 1;
+            // A checksum that is neither's.
+            mixed[last] = Nucleotide::ALL.into_iter().find(|&base| base != mixed[last] && base != mixed[last - 1]).unwrap();
+            let mut confidence = confidence;
+            confidence[last] = 0.52;
+            assert_eq!(codec.likeliest_payload(&DnaStrand::new(mixed), &confidence), Some(payload.clone()), "{strands} strands");
+        }
     }
 
     #[test]

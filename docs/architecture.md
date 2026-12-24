@@ -2592,19 +2592,45 @@ pair is whose. Older headers do not. A pool takes a new pair for every store,
 new versions and deleted files included, so for those the first 4,096 pairs
 are tried, where there were as many as files before, or 10, and the hash tells
 which file a pair's reads are. A pair's reads are not tried as a file if fewer
-than 1 in 8 starts as one of its strands does. The files with about as many
-strands as the reads are of go first.
+than 1 in 8 starts as one of its strands does. The three files whose strands
+are most like the reads', in number and length, go first, and the others when
+all pairs have been tried as those. What the reads give is worked out once for
+all files with the same number and lengths of strands, so another of them takes
+no more than decoding it and comparing its hash. 13,660 nanopore reads of a
+pool of 125 files took 429 seconds on four cores and take 85. All 125 come
+back, where 119 did. What is left is the time it takes to decode the reads,
+about 5 seconds of one core for a HEDGES file from 50 nanopore reads per
+strand. `restore` says on standard error what it is trying.
 
 **Which strand.** That depends on the codec:
 
 - HEDGES puts a strand's number in the strand, parity included. Reads sort
   themselves one by one where single reads decode (a trial of eight decides),
-  otherwise by the consensus of their clusters.
+  otherwise by the consensus of their clusters. Strands that hold the same 16
+  bytes differ only in the bases of the number, of the 12 bits after it and of
+  the checksum, by as few as 3 of 152, so noisy reads of them make one cluster.
+  A file of up to 16 bytes is one data strand, whose parity repeats it, and
+  blocks of zeros are alike too. If a file does not come back and a cluster has
+  more than 1.5 times a strand's share of the reads, its payload is put with
+  each number the file has, each read goes to the strand its two ends are
+  nearest to, and the strands are voted again, three times over.
 - Ternary and Yin-Yang data strands start with their number. Parity strands
   were said to have none, and these codecs were not restored for that reason,
   but it does not hold: a parity strand is a weighted sum of its stripe's data
   strands, symbol by symbol, so its first bases are the same sum of their
   numbers, whatever the file holds. That names it.
+  Yin-Yang strands of equal blocks differ in one base of their number, so they
+  are taken apart in the same way when a file does not come back. Zeros are the
+  limit: Yin-Yang writes them as `TATATA` all along, and nanopore reads lose and
+  gain bases there. Of 20 files of zeros, at 10 and 30 reads per strand, all
+  came back from Illumina reads; from nanopore reads, 5 and 8 of 100 bytes and
+  14 and 17 of 1,000 bytes did. Of the HEDGES files one of 80 did not. Ternary
+  and Fountain strands of equal blocks are unlike each other. The parity of a
+  ternary or Yin-Yang file with one data strand is that strand again. If one
+  vote of all the reads does not give the file, they are shared out among the
+  strands, and Reed-Solomon corrects what is wrong with some of the votes: 200
+  of 200 ternary files of 16 bytes come back from 6 nanopore reads per strand,
+  where 176 did.
 - A Fountain droplet starts with its seed. Its place among the droplets, which
   is what the parity is over, follows only when all of them were read. So the
   parity of a Fountain file corrects wrong droplets here and cannot replace

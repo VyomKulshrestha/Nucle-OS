@@ -6,7 +6,7 @@ use nucle_codec::base::DnaStrand;
 use nucle_ecc::realdata::parse_sequences;
 use nucle_hardware::order_sheet::Flanks;
 use nucle_index::primer::PrimerPair;
-use nucle_vfs::restore::restore_from_reads;
+use nucle_vfs::restore::restore_and_say;
 use crate::output_file::OutputFile;
 use std::path::{Component, Path, PathBuf};
 
@@ -20,7 +20,7 @@ pub fn cmd_restore(reads_path: &str, out: &str, force: bool, flank: Option<&str>
     // A run's reads are as large again.
     drop(text);
     let flanks = flank.map(|text| flank_pair(text).unwrap_or_else(|e| fail(e)));
-    let report = restore_from_reads(&reads, flanks.as_ref()).unwrap_or_else(|e| fail(e));
+    let report = restore_and_say(&reads, flanks.as_ref(), &|what| eprintln!("{what}")).unwrap_or_else(|e| fail(e));
 
     for why in &report.header_problems {
         eprintln!("Note: the reads hold another archive header, whose files are not listed: {why}");
