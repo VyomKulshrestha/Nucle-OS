@@ -282,3 +282,41 @@ fn a_new_tenant_is_called_what_every_system_can_call_a_folder() {
     }
     let _ = std::fs::remove_dir_all(&pool_dir);
 }
+
+/// Tenants that are new at the same moment, when neither has a folder yet for
+/// the other to be told of. Wherever the names are one folder, one of them gets
+/// it, and nobody sees a file of another's.
+#[test]
+fn new_tenants_in_two_spellings_at_once_do_not_share_a_pool() {
+    let pool_dir = scratch_dir("race_pool");
+    for round in 0..6 {
+        let _ = std::fs::remove_dir_all(&pool_dir);
+        std::fs::create_dir_all(&pool_dir).unwrap();
+        let spellings = ["race", "RACE", "Race", "rACE", "raCe", "RAce"];
+        let started: Vec<_> = spellings
+            .iter()
+            .enumerate()
+            .map(|(i, tenant)| {
+                let file = pool_dir.join(format!("of_{i}.txt"));
+                std::fs::write(&file, tenant).unwrap();
+                let mut store = Command::new(nucle_cli_bin());
+                store.arg("--pool-dir").arg(&pool_dir).args(["--tenant", tenant, "store"]).arg(&file);
+                (i, tenant, store.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn().unwrap())
+            })
+            .collect();
+        let mut stored = 0;
+        for (i, tenant, child) in started {
+            let done = child.wait_with_output().unwrap();
+            if done.status.success() {
+                let (ok, listed) = as_tenant(&pool_dir, tenant, &["list"]);
+                assert!(ok && listed.contains(&format!("of_{i}.txt")) && listed.matches("of_").count() == 1, "round {round}, {tenant}: {listed}");
+                stored += 1;
+            } else {
+                let said = String::from_utf8_lossy(&done.stderr);
+                assert!(said.contains("another spelling"), "round {round}, {tenant}: {said}");
+            }
+        }
+        assert!(stored > 0, "round {round}: nobody has the folder");
+    }
+    let _ = std::fs::remove_dir_all(&pool_dir);
+}

@@ -10,7 +10,27 @@
 
 use crate::output_dir::on_windows;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use unicode_normalization::UnicodeNormalization;
+
+/// The folder this command goes by, for [`confirm`].
+static FOLDER: OnceLock<PathBuf> = OnceLock::new();
+
+/// Looks again whether the folder that [`folder`] gave is the tenant's own, now
+/// that the command has opened the pool in it. Another one may have made it in
+/// between, for a tenant that was new as well.
+pub fn confirm() -> Result<(), String> {
+    FOLDER.get().map_or(Ok(()), |folder| confirm_at(folder))
+}
+
+fn confirm_at(folder: &Path) -> Result<(), String> {
+    let (Some(tenants), Some(name)) = (folder.parent(), folder.file_name().and_then(|name| name.to_str())) else { return Ok(()) };
+    let there = names_in(tenants)?;
+    if there.iter().any(|other| other == name) || !folder.exists() {
+        return Ok(());
+    }
+    Err(another_spelling(name, there.iter().filter(|other| fold(other) == fold(name))))
+}
 
 /// The folder of tenant `name`, which need not be there yet.
 pub fn folder(pool_dir: &Path, name: &str) -> Result<PathBuf, String> {
@@ -25,6 +45,7 @@ pub fn folder(pool_dir: &Path, name: &str) -> Result<PathBuf, String> {
     }
     let tenants = pool_dir.join("tenants");
     let folder = tenants.join(name);
+    let _ = FOLDER.set(folder.clone());
     let there = names_in(&tenants)?;
     if there.iter().any(|other| other == name) {
         return Ok(folder);
@@ -35,17 +56,21 @@ pub fn folder(pool_dir: &Path, name: &str) -> Result<PathBuf, String> {
         same.extend(real.file_name().map(|real| real.to_string_lossy().into_owned()));
     }
     if !same.is_empty() {
-        let listed: Vec<String> = same.iter().map(|other| shown(other, name)).collect();
-        return Err(format!(
-            "'{name}' is another spelling of tenant {}, and on some systems both are one folder: case, a dot or a space at the end and the way an \
-             accent is written make no difference there. Give the tenant's name as it is",
-            listed.join(" and ")
-        ));
+        return Err(another_spelling(name, same.iter()));
     }
     if on_windows(name).as_deref() != Some(name) {
         return Err(format!("no folder can be called '{}' on every system, and a pool can be moved to another. Choose a name without a dot or a space at the end and without control characters or any of < > : \" | ? *, that is not a device's such as NUL", name.escape_debug()));
     }
     Ok(folder)
+}
+
+fn another_spelling<'a>(name: &str, same: impl Iterator<Item = &'a String>) -> String {
+    let listed: Vec<String> = same.map(|other| shown(other, name)).collect();
+    format!(
+        "'{name}' is another spelling of tenant {}, and on some systems both are one folder: case, a dot or a space at the end and the way an \
+         accent is written make no difference there. Give the tenant's name as it is",
+        listed.join(" and ")
+    )
 }
 
 /// The tenants under a pool directory, sorted.
@@ -92,6 +117,22 @@ mod tests {
         for (a, b) in [("alice", "alicf"), ("a.b", "ab"), (".a", "a"), ("e", "\u{e9}"), ("a b", "ab")] {
             assert_ne!(fold(a), fold(b), "{a} {b}");
         }
+    }
+
+    /// Between the first look and the pool being open, the folder was made for
+    /// another new tenant. Where that is the same folder, it is not this one's.
+    #[test]
+    fn a_folder_made_meanwhile_for_another_spelling_is_noticed() {
+        let dir = std::env::temp_dir().join(format!("nucle_tenant_meanwhile_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ours = folder(&dir, "alice").unwrap();
+        assert_eq!(confirm_at(&ours), Ok(()), "it is not there yet");
+        std::fs::create_dir_all(dir.join("tenants").join("Alice")).unwrap();
+        let one_folder = ours.exists();
+        assert_eq!(confirm_at(&ours).is_err(), one_folder);
+        assert!(confirm_at(&ours).err().is_none_or(|why| why.contains("tenant 'Alice'")));
+        assert_eq!(confirm_at(&dir.join("tenants").join("Alice")), Ok(()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A short name is not in the list of the folder and opens it all the same.

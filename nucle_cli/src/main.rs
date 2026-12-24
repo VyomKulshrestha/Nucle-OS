@@ -1066,7 +1066,7 @@ fn try_open_pool(pool_dir: &std::path::Path, passphrase: Option<&str>) -> Result
         Some(p) => NucleOS::open_encrypted(pool_dir, MAX_FILES, p),
         None => NucleOS::open(pool_dir, MAX_FILES),
     };
-    match result {
+    match result.and_then(|os| tenant::confirm().map(|()| os)) {
         Ok(os) => {
             if let Some(notice) = os.recovery_notice() {
                 eprintln!("Warning: {}", notice);
@@ -1114,6 +1114,10 @@ fn change_pool_if<T>(pool: &PoolAt, failed: &str, nothing: &str, change: impl Fn
 /// The same for a command that has more to say of a failure.
 fn try_change_pool_if<T>(pool: &PoolAt, failed: &str, nothing: &str, change: impl FnOnce(&mut NucleOS) -> Result<(T, bool), String>) -> Result<T, String> {
     note_unused_passphrase(pool.dir, pool.passphrase);
+    let change = |os: &mut NucleOS| {
+        tenant::confirm()?;
+        change(os)
+    };
     let why = match nucle_vfs::update::update_if(*pool, change) {
         Ok(done) => {
             if let Some(notice) = done.recovery_notice {
