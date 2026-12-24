@@ -46,7 +46,7 @@ pub const LANGUAGE_VERSION: &str = "1.0";
 
 pub use ast::*;
 #[cfg(feature = "runtime")]
-pub use codegen::{execute_program, execute_test, take_run_trace, CompiledPlan, ExecutionReport, ObservedEffect, RunTrace};
+pub use codegen::{execute_program, execute_test, take_run_trace, Asked, CompiledPlan, ExecutionReport, ObservedEffect, RunTrace};
 pub use docgen::generate_docs;
 pub use formatter::{format_source, is_formatted, FormatError};
 pub use lexer::{Lexer, Token, TokenKind};

@@ -1244,7 +1244,9 @@ fn run_cleanup() returns Void {
   sequencing`), but hardware-request collection (`nucle hardware export`)
   never walks into a function or closure body: it runs a program that
   stores or deletes in one and asks for what happened, so ceilings don't
-  change what that pipeline sees.
+  change what that pipeline sees. A `synthesise` or a `sequence` that is not
+  the value of a `let` at the top level is not in the batch, and the command
+  says so, unless the files of the pool it asks for are.
 - **`nucle plan` lists what the real closure does**, not what its ceiling
   would allow.
 

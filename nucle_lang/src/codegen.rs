@@ -87,9 +87,29 @@ pub struct RunTrace {
     /// another enum with the name of the one in sight, if it did. The checker
     /// must have warned of it (`E-ENUM-NAME-CLASH`).
     pub wrong_enum: Option<(usize, String)>,
+    /// Every `synthesise` and `sequence` the run came to, in order. It does
+    /// nothing for one, so what a lab is asked for has to be read from here.
+    pub asked: Vec<Asked>,
+    /// The files a pipeline's `verify roundtrip` read back, by `<pool>/<name>`.
+    pub checked: Vec<String>,
     /// The statement that failed, if the run did: the one furthest in, in the
     /// function or closure it is in.
     pub failed_at: Option<Span>,
+}
+
+/// A `synthesise` or a `sequence` that ran.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Asked {
+    /// Index of the top-level declaration that was running, as for an
+    /// [`ObservedEffect`].
+    pub declaration: usize,
+    /// The line of the statement it is in.
+    pub line: usize,
+    /// `Synthesis` or `Sequencing`.
+    pub effect: Effect,
+    /// The pool, by the name it is declared under.
+    pub pool: String,
+    pub profile: Profile,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -111,6 +131,8 @@ pub struct ObservedEffect {
 thread_local! {
     static RUN_TRACE: std::cell::RefCell<RunTrace> = std::cell::RefCell::new(RunTrace::default());
     static CURRENT_DECLARATION: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The line of the statement that is running, the one furthest in.
+    static CURRENT_LINE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The ceilings of every closure call in progress, outermost first.
     static CEILINGS: std::cell::RefCell<Vec<FnEffectAnnotation>> = const { std::cell::RefCell::new(Vec::new()) };
     /// What `nucle explain` reports for each of the program's declarations.
@@ -430,17 +452,20 @@ fn eval_expr(
         // there is to know about them, and a placeholder stands for each
         // here. Of the two that would cost something on hardware no more is
         // done than to ask whether they may.
-        Expr::SynthesizePool { source, confirmed, .. } => of_hardware(Effect::Synthesis, *confirmed, format!("a synthesis of '{source}'")),
-        Expr::SequencePool { source, confirmed, .. } => of_hardware(Effect::Sequencing, *confirmed, format!("a sequencing of '{source}'")),
+        Expr::SynthesizePool { source, profile, confirmed } => of_hardware(Effect::Synthesis, resolve_pool(source, env).unwrap_or(source), *profile, *confirmed),
+        Expr::SequencePool { source, profile, confirmed } => of_hardware(Effect::Sequencing, resolve_pool(source, env).unwrap_or(source), *profile, *confirmed),
         Expr::SimulatePool { .. } | Expr::Number(_) | Expr::BinaryOp { .. } | Expr::Chain { .. } | Expr::Not(_) => EvalOutcome::Value(Value::Unit),
     }
 }
 
-fn of_hardware(effect: Effect, confirmed: bool, what: String) -> EvalOutcome {
-    match allowed(effect, confirmed, &what) {
-        Ok(()) => EvalOutcome::Value(Value::Unit),
-        Err(stop) => stop.into(),
+fn of_hardware(effect: Effect, pool: &str, profile: Profile, confirmed: bool) -> EvalOutcome {
+    let what = if effect == Effect::Synthesis { "a synthesis" } else { "a sequencing" };
+    if let Err(stop) = allowed(effect, confirmed, &format!("{what} of '{pool}'")) {
+        return stop.into();
     }
+    let asked = Asked { declaration: CURRENT_DECLARATION.with(|d| d.get()), line: CURRENT_LINE.with(|l| l.get()), effect, pool: pool.to_string(), profile };
+    RUN_TRACE.with(|t| t.borrow_mut().asked.push(asked));
+    EvalOutcome::Value(Value::Unit)
 }
 
 /// What a `store` or `delete` came to as a value: its failure is an `Err` the
@@ -899,6 +924,7 @@ fn exec_pipeline(pipeline: &PipelineDecl, env: &Names<Value>, sight: Sight<'_>, 
                     return Err(Failure::Err(format!("roundtrip verification failed for '{path}'")));
                 }
                 steps.push(format!("✓ verify roundtrip: '{path}' recovered exactly"));
+                RUN_TRACE.with(|t| t.borrow_mut().checked.push(path));
             }
             MirOp::PoolSchema { .. } | MirOp::ProbabilisticBind { .. } | MirOp::Retrieve { .. } | MirOp::Delete { .. } => {
                 unreachable!("a pipeline only stores and verifies")
@@ -1181,7 +1207,9 @@ fn exec_declaration(
     steps: &mut Vec<String>,
 ) -> Result<Option<Value>, Failure> {
     caught();
+    let around = CURRENT_LINE.with(|line| line.replace(decl.span().line));
     let outcome = exec_declaration_here(decl, env, sight, os, base_dir, steps);
+    CURRENT_LINE.with(|line| line.set(around));
     if outcome.is_err() {
         RUN_TRACE.with(|t| {
             t.borrow_mut().failed_at.get_or_insert(decl.span());

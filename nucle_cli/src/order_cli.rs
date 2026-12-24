@@ -99,7 +99,8 @@ fn order(args: &OrderArgs, passphrase: Option<&str>) -> Result<Order, String> {
     let sheet = OutputFile::new(&args.out, args.force);
     sheet.check()?;
     let tube = Tube::read(&args.pool.in_tube, passphrase)?;
-    let Stored { files, mut notes } = files_left_stored(&args.source)?;
+    let Stored { files, mut notes, besides } = files_left_stored(&args.source)?;
+    notes.extend(besides);
     let mut named = HashSet::new();
     for file in &files {
         let pool = file.name.split('/').next().unwrap_or_default();
@@ -358,6 +359,8 @@ pub struct Stored {
     pub files: Vec<StoredFile>,
     /// What the run did that leaves no file to order.
     pub notes: Vec<String>,
+    /// What the program asks of a lab besides, which no sheet holds.
+    pub besides: Vec<String>,
 }
 
 /// Runs the program at `path` as `nucle run` does, against pools in memory,
@@ -379,10 +382,17 @@ pub fn files_left_stored(path: &str) -> Result<Stored, String> {
     notes.extend(run.steps.iter().filter(|step| step.starts_with('✗')).map(|step| format!("failed in the run: {}", step.trim_start_matches('✗').trim())));
 
     // A real store must be on the sheet, deleted, or named above.
+    let trace = nucle_lang::take_run_trace();
     let mut last_effect = std::collections::BTreeMap::new();
-    for effect in nucle_lang::take_run_trace().effects {
+    let mut stored = std::collections::BTreeSet::new();
+    for effect in trace.effects {
+        if effect.effect == Effect::Synthesis {
+            stored.insert(effect.target.clone());
+        }
         last_effect.insert(effect.target, effect.effect);
     }
+    let gone = stored.into_iter().filter(|file| last_effect.get(file) == Some(&Effect::Destructive));
+    let mut besides: Vec<String> = gone.map(|file| format!("the program stores '{file}' and deletes it again, so it is not on the sheet")).collect();
 
     let mut current: Vec<&DnaFile> = os.catalog.list();
     // Primer pairs are handed out in order, so this is the order of storing.
@@ -419,7 +429,21 @@ pub fn files_left_stored(path: &str) -> Result<Stored, String> {
     if files.is_empty() {
         return Err("the program stores nothing to synthesize: no real file is left in its pools when it ends".to_string());
     }
-    Ok(Stored { files, notes })
+    // A `synthesise` asks for what its pool holds, which is on the sheet if the
+    // pool holds a file.
+    let on_the_sheet = |pool: &str| files.iter().any(|file| file.name.split_once('/').is_some_and(|(of, _)| of == pool));
+    for asked in trace.asked {
+        let note = match asked.effect {
+            Effect::Synthesis if on_the_sheet(&asked.pool) => continue,
+            Effect::Synthesis => format!("the `synthesise` of '{}' on line {} is not on the sheet: the pool holds no file when the program ends", asked.pool, asked.line),
+            _ => format!("the `sequence` of '{}' on line {} is left out: there is nothing to sequence before the order", asked.pool, asked.line),
+        };
+        if !besides.contains(&note) {
+            besides.push(note);
+        }
+    }
+    besides.extend(nucle_lang::hardware::of_tests(&plan.program).into_iter().map(|test| format!("{test} is not on the sheet")));
+    Ok(Stored { files, notes, besides })
 }
 
 /// The newest version of `file` that is not a simulation's.

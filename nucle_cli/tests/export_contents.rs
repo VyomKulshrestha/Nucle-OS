@@ -159,3 +159,86 @@ fn a_batch_without_strands_says_so() {
     assert_eq!(batch(&dir), ["Destructive cold/older.bin", "Synthesis cold/a.txt"]);
     assert!(stderr(&out).contains("does not hold all of the strands"), "{}", stderr(&out));
 }
+
+/// A `synthesise` in a function gave an empty batch and no word.
+#[test]
+fn synthesis_that_is_not_in_the_batch_is_named() {
+    let dir = scratch("synthesise");
+    const MAKE: &str = "synthesise cold via Twist confirm hardware";
+    let body = format!("{{\n    let n: Pool<Twist> = {MAKE}\n}}\n");
+    let takes = "fn takes(p: Pool<Twist>) returns Void { }\n";
+    for (program, line) in [
+        (format!("fn f() returns Void {body}let x: Void = f()\n"), 3),
+        (format!("let f: Fn() -> Void = fn() -> Void {body}let x: Void = f()\n"), 3),
+        ("fn f(p: Pool<Twist>) returns Void {\n    let n: Pool<Twist> = synthesise p via Twist confirm hardware\n}\nlet x: Void = f(cold)\n".to_string(), 3),
+        (format!("{takes}let x: Void = takes({MAKE})\n"), 3),
+        (format!("let r: Result<Pool<Twist>, Str> = Ok({MAKE})\n"), 2),
+        (format!("pool spare: DnaPool {{ codec: Hedges, redundancy: 3x, profile: IDT }}\nstore \"a.txt\" into spare\nfor f in files of spare {{\n    let n: Pool<Twist> = {MAKE}\n}}\n"), 5),
+    ] {
+        let out = export(&dir, &["a.txt"], &program);
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert!(!batch(&dir).iter().any(|request| request.contains("cold")), "{program}");
+        assert_eq!(stderr(&out).matches(&format!("the `synthesise` of 'cold' on line {line} is not in the batch")).count(), 1, "{}\n{program}", stderr(&out));
+    }
+    // One for a pool whose files are in the batch asks for nothing more.
+    let out = export(&dir, &["a.txt"], &format!("fn f() returns Void {body}store \"a.txt\" into cold\nlet x: Void = f()\n"));
+    assert_eq!(batch(&dir), ["Synthesis cold/a.txt"]);
+    assert!(!stderr(&out).contains("is not in the batch"), "{}", stderr(&out));
+    // One at the top level has a request.
+    let out = export(&dir, &[], &format!("let n: Pool<Twist> = {MAKE}\n"));
+    assert_eq!(batch(&dir), ["Synthesis n"]);
+    assert!(!stderr(&out).contains("is not in the batch"), "{}", stderr(&out));
+}
+
+/// Nor was anything said of a `test`, which no order is made for, or of a
+/// pipeline's check in a function.
+#[test]
+fn a_test_and_a_check_in_a_function_are_not_left_out_silently() {
+    let dir = scratch("tests");
+    for program in ["test \"t\" { store \"a.txt\" into cold }\n", "test \"t\" { let n: Pool<Twist> = synthesise cold via Twist confirm hardware }\nlet r: Result<DnaFile, Str> = store \"b.txt\" into cold\n"] {
+        let out = export(&dir, &["a.txt", "b.txt"], program);
+        assert!(stderr(&out).contains("what the test 't' stores, deletes or orders, which only `nucle test` does, is not in the batch"), "{}", stderr(&out));
+    }
+    let quiet = export(&dir, &[], "test \"t\" { assert 1 < 2 }\n");
+    assert!(!stderr(&quiet).contains("the test"), "{}", stderr(&quiet));
+    let out = export(&dir, &["a.txt"], "fn f() returns Void {\n    pipeline p { encode \"a.txt\" using Hedges, store into cold, verify roundtrip }\n}\nlet x: Void = f()\n");
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(batch(&dir), ["Pure cold/a.txt", "Synthesis cold/a.txt"]);
+}
+
+/// The batch asks for no copy to be made that is to be destroyed.
+#[test]
+fn a_file_that_is_deleted_again_is_named() {
+    let dir = scratch("again");
+    for delete in ["delete \"a.txt\" from cold confirm physical_key\n", "let gone: Result<Void, Str> = delete \"a.txt\" from cold confirm physical_key\n"] {
+        let out = export(&dir, &["a.txt", "b.txt"], &format!("store \"a.txt\" into cold\nstore \"b.txt\" into cold\n{delete}"));
+        assert_eq!(batch(&dir), ["Destructive cold/a.txt", "Synthesis cold/b.txt"]);
+        let said = stderr(&out);
+        assert!(said.contains("the program stores 'cold/a.txt' and deletes it again, so the batch asks for it to be destroyed and not to be made") && !said.contains("stores 'cold/b.txt'"), "{said}");
+    }
+    let out = export(&dir, &["a.txt"], "store \"a.txt\" into cold\ndelete \"a.txt\" from cold confirm physical_key\nstore \"a.txt\" into cold\n");
+    assert!(!stderr(&out).contains("deletes it again"), "{}", stderr(&out));
+}
+
+/// An order sheet holds the strands of files, and says what else the program
+/// asks for.
+#[test]
+fn an_order_sheet_names_what_it_does_not_hold() {
+    let dir = scratch("sheet");
+    let order = |program: &str| {
+        std::fs::write(dir.join("a.txt"), "a.txt").unwrap();
+        std::fs::write(dir.join("p.nsl"), format!("{POOL}{program}")).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_nucle-cli")).args(["hardware", "order", "p.nsl", "--vendor", "twist", "--out", "o.csv", "--force"]).current_dir(&dir).output().unwrap();
+        assert!(out.status.success(), "{}", stderr(&out));
+        stderr(&out)
+    };
+    let more = "pool spare: DnaPool { codec: Hedges, redundancy: 3x, profile: Twist }\nstore \"a.txt\" into cold\nlet s: Pool<Twist> = synthesise spare via Twist confirm hardware\nlet m: Pool<Twist> = synthesise cold via Twist confirm hardware\nlet r: Pool<Illumina> = sequence cold via Illumina confirm hardware\ntest \"t\" { store \"a.txt\" into spare }\n";
+    let said = order(more);
+    assert!(said.contains("the `synthesise` of 'spare' on line 4 is not on the sheet: the pool holds no file"), "{said}");
+    assert!(said.contains("the `sequence` of 'cold' on line 6 is left out") && said.contains("what the test 't' stores"), "{said}");
+    assert!(!said.contains("the `synthesise` of 'cold'"), "{said}");
+    let gone = order("store \"a.txt\" into cold\nstore \"p.nsl\" into cold\ndelete \"p.nsl\" from cold confirm physical_key\n");
+    assert!(gone.contains("the program stores 'cold/p.nsl' and deletes it again, so it is not on the sheet"), "{gone}");
+    let plain = order("store \"a.txt\" into cold\n");
+    assert!(!plain.contains("not on the sheet") && !plain.contains("left out"), "{plain}");
+}

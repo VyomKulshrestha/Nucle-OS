@@ -135,19 +135,7 @@ pub fn collect_hardware_requests(program: &Program) -> Vec<HardwareRequest> {
                 // A `pipeline { ..., verify roundtrip }` stage is a
                 // read-only QC check on top of the synthesis request before
                 // it -- again `Effect::Pure`, no `--confirm` needed.
-                MirOp::VerifyRoundtrip { file, pool } => {
-                    let file_name = crate::pool_path(&pool, &file);
-                    vec![HardwareRequest {
-                        effect: Effect::Pure,
-                        target: file_name.clone(),
-                        profile: None,
-                        confirmation: String::new(),
-                        detail: RequestType::Qc {
-                            file_name,
-                            checks: vec!["roundtrip".to_string()],
-                        },
-                    }]
-                }
+                MirOp::VerifyRoundtrip { file, pool } => vec![check_of(crate::pool_path(&pool, &file))],
                 MirOp::Delete {
                     file,
                     pool,
@@ -169,6 +157,16 @@ fn synthesis_of(file: String, profile: String) -> HardwareRequest {
         profile: Some(profile.clone()),
         confirmation: "hardware".into(),
         detail: RequestType::Synthesis { file_name: file, profile, strands: Vec::new() },
+    }
+}
+
+fn check_of(file_name: String) -> HardwareRequest {
+    HardwareRequest {
+        effect: Effect::Pure,
+        target: file_name.clone(),
+        profile: None,
+        confirmation: String::new(),
+        detail: RequestType::Qc { file_name, checks: vec!["roundtrip".to_string()] },
     }
 }
 
@@ -228,6 +226,20 @@ fn to_carry_out(steps: &[Option<Step>]) -> Vec<bool> {
     needed
 }
 
+/// The files that are stored and deleted again, so that nobody has to make
+/// them, by name.
+#[cfg(feature = "runtime")]
+fn made_for_nothing(steps: &[Option<Step>]) -> Vec<String> {
+    let mut last: std::collections::BTreeMap<&str, (bool, bool)> = std::collections::BTreeMap::new();
+    for Step { deletes, file } in steps.iter().flatten() {
+        let (stored, deleted) = last.entry(file).or_default();
+        *stored |= !deletes;
+        *deleted = *deletes;
+    }
+    let gone = last.into_iter().filter(|(_, (stored, deleted))| *stored && *deleted);
+    gone.map(|(file, _)| format!("the program stores '{file}' and deletes it again, so the batch asks for it to be destroyed and not to be made")).collect()
+}
+
 /// What a program asks of a lab.
 #[cfg(feature = "runtime")]
 #[derive(Debug, Clone, Default)]
@@ -265,7 +277,10 @@ pub fn requests_of_program(plan: &mut crate::codegen::CompiledPlan, base_dir: &s
     for (name, _) in hidden.iter().filter(|(_, effects)| has(*effects, Effect::Sequencing)) {
         batch.notes.push(format!("'{name}' has the effect Sequencing through a function or closure, which is not in the batch; write the `sequence` at the top level to export it"));
     }
+    batch.notes.extend(of_tests(&plan.program).into_iter().map(|test| format!("{test} is not in the batch")));
     if !hidden.iter().any(|(_, effects)| has(*effects, Effect::Synthesis) || has(*effects, Effect::Destructive)) {
+        let steps: Vec<Option<Step>> = lower_program(&plan.program).ops.iter().map(Step::of).collect();
+        batch.notes.extend(made_for_nothing(&steps));
         return Ok(batch);
     }
     let why = "the program stores or deletes in a `let`, a function or a loop";
@@ -278,9 +293,10 @@ pub fn requests_of_program(plan: &mut crate::codegen::CompiledPlan, base_dir: &s
 
     let written = |declaration: &Declaration| matches!(declaration, Declaration::Operation(_) | Declaration::Pipeline(_));
     let bindings = Program { declarations: plan.program.declarations.iter().filter(|d| !written(d)).cloned().collect() };
-    let checks = batch.requests.iter().filter(|r| matches!(r.detail, RequestType::Qc { .. })).cloned();
-    let mut requests: Vec<HardwareRequest> = collect_hardware_requests(&bindings).into_iter().chain(checks).collect();
-    let done = crate::codegen::take_run_trace().effects;
+    let trace = crate::codegen::take_run_trace();
+    let mut requests = collect_hardware_requests(&bindings);
+    requests.extend(trace.checked.into_iter().map(check_of));
+    let done = trace.effects;
     let steps: Vec<Option<Step>> = done
         .iter()
         .map(|done| match done.effect {
@@ -288,6 +304,7 @@ pub fn requests_of_program(plan: &mut crate::codegen::CompiledPlan, base_dir: &s
             Effect::Sequencing | Effect::Pure => None,
         })
         .collect();
+    batch.notes.extend(made_for_nothing(&steps));
     for (step, needed) in steps.iter().zip(to_carry_out(&steps)) {
         let Some(Step { deletes, file }) = step.as_ref().filter(|_| needed) else { continue };
         if *deletes {
@@ -306,8 +323,30 @@ pub fn requests_of_program(plan: &mut crate::codegen::CompiledPlan, base_dir: &s
         let profile = profile.ok_or_else(|| format!("'{file}' was stored into a pool the program does not declare"))?;
         requests.push(synthesis_of(file.clone(), profile));
     }
+    // A `synthesise` asks for what its pool holds, so the requests for the
+    // pool's files cover it. Of any other, only the value of a `let` at the top
+    // level has a request of its own.
+    for asked in trace.asked.iter().filter(|asked| asked.effect == Effect::Synthesis) {
+        let of_its_own = matches!(&plan.program.declarations[asked.declaration], Declaration::Let(binding) if matches!(binding.expr, Expr::SynthesizePool { .. }));
+        let covered = requests.iter().any(|r| {
+            matches!(r.detail, RequestType::Synthesis { .. }) && r.profile == Some(asked.profile.to_string()) && r.target.split_once('/').is_some_and(|(pool, _)| pool == asked.pool)
+        });
+        let note = format!("the `synthesise` of '{}' on line {} is not in the batch; write it at the top level, as the value of a `let`, to export it", asked.pool, asked.line);
+        if !of_its_own && !covered && !batch.notes.contains(&note) {
+            batch.notes.push(note);
+        }
+    }
     batch.requests = requests;
     Ok(batch)
+}
+
+/// What each `test` of `program` asks for that has something to: `nucle test`
+/// alone runs one, so it is in no order.
+#[cfg(feature = "runtime")]
+pub fn of_tests(program: &Program) -> Vec<String> {
+    let summary = crate::effects::effect_summary(program).declarations;
+    let asks = summary.into_iter().filter(|decl| decl.kind == "test" && !decl.effects.is_empty());
+    asks.map(|test| format!("what the test '{}' stores, deletes or orders, which only `nucle test` does,", test.name)).collect()
 }
 
 /// Takes every `decode reads` statement out of `program` and says how many
