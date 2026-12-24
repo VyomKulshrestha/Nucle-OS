@@ -145,11 +145,19 @@ fn compare_with_plan(source: &str, trace: &RunTrace, finished: bool) -> (bool, O
         .collect();
     let shown = || plan.steps.iter().map(|step| format!("\n      {step}")).collect::<String>();
     let ran: Vec<String> = trace.effects.iter().map(|seen| format!("{} {}", if seen.effect == Effect::Destructive { "delete" } else { "store" }, seen.target)).collect();
-    // A loop over files that only the run knows is one step for all of them,
-    // and a call that may repeat itself for ever is shown twice at most.
+    // A loop over files that only the run knows is one step for all of them.
+    // A call that may repeat itself for ever is shown twice at most, and a note
+    // says what kinds of operation that leaves out.
     let for_each = |op: &str| steps.iter().any(|(_, step, _)| step.split_once("(each file in").is_some_and(|(before, _)| op.starts_with(before)));
     let loops = steps.iter().any(|(_, step, _)| step.contains("(each file in"));
-    let abridged = loops || plan.optimiser_notes.iter().any(|note| ["only once", "leaves out", "calls in one another"].iter().any(|part| note.contains(part)));
+    let left_out: Vec<&str> = plan.optimiser_notes.iter().filter_map(|note| note.split_once("what it leaves out ")).map(|(_, may)| may).collect();
+    let abridged = loops || !left_out.is_empty();
+    // Even then an operation is in some line, a delete above all: a note is no
+    // place to learn of one.
+    let accounted_for = |op: &str| {
+        let kind = op.split(' ').next().unwrap();
+        (loops || left_out.iter().any(|may| may.contains(kind))) && (steps.iter().any(|(_, step, _)| step == op) || for_each(op))
+    };
 
     let mut worked: HashMap<usize, bool> = HashMap::new();
     let mut all_worked = true;
@@ -168,7 +176,7 @@ fn compare_with_plan(source: &str, trace: &RunTrace, finished: bool) -> (bool, O
             }
             // What did not get as far as the pool can be told otherwise there.
             None if !this_worked && !ran.contains(op) => {}
-            None if abridged && (steps.iter().any(|(_, step, _)| step == op) || for_each(op)) => {}
+            None if accounted_for(op) => {}
             None => return (false, Some(format!("`{op}` ran and is not in the plan, not there in order, or under a condition that was not met:\n    ran {:?}\n    plan:{}", trace.attempts, shown()))),
         }
         all_worked &= this_worked;

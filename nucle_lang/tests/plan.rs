@@ -153,5 +153,56 @@ fn a_plan_ends() {
         .collect();
     let source = format!("{POOLS}{web}let x: Result<DnaFile, Str> = f0(store \"a.txt\" into hot)\n");
     let plan = compile_for_simulation(&source).unwrap();
-    assert!(plan.optimiser_notes.iter().any(|note| note.contains("leaves out what comes after")), "{:?}", plan.optimiser_notes);
+    assert!(plan.optimiser_notes.iter().any(|note| note.contains("follows no more than 20000 calls; what it leaves out may store")), "{:?}", plan.optimiser_notes);
+}
+
+/// The notes of the plan of `source` on what it does not list.
+fn left_out(source: &str) -> Vec<String> {
+    let notes = compile_for_simulation(&format!("{POOLS}{source}")).unwrap().optimiser_notes;
+    notes.into_iter().filter(|note| !note.starts_with("optimiser raised")).collect()
+}
+
+const WIPES: &str = "fn quiet() returns Void { }\nfn wipe() returns Void {\n    delete \"a.txt\" from hot confirm physical_key\n}\n";
+
+/// A closure that called a function of its own name from an arm was taken for
+/// one that calls itself, and what the function did was left out.
+#[test]
+fn a_function_with_the_name_of_the_closure_that_calls_it_is_followed() {
+    let source = format!("{WIPES}let wipe: Fn() -> Void = fn() -> Void {{\n    let x: Void = match (store \"a.txt\" into hot) {{\n        Ok(wipe) => wipe(),\n        Err(why) => quiet(),\n    }}\n}}\nlet x: Void = wipe()\n");
+    lists(&source, &["store a.txt into hot", "if `store a.txt into hot` succeeds: delete a.txt from hot"]);
+    assert!(left_out(&source).is_empty(), "{:?}", left_out(&source));
+}
+
+/// Closures from one literal were taken for the same one, whatever each had
+/// captured.
+#[test]
+fn closures_from_one_literal_are_told_apart_by_what_they_captured() {
+    // One calls the other from an arm.
+    let source = format!("{WIPES}fn tries(k: Fn() -> Void) returns Fn() -> Void {{\n    let c: Fn() -> Void = fn() -> Void {{\n        let x: Void = match (store \"b.txt\" into hot) {{\n            Ok(f) => k(),\n            Err(why) => quiet(),\n        }}\n    }}\n}}\nlet c: Fn() -> Void = fn() -> Void {{\n    let x: Void = wipe()\n}}\nlet one: Fn() -> Void = tries(c)\nlet two: Fn() -> Void = tries(one)\nlet k: Fn() -> Void = tries(two)\nlet x: Void = k()\n");
+    let works = "if `store b.txt into hot` succeeds: ";
+    lists(&source, &["store b.txt into hot", &format!("{works}store b.txt into hot"), &format!("{works}{works}store b.txt into hot"), &format!("{works}{works}{works}delete a.txt from hot")]);
+    assert!(left_out(&source).is_empty(), "{:?}", left_out(&source));
+    // A store decides which of two is called.
+    let source = format!("{WIPES}fn wraps(k: Fn() -> Void) returns Fn() -> Void {{\n    let c: Fn() -> Void = fn() -> Void {{\n        let x: Void = k()\n    }}\n}}\nlet none: Fn() -> Void = fn() -> Void {{ }}\nlet wipes: Fn() -> Void = fn() -> Void {{\n    let x: Void = wipe()\n}}\nlet one: Fn() -> Void = wraps(none)\nlet two: Fn() -> Void = wraps(wipes)\nlet c: Fn() -> Void = match (store \"a.txt\" into hot) {{\n    Ok(f) => one,\n    Err(why) => two,\n}}\nlet x: Void = c()\n");
+    lists(&source, &["store a.txt into hot", "if `store a.txt into hot` fails: delete a.txt from hot"]);
+}
+
+/// Whatever a plan does not list, a note says what kind of thing it may be, as
+/// `nucle explain` has it for the declaration.
+#[test]
+fn a_note_names_the_effects_of_what_is_left_out() {
+    let repeats = |also: &str| format!("fn maybe(r: Result<DnaFile, Str>) returns Result<DnaFile, Str> {{\n{also}    let s: Result<DnaFile, Str> = match r {{\n        Ok(f) => Ok(f),\n        Err(why) => maybe(store \"b.txt\" into hot),\n    }}\n}}\nlet r: Result<DnaFile, Str> = maybe(store \"a.txt\" into hot)\n");
+    let shown = "the plan shows a call of 'maybe' that can repeat itself only once";
+    assert_eq!(left_out(&repeats("")), [format!("{shown}; what it leaves out may store")]);
+    assert_eq!(left_out(&repeats("    let gone: Result<Void, Str> = delete \"c.txt\" from hot confirm physical_key\n")), [format!("{shown}; what it leaves out may delete and store")]);
+    // More closures than the plan tells apart: it said nothing. The checker does
+    // not see into one that a call gives, which may do anything.
+    let choices: String = (1..70).map(|i| format!("let k{i}: Fn() -> Void = match (store \"{i}.txt\" into hot) {{\n    Ok(f) => stores{i}(),\n    Err(why) => k{},\n}}\n", i - 1)).collect();
+    let makers: String = (1..70).map(|i| format!("fn stores{i}() returns Fn() -> Void {{\n    let c: Fn() -> Void = fn() -> Void {{\n        store \"{i}.txt\" into cold\n    }}\n}}\n")).collect();
+    let source = format!("{WIPES}{makers}let k0: Fn() -> Void = fn() -> Void {{\n    let x: Void = wipe()\n}}\n{choices}let x: Void = k69()\n");
+    assert_eq!(left_out(&source), ["the plan cannot tell what a call of 'k69' runs; what it leaves out may delete, store and sequence"]);
+    // An `Err` holds a message, so a call by its name is of the function.
+    let source = format!("{WIPES}let x: Void = match (store \"a.txt\" into hot) {{\n    Ok(f) => quiet(),\n    Err(wipe) => wipe(),\n}}\n");
+    lists(&source, &["store a.txt into hot", "if `store a.txt into hot` fails: delete a.txt from hot"]);
+    assert!(left_out(&source).is_empty(), "{:?}", left_out(&source));
 }

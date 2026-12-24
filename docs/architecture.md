@@ -588,6 +588,16 @@ what it did: every operation is in the plan, in order, and not under a condition
 that was not met, and where everything worked the steps that hang on nothing
 else are exactly what ran.
 
+A plan has to end where the program might not, so a call that comes to itself
+again from an arm that may not run is listed once. Two calls are the same if they
+run the same code with the same arguments and, for a closure, everything it
+captured is the same: a closure may have the name of the function it calls, and
+two from one literal can do different things. Wherever a call is not followed, a
+note says why and what the part left out may do, for example `the plan shows a
+call of 'maybe' that can repeat itself only once; what it leaves out may delete
+and store`. The effects in it are the checker's, for the whole top-level
+declaration, so they hold even where the plan is wrong about the call.
+
 This is also why no cycle-guard machinery was needed for *mutual*
 recursion between closures: capture only ever sees bindings from *before*
 the literal's own position, so two independently-`let`-bound closures can

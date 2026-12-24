@@ -1,12 +1,13 @@
 //! Simulation backend for NucleScript programs.
 
 use crate::ast::*;
-use crate::effects::{function_table, FunctionTable};
+use crate::effects::{effect_summary, function_table, EffectSet, EffectSummary, FunctionTable};
 use crate::middle::{lower_pipeline, lower_program, query_to_mir_search, redundancy_written, MirOp};
 use crate::names::{self, first_name, Callee, Names, MAX_CALL_DEPTH};
 use crate::stored_name::stored_name;
 use crate::typeck::TypeReport;
-use std::collections::{BTreeMap, HashMap};
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -93,6 +94,9 @@ pub fn compile_simulation(program: Program, type_report: TypeReport) -> Simulati
     let mut simulated = mir.ops.into_iter().filter(|op| matches!(op, MirOp::ProbabilisticBind { .. })).peekable();
     let functions = function_table(&program);
     let mut planner = Planner {
+        program: &program,
+        at: 0,
+        explained: OnceCell::new(),
         functions: &functions,
         pools: program.declarations.iter().filter_map(|decl| if let Declaration::Pool(pool) = decl { Some((pool.name.as_str(), pool)) } else { None }).collect(),
         steps: Vec::new(),
@@ -106,7 +110,8 @@ pub fn compile_simulation(program: Program, type_report: TypeReport) -> Simulati
         files: Some(BTreeMap::new()),
     };
     let mut scope = Names::new();
-    for declaration in &program.declarations {
+    for (at, declaration) in program.declarations.iter().enumerate() {
+        planner.at = at;
         if let Declaration::Pool(pool) = declaration {
             planner.step(SimulationStep::Pool { name: pool.name.clone(), profile: pool.profile.to_string(), redundancy: pool.redundancy });
         }
@@ -144,14 +149,21 @@ const MAX_DEPTH_FOLLOWED: usize = 400;
 /// has all that can run, in the order it would, and if every store and delete
 /// works, the steps that hang on nothing else are exactly what runs.
 /// Scopes and what a call reaches are the interpreter's own rules (`names`).
+///
+/// Where it does not follow a call, a note says so, and names what the checker
+/// says the declaration at hand may do (see [`Planner::leaves_out`]).
 struct Planner<'p> {
+    program: &'p Program,
+    /// The number of the declaration at hand.
+    at: usize,
+    /// What the checker says each declaration may do, once that is asked for.
+    explained: OnceCell<EffectSummary>,
     functions: &'p FunctionTable,
     pools: HashMap<&'p str, &'p PoolDecl>,
     steps: Vec<SimulationStep>,
     notes: Vec<String>,
-    /// The calls being followed, outermost first, by callee and what is known
-    /// of the arguments.
-    calls: Vec<(&'p str, Vec<String>)>,
+    /// The calls being followed, outermost first.
+    calls: Vec<Call<'p>>,
     followed: usize,
     /// The expressions around the one at hand, across calls.
     depth: usize,
@@ -215,6 +227,10 @@ enum Held<'p> {
     /// The `Result` of an operation: this if it works.
     Attempt(Cause, Rc<Held<'p>>),
     Either(Rc<Choice<'p>>),
+    /// Nothing a plan goes by, and no closure: what an `Err` says, a pool that
+    /// exists only while checking, or nothing at all.
+    Other,
+    /// Anything, a closure too.
     Unknown,
 }
 
@@ -224,7 +240,7 @@ impl<'p> Held<'p> {
         if size > MAX_CHOICES {
             return Held::Unknown;
         }
-        if worked.key() == failed.key() {
+        if same(&worked, &failed) {
             return worked;
         }
         Held::Either(Rc::new(Choice { cause, worked, failed, size }))
@@ -251,20 +267,79 @@ impl<'p> Held<'p> {
             _ => Some(Held::Unknown),
         }
     }
+}
 
-    /// What is known of it, to tell whether two calls are the same.
-    fn key(&self) -> String {
-        match self {
-            Held::Text(path) => format!("{path:?}"),
-            Held::Stored(name, simulated) => format!("stored {name:?} {simulated}"),
-            Held::Pool(pool) => format!("pool {}", pool.name),
-            Held::Closure(closure) => format!("{:p}", closure.body),
-            Held::Variant(variant, None) => variant.to_string(),
-            Held::Variant(variant, Some(payload)) => format!("{variant}({})", payload.key()),
-            Held::Attempt(_, held) => format!("{}?", held.key()),
-            Held::Either(choice) => format!("({} or {})", choice.worked.key(), choice.failed.key()),
-            Held::Unknown => "?".to_string(),
+/// Whether two values are the same as far as the plan knows them. What the
+/// `Result` of an operation hangs on does not count: a function that tries
+/// again with a new one each time could go on for ever.
+///
+/// Two closures are the same if their code is and all they have captured is.
+/// Neither the name one goes by nor the place it is written says that: a
+/// function gives a new one, with what it was passed, each time it is called.
+fn same(one: &Held, other: &Held) -> bool {
+    let mut left = vec![(one, other)];
+    // Closures that hold closures can share those among them.
+    let mut looked_at = HashSet::new();
+    while let Some(pair) = left.pop() {
+        let alike = match pair {
+            (Held::Text(a), Held::Text(b)) => a == b,
+            (Held::Stored(a, simulated), Held::Stored(b, other)) => a == b && simulated == other,
+            (Held::Pool(a), Held::Pool(b)) => a.name == b.name,
+            (Held::Closure(a), Held::Closure(b)) => {
+                Rc::ptr_eq(a, b)
+                    || !looked_at.insert((Rc::as_ptr(a), Rc::as_ptr(b)))
+                    || a.same_code(b)
+                        && a.scope.unlike(&b.scope).into_iter().all(|name| match (a.scope.get(name), b.scope.get(name)) {
+                            (Some(a), Some(b)) => {
+                                left.push((a, b));
+                                true
+                            }
+                            (a, b) => a.is_none() && b.is_none(),
+                        })
+            }
+            (Held::Variant(a, None), Held::Variant(b, None)) => a == b,
+            (Held::Variant(a, Some(with)), Held::Variant(b, Some(other))) => {
+                left.push((with, other));
+                a == b
+            }
+            (Held::Attempt(_, a), Held::Attempt(_, b)) => {
+                left.push((a, b));
+                true
+            }
+            (Held::Either(a), Held::Either(b)) => {
+                left.extend([(&a.worked, &b.worked), (&a.failed, &b.failed)]);
+                true
+            }
+            (Held::Other, Held::Other) | (Held::Unknown, Held::Unknown) => true,
+            _ => false,
+        };
+        if !alike {
+            return false;
         }
+    }
+    true
+}
+
+/// A call the plan is following: of what, and with which arguments.
+struct Call<'p> {
+    of: Body<'p>,
+    passed: Vec<Held<'p>>,
+}
+
+enum Body<'p> {
+    /// The program has one function of a name.
+    Function(&'p str),
+    Closure(Rc<Literal<'p>>),
+}
+
+impl Call<'_> {
+    fn is(&self, other: &Self) -> bool {
+        let same_body = match (&self.of, &other.of) {
+            (Body::Function(one), Body::Function(other)) => one == other,
+            (Body::Closure(one), Body::Closure(other)) => same(&Held::Closure(one.clone()), &Held::Closure(other.clone())),
+            (Body::Function(_), Body::Closure(_)) | (Body::Closure(_), Body::Function(_)) => false,
+        };
+        same_body && self.passed.len() == other.passed.len() && self.passed.iter().zip(&other.passed).all(|(one, other)| same(one, other))
     }
 }
 
@@ -276,10 +351,44 @@ struct Literal<'p> {
     scope: Names<Held<'p>>,
 }
 
+impl Literal<'_> {
+    fn same_code(&self, other: &Self) -> bool {
+        let one = std::ptr::eq(self.body, other.body) || self.body == other.body;
+        one && self.own == other.own && self.params == other.params && self.return_type == other.return_type
+    }
+}
+
 impl<'p> Planner<'p> {
+    /// Notes that the plan does not follow something, and what the part it
+    /// leaves out may do. That is the checker's word on the whole declaration
+    /// and not the plan's on the call, so it holds whatever the plan got wrong
+    /// about the call.
+    fn leaves_out(&mut self, why: String) {
+        let summary = self.explained.get_or_init(|| effect_summary(self.program));
+        let may = summary.declarations.get(self.at).map_or(EffectSet::all(), |decl| decl.effects);
+        let kinds: Vec<&str> = may
+            .kinds()
+            .map(|effect| match effect {
+                Effect::Destructive => "delete",
+                Effect::Synthesis => "store",
+                Effect::Sequencing => "sequence",
+                Effect::Pure => "do nothing",
+            })
+            .collect();
+        let may = match &kinds[..] {
+            [] => "has no effect".to_string(),
+            [one] => format!("may {one}"),
+            [first @ .., last] => format!("may {} and {last}", first.join(", ")),
+        };
+        let note = format!("{why}; what it leaves out {may}");
+        if !self.notes.contains(&note) {
+            self.notes.push(note);
+        }
+    }
+
     /// What the last `let` of `body` holds.
     fn block(&mut self, body: &'p [Declaration], scope: &mut Names<Held<'p>>) -> Held<'p> {
-        let mut last = Held::Unknown;
+        let mut last = Held::Other;
         for decl in body {
             if let Some(held) = self.declaration(decl, scope) {
                 last = held;
@@ -407,7 +516,7 @@ impl<'p> Planner<'p> {
                 },
                 Held::Attempt(cause, inner) => match side(cause) {
                     Some(true) => Held::Variant("Ok", Some(inner.clone())),
-                    Some(false) => Held::Variant("Err", Some(Rc::new(Held::Unknown))),
+                    Some(false) => Held::Variant("Err", Some(Rc::new(Held::Other))),
                     None => return held,
                 },
                 _ => return held,
@@ -447,17 +556,17 @@ impl<'p> Planner<'p> {
             Expr::StringLiteral(text) => Held::Text(text.clone()),
             Expr::Variable(name) => match scope.get(name) {
                 Some(held) => held.clone(),
-                None => self.pools.get(name.as_str()).map_or(Held::Unknown, |pool| Held::Pool(pool)),
+                None => self.pools.get(name.as_str()).map_or(Held::Other, |pool| Held::Pool(pool)),
             },
             Expr::StoreExpr(op) => self.store(op, scope),
             Expr::DeleteExpr(op) => self.delete(op, scope),
             Expr::RetrieveExpr(op) => {
                 self.retrieve(op, scope);
-                Held::Unknown
+                Held::Other
             }
             Expr::Try(inner) => {
                 let held = self.expr(inner, scope);
-                self.settled(&held).unwrapped().unwrap_or(Held::Unknown)
+                self.settled(&held).unwrapped().unwrap_or(Held::Other)
             }
             Expr::Ok(inner) => Held::Variant("Ok", Some(Rc::new(self.expr(inner, scope)))),
             Expr::Err(inner) => Held::Variant("Err", Some(Rc::new(self.expr(inner, scope)))),
@@ -478,19 +587,19 @@ impl<'p> Planner<'p> {
                 terms.iter().for_each(|term| {
                     self.expr(term, scope);
                 });
-                Held::Unknown
+                Held::Other
             }
             Expr::BinaryOp { left, right, .. } => {
                 self.expr(left, scope);
                 self.expr(right, scope);
-                Held::Unknown
+                Held::Other
             }
             Expr::Not(inner) => {
                 self.expr(inner, scope);
-                Held::Unknown
+                Held::Other
             }
             // Pools that exist only while checking, and numbers.
-            Expr::SimulatePool { .. } | Expr::SynthesizePool { .. } | Expr::SequencePool { .. } | Expr::Number(_) => Held::Unknown,
+            Expr::SimulatePool { .. } | Expr::SynthesizePool { .. } | Expr::SequencePool { .. } | Expr::Number(_) => Held::Other,
         }
     }
 
@@ -500,22 +609,22 @@ impl<'p> Planner<'p> {
         let find = |variant: &str| arms.iter().find(|arm| arm.variant.as_deref() == Some(variant)).or_else(|| arms.iter().find(|arm| arm.variant.is_none()));
         match self.settled(looked_at) {
             Held::Variant(variant, payload) => {
-                let Some(arm) = find(variant) else { return Held::Unknown };
+                let Some(arm) = find(variant) else { return Held::Other };
                 let payload = payload.as_ref().map(|held| (**held).clone());
                 self.expr(&arm.body, &names::in_arm(scope, arm, payload))
             }
             Held::Attempt(cause, held) => {
-                let (Some(ok), Some(err)) = (find("Ok"), find("Err")) else { return Held::Unknown };
+                let (Some(ok), Some(err)) = (find("Ok"), find("Err")) else { return Held::Other };
                 if std::ptr::eq(ok, err) {
-                    return self.expr(&ok.body, &names::in_arm(scope, ok, Some(Held::Unknown)));
+                    return self.expr(&ok.body, &names::in_arm(scope, ok, Some(Held::Other)));
                 }
-                let (mut worked, mut failed) = (Held::Unknown, Held::Unknown);
+                let (mut worked, mut failed) = (Held::Other, Held::Other);
                 // In the order they are written.
                 for arm in arms {
                     if std::ptr::eq(arm, ok) {
                         worked = self.on(Side::Of(cause.clone(), true), |planner| planner.expr(&arm.body, &names::in_arm(scope, arm, Some((*held).clone()))));
                     } else if std::ptr::eq(arm, err) {
-                        failed = self.on(Side::Of(cause.clone(), false), |planner| planner.expr(&arm.body, &names::in_arm(scope, arm, Some(Held::Unknown))));
+                        failed = self.on(Side::Of(cause.clone(), false), |planner| planner.expr(&arm.body, &names::in_arm(scope, arm, Some(Held::Other))));
                     }
                 }
                 Held::either(cause, worked, failed)
@@ -546,35 +655,38 @@ impl<'p> Planner<'p> {
     fn call_here(&mut self, name: &'p str, passed: &[Held<'p>], scope: &Names<Held<'p>>) -> Held<'p> {
         let held = match scope.get(name) {
             Some(Held::Closure(closure)) => names::Held::Closure(closure),
+            // The function of that name, if this is no closure.
+            Some(Held::Unknown) => {
+                self.leaves_out(format!("the plan cannot tell what a call of '{}' runs", first_name(name)));
+                names::Held::NoClosure
+            }
             _ => names::Held::NoClosure,
         };
-        let (body, returns, mut inside) = match names::callee(name, held, self.functions) {
+        let (of, body, returns, mut inside) = match names::callee(name, held, self.functions) {
             Callee::Closure(closure) | Callee::Either(closure, _) => {
                 let itself = closure.own.map(|own| (own, Held::Closure(closure.clone())));
-                (closure.body, closure.return_type, names::in_closure(&closure.scope, itself, closure.params, passed.iter().cloned()))
+                (Body::Closure(closure.clone()), closure.body, closure.return_type, names::in_closure(&closure.scope, itself, closure.params, passed.iter().cloned()))
             }
-            Callee::Function(func) => (&func.body[..], &func.return_type, names::in_function(&func.params, passed.iter().cloned())),
+            Callee::Function(func) => (Body::Function(name), &func.body[..], &func.return_type, names::in_function(&func.params, passed.iter().cloned())),
             Callee::Nothing => return Held::Unknown,
         };
         // One that comes to itself again, with the same arguments, from an arm
         // that may not run could do so for ever, and has been shown. One that
         // is sure to ends where a run does.
-        let call = (name, passed.iter().map(Held::key).collect());
-        let limit = if self.unsure && self.calls.contains(&call) {
+        let call = Call { of, passed: passed.to_vec() };
+        let limit = if self.unsure && self.calls.iter().any(|before| before.is(&call)) {
             Some(format!("the plan shows a call of '{}' that can repeat itself only once", first_name(name)))
         } else if self.calls.len() >= MAX_CALL_DEPTH {
             Some(format!("the plan stops at {MAX_CALL_DEPTH} calls in one another, as a run does"))
         } else if self.followed >= MAX_CALLS_FOLLOWED {
-            Some(format!("the plan leaves out what comes after {MAX_CALLS_FOLLOWED} calls"))
+            Some(format!("the plan follows no more than {MAX_CALLS_FOLLOWED} calls"))
         } else if self.depth > MAX_DEPTH_FOLLOWED {
-            Some(format!("the plan leaves out calls from more than {MAX_DEPTH_FOLLOWED} expressions deep"))
+            Some(format!("the plan follows no calls from more than {MAX_DEPTH_FOLLOWED} expressions deep"))
         } else {
             None
         };
-        if let Some(note) = limit {
-            if !self.notes.contains(&note) {
-                self.notes.push(note);
-            }
+        if let Some(why) = limit {
+            self.leaves_out(why);
             return Held::Unknown;
         }
         self.followed += 1;
@@ -638,7 +750,7 @@ impl<'p> Planner<'p> {
                 profile: "unknown".to_string(),
                 hardware_free: op.simulate,
             });
-            return Held::Attempt(Cause::Step(step), Rc::new(Held::Unknown));
+            return Held::Attempt(Cause::Step(step), Rc::new(Held::Other));
         };
         let asked = op.options.redundancy.unwrap_or(pool.redundancy);
         self.stored(&file, &pool.name, pool.profile, asked, op.options.coverage.unwrap_or(asked), op.simulate)
@@ -670,7 +782,7 @@ impl<'p> Planner<'p> {
     fn delete(&mut self, op: &'p DeleteOp, scope: &Names<Held<'p>>) -> Held<'p> {
         self.sides_of(&operands(&op.file, &op.pool), scope, &mut |planner, scope| {
             let step = planner.delete_here(op, scope);
-            Held::Attempt(Cause::Step(step), Rc::new(Held::Unknown))
+            Held::Attempt(Cause::Step(step), Rc::new(Held::Other))
         })
     }
 

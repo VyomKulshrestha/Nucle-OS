@@ -284,9 +284,9 @@ reported effect, and no fault was recorded. It runs two sets of programs:
   1,097 stores and 185 deletes.
 
 A longer run of 5,000 programs (`NSL_SOUNDNESS_PROGRAMS=5000`) on 24
-December 2026 accepted 2,633, ran 22,418 stores and 3,146 deletes, and broke
-no promise. The reports are also close to exact: of the 21,760 top-level
-declarations that ran an operation, 647 were reported with a worse effect
+December 2026 accepted 2,538, ran 20,667 stores and 3,079 deletes, and broke
+no promise. The reports are also close to exact: of the 20,658 top-level
+declarations that ran an operation, 701 were reported with a worse effect
 than they performed. The rules allow that: a closure the analysis cannot
 trace may do anything, every arm counts whether it runs or not, and a run
 that stops early never reaches its later operations.
