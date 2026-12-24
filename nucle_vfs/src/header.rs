@@ -501,20 +501,28 @@ struct Rows {
     of_size: BTreeMap<usize, Votes>,
     /// Those that a read is the strand of, base for base. No mistake is.
     sure: BTreeSet<(usize, Row)>,
+    /// Those whose strand is as near to a read as noisy reads are to theirs.
+    near: BTreeSet<(usize, Row)>,
+    /// The headers read so far. What is said by reads that are of none of
+    /// them does not change them.
+    read: Vec<(usize, ArchiveHeader)>,
 }
 
 impl Rows {
     /// A row as [`codec`] decodes it, whose numbers have two bytes.
-    /// So many `reads` say so.
-    fn add(&mut self, (number, payload): (u32, Vec<u8>), reads: usize, sure: bool) {
+    /// So many `reads` say so, with so many `errors` in the row's strand if
+    /// it is near to them.
+    fn add(&mut self, (number, payload): (u32, Vec<u8>), reads: usize, errors: Option<usize>) {
         let number = number as u16;
         let data = usize::from(u16::from_le_bytes([payload[0], payload[1]]));
         if (1..=PARITY_FROM).contains(&data) {
             let row = (number, payload[2..].to_vec());
             *self.of_size.entry(data).or_default().entry(row.clone()).or_default() += reads;
-            if sure {
-                self.sure.insert((data, row));
-            }
+            match errors {
+                Some(0) => self.sure.insert((data, row)),
+                Some(_) => self.near.insert((data, row)),
+                None => false,
+            };
         }
     }
 
@@ -524,7 +532,8 @@ impl Rows {
     fn sizes(&self) -> Vec<usize> {
         let votes: Vec<(usize, usize)> = self.of_size.iter().map(|(&data, votes)| (data, votes.values().sum())).collect();
         let most = votes.iter().map(|&(_, votes)| votes).max().unwrap_or(0);
-        votes.into_iter().filter(|&(data, votes)| votes == most || votes > 1 + most / 500 || self.sure.iter().any(|(size, _)| *size == data)).map(|(data, _)| data).collect()
+        let for_sure: BTreeSet<usize> = self.sure.iter().chain(&self.near).map(|(data, _)| *data).chain(self.read.iter().map(|(data, _)| *data)).collect();
+        votes.into_iter().filter(|(data, votes)| *votes == most || *votes > 1 + most / 500 || for_sure.contains(data)).map(|(data, _)| data).collect()
     }
 
     /// Every header there are enough rows of, or why it cannot be read.
@@ -540,59 +549,93 @@ impl Rows {
     }
 
     /// Adds what the reads say that are of none of these headers. One that
-    /// they give is there for sure, however few they are.
+    /// they give is there for sure, however few they are, and so are these:
+    /// they can have been read from fewer reads than the others.
     fn join(&mut self, more: Rows) {
-        for (data, header) in more.by_size() {
-            let rows = header.ok().and_then(|header| rows_of(&header, data).ok()).map(|(_, rows)| rows);
-            self.sure.extend(rows.into_iter().flatten().map(|row| (data, row)));
+        for (data, header) in self.by_size().into_iter().chain(more.by_size()) {
+            let Ok(header) = header else { continue };
+            if !self.read.contains(&(data, header.clone())) {
+                self.read.push((data, header));
+            }
         }
         self.sure.extend(more.sure);
+        self.near.extend(more.near);
         for (data, votes) in more.of_size {
             let of_size = self.of_size.entry(data).or_default();
             votes.into_iter().for_each(|(row, votes)| *of_size.entry(row).or_default() += votes);
         }
     }
 
-    /// The headers with how many data rows they have.
+    /// The headers with how many data rows they have, and then why others
+    /// cannot be read.
     fn by_size(&self) -> Vec<(usize, Result<ArchiveHeader, String>)> {
         /// Headers of one size looked for.
         const OF_ONE_SIZE: usize = 16;
-        let mut headers = Vec::new();
+        let mut headers: Vec<(usize, Result<ArchiveHeader, String>)> = Vec::new();
+        // The rows of each, and those that are of none.
+        let mut found: Vec<(usize, Votes)> = Vec::new();
+        let mut unread: Vec<(usize, Votes, String)> = Vec::new();
         for data in self.sizes() {
             let mut votes = self.of_size[&data].clone();
             let of_size: usize = votes.values().sum();
-            let mut header = assemble(data, &votes, None);
-            for _ in 0..OF_ONE_SIZE {
-                // A header that was read says what all its rows are. What
-                // is left are the rows of another of its size, short of
-                // those that are the same in both.
-                let Some(read) = header.as_ref().ok().and_then(|header| rows_of(header, data).ok()) else { break };
-                let read: Votes = read.1.into_iter().map(|row| (row, 1)).collect();
-                votes.retain(|row, _| !read.contains_key(row));
-                headers.push((data, header));
+            let mut read = self.read.iter().filter(|(size, _)| *size == data).map(|(_, header)| header.clone()).peekable();
+            let first = found.len();
+            while found.len() < first + OF_ONE_SIZE {
+                let header = read.next().map(Ok).unwrap_or_else(|| {
+                    if found.len() == first {
+                        return assemble(data, &votes, None);
+                    }
+                    // What is left are the rows of another header of this
+                    // size, short of those that are the same in both. Taking
+                    // these from one read before can give that one again.
+                    let is_new = |header: &ArchiveHeader| !headers.iter().any(|(_, read)| read.as_ref() == Ok(header));
+                    let with_those_of = |(_, rows): &(usize, Votes)| assemble(data, &votes, Some(rows)).ok().filter(is_new);
+                    found[first..].iter().rev().find_map(with_those_of).map_or_else(|| assemble(data, &votes, None), Ok)
+                });
+                match header {
+                    Err(why) => {
+                        unread.push((data, votes, why));
+                        break;
+                    }
+                    // Its rows would have been taken out, had it been written
+                    // the way this version does.
+                    Ok(header) if headers.contains(&(data, Ok(header.clone()))) => break,
+                    Ok(header) => {
+                        // A header that was read says what all its rows are.
+                        let rows: Votes = rows_of(&header, data).into_iter().flat_map(|(_, rows)| rows).map(|row| (row, 1)).collect();
+                        votes.retain(|row, _| !rows.contains_key(row));
+                        headers.push((data, Ok(header)));
+                        found.push((data, rows));
+                    }
+                }
                 // Or reads decoded as what they are not, but for the size,
                 // unless some are strands of it for sure.
-                let is_sure = |row: &Row| self.sure.contains(&(data, row.clone()));
-                if votes.values().sum::<usize>() <= 1 + of_size / 50 {
-                    votes.retain(|row, _| is_sure(row));
+                if read.peek().is_none() && votes.values().sum::<usize>() <= 1 + of_size / 50 {
+                    votes.retain(|row, _| [&self.sure, &self.near].iter().any(|rows| rows.contains(&(data, row.clone()))));
+                    if votes.is_empty() {
+                        break;
+                    }
                 }
-                if votes.is_empty() {
-                    header = Err(String::new());
-                    break;
-                }
-                // Taking what is missing from the header read before can give
-                // that one again.
-                header = assemble(data, &votes, Some(&read)).or_else(|_| assemble(data, &votes, None));
-                if header.is_ok() && headers.iter().any(|(_, read)| *read == header) {
-                    header = assemble(data, &votes, None);
-                }
-            }
-            match header {
-                Err(why) if why.is_empty() => {}
-                header => headers.push((data, header)),
             }
         }
+        unread.retain(|(data, votes, _)| found.is_empty() || !votes.keys().all(|row| self.is_misread(*data, row, &found)));
+        headers.extend(unread.into_iter().map(|(data, _, why)| (data, Err(why))));
         headers
+    }
+
+    /// Whether a row can be what the search makes of a noisy read of a strand
+    /// of the headers `found`: that row, but for a few bytes. It can follow
+    /// errors there, most of all at the end, where no base after them says
+    /// that it is wrong.
+    fn is_misread(&self, data: usize, row: &Row, found: &[(usize, Votes)]) -> bool {
+        const WRONG: usize = 3;
+        let wrong = |size: usize, known: &[u8]| {
+            let sizes = [size, data].map(|size| (size as u16).to_le_bytes());
+            let pairs = sizes[0].iter().zip(&sizes[1]).chain(known.iter().zip(&row.1));
+            pairs.filter(|(known, read)| known != read).count()
+        };
+        let of_number = |rows: &Votes| rows.range((row.0, Vec::new())..).next().filter(|((number, _), _)| *number == row.0).map(|((_, known), _)| known.clone());
+        !self.sure.contains(&(data, row.clone())) && found.iter().any(|(size, rows)| of_number(rows).is_some_and(|known| wrong(*size, &known) <= WRONG))
     }
 
     /// How many strands the header has that most of the rows are of, but no
@@ -755,21 +798,24 @@ fn of_no_header(reads: &[DnaStrand], known: &[DnaStrand], codec: &HedgesCodec) -
     if numbered < LEAST.max(4 * unlike.len() / BY_CHANCE) + nearly_unlike { 0 } else { numbered }
 }
 
-/// Whether a read or a consensus is of the strand of a row, by as few errors
-/// as noisy reads have.
-fn is_near(codec: &HedgesCodec, (number, payload): &(u32, Vec<u8>), read: &DnaStrand) -> bool {
+/// How many errors a read or a consensus has as the strand of a row, if it is
+/// as few as noisy reads have.
+fn errors_in(codec: &HedgesCodec, (number, payload): &(u32, Vec<u8>), read: &DnaStrand) -> Option<usize> {
     /// One base in so many may differ: nanopore reads differ in 9 of 152, and
     /// what the search makes of other bases in twice as many or more.
     const NEAR: usize = 8;
-    bounded_edit_distance(codec.strand_for(*number, payload).bases(), read.bases(), codec.strand_len() / NEAR).is_some()
+    bounded_edit_distance(codec.strand_for(*number, payload).bases(), read.bases(), codec.strand_len() / NEAR)
 }
 
 /// Adds the rows of reads that the search for one read among many gives up
-/// on. That a strand is there is sure if it is as near to the read as noisy
-/// reads are to theirs.
+/// on, if their strand is as near to the read as noisy reads are to theirs.
 fn look_closely(reads: &[DnaStrand], codec: &HedgesCodec, rows: &mut Rows) {
-    let decode = |read: &DnaStrand| one_of_few(|| codec.decode_read(read)).filter(|row| is_near(codec, row, read));
-    parallel_map(reads, decode).into_iter().flatten().for_each(|row| rows.add(row, 1, true));
+    let decode = |read: &DnaStrand| {
+        let row = one_of_few(|| codec.decode_read(read))?;
+        let errors = errors_in(codec, &row, read)?;
+        Some((row, errors))
+    };
+    parallel_map(reads, decode).into_iter().flatten().for_each(|(row, errors)| rows.add(row, 1, Some(errors)));
 }
 
 /// Adds the rows that reads of header strands have, given in the order to
@@ -796,13 +842,13 @@ fn look_at(reads: &[DnaStrand], codec: &HedgesCodec, others: bool, rows: &mut Ro
         }
         let decode = |read: &DnaStrand| {
             let row = per_read.decode_read(read)?;
-            let sure = codec.strand_for(row.0, &row.1) == *read;
-            Some((row, sure))
+            let errors = (codec.strand_for(row.0, &row.1) == *read).then_some(0);
+            Some((row, errors))
         };
         let decoded: Vec<_> = parallel_map(group, decode).into_iter().flatten().collect();
         // Reads too noisy to follow one at a time are left to the consensus.
         let too_noisy = decoded.len() * 4 < group.len();
-        decoded.into_iter().for_each(|(row, sure)| rows.add(row, 1, sure));
+        decoded.into_iter().for_each(|(row, errors)| rows.add(row, 1, errors));
         if too_noisy {
             break;
         }
@@ -823,14 +869,14 @@ fn look_at(reads: &[DnaStrand], codec: &HedgesCodec, others: bool, rows: &mut Ro
                 let group: Vec<DnaStrand> = cluster.iter().take(64).map(|&i| reads[i].clone()).collect();
                 let consensus = build_consensus_with_length(&group, codec.strand_len())?;
                 let row = one_of_few(|| codec.decode_consensus(&consensus.sequence, &consensus.confidence))?;
-                let sure = others && is_near(codec, &row, &consensus.sequence);
-                Some((row, cluster.len(), sure))
+                let errors = if others { errors_in(codec, &row, &consensus.sequence) } else { None };
+                Some((row, cluster.len(), errors))
             });
             // The largest come first, so if none of these is a header's,
             // none is.
             let found = decoded.iter().flatten().count() > 0;
             any |= found;
-            decoded.into_iter().flatten().for_each(|(row, reads, sure)| rows.add(row, reads, sure));
+            decoded.into_iter().flatten().for_each(|(row, reads, errors)| rows.add(row, reads, errors));
             if !found {
                 break;
             }
@@ -1173,6 +1219,55 @@ mod tests {
         assert_eq!(of_no_header(&reads, &known, &codec), 0);
     }
 
+    /// What reads decode as: the number of a row, and the payload.
+    fn decoded(header: &ArchiveHeader) -> Vec<(u32, Vec<u8>)> {
+        let (data, rows) = rows_of(header, 0).unwrap();
+        rows.into_iter().map(|(number, row)| (u32::from(number), [&(data as u16).to_le_bytes()[..], &row].concat())).collect()
+    }
+
+    /// Two headers of one size: reading stopped as soon as there was the
+    /// first, by one read of each row it takes, and then the rows of the
+    /// second had more votes. Neither came back.
+    #[test]
+    fn a_header_that_was_read_is_not_outvoted_by_the_next() {
+        let (first, mut second) = (header(1), header(1));
+        second.files[0].name = "vault/other-0.bin".into();
+        let (of_first, of_second) = (decoded(&first), decoded(&second));
+        assert_eq!(of_first[0].1[..2], of_second[0].1[..2]);
+        let data = rows_of(&first, 0).unwrap().0;
+        let (mut rows, mut more) = (Rows::default(), Rows::default());
+        of_first[..data].iter().for_each(|row| rows.add(row.clone(), 1, None));
+        assert_eq!(rows.headers(), [Ok(first.clone())]);
+        of_second[LEAST_PARITY..].iter().for_each(|row| more.add(row.clone(), 4, None));
+        rows.join(more);
+        assert_eq!(rows.headers(), [Ok(first), Ok(second)]);
+    }
+
+    /// A noisy read can decode as its strand but for the last bytes, and be
+    /// as near to that as noisy reads are to theirs. A third archive was said
+    /// to be there, of which one strand was read.
+    #[test]
+    fn a_row_read_wrong_in_its_last_bytes_is_not_of_another_header() {
+        let header = header(2);
+        let mut rows = Rows::default();
+        decoded(&header).into_iter().for_each(|row| rows.add(row, 5, None));
+        let (number, mut payload) = decoded(&header).remove(1);
+        let end = payload.len() - 2;
+        payload[end..].iter_mut().for_each(|byte| *byte ^= 0x5A);
+        let mut more = Rows::default();
+        more.add((number, payload.clone()), 1, Some(12));
+        rows.join(more);
+        assert_eq!(rows.headers(), [Ok(header.clone())]);
+
+        // A read that is the strand of it is.
+        let mut more = Rows::default();
+        more.add((number, payload), 1, Some(0));
+        rows.join(more);
+        let headers = rows.headers();
+        assert!(headers.len() == 2 && headers[0] == Ok(header), "{headers:?}");
+        assert!(headers[1].as_ref().unwrap_err().contains("incomplete: 1 of "), "{headers:?}");
+    }
+
     /// What noise makes of one header is not taken for another.
     #[test]
     fn many_noisy_reads_of_one_header_give_one() {
@@ -1224,9 +1319,9 @@ mod tests {
         // A read of something else says there are 30,000 rows.
         let mut rows = Rows::default();
         let row = |data: u16, number: u16| (u32::from(number), [data.to_le_bytes().to_vec(), vec![0; ROW_BYTES]].concat());
-        rows.add(row(30_000, 7), 1, false);
+        rows.add(row(30_000, 7), 1, None);
         assert_eq!(rows.strands(), 16);
-        (0..250).for_each(|number| rows.add(row(250, number), 1, false));
+        (0..250).for_each(|number| rows.add(row(250, number), 1, None));
         assert_eq!(rows.strands(), 250 + 2 * parity_rows(100) + parity_rows(50));
     }
 
