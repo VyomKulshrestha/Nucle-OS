@@ -113,9 +113,16 @@ program, is logged below and recorded by running the test with
     of those equally close. The outline that the language server gives an
     editor is in the order of the source.
   - Every pass over a program fits in 1 MB of stack in a build without
-    optimisations too: at most 840 KB for the deepest program the parser
-    takes, from 2,272. With optimisations, as in a browser, the parser went
-    from 520 to 136 KB.
+    optimisations too: at most 640 KB, with the GNU toolchain on Windows, for
+    the deepest program the parser takes, from 2,272. With optimisations, as
+    in a browser, the parser went from 520 to 136 KB.
+  - A plan follows no calls from more than 300 loops and expressions deep,
+    over all the functions on the way. A function that called itself from
+    within 120 loops over files ran out of stack in a plan. A note says what
+    the calls left out may do.
+  - At the top level, `let x: Void = simulate archive under Illumina` and then
+    `store "c.txt" into x` fails, and names the pool. 1.0 passed over the
+    store and ended well with nothing stored.
 - **24 December 2026, NucleOS v0.1.99:** strands that a DNA company can make,
   and what else changed for orders.
   - **Addition:** two storage codecs, `yin-yang-screened` and
