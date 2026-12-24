@@ -187,7 +187,7 @@ DNA storage needs a proper ABI. This layer provides it. `NucleOS::open(pool_dir,
 
 ### Layer 6 — Agent Interface (`nucle_agent`)
 
-A ReAct agent that takes natural-language file operations, plans across the VFS layer, and executes them. "Store last year's medical archive with 3x redundancy" becomes a full pipeline down to the encoding layer. Also understands `migrate` ("migrate readme.txt to codec yin-yang with 4x redundancy") and `help` (lists every tool and its parameters) — rule-based throughout, no LLM dependency.
+A rule-based agent that takes one command in a sentence and does what the whole sentence says, or nothing. "Store records.csv with 3x redundancy" reads records.csv from the folder the command runs in and stores it with 3 Reed-Solomon parity strands per stripe. It stores, retrieves, searches for, migrates ("migrate readme.txt to codec yin-yang with 4x redundancy") and deletes one file at a time, and shows the pool's status, its files and the tools. A word it does not understand ends the command, with what it did understand; a delete needs `--confirm`. There is no language model in it. See [what a sentence can say](docs/architecture.md#agent).
 
 ### Layer 7 — Hardware Bridge (`nucle_hardware`)
 

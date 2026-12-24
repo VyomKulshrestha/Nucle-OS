@@ -354,6 +354,18 @@ fn words(line: &str) -> Vec<String> {
     words
 }
 
+/// What the README quotes as a sentence for the agent is one.
+#[test]
+fn the_sentences_in_the_readme_are_understood() {
+    let readme = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("README.md")).unwrap();
+    let about = readme.split("(`nucle_agent`)\n").nth(1).unwrap().split("\n#").next().unwrap();
+    let sentences: Vec<&str> = about.split('"').skip(1).step_by(2).collect();
+    assert!(sentences.len() >= 2, "{about}");
+    for sentence in sentences {
+        assert!(nucle_agent::planner::Planner::plan(sentence).is_ok(), "{sentence}: {:?}", nucle_agent::planner::Planner::plan(sentence));
+    }
+}
+
 /// Every line with `nucle agent` in a page, and those that `nucle agent` itself
 /// prints, one after the other.
 #[test]
