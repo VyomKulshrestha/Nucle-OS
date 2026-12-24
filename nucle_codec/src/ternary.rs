@@ -445,23 +445,21 @@ impl DnaCodec for TernaryCodec {
         let trits = Self::bytes_to_trits(length, data);
 
         // Step 2: Segment the trits into strand-length chunks
-        let mut segments = self.segment_trits(&trits);
+        let segments = self.segment_trits(&trits);
+        drop(trits);
 
+        // Step 3: Encode each segment into nucleotides, and let go of it.
         // Whiten every segment (including its padding, if any) before the
         // rotating cipher ever sees it -- see `whiten_segment`'s doc
         // comment for why a plain length-header + data trit stream is not
         // safe to feed it directly.
         let step = self.step();
-        for (idx, segment) in segments.iter_mut().enumerate() {
-            Self::whiten_segment(segment, idx * step, false);
-        }
-
-        // Step 3: Encode each segment into nucleotides
         let mut collection = StrandCollection::new(data.len());
 
-        for (idx, segment) in segments.iter().enumerate() {
+        for (idx, mut segment) in segments.into_iter().enumerate() {
+            Self::whiten_segment(&mut segment, idx * step, false);
             let nucleotides =
-                Self::trits_to_nucleotides(segment, self.config.seed_base)?;
+                Self::trits_to_nucleotides(&segment, self.config.seed_base)?;
 
             // Prepend a fixed-width strand index header for ordering during decode
             let mut strand_data = Vec::new();

@@ -84,11 +84,11 @@ impl CrisprConfig {
 
 /// Result of a CRISPR retrieval operation.
 #[derive(Debug, Clone)]
-pub struct RetrievalResult {
+pub struct RetrievalResult<'p> {
     /// Strands that were successfully retrieved (matching the target primer).
-    pub target_strands: Vec<DnaStrand>,
+    pub target_strands: Vec<&'p DnaStrand>,
     /// Strands retrieved due to cross-talk (non-specific amplification).
-    pub crosstalk_strands: Vec<DnaStrand>,
+    pub crosstalk_strands: Vec<&'p DnaStrand>,
     /// Number of target strands that were in the pool.
     pub total_targets: usize,
     /// Number of target strands successfully amplified.
@@ -99,7 +99,7 @@ pub struct RetrievalResult {
     pub recall: f64,
 }
 
-impl fmt::Display for RetrievalResult {
+impl fmt::Display for RetrievalResult<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "┌─ CRISPR Retrieval Results ──────────")?;
         writeln!(f, "│ Total targets:   {}", self.total_targets)?;
@@ -135,11 +135,11 @@ impl CrisprSimulator {
     ///
     /// `pool`: all tagged strands in the storage system.
     /// `target`: the primer pair to select for.
-    pub fn retrieve(
+    pub fn retrieve<'p>(
         &self,
-        pool: &[DnaStrand],
+        pool: impl IntoIterator<Item = &'p DnaStrand>,
         target: &PrimerPair,
-    ) -> RetrievalResult {
+    ) -> RetrievalResult<'p> {
         let mut rng = StdRng::seed_from_u64(self.config.seed);
         let mut target_strands = Vec::new();
         let mut crosstalk_strands = Vec::new();
@@ -153,7 +153,7 @@ impl CrisprSimulator {
                 total_targets += 1;
                 // Target strand — amplify with configured efficiency
                 if rng.random::<f64>() < self.config.amplification_efficiency {
-                    target_strands.push(strand.clone());
+                    target_strands.push(strand);
                     amplified_targets += 1;
                 }
             } else {
@@ -166,7 +166,7 @@ impl CrisprSimulator {
                 };
 
                 if rng.random::<f64>() < crosstalk_prob {
-                    crosstalk_strands.push(strand.clone());
+                    crosstalk_strands.push(strand);
                 }
             }
         }

@@ -147,7 +147,7 @@ fn every_file_the_earlier_retries_read_is_read() {
 
             let limit = RetryLimit { work: RETRY_WORK, per_check: 0, spare: strands.len() - codec.strands_needed(size, strands.len()) };
             let retried = retry_decode_within(data_groups, parity_groups, StrandLayout::new(config, &lengths), limit, |slots| {
-                is_right(&slots.iter().flatten().cloned().collect::<Vec<_>>())
+                is_right(&slots.iter().flatten().map(|strand| strand.as_ref().clone()).collect::<Vec<_>>())
             });
             if read_before && !retried.valid {
                 lost.push(format!("case {case}: {size} bytes at parity {parity_count}; {retried}"));
@@ -186,7 +186,7 @@ fn a_file_whose_strands_changed_places_is_read() {
                 let lengths: Vec<usize> = strands.iter().map(DnaStrand::len).collect();
                 let limit = RetryLimit { work: RETRY_WORK, per_check: 0, spare: 0 };
                 let retried = retry_decode_within(&read, &parity, StrandLayout::new(config, &lengths), limit, |slots| {
-                    let strands: Vec<DnaStrand> = slots.iter().flatten().cloned().collect();
+                    let strands: Vec<DnaStrand> = slots.iter().flatten().map(|strand| strand.as_ref().clone()).collect();
                     codec.decode(&StrandCollection::from_strands(strands, 600)).is_ok_and(|read| read == data)
                 });
                 assert!(retried.valid, "{name}, parity {parity_count}, case {case}: {retried}");
@@ -217,7 +217,7 @@ fn a_strand_in_the_place_of_a_shorter_one_keeps_its_length() {
         read[3].clear();
         let limit = RetryLimit { work: RETRY_WORK, per_check: 0, spare: 0 };
         let retried = retry_decode_within(&read, &parity, StrandLayout::new(config, &lengths), limit, |slots| {
-            let strands: Vec<DnaStrand> = slots.iter().flatten().cloned().collect();
+            let strands: Vec<DnaStrand> = slots.iter().flatten().map(|strand| strand.as_ref().clone()).collect();
             codec.decode(&StrandCollection::from_strands(strands, 506)).is_ok_and(|read| read == data)
         });
         assert!(retried.valid, "parity {parity_count}: {retried}");
@@ -247,7 +247,7 @@ fn a_fountain_file_is_read_without_its_short_droplets() {
             read[i] = vec![wrong(&strands[i], &mut rng)];
         }
         let retried = retry_decode_within(&read, &parity, StrandLayout::new(config, &lengths), limit, |slots| {
-            let strands: Vec<DnaStrand> = slots.iter().flatten().cloned().collect();
+            let strands: Vec<DnaStrand> = slots.iter().flatten().map(|strand| strand.as_ref().clone()).collect();
             codec.decode(&StrandCollection::from_strands(strands, 498)).is_ok_and(|read| read == data)
         });
         assert!(retried.valid, "{retried}");

@@ -29,6 +29,7 @@ use nucle_synth::noise::{NoiseEngine, SimulationConfig};
 use nucle_synth::profiles::HardwareProfile;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 
 /// How a block's bytes became strands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -254,7 +255,7 @@ pub fn decode(
     let (strands, codec): (Vec<DnaStrand>, Box<dyn DnaCodec>) = match stored.layout() {
         BlockLayout::Hedges => {
             let recovered = hedges_rebuild_data_strands(data_groups, parity_groups, parity_count);
-            (recovered.strands.into_iter().flatten().collect(), Box::new(HedgesCodec::new(HedgesConfig::default())))
+            (recovered.strands.into_iter().flatten().map(Cow::into_owned).collect(), Box::new(HedgesCodec::new(HedgesConfig::default())))
         }
         BlockLayout::Ternary => {
             let codec = TernaryCodec::default_codec();

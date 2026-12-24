@@ -1458,6 +1458,17 @@ strands to spare, as Fountain has. Otherwise the error says why it could not:
 which stripes of how many, and which of their strands are missing, or that too
 many of them are wrong.
 
+Reading a 10 MB ternary file took 1.6 GB of memory and 38 s. A strand has a
+byte for each base, which with the primers is eight for each byte of a ternary
+file. The read had up to ten copies of them, and the vote kept eight bytes for
+each base to say how sure it was, though most strands had one read. Strands that
+need no correction now stay where they are (`Slot` in `nucle_ecc::pipeline`),
+the vote keeps what its least certain base got, and the pool's state is written
+straight into the document that is saved. The same read takes 516 MB, most of it
+the pool and the file's strands without their primers, and 9 s: the search for
+the primers makes one table of distances for each end where it made nine.
+`nucle_vfs/tests/memory.rs` counts the bytes held.
+
 **Parity could not restore a file that lost every full-length strand.** A
 restored strand comes out in whole symbols of 4 bases and has to be cut to
 the length it was written with. That was taken from the data strands that

@@ -30,7 +30,7 @@ use nucle_ecc::hedges_strands::{hedges_decode_rows, hedges_parity_strands, hedge
 use nucle_ecc::reed_solomon::{ReedSolomon, RsConfig};
 use nucle_ecc::parallel::parallel_map;
 use nucle_ecc::pipeline::{
-    compute_error_distribution, pack_bases, retry_decode_within, vote_groups_of_lengths, Recovered, RecoveryManifest, RetryLimit, StrandLayout,
+    compute_error_distribution, pack_bases, retry_decode_within, vote_groups_of_lengths, Recovered, RecoveryManifest, RetryLimit, Slot, StrandLayout,
     RETRY_WORK,
 };
 use nucle_index::primer::{PrimerLibrary, PrimerPair};
@@ -40,7 +40,7 @@ use nucle_synth::noise::{NoiseEngine, SimulationConfig};
 use nucle_synth::planning::{unread_share, ParityPlan, StrandOutcomes, DEFAULT_LOSS_SAMPLES};
 use serde::{Serialize, Deserialize};
 use sha2::{Sha256, Digest};
-use std::collections::HashMap;
+use std::borrow::Cow;
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -225,9 +225,18 @@ fn read_persisted_state(
     pool_dir: &std::path::Path,
     dek: Option<&crate::crypto::Dek>,
 ) -> Result<Option<nucle_durable::Loaded<PersistedState>>, String> {
+    read_state_with(pool_dir, dek, crate::state::read)
+}
+
+/// [`read_persisted_state`], with another reader of its contents.
+fn read_state_with<T>(
+    pool_dir: &std::path::Path,
+    dek: Option<&crate::crypto::Dek>,
+    read: impl Fn(&[u8]) -> Result<T, nucle_durable::Unusable>,
+) -> Result<Option<nucle_durable::Loaded<T>>, String> {
     nucle_durable::load(&pool_dir.join(STATE_FILE_NAME), |raw| {
         let opened = dek.and_then(|dek| crate::crypto::decrypt_bytes(dek, raw).ok());
-        crate::state::read(opened.as_deref().unwrap_or(raw))
+        read(opened.as_deref().unwrap_or(raw))
     })
     .map_err(|e| format!("failed to read the pool's state: {e}"))
 }
@@ -768,16 +777,16 @@ impl NucleOS {
     /// the version written, and whether the copies beside it are in the same
     /// form, plain or encrypted.
     fn save_state(&self, pool_dir: &std::path::Path, write_dek: Option<&crate::crypto::Dek>, previous: Previous) -> Result<(u64, Result<(), String>), String> {
-        let existing = read_persisted_state(pool_dir, self.dek.as_ref())?;
+        let existing = read_state_with(pool_dir, self.dek.as_ref(), crate::state::read_version)?;
         let mut current = nucle_durable::Current::Good;
         let mut new_version = self.loaded_version + 1;
         match &existing {
             Some(existing) => {
-                if existing.value.version != self.loaded_version {
+                if existing.value != self.loaded_version {
                     return Err(format!(
                         "pool at '{}' was changed by another process since this one opened it \
                          (on-disk version {}, expected {}) -- retry the command",
-                        pool_dir.display(), existing.value.version, self.loaded_version
+                        pool_dir.display(), existing.value, self.loaded_version
                     ));
                 }
                 current = existing.current();
@@ -1068,12 +1077,6 @@ impl NucleOS {
 
         let data_strand_count = encoded.strands.len();
 
-        // ── Layer 4: Index ── tag each strand with primer pair
-        let tagged_data: Vec<DnaStrand> = encoded.strands.iter()
-            .map(|s| primer_pair.tag_strand(s))
-            .collect();
-        check_strands_hold(data, &tagged_data, &primer_pair, codec.as_ref())?;
-
         // ── Layer 3: ECC ── compute RS parity strands
         let mut parity_strands: Vec<DnaStrand> = Vec::new();
         if redundancy > 0 && codec_kind == CodecKind::Hedges {
@@ -1103,6 +1106,12 @@ impl NucleOS {
             }
         }
 
+        // ── Layer 4: Index ── tag each strand with primer pair. The untagged
+        // ones go as they are tagged: a large file has no room for both.
+        let tagged_data: Vec<DnaStrand> = encoded.strands.into_iter()
+            .map(|s| primer_pair.tag_strand(&s))
+            .collect();
+        check_strands_hold(data, &tagged_data, &primer_pair, codec.as_ref())?;
         let tagged_parity: Vec<DnaStrand> = parity_strands.iter()
             .map(|s| primer_pair.tag_strand(s))
             .collect();
@@ -1185,9 +1194,9 @@ impl NucleOS {
         }
 
         // ── Layer 5: VFS ── store in pool
-        for (i, (strand, &source_index)) in final_data.iter().zip(final_data_sources.iter()).enumerate() {
+        for (i, (strand, source_index)) in final_data.into_iter().zip(final_data_sources).enumerate() {
             self.pool.add_strand(PoolEntry {
-                strand: strand.clone(),
+                strand,
                 file_id: file_id.clone(),
                 strand_index: i,
                 source_index,
@@ -1195,9 +1204,9 @@ impl NucleOS {
             });
         }
 
-        for (i, (strand, &source_index)) in final_parity.iter().zip(final_parity_sources.iter()).enumerate() {
+        for (i, (strand, source_index)) in final_parity.into_iter().zip(final_parity_sources).enumerate() {
             self.pool.add_strand(PoolEntry {
-                strand: strand.clone(),
+                strand,
                 file_id: file_id.clone(),
                 strand_index: data_strand_count + i,
                 source_index,
@@ -1457,15 +1466,7 @@ impl NucleOS {
         let primer_pair = self.primers.get(&dna_file.primer_id)
             .ok_or(format!("primer '{}' not found", dna_file.primer_id))?;
 
-        // Collect all strands from pool for CRISPR retrieval
-        let all_pool_strands: Vec<DnaStrand> = self.pool
-            .all_strands()
-            .into_iter()
-            .cloned()
-            .collect();
-
-        let retrieval = self.crispr.retrieve(&all_pool_strands, primer_pair);
-
+        let retrieval = self.crispr.retrieve(self.pool.all_strands(), primer_pair);
         if retrieval.target_strands.is_empty() {
             return Err(format!(
                 "CRISPR retrieval failed for file '{}': no strands amplified",
@@ -1479,12 +1480,18 @@ impl NucleOS {
         // simulation this is just one read per group, same as before.
         let pool_entries = self.pool.get_file_strands(&dna_file.file_id);
 
-        let mut data_groups: HashMap<usize, Vec<DnaStrand>> = HashMap::new();
-        let mut parity_groups: HashMap<usize, Vec<DnaStrand>> = HashMap::new();
+        // Dense: a strand no read of which arrived has an empty group.
+        let mut data_groups: Vec<Vec<DnaStrand>> = vec![Vec::new(); dna_file.data_strand_count];
+        let mut parity_groups: Vec<Vec<DnaStrand>> = vec![Vec::new(); dna_file.parity_strand_count];
         for &entry in &pool_entries {
             let Some(strand) = primer_pair.untag_strand(&entry.strand) else { continue };
             let groups = if entry.is_parity { &mut parity_groups } else { &mut data_groups };
-            groups.entry(entry.source_index).or_default().push(strand);
+            let Some(group) = groups.get_mut(entry.source_index) else { continue };
+            // Most have one read, and a vector that grows makes room for four.
+            if group.is_empty() {
+                group.reserve_exact(1);
+            }
+            group.push(strand);
         }
 
         // ── Layer 3: ECC ── consensus-vote coverage copies of each logical
@@ -1492,19 +1499,6 @@ impl NucleOS {
         // `nucle_ecc::pipeline::consensus_then_rs_decode` for why this is
         // what actually lets redundancy help under substitution-heavy
         // noise, which RS alone cannot).
-        let dense_data_groups: Vec<Vec<DnaStrand>> = (0..dna_file.data_strand_count)
-            .map(|i| data_groups.remove(&i).unwrap_or_default())
-            .collect();
-        let dense_parity_groups: Vec<Vec<DnaStrand>> = (0..dna_file.parity_strand_count)
-            .map(|i| parity_groups.remove(&i).unwrap_or_default())
-            .collect();
-
-        // Kept so we can diff pre- vs. post-correction strands for a real
-        // observed error distribution: one arbitrary raw read per position
-        // (or an empty placeholder where nothing survived) as the baseline.
-        let pre_correction_strands: Vec<DnaStrand> = dense_data_groups.iter()
-            .map(|g| g.first().cloned().unwrap_or_else(|| DnaStrand::new(Vec::new())))
-            .collect();
 
         // ── Layer 1: Codec ── set up ahead of the ECC step so its
         // validator can be reused as the ECC retry's ground-truth check
@@ -1516,23 +1510,26 @@ impl NucleOS {
             .as_ref()
             .and_then(|manifest| manifest.fountain_config.clone());
         let codec = codec_kind.to_boxed_with_fountain_config(fountain_config);
-        let is_valid = |strands: &[Option<DnaStrand>]| -> bool {
-            let strands: Vec<DnaStrand> = strands.iter().flatten().cloned().collect();
+        // The file, once some strands have given it.
+        let mut right = None;
+        let is_valid = |strands: &[Slot]| -> bool {
+            let strands: Vec<DnaStrand> = strands.iter().flatten().map(|strand| strand.as_ref().clone()).collect();
             if strands.is_empty() {
                 return false;
             }
             let collection = StrandCollection::from_strands(strands, dna_file.size);
             let Ok(decoded) = codec.decode(&collection) else { return false };
-            let mut hasher = Sha256::new();
-            hasher.update(&decoded);
-            hasher.finalize()[..8].to_vec() == dna_file.content_hash
+            let valid = Sha256::digest(&decoded)[..8] == dna_file.content_hash;
+            right = valid.then_some(decoded);
+            valid
         };
 
         let consensus_method = if codec_kind == CodecKind::Hedges { "hedges-per-read-vote" } else { "majority-vote" };
         // What was tried, for the error when the file does not come back.
         let mut retries = String::new();
+        // One slot per data strand, empty where nothing could be restored.
         let recovered: Recovered = if codec_kind == CodecKind::Hedges {
-            hedges_rebuild_data_strands(&dense_data_groups, &dense_parity_groups, dna_file.rs_parity_per_stripe)
+            hedges_rebuild_data_strands(&data_groups, &parity_groups, dna_file.rs_parity_per_stripe)
         } else {
             let rs_config = match dna_file.parity_strand_count {
                 0 => RsConfig::new(0),
@@ -1547,7 +1544,7 @@ impl NucleOS {
             let strands = dna_file.data_strand_count as u64;
             let per_check = if codec_kind == CodecKind::Fountain { 1_500 * strands + strands * strands } else { 1_000 * strands };
             let spare = dna_file.data_strand_count - codec.strands_needed(dna_file.size, dna_file.data_strand_count);
-            let retried = retry_decode_within(&dense_data_groups, &dense_parity_groups, layout, RetryLimit { work: RETRY_WORK, per_check, spare }, is_valid);
+            let retried = retry_decode_within(&data_groups, &parity_groups, layout, RetryLimit { work: RETRY_WORK, per_check, spare }, is_valid);
             if !retried.valid {
                 retries = format!("; {retried}");
             }
@@ -1555,26 +1552,25 @@ impl NucleOS {
         };
 
         // Real per-position signal: where correction actually changed bases,
-        // derived from the strands themselves rather than a profile estimate.
+        // derived from the strands themselves rather than a profile estimate:
+        // one arbitrary raw read of each against what came of it.
         let failures = recovered.failures();
-        let corrected: Vec<DnaStrand> = recovered.strands.iter().map(|s| s.clone().unwrap_or_else(|| DnaStrand::new(Vec::new()))).collect();
-        let observed_error_distribution = compute_error_distribution(&pre_correction_strands, &corrected);
+        let observed_error_distribution = compute_error_distribution(data_groups.iter().map(|group| group.first()), recovered.strands.iter().map(Option::as_deref));
 
-        let decoded_strands: Vec<DnaStrand> = recovered.strands.into_iter().flatten().collect();
-        if decoded_strands.is_empty() {
+        let recovered_strands_count = recovered.strands.iter().flatten().count();
+        if recovered_strands_count == 0 {
             return Err(format!("no data strands after ECC decode{failures}"));
         }
-
-        let recovered_strands_count = decoded_strands.len();
-        let collection = StrandCollection::from_strands(decoded_strands, dna_file.size);
-        let decoded = codec.decode(&collection)
-            .map_err(|e| format!("codec decoding failed: {e}{failures}{retries}"))?;
+        let decoded = match right {
+            Some(decoded) => decoded,
+            None => {
+                let strands = recovered.strands.into_iter().flatten().map(Cow::into_owned).collect();
+                codec.decode(&StrandCollection::from_strands(strands, dna_file.size)).map_err(|e| format!("codec decoding failed: {e}{failures}{retries}"))?
+            }
+        };
 
         // ── Verify content hash
-        let mut hasher = Sha256::new();
-        hasher.update(&decoded);
-        let hash = hasher.finalize();
-        let recovered_hash = hash[..8].to_vec();
+        let recovered_hash = Sha256::digest(&decoded)[..8].to_vec();
 
         let ecc_success = recovered_hash == dna_file.content_hash;
         let observed_error = if self.simulate_noise {

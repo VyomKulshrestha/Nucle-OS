@@ -70,7 +70,22 @@ pub(crate) struct StateToSave<'a> {
 struct StrandToSave<'a>(u64, usize, usize, u8, Bases<'a>);
 
 #[derive(Deserialize)]
-struct SavedStrand(u64, usize, usize, u8, String);
+struct SavedStrand(u64, usize, usize, u8, #[serde(deserialize_with = "bases")] DnaStrand);
+
+/// Straight into a strand: a pool has as many of them as it is large.
+fn bases<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<DnaStrand, D::Error> {
+    struct Letters;
+    impl serde::de::Visitor<'_> for Letters {
+        type Value = DnaStrand;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a string of bases")
+        }
+        fn visit_str<E: serde::de::Error>(self, letters: &str) -> Result<DnaStrand, E> {
+            if letters.is_empty() { Ok(DnaStrand::empty()) } else { DnaStrand::from_str(letters).map_err(E::custom) }
+        }
+    }
+    deserializer.deserialize_str(Letters)
+}
 
 struct Bases<'a>(&'a DnaStrand);
 
@@ -107,13 +122,16 @@ struct Format2 {
 
 /// The state as the bytes of a sealed JSON document.
 pub(crate) fn write(state: StateToSave) -> Result<Vec<u8>, String> {
+    // About as large as it gets: the bases, the numbers and brackets beside
+    // them, and the catalog.
+    let size = state.pool.total_nucleotides() + 40 * state.pool.total_strands() + (1 << 16);
     let mut strands: BTreeMap<&str, Vec<StrandToSave>> = BTreeMap::new();
     for (id, entry) in state.pool.entries() {
         let strand = StrandToSave(id, entry.strand_index, entry.source_index, entry.is_parity.into(), Bases(&entry.strand));
         strands.entry(&entry.file_id).or_default().push(strand);
     }
     strands.values_mut().for_each(|strands| strands.sort_unstable_by_key(|strand| strand.0));
-    let json = serde_json::to_string(&Format2ToSave {
+    let state = Format2ToSave {
         version: FOR_OLDER_RELEASES,
         format: FORMAT,
         saves: state.version,
@@ -122,23 +140,40 @@ pub(crate) fn write(state: StateToSave) -> Result<Vec<u8>, String> {
         next_strand: state.pool.next_id(),
         strands,
         catalog: state.catalog,
-    })
-    .map_err(|e| format!("failed to serialize pool state: {}", e))?;
-    // The seal goes on a line of its own.
-    Ok(nucle_durable::seal(&json.replacen('{', "{\n", 1)))
+    };
+    nucle_durable::seal_with(size, |out| Ok(serde_json::to_writer(out, &state)?)).map_err(|e| format!("failed to serialize pool state: {}", e))
+}
+
+#[derive(Deserialize)]
+struct Header {
+    #[serde(default = "first_format")]
+    format: u32,
+    /// Format 2's count of saves; format 1 has it under `version`.
+    #[serde(default)]
+    saves: Option<u64>,
+}
+
+fn first_format() -> u32 {
+    1
+}
+
+fn does_not_parse(e: serde_json::Error) -> Unusable {
+    format!("it does not parse as pool state: {e}").into()
+}
+
+/// Which save a state is, without its strands if that can be told: a document
+/// that matches its seal is what was written.
+pub(crate) fn read_version(json: &[u8]) -> Result<u64, Unusable> {
+    let header: Header = serde_json::from_slice(json).map_err(does_not_parse)?;
+    match (header.format, header.saves) {
+        (FORMAT, Some(saves)) if nucle_durable::is_sealed(json) => Ok(saves),
+        _ => read(json).map(|state| state.version),
+    }
 }
 
 /// Reads a state in any format there has been.
 pub(crate) fn read(json: &[u8]) -> Result<PersistedState, Unusable> {
-    #[derive(Deserialize)]
-    struct Header {
-        #[serde(default = "first_format")]
-        format: u32,
-    }
-    fn first_format() -> u32 {
-        1
-    }
-    let parse = |e: serde_json::Error| format!("it does not parse as pool state: {e}");
+    let parse = does_not_parse;
     match serde_json::from_slice::<Header>(json).map_err(parse)?.format {
         1 => Ok(serde_json::from_slice(json).map_err(parse)?),
         FORMAT => Ok(from_format_2(serde_json::from_slice(json).map_err(parse)?)?),
@@ -150,8 +185,7 @@ pub(crate) fn read(json: &[u8]) -> Result<PersistedState, Unusable> {
 fn from_format_2(state: Format2) -> Result<PersistedState, String> {
     let mut entries = Vec::new();
     for (file_id, strands) in state.strands {
-        for SavedStrand(id, strand_index, source_index, parity, bases) in strands {
-            let strand = if bases.is_empty() { DnaStrand::empty() } else { DnaStrand::from_str(&bases).map_err(|e| format!("strand {id}: {e}"))? };
+        for SavedStrand(id, strand_index, source_index, parity, strand) in strands {
             entries.push((id, PoolEntry { strand, file_id: file_id.clone(), strand_index, source_index, is_parity: parity != 0 }));
         }
     }

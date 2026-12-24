@@ -12,6 +12,7 @@ use crate::reed_solomon::{ReedSolomon, RsConfig, MAX_PARITY};
 use nucle_codec::base::DnaStrand;
 use nucle_codec::hedges::{HedgesCodec, HedgesConfig, RepairStats};
 use nucle_codec::ternary::{TernaryCodec, TernaryConfig};
+use std::borrow::Cow;
 
 /// Reed-Solomon parity for a HEDGES file, written as HEDGES strands too.
 ///
@@ -94,7 +95,7 @@ pub fn hedges_rebuild_data_strands(
     data_groups: &[Vec<DnaStrand>],
     parity_groups: &[Vec<DnaStrand>],
     parity_per_stripe: usize,
-) -> Recovered {
+) -> Recovered<'static> {
     let hedges = HedgesCodec::new(HedgesConfig::default());
     let groups: Vec<&[DnaStrand]> = data_groups.iter().chain(parity_groups).map(Vec::as_slice).collect();
     let mut rows = hedges_decode_rows(&groups);
@@ -104,7 +105,7 @@ pub fn hedges_rebuild_data_strands(
     } else {
         rs_decode_rows(&rows, &parity_rows, RsConfig::new(parity_per_stripe))
     };
-    let strands = rows.iter().enumerate().map(|(i, row)| Some(hedges.strand_for(u16::try_from(i).ok()?, row.as_ref()?))).collect();
+    let strands = rows.iter().enumerate().map(|(i, row)| Some(Cow::Owned(hedges.strand_for(u16::try_from(i).ok()?, row.as_ref()?)))).collect();
     Recovered { strands, failed }
 }
 

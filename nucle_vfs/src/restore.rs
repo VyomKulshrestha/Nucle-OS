@@ -560,7 +560,7 @@ fn rebuild_hedges(reads: &FileReads, (sorted, most_strands): (&Sorted, usize), e
         let strands = known.entry((data, parity, p)).or_insert_with(|| {
             let by_index: Vec<Vec<DnaStrand>> = parallel_map(&by_index, |members| reads.voters(members));
             let (data_groups, parity_groups) = by_index.split_at(data);
-            hedges_rebuild_data_strands(data_groups, parity_groups, p).strands.into_iter().collect()
+            hedges_rebuild_data_strands(data_groups, parity_groups, p).strands.into_iter().map(|strand| strand.map(Cow::into_owned)).collect()
         });
         decode_right(&codec, strands.clone()?, entry)
     });
@@ -725,7 +725,7 @@ fn decode_sorted(
     let layout = StrandLayout::new(RsConfig::new(parity_per_stripe).with_bases_per_symbol(BASES_PER_SYMBOL), lengths);
     let mut restored = None;
     retry_decode_within(data_groups, parity_groups, layout, limit, |strands| {
-        restored = decode_right(codec, strands.iter().flatten().cloned().collect(), entry);
+        restored = decode_right(codec, strands.iter().flatten().map(|strand| strand.as_ref().clone()).collect(), entry);
         restored.is_some()
     });
     restored

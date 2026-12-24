@@ -176,6 +176,42 @@ pub fn seal(json: &str) -> Vec<u8> {
     format!("{SEAL_START}{}{SEAL_END}{fields}", hash(&[json.as_bytes()])).into_bytes()
 }
 
+/// [`seal`] of a compact JSON object of about `size` bytes, which `write`
+/// writes. It is made in place: a large one has no room for copies.
+pub fn seal_with(size: usize, write: impl FnOnce(&mut dyn io::Write) -> io::Result<()>) -> io::Result<Vec<u8>> {
+    /// Leaves out the first byte, the brace that the seal's line starts with.
+    struct Fields(Vec<u8>, bool);
+    impl io::Write for Fields {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let skipped = usize::from(!self.1).min(bytes.len());
+            self.1 |= skipped > 0;
+            self.0.extend_from_slice(&bytes[skipped..]);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut document = Vec::with_capacity(size + SEALED_FROM);
+    document.extend_from_slice(SEAL_START.as_bytes());
+    document.extend_from_slice(&[b'0'; 64]);
+    document.extend_from_slice(SEAL_END.as_bytes());
+    let mut fields = Fields(document, false);
+    write(&mut fields)?;
+    let mut document = fields.0;
+    let seal = hash(&[b"{\n", &document[SEALED_FROM..]]);
+    document[SEAL_START.len()..][..64].copy_from_slice(seal.as_bytes());
+    Ok(document)
+}
+
+/// Where what is sealed starts in a sealed document.
+const SEALED_FROM: usize = SEAL_START.len() + 64 + SEAL_END.len();
+
+/// Whether a document has a seal, whatever it says. [`load`] has checked it.
+pub fn is_sealed(bytes: &[u8]) -> bool {
+    bytes.starts_with(SEAL_START.as_bytes())
+}
+
 /// Tells one state of a file from another, whoever wrote it.
 pub fn fingerprint(bytes: &[u8]) -> String {
     hash(&[bytes])
@@ -343,6 +379,21 @@ mod tests {
 
     const ONE: &str = "{\n  \"n\": 1\n}";
     const TWO: &str = "{\n  \"n\": 2\n}";
+
+    #[test]
+    fn a_document_sealed_in_place_is_the_one_sealed_from_a_string() {
+        for fields in ["\"a\":[1,2],\"b\":\"\u{e9}\"}", "}"] {
+            // In pieces, as a serializer writes them.
+            let sealed = seal_with(3, |out| {
+                out.write_all(b"{")?;
+                fields.as_bytes().chunks(3).try_for_each(|bytes| out.write_all(bytes))
+            });
+            let sealed = sealed.unwrap();
+            assert_eq!(sealed, seal(&format!("{{\n{fields}")));
+            assert!(is_sealed(&sealed) && check_seal(&sealed).is_ok());
+        }
+        assert!(!is_sealed(b"{\"a\":1}"));
+    }
 
     #[test]
     fn a_seal_notices_every_changed_byte_and_old_documents_pass() {
