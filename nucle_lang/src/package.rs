@@ -87,6 +87,10 @@ fn embedded_sources_for_manifest(manifest_path: &str) -> Vec<&'static str> {
 /// The source file contents that make up a package's lock checksum,
 /// resolved by name or import source against `packages/registry.json`.
 pub fn checksum_sources(name_or_import: &str) -> Vec<&'static str> {
+    #[cfg(test)]
+    if name_or_import == MAKERS_PACKAGE {
+        return vec![MAKERS_SOURCE_NSL];
+    }
     let Some(entry) = registry_index()
         .packages
         .into_iter()
@@ -96,6 +100,35 @@ pub fn checksum_sources(name_or_import: &str) -> Vec<&'static str> {
     };
     embedded_sources_for_manifest(&entry.manifest)
 }
+
+/// A package for this crate's own tests, once one has registered it: functions
+/// that give back a closure, which no package that is shipped has.
+#[cfg(test)]
+pub(crate) const MAKERS_PACKAGE: &str = "nuclescript/makers-for-tests";
+#[cfg(test)]
+const MAKERS_SOURCE_NSL: &str = "pool store_room: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }
+fn make_harmless() returns Fn() -> Void {
+    let c: Fn() -> Void = fn() -> Void { }
+}
+fn make_wipe() returns Fn() -> Void {
+    let c: Fn() -> Void = fn() -> Void {
+        delete \"a.txt\" from store_room confirm physical_key
+    }
+}
+fn make_held() returns Fn() -> Void confirm hardware {
+    let c: Fn() -> Void confirm hardware = fn() -> Void {
+        store \"a.txt\" into store_room
+    }
+}
+fn make_held_harmless() returns Fn() -> Void confirm hardware {
+    let c: Fn() -> Void confirm hardware = fn() -> Void { }
+}
+fn make_lying() returns Fn() -> Void confirm hardware {
+    let c: Fn() -> Void confirm hardware = fn() -> Void {
+        delete \"a.txt\" from store_room confirm physical_key
+    }
+}
+";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PresetKind {

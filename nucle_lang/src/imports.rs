@@ -200,4 +200,46 @@ mod tests {
         let src = parse("pool a: DnaPool { codec: Ternary, redundancy: 2x, profile: Illumina }");
         assert_eq!(expand_imports(&src), src);
     }
+
+    /// A closure that an imported function gives back is known by its type, as
+    /// one from a function of the program is, whatever name it is imported by.
+    #[test]
+    fn a_closure_from_an_imported_function_is_held_to_ceilings() {
+        use crate::package::{PackageExport, MAKERS_PACKAGE};
+        let mut manifest = crate::package::presets_manifest();
+        manifest.name = format!("@{MAKERS_PACKAGE}");
+        manifest.import_source = MAKERS_PACKAGE.to_string();
+        manifest.exports = ["make_harmless", "make_wipe", "make_held", "make_held_harmless", "make_lying"]
+            .map(|name| PackageExport { name: name.to_string(), kind: "Function".to_string(), description: String::new() })
+            .to_vec();
+        crate::package::register_package(manifest);
+        let takes = "fn run(a: Fn() -> Void confirm hardware) returns Void {\n    let x: Void = a()\n}\nfn free(a: Fn() -> Void) returns Void {\n    let x: Void = a()\n}\nfn opens(r: Result<Fn() -> Void confirm hardware, Str>) returns Void { }\n";
+        for make in ["make_harmless", "make_wipe", "make_held", "make_held_harmless", "make_lying"] {
+            for (import, name) in [(make.to_string(), make), (format!("{make} as make"), "make")] {
+                for (use_it, held) in [
+                    (format!("let x: Void = run({name}())\n"), true),
+                    (format!("let x: Void = opens(Ok({name}()))\n"), true),
+                    (format!("let c: {} = {name}()\nlet x: Void = run(c)\n", if make.starts_with("make_held") || make == "make_lying" { "Fn() -> Void confirm hardware" } else { "Fn() -> Void" }), true),
+                    (format!("let x: Void = free({name}())\n"), false),
+                ] {
+                    let source = format!("import {{ {import} }} from \"{MAKERS_PACKAGE}\"\n{takes}{use_it}");
+                    let report = crate::check_source(&source);
+                    let errors: Vec<&str> = report.diagnostics.iter().filter(|d| d.level == crate::typeck::DiagnosticLevel::Error).map(|d| d.code.as_str()).collect();
+                    let expected: &[&str] = match make {
+                        // Where the package is wrong about its own closure.
+                        "make_lying" => &["E-FN-EFFECT-ARG-MISMATCH"],
+                        "make_harmless" | "make_wipe" if held => &["E-FN-EFFECT-ARG-MISMATCH"],
+                        _ => &[],
+                    };
+                    assert_eq!(errors, expected, "{source}{:?}", report.diagnostics);
+                }
+            }
+        }
+        // The delete of the one that may go anywhere is reported and planned.
+        let source = format!("import {{ make_wipe }} from \"{MAKERS_PACKAGE}\"\n{takes}let x: Void = free(make_wipe())\n");
+        let summary = crate::effects::effect_summary(&parse(&source));
+        assert_eq!(summary.declarations.last().unwrap().effect, crate::ast::Effect::Destructive);
+        let plan = crate::compile_for_simulation(&source).unwrap();
+        assert!(plan.steps.iter().any(|step| step.to_string().starts_with("delete a.txt from store_room")), "{plan}");
+    }
 }
