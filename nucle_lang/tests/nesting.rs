@@ -59,26 +59,51 @@ fn in_a_stack_of(megabytes: usize, run: impl FnOnce() + Send + 'static) {
 
 /// Brackets with nothing to say, as a fuzzer or a broken generator writes
 /// them. Any one of these ended the process.
+///
+/// They have 1 MB, in a build without optimisations too. The tests of such a
+/// build get 2 MB each, and the same parser takes more on some machines than on
+/// others: it had grown to 1.95 MB here, and ended the tests on a Mac.
 #[test]
 fn nesting_without_end_is_an_ordinary_error() {
-    let says = |message: &str| {
-        message.contains(&format!("nested more than {MAX_NESTING} deep")) || message.contains(&format!("more than {MAX_HEIGHT} operators and levels of nesting"))
-    };
-    for (what, _, form) in forms() {
-        let found = check_source(&format!("{PRELUDE}{}", form(100_000)));
-        let [error] = &found.diagnostics[..] else { panic!("{what}: {:?}", found.diagnostics) };
-        assert_eq!(error.code, "E-PARSE-ERROR", "{what}");
-        assert!(says(&error.message), "{what}: {}", error.message);
-    }
-    // Nothing closes these.
-    for open in ["(", "f(", "Ok(", "M::One(", "match ", "if 1 < 2 {", "run(fn() -> Void { let a: Void = ", "match m { One(a) => "] {
-        let source = if open.starts_with("if") { open.repeat(100_000) } else { format!("let t: Void = {}", open.repeat(100_000)) };
-        assert!(says(&parse(&source).unwrap_err()), "{open}");
-    }
-    // Both together are as high as one on top of the other.
-    let nots = |inner: &str| format!("({}{inner} < 2)", "!".repeat(100));
-    let condition = (0..100).fold("1".to_string(), |condition, _| nots(&condition));
-    assert!(says(&parse(&format!("if {condition} {{ }}")).unwrap_err()));
+    in_a_stack_of(1, || {
+        let says = |message: &str| {
+            message.contains(&format!("nested more than {MAX_NESTING} deep")) || message.contains(&format!("more than {MAX_HEIGHT} operators and levels of nesting"))
+        };
+        for (what, _, form) in forms() {
+            let found = check_source(&format!("{PRELUDE}{}", form(100_000)));
+            let [error] = &found.diagnostics[..] else { panic!("{what}: {:?}", found.diagnostics) };
+            assert_eq!(error.code, "E-PARSE-ERROR", "{what}");
+            assert!(says(&error.message), "{what}: {}", error.message);
+        }
+        // Nothing closes these.
+        for open in ["(", "f(", "Ok(", "M::One(", "match ", "if 1 < 2 {", "let a = run(fn() -> Void { ", "run(fn() -> Void { let a: Void = ", "match m { One(a) => "] {
+            let source = if open.starts_with("if") || open.starts_with("let") { open.repeat(100_000) } else { format!("let t: Void = {}", open.repeat(100_000)) };
+            assert!(says(&parse(&source).unwrap_err()), "{open}");
+        }
+        // Both together are as high as one on top of the other.
+        let nots = |inner: &str| format!("({}{inner} < 2)", "!".repeat(100));
+        let condition = (0..100).fold("1".to_string(), |condition, _| nots(&condition));
+        assert!(says(&parse(&format!("if {condition} {{ }}")).unwrap_err()));
+    });
+}
+
+/// The parser and the formatter have room in 1 MB for the deepest program they
+/// take, in a build without optimisations as well.
+#[test]
+fn the_deepest_program_is_read_in_a_megabyte() {
+    in_a_stack_of(1, || {
+        for (what, step, form) in forms() {
+            let source = |n: usize| format!("{PRELUDE}{}", form(n));
+            let limit = MAX_NESTING.checked_div(step).unwrap_or(MAX_HEIGHT);
+            let source = (0..=limit).rev().map(source).find(|source| parse(source).is_ok()).unwrap();
+            assert!(format_source(&source).is_ok(), "{what}");
+        }
+        // The type that a `let` lacks is looked up from the bottom of one deep
+        // program, in a function that is as deep.
+        let (ifs, ends) = ("if 1 < 2 { ".repeat(124), " }".repeat(124));
+        let why = parse(&format!("fn deep() returns Str {{ {ifs}{ends} }}\n{ifs}let a = deep(){ends}\n")).unwrap_err();
+        assert!(why.contains("'a' needs a type"), "{why}");
+    });
 }
 
 /// The terms of a chain are a list and nest nothing, so a program that another

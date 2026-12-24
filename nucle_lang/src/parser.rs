@@ -12,6 +12,13 @@ use std::fmt;
 /// them room in the smallest stack they get, 1 MB in a browser. The functions
 /// here that are marked `#[inline(never)]` are kept apart for the same reason:
 /// inlined, each would add its variables to every level.
+///
+/// A build without optimisations keeps every value a function ever handles on
+/// the stack for as long as the function runs, and an expression is some 300
+/// bytes. So those on the way from one level to the next give back boxes, and
+/// leave it to others to make an expression or a declaration, `expr_of` and the
+/// like, which have returned before it goes any deeper. `tests/nesting.rs`
+/// holds such a build to the 1 MB as well.
 pub const MAX_NESTING: usize = 128;
 
 /// The same with operators that pile up on one expression counted too, as in
@@ -25,6 +32,10 @@ pub const MAX_ERRORS: usize = 20;
 const STARTS: [&str; 17] = [
     "import", "pool", "strand", "seq", "let", "fn", "enum", "store", "retrieve", "delete", "assert", "decode", "simulate", "pipeline", "if", "for", "test",
 ];
+
+/// What a function of the parser gives back. The error is in a box, since a
+/// function has room on the stack for the result of every call in it.
+type Parsed<T> = Result<T, Box<ParseError>>;
 
 pub struct Parser {
     tokens: Vec<Token>,
@@ -56,6 +67,10 @@ impl Parser {
     }
 
     pub fn parse_program(&mut self) -> Result<Program, ParseError> {
+        self.program().map_err(|error| *error)
+    }
+
+    fn program(&mut self) -> Parsed<Program> {
         let mut declarations = Vec::new();
         while !self.is_eof() {
             if self.consume_comma() {
@@ -81,12 +96,12 @@ impl Parser {
     }
 
     /// Parses one more declaration of the program or, `in_block`, of a block.
-    fn declaration_into(&mut self, block: &mut Vec<Declaration>, in_block: bool) -> Result<(), ParseError> {
+    fn declaration_into(&mut self, block: &mut Vec<Declaration>, in_block: bool) -> Parsed<()> {
         let start = self.index;
         let nesting = (self.depth, self.tallest);
         match self.parse_declaration() {
             Ok(declaration) => {
-                block.push(declaration);
+                add(block, declaration);
                 Ok(())
             }
             Err(error) => self.go_on(error, start, nesting, in_block),
@@ -100,14 +115,14 @@ impl Parser {
     /// indented: its `}` is missing.
     #[cold]
     #[inline(never)]
-    fn go_on(&mut self, error: ParseError, start: usize, nesting: (usize, usize), in_block: bool) -> Result<(), ParseError> {
+    fn go_on(&mut self, error: Box<ParseError>, start: usize, nesting: (usize, usize), in_block: bool) -> Parsed<()> {
         let Some(found) = &mut self.found else { return Err(error) };
         (self.depth, self.tallest) = nesting;
         if self.leaving {
             self.leaving = in_block;
             return if in_block { Err(error) } else { Ok(()) };
         }
-        found.push(error.clone());
+        found.push((*error).clone());
         let full = found.len() == MAX_ERRORS;
         let end = self.tokens.len() - 1;
         let first_on_line = |at: usize| at == 0 || self.tokens[at - 1].line < self.tokens[at].line;
@@ -148,7 +163,7 @@ impl Parser {
 
     /// Steps into an expression, a declaration or a type. What it gives back
     /// is for [`Parser::leave`].
-    fn enter(&mut self) -> Result<usize, ParseError> {
+    fn enter(&mut self) -> Parsed<usize> {
         if self.depth >= MAX_NESTING {
             return Err(self.too_deep());
         }
@@ -162,7 +177,7 @@ impl Parser {
     }
 
     /// Puts one more operator around what has just been parsed.
-    fn link(&mut self) -> Result<(), ParseError> {
+    fn link(&mut self) -> Parsed<()> {
         self.tallest += 1;
         if self.depth + self.tallest > MAX_HEIGHT {
             return Err(self.error_here(format!("there are more than {MAX_HEIGHT} operators and levels of nesting on top of one expression here; split this up")));
@@ -171,13 +186,13 @@ impl Parser {
     }
 
     #[cold]
-    fn too_deep(&self) -> ParseError {
+    fn too_deep(&self) -> Box<ParseError> {
         self.error_here(format!(
             "this is nested more than {MAX_NESTING} deep, where a closure counts twice, for itself and for the statement in it; give a part of it a name with `let`, or put it in a function"
         ))
     }
 
-    fn parse_declaration(&mut self) -> Result<Declaration, ParseError> {
+    fn parse_declaration(&mut self) -> Parsed<Box<Declaration>> {
         let around = self.enter()?;
         let declaration = self.parse_declaration_here();
         self.leave(around);
@@ -185,7 +200,7 @@ impl Parser {
     }
 
     #[inline(never)]
-    fn parse_declaration_here(&mut self) -> Result<Declaration, ParseError> {
+    fn parse_declaration_here(&mut self) -> Parsed<Box<Declaration>> {
         // `///` doc comments immediately preceding a declaration attach to
         // it (see `ast::PoolDecl::doc`'s doc comment) -- only `pool`/
         // `strand`/`seq`/`fn`/`pipeline` have somewhere to put one. Every
@@ -196,50 +211,56 @@ impl Parser {
         let doc = self.consume_doc_comment();
         if self.check_ident("import") {
             self.reject_doc_comment(&doc, "import")?;
-            self.parse_import().map(Declaration::Import)
+            self.declared(Self::parse_import, Declaration::Import)
         } else if self.check_ident("pool") {
-            self.parse_pool(doc).map(Declaration::Pool)
+            self.declared(|parser| parser.parse_pool(doc), Declaration::Pool)
         } else if self.check_ident("strand") {
-            self.parse_strand(doc).map(Declaration::Strand)
+            self.declared(|parser| parser.parse_strand(doc), Declaration::Strand)
         } else if self.check_ident("seq") {
-            self.parse_sequence_decl(doc).map(Declaration::Sequence)
+            self.declared(|parser| parser.parse_sequence_decl(doc), Declaration::Sequence)
         } else if self.check_ident("let") {
             self.parse_let_decl(doc)
         } else if self.check_ident("fn") {
-            self.parse_function_decl(doc).map(Declaration::Function)
+            self.parse_function_decl(doc).map(|func| declaration_of(|| Declaration::Function(*func)))
         } else if self.check_ident("enum") {
-            self.parse_enum_decl(doc).map(Declaration::Enum)
+            self.declared(|parser| parser.parse_enum_decl(doc), Declaration::Enum)
         } else if self.check_ident("store") || self.check_ident("simulate") {
             self.reject_doc_comment(&doc, "store")?;
-            self.parse_store().map(|op| Declaration::Operation(Operation::Store(op)))
+            self.declared(Self::parse_store, |op| Declaration::Operation(Operation::Store(op)))
         } else if self.check_ident("retrieve") {
             self.reject_doc_comment(&doc, "retrieve")?;
-            self.parse_retrieve().map(|op| Declaration::Operation(Operation::Retrieve(op)))
+            self.declared(Self::parse_retrieve, |op| Declaration::Operation(Operation::Retrieve(op)))
         } else if self.check_ident("delete") {
             self.reject_doc_comment(&doc, "delete")?;
-            self.parse_delete().map(|op| Declaration::Operation(Operation::Delete(op)))
+            self.declared(Self::parse_delete, |op| Declaration::Operation(Operation::Delete(op)))
         } else if self.check_ident("assert") {
             self.reject_doc_comment(&doc, "assert")?;
-            self.parse_assert().map(|op| Declaration::Operation(Operation::Assert(op)))
+            self.parse_assert()
         } else if self.check_ident("decode") {
             self.reject_doc_comment(&doc, "decode")?;
-            self.parse_decode().map(|op| Declaration::Operation(Operation::Decode(op)))
+            self.declared(Self::parse_decode, |op| Declaration::Operation(Operation::Decode(op)))
         } else if self.check_ident("pipeline") {
-            self.parse_pipeline(doc).map(Declaration::Pipeline)
+            self.declared(|parser| parser.parse_pipeline(doc), Declaration::Pipeline)
         } else if self.check_ident("if") {
             self.reject_doc_comment(&doc, "if")?;
-            self.parse_if().map(Declaration::If)
+            self.parse_if()
         } else if self.check_ident("for") {
             self.reject_doc_comment(&doc, "for")?;
-            self.parse_for().map(Declaration::For)
+            self.parse_for()
         } else if self.check_ident("test") {
             self.reject_doc_comment(&doc, "test")?;
-            self.parse_test().map(Declaration::Test)
+            self.parse_test()
         } else if doc.is_some() {
             Err(self.error_here("expected a documentable declaration (pool, strand, seq, fn, enum, or pipeline) after a doc comment"))
         } else {
             Err(self.error_here("expected declaration: import, pool, strand, seq, let, fn, enum, store, retrieve, delete, assert, decode, simulate, pipeline, if, for, or test"))
         }
+    }
+
+    /// A declaration that has no others in it, nor an expression.
+    #[inline(never)]
+    fn declared<T>(&mut self, parse: impl FnOnce(&mut Self) -> Parsed<T>, make: impl FnOnce(T) -> Declaration) -> Parsed<Box<Declaration>> {
+        parse(self).map(|declared| Box::new(make(declared)))
     }
 
     /// Doc comments only attach to `pool`/`strand`/`seq`/`fn`/`enum`/
@@ -249,7 +270,7 @@ impl Parser {
     /// nowhere. `let` is handled separately (see `parse_let_decl`) since
     /// it can desugar to a documentable `SequenceDecl` depending on which
     /// form is written.
-    fn reject_doc_comment(&self, doc: &Option<String>, keyword: &str) -> Result<(), ParseError> {
+    fn reject_doc_comment(&self, doc: &Option<String>, keyword: &str) -> Parsed<()> {
         if doc.is_some() {
             Err(self.error_here(format!(
                 "doc comments can only precede pool/strand/seq/fn/enum/pipeline declarations, not '{}'",
@@ -277,29 +298,30 @@ impl Parser {
 
     /// `assert` Expr (`,` StringLiteral)?
     #[inline(never)]
-    fn parse_assert(&mut self) -> Result<AssertOp, ParseError> {
+    fn parse_assert(&mut self) -> Parsed<Box<Declaration>> {
         let start = self.start_span();
         self.expect_ident_text("assert")?;
         let condition = self.parse_expr()?;
         let message = if self.consume_comma() { Some(self.expect_string("assertion message")?) } else { None };
-        Ok(AssertOp { condition, message, span: self.span_since(start) })
+        Ok(assert_of(condition, message, self.span_since(start)))
     }
 
     /// `test` StringLiteral `{` <declaration>* `}`
     #[inline(never)]
-    fn parse_test(&mut self) -> Result<TestDecl, ParseError> {
+    fn parse_test(&mut self) -> Parsed<Box<Declaration>> {
         let start = self.start_span();
         self.expect_ident_text("test")?;
         let name = self.expect_string("test description")?;
         self.expect(TokenKind::LBrace, "'{' to start test body")?;
         let body = self.parse_declaration_block()?;
         self.expect(TokenKind::RBrace, "'}' to end test body")?;
-        Ok(TestDecl { name, body, span: self.span_since(start) })
+        let span = self.span_since(start);
+        Ok(declaration_of(|| Declaration::Test(TestDecl { name, body, span })))
     }
 
     /// `if` <expr> `{` <declaration>* `}` (`else` `{` <declaration>* `}`)?
     #[inline(never)]
-    fn parse_if(&mut self) -> Result<IfDecl, ParseError> {
+    fn parse_if(&mut self) -> Parsed<Box<Declaration>> {
         let start = self.start_span();
         self.expect_ident_text("if")?;
         let condition = self.parse_expr()?;
@@ -317,12 +339,12 @@ impl Parser {
             None
         };
 
-        Ok(IfDecl { condition, then_branch, else_branch, span: self.span_since(start) })
+        Ok(if_of(condition, then_branch, else_branch, self.span_since(start)))
     }
 
     /// `for` Identifier `in` `[` (Identifier | StringLiteral) (',' ...)* `]` `{` <declaration>* `}`
     #[inline(never)]
-    fn parse_for(&mut self) -> Result<ForDecl, ParseError> {
+    fn parse_for(&mut self) -> Parsed<Box<Declaration>> {
         let start = self.start_span();
         self.expect_ident_text("for")?;
         let binding = self.expect_ident_any("loop binding name")?;
@@ -345,13 +367,14 @@ impl Parser {
         self.expect(TokenKind::LBrace, "'{' to start for body")?;
         let body = self.parse_declaration_block()?;
         self.expect(TokenKind::RBrace, "'}' to end for body")?;
-        Ok(ForDecl { binding, items, literal_items, body, files_of, span: self.span_since(start) })
+        let span = self.span_since(start);
+        Ok(declaration_of(|| Declaration::For(ForDecl { binding, items, literal_items, body, files_of, span })))
     }
 
     /// Shared by `if`/`for`/function bodies: zero or more declarations up
     /// to (but not consuming) the closing `}`, skipping stray commas the
     /// same way `parse_program`/`parse_function_decl` already do.
-    fn parse_declaration_block(&mut self) -> Result<Vec<Declaration>, ParseError> {
+    fn parse_declaration_block(&mut self) -> Parsed<Vec<Declaration>> {
         let mut declarations = Vec::new();
         while !self.closes() {
             if self.consume_comma() {
@@ -366,8 +389,8 @@ impl Parser {
     /// item -- mirrors `parse_string_list`'s "bracketed list or singleton"
     /// shape but also accepts identifiers (e.g. pool names), collapsing
     /// both into `String` per `ForDecl::items`.
-    fn parse_ident_or_string_list(&mut self) -> Result<Vec<(String, bool)>, ParseError> {
-        let parse_item = |p: &mut Self| -> Result<(String, bool), ParseError> {
+    fn parse_ident_or_string_list(&mut self) -> Parsed<Vec<(String, bool)>> {
+        let parse_item = |p: &mut Self| -> Parsed<(String, bool)> {
             if p.check(TokenKind::String(String::new())) {
                 Ok((p.expect_string("for-loop item")?, true))
             } else {
@@ -390,7 +413,7 @@ impl Parser {
     }
 
     #[inline(never)]
-    fn parse_function_decl(&mut self, doc: Option<String>) -> Result<FunctionDecl, ParseError> {
+    fn parse_function_decl(&mut self, doc: Option<String>) -> Parsed<Box<FunctionDecl>> {
         let start = self.start_span();
         self.expect_ident_text("fn")?;
         let name = self.expect_ident_any("function name")?;
@@ -436,7 +459,7 @@ impl Parser {
         name: String,
         type_params: Vec<String>,
         doc: Option<String>,
-    ) -> Result<FunctionDecl, ParseError> {
+    ) -> Parsed<Box<FunctionDecl>> {
         self.expect(TokenKind::LParen, "'(' after function name")?;
         let mut params = Vec::new();
         while !self.check(TokenKind::RParen) {
@@ -474,7 +497,7 @@ impl Parser {
         }
         self.expect(TokenKind::RBrace, "'}' to end function body")?;
 
-        Ok(FunctionDecl {
+        Ok(Box::new(FunctionDecl {
             name,
             type_params,
             params,
@@ -482,11 +505,11 @@ impl Parser {
             body,
             span: self.span_since(start),
             doc,
-        })
+        }))
     }
 
     #[inline(never)]
-    fn parse_import(&mut self) -> Result<ImportDecl, ParseError> {
+    fn parse_import(&mut self) -> Parsed<ImportDecl> {
         let start = self.start_span();
         self.expect_ident_text("import")?;
         self.expect(TokenKind::LBrace, "'{' after import")?;
@@ -511,7 +534,7 @@ impl Parser {
     }
 
     #[inline(never)]
-    fn parse_pool(&mut self, doc: Option<String>) -> Result<PoolDecl, ParseError> {
+    fn parse_pool(&mut self, doc: Option<String>) -> Parsed<PoolDecl> {
         let start = self.start_span();
         self.expect_ident_text("pool")?;
         let name = self.expect_ident_any("pool name")?;
@@ -554,7 +577,7 @@ impl Parser {
             self.consume_comma();
         }
         self.expect(TokenKind::RBrace, "'}' after pool schema")?;
-        let missing = |what: &str| ParseError { line: start.0, column: start.1, message: format!("pool missing {what}") };
+        let missing = |what: &str| Box::new(ParseError { line: start.0, column: start.1, message: format!("pool missing {what}") });
 
         Ok(PoolDecl {
             name,
@@ -569,7 +592,7 @@ impl Parser {
     }
 
     #[inline(never)]
-    fn parse_strand(&mut self, doc: Option<String>) -> Result<StrandDecl, ParseError> {
+    fn parse_strand(&mut self, doc: Option<String>) -> Parsed<StrandDecl> {
         let start = self.start_span();
         self.expect_ident_text("strand")?;
         let name = self.expect_ident_any("strand name")?;
@@ -585,7 +608,7 @@ impl Parser {
     /// one parenthesized payload type -- see `ast::EnumVariant`'s own doc
     /// comment for why never more than one.
     #[inline(never)]
-    fn parse_enum_decl(&mut self, doc: Option<String>) -> Result<EnumDecl, ParseError> {
+    fn parse_enum_decl(&mut self, doc: Option<String>) -> Parsed<EnumDecl> {
         let start = self.start_span();
         self.expect_ident_text("enum")?;
         let name = self.expect_ident_any("enum name")?;
@@ -612,7 +635,7 @@ impl Parser {
     }
 
     #[inline(never)]
-    fn parse_sequence_decl(&mut self, doc: Option<String>) -> Result<SequenceDecl, ParseError> {
+    fn parse_sequence_decl(&mut self, doc: Option<String>) -> Parsed<SequenceDecl> {
         let start = self.start_span();
         self.expect_ident_text("seq")?;
         let name = self.expect_ident_any("sequence name")?;
@@ -624,45 +647,63 @@ impl Parser {
     }
 
     #[inline(never)]
-    fn parse_let_decl(&mut self, doc: Option<String>) -> Result<Declaration, ParseError> {
+    fn parse_let_decl(&mut self, doc: Option<String>) -> Parsed<Box<Declaration>> {
         let start = self.start_span();
         self.expect_ident_text("let")?;
         let name = self.expect_ident_any("binding name")?;
-        if self.check(TokenKind::Colon) {
-            self.advance();
-            if self.check_ident("Sequence") {
-                self.advance();
-                self.expect(TokenKind::Eq, "'=' before binding expression")?;
-                if !self.check_ident("seq") {
-                    return Err(self.missing_at(self.index, "a `let` of type Sequence takes only a literal, `seq \"ACGT...\"`; pass any other sequence to a function"));
-                }
-                self.advance();
-                let sequence = self.expect_string("sequence literal")?;
-                return Ok(Declaration::Sequence(SequenceDecl { name, sequence, span: self.span_since(start), doc }));
-            }
-            if doc.is_some() {
-                return Err(self.error_here("doc comments can only precede pool/strand/seq/fn/enum/pipeline declarations, not 'let'"));
-            }
-            let annotation = self.parse_type_expr()?;
-            self.expect(TokenKind::Eq, "'=' before binding expression")?;
-            let expr = self.parse_expr()?;
-            return Ok(Declaration::Let(LetDecl { name, annotation, expr, span: self.span_since(start) }));
+        if !self.check(TokenKind::Colon) {
+            return self.parse_let_without_type(start, name, doc);
         }
-        let missing = self.error_previous("");
+        self.advance();
+        if self.check_ident("Sequence") {
+            return self.parse_let_sequence(start, name, doc);
+        }
+        if doc.is_some() {
+            return Err(self.error_here("doc comments can only precede pool/strand/seq/fn/enum/pipeline declarations, not 'let'"));
+        }
+        let annotation = self.parse_type_expr()?;
+        self.expect(TokenKind::Eq, "'=' before binding expression")?;
+        let expr = self.parse_expr()?;
+        Ok(let_of(name, annotation, expr, self.span_since(start)))
+    }
+
+    /// `let name: Sequence = seq "..."`, from the type on.
+    #[inline(never)]
+    fn parse_let_sequence(&mut self, start: (usize, usize), name: String, doc: Option<String>) -> Parsed<Box<Declaration>> {
+        self.advance();
+        self.expect(TokenKind::Eq, "'=' before binding expression")?;
+        if !self.check_ident("seq") {
+            return Err(self.missing_at(self.index, "a `let` of type Sequence takes only a literal, `seq \"ACGT...\"`; pass any other sequence to a function"));
+        }
+        self.advance();
+        let sequence = self.expect_string("sequence literal")?;
+        Ok(Box::new(Declaration::Sequence(SequenceDecl { name, sequence, span: self.span_since(start), doc })))
+    }
+
+    /// `let name = seq "..."`, from the `=` on. Any other value needs a type.
+    #[inline(never)]
+    fn parse_let_without_type(&mut self, start: (usize, usize), name: String, doc: Option<String>) -> Parsed<Box<Declaration>> {
+        let mut missing = self.error_previous("");
         self.expect(TokenKind::Eq, "'=' before binding expression")?;
         if !self.check_ident("seq") {
             // What is wrong in the value comes first.
             let value = self.parse_expr()?;
-            let message = match (&value, self.type_of(&value)) {
-                (Expr::StringLiteral(_), _) => format!("'{name}' needs a type: write `let {name}: Str = ...`, or `let {name}: File = ...` for a path"),
-                (_, Some(ty)) => format!("'{name}' needs a type: write `let {name}: {} = ...`", crate::docgen::render_type(&ty)),
-                (_, None) => format!("'{name}' needs a type: write `let {name}: T = ...`, where T is the type of its value"),
-            };
-            return Err(ParseError { message, ..missing });
+            missing.message = self.needs_a_type(&name, &value);
+            return Err(missing);
         }
         self.advance();
         let sequence = self.expect_string("sequence literal")?;
-        Ok(Declaration::Sequence(SequenceDecl { name, sequence, span: self.span_since(start), doc }))
+        Ok(Box::new(Declaration::Sequence(SequenceDecl { name, sequence, span: self.span_since(start), doc })))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn needs_a_type(&self, name: &str, value: &Expr) -> String {
+        match (value, self.type_of(value)) {
+            (Expr::StringLiteral(_), _) => format!("'{name}' needs a type: write `let {name}: Str = ...`, or `let {name}: File = ...` for a path"),
+            (_, Some(ty)) => format!("'{name}' needs a type: write `let {name}: {} = ...`", crate::docgen::render_type(&ty)),
+            (_, None) => format!("'{name}' needs a type: write `let {name}: T = ...`, where T is the type of its value"),
+        }
     }
 
     /// The type of `value`, for the message to a `let` without one, as far as
@@ -671,8 +712,9 @@ impl Parser {
     fn type_of(&self, value: &Expr) -> Option<TypeExpr> {
         let pool = |profile: Profile| TypeExpr::Pool(PoolType { state: PoolState::Profile(profile), error_rate_percent: None });
         let result = |ok: TypeExpr| TypeExpr::Result(Box::new(ok), Box::new(TypeExpr::Str));
-        // Reads on from the token after `at`, whatever comes of it.
-        let from = |at: usize| Parser::new(self.tokens[at..].to_vec());
+        // Reads on from the token after `at`, whatever comes of it, and no
+        // deeper than this parser can still go.
+        let from = |at: usize| Parser { depth: self.depth, ..Parser::new(self.tokens[at..].to_vec()) };
         let named = |i: usize, name: &str| matches!(&self.tokens[i].kind, TokenKind::Ident(word) if word == name);
         match value {
             Expr::StoreExpr(_) => Some(result(TypeExpr::DnaFile)),
@@ -709,7 +751,7 @@ impl Parser {
         }
     }
 
-    fn parse_type_expr(&mut self) -> Result<TypeExpr, ParseError> {
+    fn parse_type_expr(&mut self) -> Parsed<TypeExpr> {
         let around = self.enter()?;
         let ty = self.parse_type_here();
         self.leave(around);
@@ -717,7 +759,7 @@ impl Parser {
     }
 
     #[inline(never)]
-    fn parse_type_here(&mut self) -> Result<TypeExpr, ParseError> {
+    fn parse_type_here(&mut self) -> Parsed<TypeExpr> {
         if self.check_ident("Pool") {
             self.advance();
             self.expect(TokenKind::Lt, "'<' after Pool")?;
@@ -832,7 +874,7 @@ impl Parser {
     /// operands today are literal numbers and a probabilistic pool
     /// binding's inferred error rate (see `typeck::resolve_numeric`), and
     /// nothing yet needs to combine those beyond comparing them.
-    fn parse_expr(&mut self) -> Result<Expr, ParseError> {
+    fn parse_expr(&mut self) -> Parsed<Box<Expr>> {
         let around = self.enter()?;
         let expr = self.parse_or_expr();
         self.leave(around);
@@ -843,17 +885,18 @@ impl Parser {
     /// frame for each function on the way to the next. The terms of a chain
     /// are a list, however many there are.
     #[inline(never)]
-    fn parse_or_expr(&mut self) -> Result<Expr, ParseError> {
+    fn parse_or_expr(&mut self) -> Parsed<Box<Expr>> {
         let mut any = Vec::new();
         loop {
             // What is piled up on one term is not on the next.
             let tallest_before = std::mem::take(&mut self.tallest);
             let mut all = self.parse_not_expr()?;
             if self.check(TokenKind::AndAnd) {
-                let mut terms = vec![all];
+                let mut terms = Vec::new();
+                add(&mut terms, all);
                 while self.check(TokenKind::AndAnd) {
                     self.advance();
-                    terms.push(self.parse_not_expr()?);
+                    add(&mut terms, self.parse_not_expr()?);
                 }
                 all = self.chain(ChainOp::And, terms)?;
             }
@@ -862,17 +905,17 @@ impl Parser {
                 if any.is_empty() {
                     return Ok(all);
                 }
-                any.push(all);
+                add(&mut any, all);
                 return self.chain(ChainOp::Or, any);
             }
             self.advance();
-            any.push(all);
+            add(&mut any, all);
         }
     }
 
     /// `(a && b) && c` is the chain of three it is without the parentheses.
     #[inline(never)]
-    fn chain(&mut self, op: ChainOp, mut terms: Vec<Expr>) -> Result<Expr, ParseError> {
+    fn chain(&mut self, op: ChainOp, mut terms: Vec<Expr>) -> Parsed<Box<Expr>> {
         if matches!(&terms[0], Expr::Chain { op: inner, .. } if *inner == op) {
             let Expr::Chain { terms: mut first, .. } = terms.remove(0) else { unreachable!("just looked at") };
             first.append(&mut terms);
@@ -880,13 +923,13 @@ impl Parser {
         } else {
             self.link()?;
         }
-        Ok(Expr::Chain { op, terms })
+        Ok(Box::new(Expr::Chain { op, terms }))
     }
 
     /// Any number of `!`s, and what they stand before: a comparison, or an
     /// expression that is none.
     #[inline(never)]
-    fn parse_not_expr(&mut self) -> Result<Expr, ParseError> {
+    fn parse_not_expr(&mut self) -> Parsed<Box<Expr>> {
         let tallest_before = std::mem::take(&mut self.tallest);
         let mut nots = 0;
         while self.check(TokenKind::Bang) {
@@ -897,11 +940,11 @@ impl Parser {
         if let Some(op) = self.comparison() {
             self.advance();
             let right = self.parse_postfix_expr()?;
-            expr = Expr::BinaryOp { op, left: Box::new(expr), right: Box::new(right) };
+            expr = expr_of(|| Expr::BinaryOp { op, left: expr, right });
         }
         for _ in 0..nots {
             self.link()?;
-            expr = Expr::Not(Box::new(expr));
+            expr = expr_of(|| Expr::Not(expr));
         }
         self.tallest = self.tallest.max(tallest_before);
         Ok(expr)
@@ -928,12 +971,12 @@ impl Parser {
     /// directly around `parse_primary_expr`'s result rather than as its
     /// own precedence layer above comparison -- it's the only postfix
     /// operator in the grammar, which doesn't justify a layer of its own.
-    fn parse_postfix_expr(&mut self) -> Result<Expr, ParseError> {
+    fn parse_postfix_expr(&mut self) -> Parsed<Box<Expr>> {
         let mut expr = self.parse_primary_expr()?;
         while self.check(TokenKind::Question) {
             self.advance();
             self.link()?;
-            expr = Expr::Try(Box::new(expr));
+            expr = expr_of(|| Expr::Try(expr));
         }
         Ok(expr)
     }
@@ -941,7 +984,7 @@ impl Parser {
     /// Picks the form by what comes next. Each has a function of its own, to
     /// keep this one's frame small: it is on the stack once per level.
     #[inline(never)]
-    fn parse_primary_expr(&mut self) -> Result<Expr, ParseError> {
+    fn parse_primary_expr(&mut self) -> Parsed<Box<Expr>> {
         let next = |offset: usize| self.tokens.get(self.index + offset).map(|t| &t.kind);
         if self.check(TokenKind::LParen) {
             self.advance();
@@ -958,13 +1001,13 @@ impl Parser {
         // same `simulate` keyword: `simulate store` is unambiguously a
         // store, `simulate <anything-else>` is unambiguously SimulatePool.
         if self.check_ident("store") || (self.check_ident("simulate") && self.check_ident_ahead(1, "store")) {
-            self.parse_store().map(Expr::StoreExpr)
+            self.operation(Self::parse_store, Expr::StoreExpr)
         } else if self.check_ident("retrieve") {
-            self.parse_retrieve().map(Expr::RetrieveExpr)
+            self.operation(Self::parse_retrieve, Expr::RetrieveExpr)
         } else if self.check_ident("delete") {
-            self.parse_delete().map(Expr::DeleteExpr)
+            self.operation(Self::parse_delete, Expr::DeleteExpr)
         } else if ["simulate", "synthesise", "synthesize", "sequence", "consensus_vote", "protect"].iter().any(|word| self.check_ident(word)) {
-            self.parse_pool_expr()
+            self.operation(Self::parse_pool_expr, |pool| pool)
         } else if self.check_ident("match") {
             self.parse_match_expr()
         } else if self.check_ident("fn") {
@@ -972,11 +1015,11 @@ impl Parser {
         } else if self.check_ident("Ok") && next(1) == Some(&TokenKind::LParen) {
             self.advance(); // `Ok`
             self.advance(); // `(`
-            self.parse_expr_then_close("')' after Ok(...)").map(|inner| Expr::Ok(Box::new(inner)))
+            self.parse_expr_then_close("')' after Ok(...)").map(|inner| expr_of(|| Expr::Ok(inner)))
         } else if self.check_ident("Err") && next(1) == Some(&TokenKind::LParen) {
             self.advance(); // `Err`
             self.advance(); // `(`
-            self.parse_expr_then_close("')' after Err(...)").map(|inner| Expr::Err(Box::new(inner)))
+            self.parse_expr_then_close("')' after Err(...)").map(|inner| expr_of(|| Expr::Err(inner)))
         } else if matches!((next(0), next(1), next(2)), (Some(TokenKind::Ident(_)), Some(TokenKind::ColonColon), Some(TokenKind::Ident(_)))) {
             self.parse_enum_construct()
         } else if matches!((next(0), next(1)), (Some(TokenKind::Ident(_)), Some(TokenKind::LParen | TokenKind::ColonColon))) {
@@ -986,8 +1029,14 @@ impl Parser {
         }
     }
 
+    /// An expression that has no others in it.
     #[inline(never)]
-    fn parse_expr_then_close(&mut self, what: &str) -> Result<Expr, ParseError> {
+    fn operation<T>(&mut self, parse: impl FnOnce(&mut Self) -> Parsed<T>, make: impl FnOnce(T) -> Expr) -> Parsed<Box<Expr>> {
+        parse(self).map(|operation| Box::new(make(operation)))
+    }
+
+    #[inline(never)]
+    fn parse_expr_then_close(&mut self, what: &str) -> Parsed<Box<Expr>> {
         let inner = self.parse_expr()?;
         self.expect(TokenKind::RParen, what)?;
         Ok(inner)
@@ -996,7 +1045,7 @@ impl Parser {
     /// What `simulate`, `synthesise`, `sequence`, `consensus_vote` and
     /// `protect` start.
     #[inline(never)]
-    fn parse_pool_expr(&mut self) -> Result<Expr, ParseError> {
+    fn parse_pool_expr(&mut self) -> Parsed<Expr> {
         if self.check_ident("simulate") {
             self.advance();
             let pool = self.expect_pool_name()?;
@@ -1066,33 +1115,33 @@ impl Parser {
     /// always `::` followed by an identifier (see `Expr::EnumConstruct`'s
     /// doc comment).
     #[inline(never)]
-    fn parse_enum_construct(&mut self) -> Result<Expr, ParseError> {
+    fn parse_enum_construct(&mut self) -> Parsed<Box<Expr>> {
         let enum_name = self.expect_ident_any("enum name")?;
         self.expect(TokenKind::ColonColon, "'::' after enum name")?;
         let variant = self.expect_ident_any("variant name")?;
         let payload = if self.check(TokenKind::LParen) {
             self.advance();
-            Some(Box::new(self.parse_expr_then_close("')' after enum variant payload")?))
+            Some(self.parse_expr_then_close("')' after enum variant payload")?)
         } else {
             None
         };
-        Ok(Expr::EnumConstruct { enum_name, variant, payload })
+        Ok(expr_of(|| Expr::EnumConstruct { enum_name, variant, payload }))
     }
 
     #[inline(never)]
-    fn parse_call(&mut self) -> Result<Expr, ParseError> {
+    fn parse_call(&mut self) -> Parsed<Box<Expr>> {
         let name = self.expect_ident_any("function name")?;
         let explicit_type_args = if self.check(TokenKind::ColonColon) { self.parse_explicit_type_args()? } else { Vec::new() };
         self.expect(TokenKind::LParen, "'(' after function name")?;
         let mut args = Vec::new();
         while !self.check(TokenKind::RParen) {
-            args.push(self.parse_expr()?);
+            add(&mut args, self.parse_expr()?);
             if !self.consume_comma() && !self.check(TokenKind::RParen) {
                 return Err(self.missing_at(self.index, "expected ',' or ')' in argument list"));
             }
         }
         self.expect(TokenKind::RParen, "')' after function arguments")?;
-        Ok(Expr::FunctionCall { name, args, explicit_type_args })
+        Ok(expr_of(|| Expr::FunctionCall { name, args, explicit_type_args }))
     }
 
     /// `name::<Illumina, Nanopore>(...)` -- explicit type arguments, only
@@ -1101,7 +1150,7 @@ impl Parser {
     /// is always a concrete profile -- the only thing a `PoolState::Var` can
     /// ever be unified against).
     #[inline(never)]
-    fn parse_explicit_type_args(&mut self) -> Result<Vec<Profile>, ParseError> {
+    fn parse_explicit_type_args(&mut self) -> Parsed<Vec<Profile>> {
         self.advance();
         self.expect(TokenKind::Lt, "'<' after '::'")?;
         let mut explicit_type_args = Vec::new();
@@ -1119,17 +1168,17 @@ impl Parser {
     }
 
     #[inline(never)]
-    fn parse_name_or_literal(&mut self) -> Result<Expr, ParseError> {
+    fn parse_name_or_literal(&mut self) -> Parsed<Box<Expr>> {
         if let TokenKind::Ident(name) = &self.peek().kind {
             let name = name.clone();
             self.advance();
-            Ok(Expr::Variable(name))
+            Ok(Box::new(Expr::Variable(name)))
         } else if self.check(TokenKind::String(String::new())) {
-            self.expect_string("string literal").map(Expr::StringLiteral)
+            self.expect_string("string literal").map(|text| Box::new(Expr::StringLiteral(text)))
         } else if self.check(TokenKind::Number(String::new())) {
             let raw = self.expect_number("number literal")?;
             let value = raw.parse::<f64>().map_err(|_| self.error_previous(format!("invalid number literal '{}'", raw)))?;
-            Ok(Expr::Number(value))
+            Ok(Box::new(Expr::Number(value)))
         } else {
             Err(self.missing_at(self.index, "expected expression"))
         }
@@ -1142,7 +1191,7 @@ impl Parser {
     /// scrutinee's own declared variant list (built-in Result, or a user
     /// `enum`). See `Expr::Match`'s doc comment in ast.rs.
     #[inline(never)]
-    fn parse_match_expr(&mut self) -> Result<Expr, ParseError> {
+    fn parse_match_expr(&mut self) -> Parsed<Box<Expr>> {
         self.advance(); // `match`
         let scrutinee = self.parse_expr()?;
         self.expect(TokenKind::LBrace, "'{' to open match arms")?;
@@ -1154,7 +1203,7 @@ impl Parser {
             }
         }
         self.expect(TokenKind::RBrace, "'}' to close match arms")?;
-        Ok(Expr::Match { scrutinee: Box::new(scrutinee), arms })
+        Ok(expr_of(|| Expr::Match { scrutinee, arms }))
     }
 
     /// One `match` arm: `_ => <expr>` (wildcard, no capture), `Variant =>
@@ -1163,7 +1212,7 @@ impl Parser {
     /// lexer level (`is_ident_start` accepts `_`), so it's recognized here
     /// by value rather than needing its own token kind.
     #[inline(never)]
-    fn parse_match_arm(&mut self) -> Result<MatchArm, ParseError> {
+    fn parse_match_arm(&mut self) -> Parsed<MatchArm> {
         let start = self.start_span();
         let name = self.expect_ident_any("match arm variant name or '_'")?;
         let (variant, binding) = if name == "_" {
@@ -1178,7 +1227,7 @@ impl Parser {
         };
         self.expect(TokenKind::FatArrow, "'=>'")?;
         let body = self.parse_expr()?;
-        Ok(MatchArm { variant, binding, body: Box::new(body), span: self.span_since(start) })
+        Ok(MatchArm { variant, binding, body, span: self.span_since(start) })
     }
 
     /// `fn(params) -> ReturnType { body }` in *expression* position -- an
@@ -1190,7 +1239,7 @@ impl Parser {
     /// additive-over-invasive-refactor tradeoff this project already
     /// prefers elsewhere.
     #[inline(never)]
-    fn parse_closure_expr(&mut self) -> Result<Expr, ParseError> {
+    fn parse_closure_expr(&mut self) -> Parsed<Box<Expr>> {
         let start = self.start_span();
         self.advance(); // `fn`
 
@@ -1229,7 +1278,7 @@ impl Parser {
     }
 
     #[inline(never)]
-    fn parse_closure_expr_rest(&mut self, start: (usize, usize), type_params: Vec<String>) -> Result<Expr, ParseError> {
+    fn parse_closure_expr_rest(&mut self, start: (usize, usize), type_params: Vec<String>) -> Parsed<Box<Expr>> {
         self.expect(TokenKind::LParen, "'(' after 'fn'")?;
         let mut params = Vec::new();
         while !self.check(TokenKind::RParen) {
@@ -1256,13 +1305,14 @@ impl Parser {
             self.declaration_into(&mut body, true)?;
         }
         self.expect(TokenKind::RBrace, "'}' to end closure body")?;
-        Ok(Expr::Closure { type_params, params, return_type, body, span: self.span_since(start) })
+        let span = self.span_since(start);
+        Ok(expr_of(|| Expr::Closure { type_params, params, return_type, body, span }))
     }
 
     /// `confirm <marker>` for any one of `markers`: `synthesise` takes
     /// `confirm hardware` or the narrower `confirm synthesis`, `sequence`
     /// `confirm hardware` or `confirm sequencing`.
-    fn consume_confirmation_any(&mut self, markers: &[&str]) -> Result<bool, ParseError> {
+    fn consume_confirmation_any(&mut self, markers: &[&str]) -> Parsed<bool> {
         if !self.check_ident("confirm") {
             return Ok(false);
         }
@@ -1276,7 +1326,7 @@ impl Parser {
         }
     }
 
-    fn consume_confirmation(&mut self, marker: &str) -> Result<bool, ParseError> {
+    fn consume_confirmation(&mut self, marker: &str) -> Parsed<bool> {
         if !self.check_ident("confirm") {
             return Ok(false);
         }
@@ -1286,7 +1336,7 @@ impl Parser {
     }
 
     #[inline(never)]
-    fn parse_store(&mut self) -> Result<StoreOp, ParseError> {
+    fn parse_store(&mut self) -> Parsed<StoreOp> {
         let start = self.start_span();
         let simulate = if self.check_ident("simulate") {
             self.advance();
@@ -1308,7 +1358,7 @@ impl Parser {
     }
 
     /// The file of a `store` or `delete`: StringLiteral | Identifier.
-    fn parse_file_arg(&mut self) -> Result<FileArg, ParseError> {
+    fn parse_file_arg(&mut self) -> Parsed<FileArg> {
         if self.check(TokenKind::String(String::new())) {
             self.expect_string("file path").map(FileArg::Quoted)
         } else {
@@ -1316,7 +1366,7 @@ impl Parser {
         }
     }
 
-    fn parse_store_options(&mut self) -> Result<StoreOptions, ParseError> {
+    fn parse_store_options(&mut self) -> Parsed<StoreOptions> {
         self.expect(TokenKind::LBrace, "'{' to start store options")?;
         let mut options = StoreOptions::default();
         let mut given = Given::default();
@@ -1373,7 +1423,7 @@ impl Parser {
     /// `decode` `reads` StringLiteral `against` StringLiteral
     /// (`{` (`blind` | `limit` `:` Number | `expect` `recovery` `>` Percent),* `}`)?
     #[inline(never)]
-    fn parse_decode(&mut self) -> Result<DecodeReadsOp, ParseError> {
+    fn parse_decode(&mut self) -> Parsed<DecodeReadsOp> {
         let start = self.start_span();
         self.expect_ident_text("decode")?;
         self.expect_ident_text("reads")?;
@@ -1416,7 +1466,7 @@ impl Parser {
     }
 
     #[inline(never)]
-    fn parse_retrieve(&mut self) -> Result<RetrieveOp, ParseError> {
+    fn parse_retrieve(&mut self) -> Parsed<RetrieveOp> {
         let start = self.start_span();
         self.expect_ident_text("retrieve")?;
         self.expect_ident_text("from")?;
@@ -1435,7 +1485,7 @@ impl Parser {
     }
 
     #[inline(never)]
-    fn parse_delete(&mut self) -> Result<DeleteOp, ParseError> {
+    fn parse_delete(&mut self) -> Parsed<DeleteOp> {
         let start = self.start_span();
         self.expect_ident_text("delete")?;
         let file = self.parse_file_arg()?;
@@ -1445,7 +1495,7 @@ impl Parser {
         Ok(DeleteOp { file, pool, confirmed, span: self.span_since(start) })
     }
 
-    fn parse_query_predicate(&mut self) -> Result<QueryPredicate, ParseError> {
+    fn parse_query_predicate(&mut self) -> Parsed<QueryPredicate> {
         let field = self.expect_ident_any("query field")?;
         let op = if self.check_ident("contains") {
             self.advance();
@@ -1466,7 +1516,7 @@ impl Parser {
         Ok(QueryPredicate { field, op, value })
     }
 
-    fn parse_query_value(&mut self) -> Result<QueryValue, ParseError> {
+    fn parse_query_value(&mut self) -> Parsed<QueryValue> {
         match self.advance().kind.clone() {
             TokenKind::String(value) => Ok(QueryValue::String(value)),
             TokenKind::Ident(value) => Ok(QueryValue::Ident(value)),
@@ -1490,7 +1540,7 @@ impl Parser {
     }
 
     #[inline(never)]
-    fn parse_pipeline(&mut self, doc: Option<String>) -> Result<PipelineDecl, ParseError> {
+    fn parse_pipeline(&mut self, doc: Option<String>) -> Parsed<PipelineDecl> {
         let start = self.start_span();
         self.expect_ident_text("pipeline")?;
         let name = self.expect_ident_any("pipeline name")?;
@@ -1528,7 +1578,7 @@ impl Parser {
         Ok(PipelineDecl { name, steps, span: self.span_since(start), doc })
     }
 
-    fn parse_string_list(&mut self) -> Result<Vec<String>, ParseError> {
+    fn parse_string_list(&mut self) -> Parsed<Vec<String>> {
         if self.check(TokenKind::String(String::new())) {
             return Ok(vec![self.expect_string("tag")?]);
         }
@@ -1544,7 +1594,7 @@ impl Parser {
         Ok(values)
     }
 
-    fn expect_multiplier(&mut self, what: &str) -> Result<usize, ParseError> {
+    fn expect_multiplier(&mut self, what: &str) -> Parsed<usize> {
         let raw = self.expect_number(what)?;
         let trimmed = raw.trim_end_matches('x').trim_end_matches('X');
         let value = trimmed.parse::<usize>().map_err(|_| self.error_previous(format!("invalid {} '{}'", what, raw)))?;
@@ -1556,7 +1606,7 @@ impl Parser {
 
     /// A number literal carrying exactly one of `suffixes` (`4C`, `-20C`,
     /// `1000y`), returned without it.
-    fn expect_suffixed_number(&mut self, what: &str, suffixes: &[char]) -> Result<f64, ParseError> {
+    fn expect_suffixed_number(&mut self, what: &str, suffixes: &[char]) -> Parsed<f64> {
         let raw = self.expect_number(what)?;
         let Some(body) = raw.strip_suffix(|c: char| suffixes.contains(&c)) else {
             return Err(self.error_previous(format!("expected {}, got '{}'", what, raw)));
@@ -1567,34 +1617,34 @@ impl Parser {
             .ok_or_else(|| self.error_previous(format!("invalid {} '{}'", what, raw)))
     }
 
-    fn expect_percent(&mut self, what: &str) -> Result<f64, ParseError> {
+    fn expect_percent(&mut self, what: &str) -> Parsed<f64> {
         let raw = self.expect_number(what)?;
         let trimmed = raw.trim_end_matches('%');
         trimmed.parse::<f64>().ok().filter(|percent| percent.is_finite()).ok_or_else(|| self.error_previous(format!("invalid {} '{}'", what, raw)))
     }
 
-    fn expect_number(&mut self, what: &str) -> Result<String, ParseError> {
+    fn expect_number(&mut self, what: &str) -> Parsed<String> {
         match self.advance().kind.clone() {
             TokenKind::Number(value) => Ok(value),
             _ => Err(self.missing_at(self.index - 1, format!("expected {}", what))),
         }
     }
 
-    fn expect_string(&mut self, what: &str) -> Result<String, ParseError> {
+    fn expect_string(&mut self, what: &str) -> Parsed<String> {
         match self.advance().kind.clone() {
             TokenKind::String(value) => Ok(value),
             _ => Err(self.missing_at(self.index - 1, format!("expected {} string", what))),
         }
     }
 
-    fn expect_ident_text(&mut self, expected: &str) -> Result<(), ParseError> {
+    fn expect_ident_text(&mut self, expected: &str) -> Parsed<()> {
         match &self.advance().kind {
             TokenKind::Ident(actual) if actual.eq_ignore_ascii_case(expected) => Ok(()),
             _ => Err(self.missing_at(self.index - 1, format!("expected '{}'", expected))),
         }
     }
 
-    fn expect_ident_any(&mut self, what: &str) -> Result<String, ParseError> {
+    fn expect_ident_any(&mut self, what: &str) -> Parsed<String> {
         match self.advance().kind.clone() {
             TokenKind::Ident(value) => Ok(value),
             _ => Err(self.missing_at(self.index - 1, format!("expected {}", what))),
@@ -1604,7 +1654,7 @@ impl Parser {
     /// The name of a pool, after `into` or `from`. Any word can be one, but not
     /// what starts the next statement: `store "a" into`, and on the line below
     /// `store "b" into hot`.
-    fn expect_pool_name(&mut self) -> Result<String, ParseError> {
+    fn expect_pool_name(&mut self) -> Parsed<String> {
         let word = |at: usize| self.tokens.get(at).and_then(|token| if let TokenKind::Ident(word) = &token.kind { Some(word.as_str()) } else { None });
         let at = self.index;
         let starts = word(at).is_some_and(|name| STARTS.contains(&name)) && self.tokens[at - 1].line < self.tokens[at].line;
@@ -1617,7 +1667,7 @@ impl Parser {
         self.expect_ident_any("pool name")
     }
 
-    fn expect(&mut self, kind: TokenKind, what: &str) -> Result<(), ParseError> {
+    fn expect(&mut self, kind: TokenKind, what: &str) -> Parsed<()> {
         if self.check(kind.clone()) {
             self.advance();
             Ok(())
@@ -1639,7 +1689,7 @@ impl Parser {
     /// The file ends where a `}` is wanted.
     #[cold]
     #[inline(never)]
-    fn unclosed(&self) -> ParseError {
+    fn unclosed(&self) -> Box<ParseError> {
         // The innermost one that is still open is what the parser is in.
         let mut open: Vec<usize> = Vec::new();
         for (at, token) in self.tokens.iter().enumerate() {
@@ -1707,24 +1757,58 @@ impl Parser {
         &self.tokens[self.index - 1]
     }
 
-    fn error_here(&self, message: impl Into<String>) -> ParseError {
-        ParseError { line: self.peek().line, column: self.peek().column, message: message.into() }
+    fn error_here(&self, message: impl Into<String>) -> Box<ParseError> {
+        Box::new(ParseError { line: self.peek().line, column: self.peek().column, message: message.into() })
     }
 
     /// The error that something else is wanted where the token `at` is, in the
     /// middle of something. If that is the first on its line, what is wanted is
     /// missing at the end of the line before.
-    fn missing_at(&self, at: usize, message: impl Into<String>) -> ParseError {
+    fn missing_at(&self, at: usize, message: impl Into<String>) -> Box<ParseError> {
         let token = &self.tokens[at];
         let before = at.checked_sub(1).map(|before| &self.tokens[before]).filter(|before| before.line < token.line);
         let place = before.unwrap_or(token);
-        ParseError { line: place.line, column: place.column, message: message.into() }
+        Box::new(ParseError { line: place.line, column: place.column, message: message.into() })
     }
 
-    fn error_previous(&self, message: impl Into<String>) -> ParseError {
+    fn error_previous(&self, message: impl Into<String>) -> Box<ParseError> {
         let token = &self.tokens[self.index.saturating_sub(1)];
-        ParseError { line: token.line, column: token.column, message: message.into() }
+        Box::new(ParseError { line: token.line, column: token.column, message: message.into() })
     }
+}
+
+/// Makes an expression where nothing that goes deeper has it on its stack.
+#[inline(never)]
+fn expr_of(make: impl FnOnce() -> Expr) -> Box<Expr> {
+    Box::new(make())
+}
+
+/// Moves what is in the box to the end of the list, likewise. Without the box
+/// it would be on the stack of whoever calls this.
+#[allow(clippy::boxed_local)]
+#[inline(never)]
+fn add<T>(list: &mut Vec<T>, last: Box<T>) {
+    list.push(*last);
+}
+
+#[inline(never)]
+fn let_of(name: String, annotation: TypeExpr, expr: Box<Expr>, span: Span) -> Box<Declaration> {
+    Box::new(Declaration::Let(LetDecl { name, annotation, expr: *expr, span }))
+}
+
+#[inline(never)]
+fn if_of(condition: Box<Expr>, then_branch: Vec<Declaration>, else_branch: Option<Vec<Declaration>>, span: Span) -> Box<Declaration> {
+    Box::new(Declaration::If(IfDecl { condition: *condition, then_branch, else_branch, span }))
+}
+
+#[inline(never)]
+fn assert_of(condition: Box<Expr>, message: Option<String>, span: Span) -> Box<Declaration> {
+    Box::new(Declaration::Operation(Operation::Assert(AssertOp { condition: *condition, message, span })))
+}
+
+#[inline(never)]
+fn declaration_of(make: impl FnOnce() -> Declaration) -> Box<Declaration> {
+    Box::new(make())
 }
 
 /// The options of a declaration or an operation with their values, as they are
