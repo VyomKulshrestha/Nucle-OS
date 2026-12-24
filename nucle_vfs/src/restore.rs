@@ -19,17 +19,25 @@
 //!   strand is a weighted sum of its stripe's data strands, so its first
 //!   bases are the same sum of their numbers, whatever the file holds. That
 //!   names it as well as a number would.
+//! - A screened strand starts with the way it was written, one of 16
+//!   ([`nucle_codec::screened`]). With that undone, one of `yin-yang-screened`
+//!   has its number, parity strands included, and the parity of
+//!   `ternary-screened` starts as that of ternary does.
 //! - A Fountain droplet starts with its seed. Its place among the droplets
 //!   follows only if every one of them was read, so the parity of a Fountain
 //!   file helps against wrong strands and not against lost ones. Against
 //!   those it has its spare droplets.
 
 use crate::header::{evenly, merged, read_headers};
+use crate::screened::Screened;
 use crate::syscall::{MOST_PRIMER_PAIRS, PRIMER_LENGTH, PRIMER_SEED};
 use nucle_codec::base::{DnaCodec, DnaStrand, Nucleotide, StrandCollection};
-use nucle_codec::bootstrap::{codec_name, ArchiveHeader, FileEntry, CODEC_FOUNTAIN, CODEC_HEDGES, CODEC_TERNARY, CODEC_YINYANG};
+use nucle_codec::bootstrap::{
+    codec_name, ArchiveHeader, FileEntry, CODEC_FOUNTAIN, CODEC_HEDGES, CODEC_TERNARY, CODEC_TERNARY_SCREENED, CODEC_YINYANG, CODEC_YINYANG_SCREENED,
+};
 use nucle_codec::fountain::FountainCodec;
 use nucle_codec::hedges::HedgesCodec;
+use nucle_codec::screened::{ScreenedTernary, ScreenedYinYang};
 use nucle_codec::ternary::{TernaryCodec, TernaryConfig};
 use nucle_codec::yinyang::{YinYangCodec, YinYangConfig};
 use nucle_ecc::cluster::{cluster_reads, ClusterConfig};
@@ -258,11 +266,13 @@ fn strand_lengths(entry: &FileEntry) -> Vec<usize> {
     let size = entry.size as usize;
     let data = entry.data_strands_needed().unwrap_or(1);
     let last = data.saturating_sub(1);
-    let of = |codec: &dyn DnaCodec| [0, last].into_iter().filter_map(|i| codec.strand_length(size, i)).collect();
+    let of = |codec: &dyn DnaCodec| -> Vec<usize> { [0, last].into_iter().filter_map(|i| codec.strand_length(size, i)).collect() };
     match entry.codec {
         CODEC_HEDGES => vec![hedges_codec_for(data, entry.parity_strands as usize).strand_len()],
         CODEC_TERNARY => of(&TernaryCodec::new(TernaryConfig::no_overlap())),
         CODEC_YINYANG => of(&YinYangCodec::new(YinYangConfig::default())),
+        CODEC_YINYANG_SCREENED => vec![ScreenedYinYang::STRAND_BASES],
+        CODEC_TERNARY_SCREENED => of(&ScreenedTernary::default()).into_iter().flat_map(|len| [len, ScreenedTernary::parity_bases(len)]).collect(),
         CODEC_FOUNTAIN => FountainCodec::default_codec().strand_length(size, 0).into_iter().collect(),
         _ => Vec::new(),
     }
@@ -511,6 +521,18 @@ impl Looks {
                 let codec = YinYangCodec::new(YinYangConfig::default());
                 numbered(&codec, &|i| codec.number_bases(i).ok())?
             }
+            CODEC_YINYANG_SCREENED => {
+                let strands = (data + entry.parity_strands as usize).min(ScreenedYinYang::MAX_STRANDS);
+                let starts: Vec<Vec<Nucleotide>> = (0..strands).flat_map(ScreenedYinYang::starts).collect();
+                (Starts::new(starts.iter().map(Vec::as_slice), ScreenedYinYang::START_BASES), vec![ScreenedYinYang::STRAND_BASES; strands])
+            }
+            CODEC_TERNARY_SCREENED => {
+                let slots = screened_ternary_slots(entry.size as usize, data, *parity_per_stripe(entry, data, header_parity).first()?)?;
+                let of_data = slots.by_start.iter().filter(|(_, slots)| slots.iter().any(|&slot| slot < data)).map(|(start, _)| start.clone());
+                let of_parity = slots.by_start.iter().filter(|(_, slots)| slots.iter().any(|&slot| slot >= data));
+                let starts: Vec<Vec<Nucleotide>> = of_data.chain(of_parity.flat_map(|(start, _)| ScreenedTernary::parity_starts(start, slots.start_len))).collect();
+                (Starts::new(starts.iter().map(Vec::as_slice), slots.start_len), slots.lengths)
+            }
             CODEC_FOUNTAIN => {
                 let len = FountainCodec::default_codec().strand_length(entry.size as usize, 0)?;
                 (Starts::Seeds(droplet_seeds(data)), vec![len; strand_count(entry)])
@@ -563,6 +585,8 @@ fn rebuild(reads: &FileReads, tried: &Tried, entry: &FileEntry, header_parity: u
             CODEC_HEDGES => rebuild_hedges(reads, (sorted, tried.strands), entry, data, (header_parity, work)),
             CODEC_TERNARY => rebuild_numbered((reads, sorted), entry, data, (header_parity, work), &ternary, |i| ternary.number_bases(i).ok()),
             CODEC_YINYANG => rebuild_numbered((reads, sorted), entry, data, (header_parity, work), &yin_yang, |i| yin_yang.number_bases(i).ok()),
+            CODEC_YINYANG_SCREENED => rebuild_screened((reads, sorted), entry, data, (header_parity, work), Screened::YinYang),
+            CODEC_TERNARY_SCREENED => rebuild_screened((reads, sorted), entry, data, (header_parity, work), Screened::Ternary),
             CODEC_FOUNTAIN => rebuild_fountain((reads, sorted), entry, data, header_parity, work),
             _ => Err(0),
         }
@@ -605,7 +629,11 @@ fn rebuild(reads: &FileReads, tried: &Tried, entry: &FileEntry, header_parity: u
 /// ([`DnaCodec::decode_right`]).
 fn decode_right(codec: &dyn DnaCodec, strands: Vec<DnaStrand>, many: bool, entry: &FileEntry) -> Option<Vec<u8>> {
     let strands = StrandCollection::from_strands(strands, entry.size as usize);
-    codec.decode_right(&strands, many, &|bytes| Sha256::digest(bytes)[..4] == entry.hash_prefix)
+    codec.decode_right(&strands, many, &|bytes| is_the_file(bytes, entry))
+}
+
+fn is_the_file(bytes: &[u8], entry: &FileEntry) -> bool {
+    Sha256::digest(bytes)[..4] == entry.hash_prefix
 }
 
 /// Every parity per stripe that gives a file of `data` strands the parity
@@ -886,6 +914,56 @@ fn rebuild_numbered(
     restored.ok_or(named)
 }
 
+/// A file whose strands were written in one of several ways, which is undone
+/// before anything else is read from them.
+fn rebuild_screened((reads, sorted): (&FileReads, &Sorted), entry: &FileEntry, data: usize, (header_parity, work): (usize, u64), screened: Screened) -> Result<Vec<u8>, usize> {
+    let size = entry.size as usize;
+    let clusters = sorted.clusters(reads);
+    let mut named = 0;
+    let restored = parity_per_stripe(entry, data, header_parity).into_iter().find_map(|p| {
+        let slots = match screened {
+            Screened::YinYang => None,
+            Screened::Ternary => Some(screened_ternary_slots(size, data, p)?),
+        };
+        let mut restore = |shared_out: bool| {
+            let (data_groups, parity_groups) = match &slots {
+                None => {
+                    let strands = data + if p == 0 { 0 } else { entry.parity_strands as usize };
+                    let number = |strand: &DnaStrand| Some(vec![ScreenedYinYang::read(strand)?.0]);
+                    sort_by_strand(reads, clusters, &vec![ScreenedYinYang::STRAND_BASES; strands], data, shared_out, number)
+                }
+                Some(slots) => sort_by_strand(reads, clusters, &slots.lengths, data, shared_out, |strand| {
+                    let undone = ScreenedTernary::read_parity(strand)?;
+                    let as_data = slots.starting_as(strand).into_iter().flatten().filter(|&&slot| slot < data);
+                    let as_parity = slots.starting_as(&undone).into_iter().flatten().filter(|&&slot| slot >= data);
+                    Some(as_data.chain(as_parity).copied().collect())
+                }),
+            };
+            let count = data_groups.iter().chain(&parity_groups).filter(|group| !group.is_empty()).count();
+            named = named.max(count);
+            if count < data {
+                return None;
+            }
+            let limit = RetryLimit { work, per_check: 1_000 * data as u64, spare: 0 };
+            screened.read((&data_groups, &parity_groups), size, p, limit, &|bytes| is_the_file(bytes, entry)).1
+        };
+        let repeats = slots.as_ref().is_some_and(|slots| slots.by_start.values().any(|same| same.iter().filter(|&&slot| slot >= data).count() > 1));
+        restore(false).or_else(|| if repeats && work > 0 { restore(true) } else { None })
+    });
+    restored.ok_or(named)
+}
+
+/// How the strands of a `ternary-screened` file start, parity with its choice
+/// undone, and the lengths they were written with.
+fn screened_ternary_slots(size: usize, data: usize, parity_per_stripe: usize) -> Option<Slots> {
+    let codec = ScreenedTernary::data();
+    let numbers: Vec<Vec<Nucleotide>> = (0..data).map(|i| codec.number_bases(i).ok()).collect::<Option<_>>()?;
+    let lengths: Vec<usize> = (0..data).map(|i| codec.strand_length(size, i)).collect::<Option<_>>()?;
+    let mut slots = Slots::new(&numbers, &lengths, parity_per_stripe);
+    slots.lengths[data..].iter_mut().for_each(|len| *len = ScreenedTernary::parity_bases(*len));
+    Some(slots)
+}
+
 /// A Fountain file, whose droplets start with their seed.
 fn rebuild_fountain((reads, sorted): (&FileReads, &Sorted), entry: &FileEntry, data: usize, header_parity: usize, work: u64) -> Result<Vec<u8>, usize> {
     let codec = FountainCodec::default_codec();
@@ -1056,52 +1134,73 @@ impl Slots {
         (!heaps.is_empty()).then_some(others)
     }
 
-    /// The reads of every data strand and of every parity strand, from
-    /// clusters of reads of one strand each. Strands that are the same, as
-    /// all are of a file with one data strand, have a cluster in common. Each
-    /// gets all of it, or with `shared_out` its part: a wrong vote of all is
-    /// wrong in every strand, and of many votes the parity corrects some.
-    fn sort(&self, reads: &FileReads, clusters: &[Vec<usize>], shared_out: bool) -> (Vec<Vec<DnaStrand>>, Vec<Vec<DnaStrand>>) {
-        /// Reads for each strand that a cluster is worth sharing out with.
-        const LEAST_SHARE: usize = 4;
-        let mut kinds = self.lengths.clone();
-        kinds.sort_unstable();
-        kinds.dedup();
-        let named = parallel_map(clusters, |cluster| {
-            let group = reads.voters(cluster);
-            let mut read_lengths: Vec<usize> = group.iter().map(DnaStrand::len).collect();
-            read_lengths.sort_unstable();
-            let typical = read_lengths[read_lengths.len() / 2];
-            // The length nearest the reads' first: strands of different
-            // lengths can start alike.
-            let mut kinds: Vec<usize> = kinds.iter().copied().filter(|len| len.abs_diff(typical) <= typical / 10 + 4).collect();
-            kinds.sort_by_key(|len| len.abs_diff(typical));
-            kinds.into_iter().find_map(|len| {
-                let consensus = build_consensus_with_length(&group[..group.len().min(NAMING_READS)], len)?;
-                let start = consensus.sequence.bases().get(..self.start_len)?;
-                let slots = self.by_start.get(start)?;
-                // Parity is up to three bases longer than the strand it
-                // repeats.
-                if shared_out && cluster.len() >= LEAST_SHARE * slots.len() {
-                    return Some(slots.clone());
-                }
-                let slots: Vec<usize> = slots.iter().copied().filter(|&slot| self.lengths[slot] == len).collect();
-                (!slots.is_empty()).then_some(slots)
-            })
-        });
-        let mut members: Vec<Vec<usize>> = vec![Vec::new(); self.lengths.len()];
-        for (slots, cluster) in named.into_iter().zip(clusters) {
-            let slots = slots.unwrap_or_default();
-            if shared_out && cluster.len() >= LEAST_SHARE * slots.len() {
-                cluster.iter().zip(slots.iter().cycle()).for_each(|(&read, &slot)| members[slot].push(read));
-            } else {
-                slots.into_iter().for_each(|slot| members[slot].extend_from_slice(cluster));
-            }
-        }
-        let mut groups: Vec<Vec<DnaStrand>> = parallel_map(&members, |members| reads.voters(members));
-        let parity = groups.split_off(self.data);
-        (groups, parity)
+    /// The strands that start as this one does.
+    fn starting_as(&self, strand: &DnaStrand) -> Option<&Vec<usize>> {
+        self.by_start.get(strand.bases().get(..self.start_len)?)
     }
+
+    /// The reads of every data strand and of every parity strand
+    /// ([`sort_by_strand`]).
+    fn sort(&self, reads: &FileReads, clusters: &[Vec<usize>], shared_out: bool) -> (Vec<Vec<DnaStrand>>, Vec<Vec<DnaStrand>>) {
+        sort_by_strand(reads, clusters, &self.lengths, self.data, shared_out, |strand| self.starting_as(strand).cloned())
+    }
+}
+
+/// The reads of every data strand and of every parity strand, from clusters of
+/// reads of one strand each. The strands were written with these `lengths`, the
+/// first `data` of them data strands, and `strands_of` says which start as the
+/// vote of a cluster does.
+///
+/// Strands that are the same, as all are of a file with one data strand, have a
+/// cluster in common. Each gets all of it, or with `shared_out` its part: a
+/// wrong vote of all is wrong in every strand, and of many votes the parity
+/// corrects some.
+fn sort_by_strand(
+    reads: &FileReads,
+    clusters: &[Vec<usize>],
+    lengths: &[usize],
+    data: usize,
+    shared_out: bool,
+    strands_of: impl Fn(&DnaStrand) -> Option<Vec<usize>> + Sync,
+) -> (Vec<Vec<DnaStrand>>, Vec<Vec<DnaStrand>>) {
+    /// Reads for each strand that a cluster is worth sharing out with.
+    const LEAST_SHARE: usize = 4;
+    let mut kinds = lengths.to_vec();
+    kinds.sort_unstable();
+    kinds.dedup();
+    let named = parallel_map(clusters, |cluster| {
+        let group = reads.voters(cluster);
+        let mut read_lengths: Vec<usize> = group.iter().map(DnaStrand::len).collect();
+        read_lengths.sort_unstable();
+        let typical = read_lengths[read_lengths.len() / 2];
+        // The length nearest the reads' first: strands of different
+        // lengths can start alike.
+        let mut kinds: Vec<usize> = kinds.iter().copied().filter(|len| len.abs_diff(typical) <= typical / 10 + 4).collect();
+        kinds.sort_by_key(|len| len.abs_diff(typical));
+        kinds.into_iter().find_map(|len| {
+            let consensus = build_consensus_with_length(&group[..group.len().min(NAMING_READS)], len)?;
+            let strands: Vec<usize> = strands_of(&consensus.sequence)?.into_iter().filter(|&strand| strand < lengths.len()).collect();
+            // Parity is up to three bases longer than the strand it
+            // repeats.
+            if shared_out && cluster.len() >= LEAST_SHARE * strands.len() {
+                return (!strands.is_empty()).then_some(strands);
+            }
+            let strands: Vec<usize> = strands.into_iter().filter(|&strand| lengths[strand] == len).collect();
+            (!strands.is_empty()).then_some(strands)
+        })
+    });
+    let mut members: Vec<Vec<usize>> = vec![Vec::new(); lengths.len()];
+    for (strands, cluster) in named.into_iter().zip(clusters) {
+        let strands = strands.unwrap_or_default();
+        if shared_out && cluster.len() >= LEAST_SHARE * strands.len() {
+            cluster.iter().zip(strands.iter().cycle()).for_each(|(&read, &strand)| members[strand].push(read));
+        } else {
+            strands.into_iter().for_each(|strand| members[strand].extend_from_slice(cluster));
+        }
+    }
+    let mut groups: Vec<Vec<DnaStrand>> = parallel_map(&members, |members| reads.voters(members));
+    let parity = groups.split_off(data);
+    (groups, parity)
 }
 
 #[cfg(test)]
@@ -1227,9 +1326,8 @@ mod tests {
     #[test]
     fn files_of_every_codec_come_back_from_reads_as_sequenced() {
         let mut os = NucleOS::new(100);
-        let codecs = [CodecKind::Hedges, CodecKind::Ternary, CodecKind::YinYang, CodecKind::Fountain];
-        let files: Vec<Vec<u8>> = (0..4).map(|i| data(210 + 37 * i, i)).collect();
-        for (i, (codec, file)) in codecs.into_iter().zip(&files).enumerate() {
+        let files: Vec<Vec<u8>> = (0..6).map(|i| data(210 + 37 * i, i)).collect();
+        for (i, (codec, file)) in CodecKind::ALL.into_iter().zip(&files).enumerate() {
             os.dna_write_with_codec(&format!("f{i}"), file, 4, codec).unwrap();
         }
         for (profile, copies) in [(HardwareProfile::Illumina, 8), (HardwareProfile::OxfordNanopore, 25)] {
@@ -1248,9 +1346,8 @@ mod tests {
     fn files_come_back_from_reads_that_lost_a_primer_or_hold_two_strands() {
         let mut rng = StableRng::seed_from_u64(21);
         let mut os = NucleOS::new(100);
-        let codecs = [CodecKind::Hedges, CodecKind::Ternary, CodecKind::YinYang, CodecKind::Fountain];
-        let files: Vec<Vec<u8>> = (0..4).map(|i| data(210 + 37 * i, i)).collect();
-        for (i, (codec, file)) in codecs.into_iter().zip(&files).enumerate() {
+        let files: Vec<Vec<u8>> = (0..6).map(|i| data(210 + 37 * i, i)).collect();
+        for (i, (codec, file)) in CodecKind::ALL.into_iter().zip(&files).enumerate() {
             os.dna_write_with_codec(&format!("f{i}"), file, 4, codec).unwrap();
         }
         let whole = reads_of(&os.strands_with_header().unwrap(), HardwareProfile::Illumina, 6, 8);
@@ -1309,6 +1406,10 @@ mod tests {
             (5, CodecKind::YinYang, vec![0; 1_000], Some(HardwareProfile::Illumina)),
             // The strands themselves, each once.
             (6, CodecKind::YinYang, vec![0; 1_000], None),
+            // Screened strands are unlike each other whatever they hold.
+            (7, CodecKind::YinYangScreened, vec![0; 100], nanopore),
+            (8, CodecKind::YinYangScreened, vec![0; 1_000], nanopore),
+            (9, CodecKind::TernaryScreened, vec![0; 16], nanopore),
         ] {
             let mut os = NucleOS::new(4);
             os.dna_write_with_codec("f", &bytes, 4, codec).unwrap();
@@ -1340,7 +1441,7 @@ mod tests {
     #[test]
     fn a_files_reads_are_told_by_how_they_start() {
         let mut rng = StableRng::seed_from_u64(24);
-        for codec in [CodecKind::Hedges, CodecKind::Ternary, CodecKind::YinYang, CodecKind::Fountain] {
+        for codec in CodecKind::ALL {
             let mut os = NucleOS::new(4);
             let written = os.dna_write_with_codec("f", &data(700, 7), 4, codec).unwrap();
             let entry = os.archive_header().files[0].clone();
@@ -1392,7 +1493,7 @@ mod tests {
     /// lost strands here as they do in a pool. Two stripes for ternary.
     #[test]
     fn parity_restores_lost_strands_without_the_pool() {
-        for (codec, size) in [(CodecKind::Ternary, 6_600), (CodecKind::Ternary, 90), (CodecKind::YinYang, 90), (CodecKind::YinYang, 640)] {
+        for (codec, size) in [(CodecKind::Ternary, 6_600), (CodecKind::Ternary, 90), (CodecKind::YinYang, 90), (CodecKind::YinYang, 640), (CodecKind::YinYangScreened, 90), (CodecKind::YinYangScreened, 9_000), (CodecKind::TernaryScreened, 90), (CodecKind::TernaryScreened, 6_600)] {
             let bytes = data(size, 9);
             let mut os = NucleOS::new(100);
             let written = os.dna_write_with_codec("f", &bytes, 3, codec).unwrap();

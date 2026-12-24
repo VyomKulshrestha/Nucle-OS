@@ -248,7 +248,7 @@ fn unknown_storage_codec_is_rejected_without_creating_a_pool() {
     assert!(!pool.exists());
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert!(stderr.contains("unknown codec 'imaginary'"));
-    assert!(stderr.contains("ternary, fountain, yin-yang, or hedges"));
+    assert!(stderr.contains("ternary, fountain, yin-yang, or hedges") && stderr.contains("yin-yang-screened"));
 
     let _ = std::fs::remove_dir_all(&root);
 }

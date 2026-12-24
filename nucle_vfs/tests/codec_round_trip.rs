@@ -15,11 +15,13 @@ use nucle_vfs::syscall::{CodecKind, NucleOS};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const CODECS: [(CodecKind, &str); 4] = [
+const CODECS: [(CodecKind, &str); 6] = [
     (CodecKind::Ternary, "ternary"),
     (CodecKind::Fountain, "fountain"),
     (CodecKind::YinYang, "yin-yang"),
     (CodecKind::Hedges, "hedges"),
+    (CodecKind::YinYangScreened, "yin-yang-screened"),
+    (CodecKind::TernaryScreened, "ternary-screened"),
 ];
 const PARITIES: [usize; 3] = [0, 2, 8];
 const MAX_RANDOM_SIZE: usize = 5_000;
@@ -96,9 +98,10 @@ fn stripe_bytes(codec: CodecKind, parity: usize) -> usize {
     let strands = 256 - parity;
     match codec {
         // 150 trits a strand, 6 to a byte, after a 4-byte length.
-        CodecKind::Ternary => strands * 25 - 4,
+        CodecKind::Ternary | CodecKind::TernaryScreened => strands * 25 - 4,
         // 142 bases a strand, 4 to a byte, after a 4-byte length.
         CodecKind::YinYang => strands * 142 / 4 - 4,
+        CodecKind::YinYangScreened => strands * 34 - 4,
         CodecKind::Hedges => strands * 16,
         // Three droplets for every two 16-byte segments.
         CodecKind::Fountain => strands * 2 / 3 * 16 - 4,

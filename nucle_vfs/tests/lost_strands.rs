@@ -86,6 +86,15 @@ fn yin_yang_files_survive_any_strands_their_parity_covers() {
     assert_all_come_back(CodecKind::YinYang, sizes_and_parities());
 }
 
+/// `yin-yang-screened` has 34 bytes in a strand, its 4-byte length included.
+#[test]
+fn screened_files_survive_any_strands_their_parity_covers() {
+    let sizes = [1, 21, 29, 30, 31, 46, 64, 65, 98, 99, 132];
+    for codec in [CodecKind::YinYangScreened, CodecKind::TernaryScreened] {
+        assert_all_come_back(codec, sizes.into_iter().flat_map(|size| [1, 2, 4].map(move |parity| (size, parity))));
+    }
+}
+
 #[test]
 fn hedges_files_survive_any_strands_their_parity_covers() {
     let sizes = [0, 1, 15, 16, 17, 32, 33, 48, 64];
@@ -103,7 +112,7 @@ fn fountain_files_survive_any_strands_their_parity_covers() {
 /// shorter than the rest, as Yin-Yang writes it.
 #[test]
 fn files_with_a_short_last_strand_come_back_from_illumina_reads_without_parity() {
-    for codec in [CodecKind::YinYang, CodecKind::Ternary, CodecKind::Fountain, CodecKind::Hedges] {
+    for codec in CodecKind::ALL {
         // Yin-Yang ends these in strands of 10, 58, 106, 146 and 150 bases.
         for size in [103, 115, 127, 137, 138] {
             for seed in 0..2 {
@@ -170,7 +179,7 @@ fn a_fountain_file_reads_with_one_stripe_past_correction() {
 /// corrected, not the damage that was.
 #[test]
 fn a_failed_read_names_the_stripe_and_the_strands() {
-    for (codec, size) in [(CodecKind::Ternary, 12_000), (CodecKind::YinYang, 17_000), (CodecKind::Hedges, 8_000)] {
+    for (codec, size) in [(CodecKind::Ternary, 12_000), (CodecKind::YinYang, 17_000), (CodecKind::Hedges, 8_000), (CodecKind::YinYangScreened, 17_000), (CodecKind::TernaryScreened, 12_000)] {
         let data = random_bytes(size, 4);
         let mut os = NucleOS::new(10);
         let written = os.dna_write_with_codec("f", &data, 2, codec).unwrap();

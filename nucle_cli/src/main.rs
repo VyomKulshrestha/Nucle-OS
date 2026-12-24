@@ -114,7 +114,8 @@ enum Commands {
         /// Reed-Solomon parity strands per stripe (default 2, or planned for --channel)
         #[arg(short, long)]
         redundancy: Option<usize>,
-        /// Storage codec: ternary, fountain, yin-yang, or hedges
+        /// Storage codec: ternary, fountain, yin-yang, hedges,
+        /// yin-yang-screened or ternary-screened
         #[arg(short, long, default_value = "ternary")]
         codec: String,
         /// Plan parity for reads through this channel: illumina, nanopore,
@@ -174,7 +175,8 @@ enum Commands {
         /// New number of RS parity strands
         #[arg(short, long)]
         redundancy: Option<usize>,
-        /// New codec name: ternary, fountain, yin-yang, or hedges
+        /// New codec name: ternary, fountain, yin-yang, hedges,
+        /// yin-yang-screened or ternary-screened
         #[arg(short, long)]
         codec: Option<String>,
         /// Plan parity for reads through this channel: illumina, nanopore,
@@ -327,7 +329,8 @@ enum Commands {
     Cost {
         /// File to encode
         file: String,
-        /// Codec: ternary, fountain, yin-yang, hedges
+        /// Codec: ternary, fountain, yin-yang, hedges, yin-yang-screened,
+        /// ternary-screened
         #[arg(short, long, default_value = "ternary")]
         codec: String,
         /// Reed-Solomon parity strands
@@ -360,7 +363,8 @@ enum Commands {
     Parity {
         /// File to plan for
         file: String,
-        /// Storage codec: ternary, fountain, yin-yang, or hedges
+        /// Storage codec: ternary, fountain, yin-yang, hedges,
+        /// yin-yang-screened or ternary-screened
         #[arg(short, long, default_value = "ternary")]
         codec: String,
         /// Channel profile: illumina, nanopore, twist, idt, column-synthesis,
@@ -1155,8 +1159,8 @@ fn cmd_store(
         Some(kind) => kind,
         None => {
             eprintln!(
-                "Store failed: unknown codec '{}'; expected ternary, fountain, yin-yang, or hedges",
-                codec
+                "Store failed: unknown codec '{codec}'; expected {}",
+                nucle_vfs::syscall::CODECS
             );
             std::process::exit(1);
         }
@@ -1348,7 +1352,7 @@ fn cmd_migrate(
                 let current = os.catalog.get_by_name(name).map(|file| file.codec.clone()).ok_or_else(|| format!("file '{name}' not found"))?;
                 let codec_name = codec.unwrap_or(&current);
                 let codec_kind = nucle_vfs::syscall::CodecKind::from_codec_name(codec_name)
-                    .ok_or_else(|| format!("unknown codec '{codec_name}'; expected ternary, fountain, yin-yang, or hedges"))?;
+                    .ok_or_else(|| format!("unknown codec '{codec_name}'; expected {}", nucle_vfs::syscall::CODECS))?;
                 let data = os.dna_read(name)?;
                 Some(channel.plan(&data, codec_kind, codec_name, redundancy))
             }
@@ -1997,6 +2001,7 @@ fn cmd_bench(file: Option<&str>, profile: &str, json: bool) {
         Box::new(TernaryCodec::new(TernaryConfig::no_overlap())),
         Box::new(TernaryCodec::new(TernaryConfig::default())),
         Box::new(YinYangCodec::new(YinYangConfig::default())),
+        Box::new(nucle_codec::screened::ScreenedYinYang::default()),
         Box::new(FountainCodec::new(FountainConfig::default())),
         Box::new(FountainCodec::new(FountainConfig {
             overhead: 1.50,
@@ -3794,6 +3799,7 @@ fn cmd_stress(size: usize, json: bool) {
         ("yin-yang", Box::new(nucle_codec::yinyang::YinYangCodec::new(
             nucle_codec::yinyang::YinYangConfig::default(),
         ))),
+        ("yin-yang-screened", Box::new(nucle_codec::screened::ScreenedYinYang::default())),
         ("fountain-raw", Box::new(FountainCodec::new(FountainConfig::unscreened()))),
         (
             "fountain-screened",

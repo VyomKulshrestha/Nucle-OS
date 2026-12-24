@@ -699,6 +699,24 @@ fn test_planned_parity_recovers_hedges_through_low_fidelity_reads_at_three_per_s
     }
 }
 
+/// Parity planned for the screened codecs, whose parity strands and wrong
+/// choices fare in their own way, brings their files back.
+#[test]
+fn test_planned_parity_recovers_screened_files() {
+    let original: Vec<u8> = (0..1500u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    for (codec, data_strands) in [(CodecKind::YinYangScreened, 45), (CodecKind::TernaryScreened, 61)] {
+        for (profile, reads) in [(HardwareProfile::ArrayLowFidelity, 6), (HardwareProfile::OxfordNanopore, 10)] {
+            for seed in 0..3 {
+                let mut os = NucleOS::new(10).with_noise(SimulationConfig::realistic(profile, reads, 1000 + seed));
+                let plan = os.plan_parity(&original, codec, 1e-3).unwrap();
+                assert!(plan.data_strands == data_strands && plan.parity > 0, "{codec:?} {plan:?}");
+                os.dna_write_with_codec("f", &original, plan.parity, codec).unwrap();
+                assert!(os.dna_read("f").as_ref() == Ok(&original), "{codec:?} {profile:?} seed {seed}, {plan:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn test_plan_parity_without_noise_needs_none_and_rejects_bad_targets() {
     let os = NucleOS::new(10);

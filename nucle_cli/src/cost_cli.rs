@@ -3,7 +3,7 @@
 //! writes for it (codec, Reed-Solomon parity and primers included).
 
 use nucle_synth::cost::{estimate, ArchiveShape, Chemistry, CostAssumptions, Sequencer, HDD_KG_CO2E_PER_TB_YEAR, TAPE_KG_CO2E_PER_TB_YEAR};
-use nucle_vfs::syscall::{CodecKind, NucleOS};
+use nucle_vfs::syscall::{CodecKind, CODECS, NucleOS};
 
 pub struct CostArgs {
     pub file: String,
@@ -24,7 +24,7 @@ pub fn cmd_cost(args: CostArgs, json: bool) {
         std::process::exit(1);
     });
     let Some(codec) = CodecKind::from_codec_name(&args.codec) else {
-        eprintln!("Unknown codec '{}'; expected ternary, fountain, yin-yang, or hedges", args.codec);
+        eprintln!("Unknown codec '{}'; expected {CODECS}", args.codec);
         std::process::exit(1);
     };
     let Some(sequencer) = Sequencer::parse(&args.sequencer) else {

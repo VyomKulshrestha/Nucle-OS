@@ -23,18 +23,20 @@ use crate::state::{PersistedState, StateToSave};
 use nucle_codec::base::{DnaCodec, DnaStrand, StrandCollection};
 use nucle_codec::fountain::{FountainCodec, FountainConfig};
 use nucle_codec::ternary::{TernaryCodec, TernaryConfig};
+use nucle_codec::screened::{ScreenedTernary, ScreenedYinYang};
 use nucle_codec::yinyang::{YinYangCodec, YinYangConfig};
 use nucle_ecc::hedges_strands::{hedges_codec, hedges_decode_rows, hedges_parity_strands, hedges_rebuild_data_strands, hedges_rows};
 use nucle_ecc::reed_solomon::{ReedSolomon, RsConfig};
 use nucle_ecc::parallel::parallel_map;
 use nucle_ecc::pipeline::{
-    pack_bases, retry_decode_within, vote_groups_of_lengths, ObservedErrors, Recovered, RecoveryManifest, RetryLimit, Slot, StrandLayout, RETRY_WORK,
+    pack_bases, retry_decode_within, Place, vote_groups_of_lengths, ObservedErrors, Recovered, RecoveryManifest, RetryLimit, Slot, StrandLayout, RETRY_WORK,
 };
 use nucle_index::primer::{PrimerLibrary, PrimerPair};
 use nucle_index::crispr_sim::{CrisprSimulator, CrisprConfig};
 use nucle_index::search::{SearchEngine, FileMeta, SearchResult};
 use nucle_synth::noise::{NoiseEngine, SimulationConfig};
 use nucle_synth::planning::{unread_share, ParityPlan, StrandOutcomes, DEFAULT_LOSS_SAMPLES};
+use crate::screened::Screened;
 use serde::{Serialize, Deserialize};
 use sha2::{Sha256, Digest};
 use std::borrow::Cow;
@@ -59,12 +61,26 @@ pub enum CodecKind {
     /// included, so `dna_read` repairs HEDGES strands read by read before
     /// falling back to consensus.
     Hedges,
+    /// Yin-Yang strands within the vendors' limits whatever the file holds
+    /// ([`nucle_codec::screened`]).
+    YinYangScreened,
+    /// Ternary strands with parity strands within the vendors' limits.
+    TernaryScreened,
 }
 
 impl CodecKind {
+    pub const ALL: [Self; 6] = [Self::Ternary, Self::Fountain, Self::YinYang, Self::Hedges, Self::YinYangScreened, Self::TernaryScreened];
+}
+
+/// The codecs [`CodecKind::from_codec_name`] takes, for messages about one it
+/// does not.
+pub const CODECS: &str = "ternary, fountain, yin-yang, or hedges, or yin-yang-screened or ternary-screened, whose strands a vendor can make whatever the file holds";
+
+impl CodecKind {
     /// The codec for a file of `size` bytes with `parity` strands of it per
-    /// stripe, which decide how wide HEDGES numbers its strands.
-    fn to_boxed(self, fountain_config: Option<FountainConfig>, size: usize, parity: usize) -> Box<dyn DnaCodec> {
+    /// stripe, which decide how wide HEDGES numbers its strands. They will
+    /// stand between the primers of `pair`.
+    fn to_boxed(self, fountain_config: Option<FountainConfig>, size: usize, parity: usize, pair: &PrimerPair) -> Box<dyn DnaCodec> {
         match self {
             Self::Ternary => Box::new(TernaryCodec::new(TernaryConfig::no_overlap())),
             Self::Fountain => Box::new(FountainCodec::new(
@@ -72,6 +88,8 @@ impl CodecKind {
             )),
             Self::YinYang => Box::new(YinYangCodec::new(YinYangConfig::default())),
             Self::Hedges => Box::new(hedges_codec(size, parity)),
+            Self::YinYangScreened => Box::new(ScreenedYinYang::between(&pair.forward, &pair.reverse.reverse_complement())),
+            Self::TernaryScreened => Box::new(ScreenedTernary::between(&pair.forward, &pair.reverse.reverse_complement())),
         }
     }
 
@@ -83,6 +101,8 @@ impl CodecKind {
             "fountain" | "dna-fountain" => Some(Self::Fountain),
             "yin-yang" | "yinyang" => Some(Self::YinYang),
             "hedges" => Some(Self::Hedges),
+            "yin-yang-screened" => Some(Self::YinYangScreened),
+            "ternary-screened" => Some(Self::TernaryScreened),
             _ => None,
         }
     }
@@ -174,6 +194,10 @@ const RS_BASES_PER_SYMBOL: usize = 4;
 /// noisy copies of the file, to see how often a strand that was read still
 /// comes back missing or wrong.
 const PLAN_DECODE_SAMPLES: usize = 512;
+
+/// Parity strands for each stripe that take part where they are written in
+/// another way than the data.
+const PLAN_PARITY_SAMPLED: usize = 16;
 
 // ---------------------------------------------------------------------------
 // Durable persistence — see NucleOS::open/persist
@@ -909,7 +933,9 @@ impl NucleOS {
     /// file then go through the decoder [`Self::dna_read`] uses for each
     /// strand (HEDGES per read or per consensus, the other codecs' consensus
     /// vote) to find how often a strand that was read still comes back
-    /// missing or wrong; parity follows from [`ParityPlan::new`]. Without
+    /// missing or wrong; parity follows from [`ParityPlan::new`]. The parity
+    /// strands of `ternary-screened` are written in another way than its data,
+    /// so some of those take part. Without
     /// simulated noise nothing is lost and the plan is zero parity.
     pub fn plan_parity(&self, data: &[u8], codec_kind: CodecKind, max_failure: f64) -> Result<ParityPlan, String> {
         if !(max_failure > 0.0 && max_failure < 1.0) {
@@ -917,9 +943,23 @@ impl NucleOS {
         }
         let fountain_config = (codec_kind == CodecKind::Fountain).then(FountainConfig::default);
         let pair = self.primers.assign_next(0).ok_or("the pool has no primer pair to plan with")?;
-        let codec = codec_kind.to_boxed(fountain_config.clone(), data.len(), 0);
+        let codec = codec_kind.to_boxed(fountain_config.clone(), data.len(), 0, pair);
         let encoded = encode_for_pool(data, codec.as_ref(), fountain_config.as_ref(), 0, pair)?;
-        let strands = &encoded.strands;
+        let data_strands = encoded.strands.len();
+        let mut strands = encoded.strands;
+        let screened = Screened::of(codec_kind);
+        if let Some(Screened::Ternary) = screened {
+            strands.extend(Screened::Ternary.parity_strands(data, &strands, PLAN_PARITY_SAMPLED, pair)?);
+        }
+        let strands = &strands;
+        // What a strand comes to beside the others of its stripe.
+        let held = |i: usize, strand: DnaStrand| -> Option<DnaStrand> {
+            let place = if i < data_strands { Place::Data(i) } else { Place::Parity(i - data_strands) };
+            match screened {
+                Some(screened) => screened.holds(place, data_strands, Cow::Owned(strand)).map(Cow::into_owned),
+                None => Some(strand),
+            }
+        };
         let outcomes = match self.primers.assign_next(0) {
             Some(pair) if self.simulate_noise && !strands.is_empty() => {
                 let tagged: Vec<DnaStrand> = strands.iter().map(|s| pair.tag_strand(s)).collect();
@@ -947,7 +987,12 @@ impl NucleOS {
                             let slices: Vec<&[DnaStrand]> = groups.iter().map(Vec::as_slice).collect();
                             hedges_decode_rows(&hedges_codec(data.len(), 0), &slices).into_iter().zip(rows).map(|(got, want)| got.map(|g| g == *want)).collect()
                         }
-                        None => vote_groups_of_lengths(&groups, &lengths).into_iter().zip(strands).map(|(got, want)| got.map(|c| c.sequence == *want)).collect(),
+                        None => vote_groups_of_lengths(&groups, &lengths)
+                            .into_iter()
+                            .zip(strands)
+                            .enumerate()
+                            .map(|(i, (got, want))| Some(held(i, got?.sequence)? == held(i, want.clone())?))
+                            .collect(),
                     };
                     for (group, right) in groups.iter().zip(right) {
                         if group.is_empty() {
@@ -965,7 +1010,7 @@ impl NucleOS {
             }
             _ => StrandOutcomes::default(),
         };
-        ParityPlan::new(strands.len(), outcomes, max_failure).ok_or_else(|| {
+        ParityPlan::new(data_strands, outcomes, max_failure).ok_or_else(|| {
             format!(
                 "no parity a Reed-Solomon stripe can hold keeps the chance of losing this file under {}: {:.1}% of strands come back missing and {:.1}% wrong",
                 max_failure,
@@ -1082,11 +1127,14 @@ impl NucleOS {
             .clone();
 
         // ── Layer 1: Codec ── encode binary → DNA strands
+        if let Some(screened) = Screened::of(codec_kind) {
+            screened.fits(data.len(), redundancy)?;
+        }
         let (fountain_config, at_least) = match extended_fountain {
             Some((config, at_least)) => (Some(config), at_least),
             None => ((codec_kind == CodecKind::Fountain).then(FountainConfig::default), 0),
         };
-        let codec = codec_kind.to_boxed(fountain_config.clone(), data.len(), redundancy);
+        let codec = codec_kind.to_boxed(fountain_config.clone(), data.len(), redundancy, &primer_pair);
         let encoded = encode_for_pool(data, codec.as_ref(), fountain_config.as_ref(), at_least, &primer_pair)?;
 
         let data_strand_count = encoded.strands.len();
@@ -1095,6 +1143,8 @@ impl NucleOS {
         let mut parity_strands: Vec<DnaStrand> = Vec::new();
         if redundancy > 0 && codec_kind == CodecKind::Hedges {
             parity_strands = hedges_parity_strands(data, data_strand_count, redundancy)?;
+        } else if let Some(screened) = Screened::of(codec_kind).filter(|_| redundancy > 0) {
+            parity_strands = screened.parity_strands(data, &encoded.strands, redundancy, &primer_pair)?;
         } else if redundancy > 0 {
             let rs = ReedSolomon::new(RsConfig::new(redundancy));
 
@@ -1535,7 +1585,7 @@ impl NucleOS {
             .manifest
             .as_ref()
             .and_then(|manifest| manifest.fountain_config.clone());
-        let codec = codec_kind.to_boxed(fountain_config, dna_file.size, dna_file.rs_parity_per_stripe);
+        let codec = codec_kind.to_boxed(fountain_config, dna_file.size, dna_file.rs_parity_per_stripe, primer_pair);
         // The file, once some strands have given it.
         let mut right = None;
         let is_right = |file: &[u8]| Sha256::digest(file)[..8] == dna_file.content_hash;
@@ -1555,6 +1605,14 @@ impl NucleOS {
         // One slot per data strand, empty where nothing could be restored.
         let recovered: Recovered = if codec_kind == CodecKind::Hedges {
             hedges_rebuild_data_strands(&data_groups, &parity_groups, dna_file.rs_parity_per_stripe)
+        } else if let Some(screened) = Screened::of(codec_kind) {
+            let limit = RetryLimit { work: RETRY_WORK, per_check: 1_000 * dna_file.data_strand_count as u64, spare: 0 };
+            let (retried, file) = screened.read((&data_groups, &parity_groups), dna_file.size, dna_file.rs_parity_per_stripe, limit, &is_right);
+            if !retried.valid {
+                retries = format!("; {retried}");
+            }
+            right = file;
+            retried.recovered
         } else {
             let rs_config = match dna_file.parity_strand_count {
                 0 => RsConfig::new(0),
@@ -2028,9 +2086,9 @@ mod tests {
     fn strands_that_do_not_hold_the_file_are_refused() {
         let os = NucleOS::new(10);
         let pair = os.primers.assign_next(0).unwrap();
-        for kind in [CodecKind::Ternary, CodecKind::Fountain, CodecKind::YinYang, CodecKind::Hedges] {
+        for kind in CodecKind::ALL {
             let config = (kind == CodecKind::Fountain).then(FountainConfig::default);
-            let codec = kind.to_boxed(config.clone(), 83, 0);
+            let codec = kind.to_boxed(config.clone(), 83, 0, pair);
             let data = b"three strands or more, whichever codec writes them, so that one can go missing here".to_vec();
             let encoded = encode_for_pool(&data, codec.as_ref(), config.as_ref(), 0, pair).unwrap();
             let tagged: Vec<DnaStrand> = encoded.strands.iter().map(|s| pair.tag_strand(s)).collect();
@@ -2072,9 +2130,14 @@ mod tests {
             assert!(os.dna_list("").is_empty() && os.dna_stat().total_strands == 0, "a refused write left something behind");
             err
         };
+        // 256 stripes of 254 data strands and 2 of parity.
+        let err = refused(&mut os, 2_210_813, 2, CodecKind::YinYangScreened);
+        assert!(err.contains("parity included") && err.contains("up to 2210812 bytes"), "{err}");
+        let err = refused(&mut os, 2_228_221, 0, CodecKind::YinYangScreened);
+        assert!(err.contains("up to 2228220 bytes"), "{err}");
         let err = refused(&mut os, 2_326_525, 2, CodecKind::YinYang);
         assert!(err.contains("up to 2326524 bytes") && err.contains("ternary"), "{err}");
-        for codec in [CodecKind::Ternary, CodecKind::Hedges] {
+        for codec in [CodecKind::Ternary, CodecKind::Hedges, CodecKind::TernaryScreened, CodecKind::YinYangScreened] {
             let err = refused(&mut os, 100, 256, codec);
             assert!(err.contains("at most 255 parity strands"), "{err}");
         }

@@ -9,8 +9,14 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const FILES: [(&str, CodecKind); 4] =
-    [("t.txt", CodecKind::Ternary), ("y.txt", CodecKind::YinYang), ("h.txt", CodecKind::Hedges), ("f.txt", CodecKind::Fountain)];
+const FILES: [(&str, CodecKind); 6] = [
+    ("t.txt", CodecKind::Ternary),
+    ("y.txt", CodecKind::YinYang),
+    ("h.txt", CodecKind::Hedges),
+    ("f.txt", CodecKind::Fountain),
+    ("ys.txt", CodecKind::YinYangScreened),
+    ("ts.txt", CodecKind::TernaryScreened),
+];
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("nucle_vfs_numbers_{name}_{}", std::process::id()));
@@ -22,7 +28,7 @@ fn content(name: &str) -> Vec<u8> {
     format!("what is in {name}, in two versions").into_bytes()
 }
 
-/// Four files, one of them in two versions, all of them read since.
+/// A file of every codec, one of them in two versions, all of them read since.
 fn pool(dir: &Path) -> Value {
     let mut os = NucleOS::open(dir, 10).unwrap();
     os.dna_write("t.txt", b"older", 1).unwrap();
@@ -99,7 +105,7 @@ fn refused_with(state: &Value, dir: &Path, at: &str, wrong: &Value) -> usize {
         os.persist(dir).unwrap_or_else(|e| panic!("{at} = {wrong}: {e}"));
         let mut again = NucleOS::open(dir, 10).unwrap_or_else(|e| panic!("{at} = {wrong}, saved: {e}"));
         assert_eq!(again.dna_read("new.txt").unwrap(), b"stored after", "{at} = {wrong}");
-        assert_eq!(again.dna_list("").len(), 5, "{at} = {wrong}");
+        assert_eq!(again.dna_list("").len(), FILES.len() + 1, "{at} = {wrong}");
     }
     refused
 }

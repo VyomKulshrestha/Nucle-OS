@@ -1439,6 +1439,8 @@ fn codec_to_vfs_kind(codec: Codec) -> CodecKind {
         Codec::YinYang => CodecKind::YinYang,
         Codec::Fountain => CodecKind::Fountain,
         Codec::Hedges => CodecKind::Hedges,
+        Codec::YinYangScreened => CodecKind::YinYangScreened,
+        Codec::TernaryScreened => CodecKind::TernaryScreened,
     }
 }
 

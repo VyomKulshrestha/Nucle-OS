@@ -39,6 +39,7 @@
 use crate::base::{DnaStrand, Nucleotide};
 use crate::fountain::FountainCodec;
 use crate::hedges::{HedgesCodec, HedgesConfig};
+use crate::screened::ScreenedYinYang;
 use crate::ternary::{TernaryCodec, TernaryConfig};
 use crate::yinyang::{YinYangCodec, YinYangConfig};
 use serde::{Deserialize, Serialize};
@@ -58,6 +59,8 @@ pub const CODEC_TERNARY: u8 = 1;
 pub const CODEC_FOUNTAIN: u8 = 2;
 pub const CODEC_YINYANG: u8 = 3;
 pub const CODEC_HEDGES: u8 = 4;
+pub const CODEC_YINYANG_SCREENED: u8 = 5;
+pub const CODEC_TERNARY_SCREENED: u8 = 6;
 
 /// The header id for a codec's persisted name, 0 if unknown.
 pub fn codec_id(name: &str) -> u8 {
@@ -66,6 +69,8 @@ pub fn codec_id(name: &str) -> u8 {
         "fountain" | "dna-fountain" => CODEC_FOUNTAIN,
         "yin-yang" | "yinyang" => CODEC_YINYANG,
         "hedges" => CODEC_HEDGES,
+        "yin-yang-screened" => CODEC_YINYANG_SCREENED,
+        "ternary-screened" => CODEC_TERNARY_SCREENED,
         _ => 0,
     }
 }
@@ -77,6 +82,8 @@ pub fn codec_name(id: u8) -> &'static str {
         CODEC_FOUNTAIN => "dna-fountain",
         CODEC_YINYANG => "yin-yang",
         CODEC_HEDGES => "hedges",
+        CODEC_YINYANG_SCREENED => "yin-yang-screened",
+        CODEC_TERNARY_SCREENED => "ternary-screened",
         _ => "unknown",
     }
 }
@@ -121,10 +128,11 @@ impl FileEntry {
     pub fn data_strands_needed(&self) -> Option<usize> {
         let size = usize::try_from(self.size).unwrap_or(usize::MAX);
         match self.codec {
-            CODEC_TERNARY => Some(TernaryCodec::new(TernaryConfig::no_overlap()).strands_for(size)),
+            CODEC_TERNARY | CODEC_TERNARY_SCREENED => Some(TernaryCodec::new(TernaryConfig::no_overlap()).strands_for(size)),
             CODEC_FOUNTAIN => Some(FountainCodec::default_codec().segment_count(size)),
             CODEC_YINYANG => Some(YinYangCodec::new(YinYangConfig::default()).strands_for(size)),
             CODEC_HEDGES => Some(HedgesCodec::new(HedgesConfig::default()).strands_for(size)),
+            CODEC_YINYANG_SCREENED => Some(ScreenedYinYang::default().strands_for(size)),
             _ => None,
         }
     }
@@ -143,12 +151,13 @@ impl FileEntry {
             return Some(format!("a {codec} file of {} bytes takes {needed} data strands, not {data}", self.size));
         }
         let limit = match self.codec {
-            CODEC_TERNARY => TernaryCodec::MAX_STRANDS,
+            CODEC_TERNARY | CODEC_TERNARY_SCREENED => TernaryCodec::MAX_STRANDS,
             CODEC_HEDGES => HedgesCodec::MAX_STRANDS.saturating_sub(parity),
+            CODEC_YINYANG_SCREENED => ScreenedYinYang::MAX_STRANDS.saturating_sub(parity),
             _ => usize::MAX,
         };
         if needed > limit {
-            return Some(format!("{codec} cannot number {needed} data strands{}", if self.codec == CODEC_HEDGES { " and the parity after them" } else { "" }));
+            return Some(format!("{codec} cannot number {needed} data strands{}", if matches!(self.codec, CODEC_HEDGES | CODEC_YINYANG_SCREENED) { " and the parity after them" } else { "" }));
         }
         // Every stripe has as many parity strands as the next, and past 255
         // of them every data strand had a stripe of its own.
@@ -190,7 +199,8 @@ const MAX_PARITY_PER_STRAND: usize = 255;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArchiveHeader {
     /// Default codec of the data strands: 1 ternary, 2 fountain,
-    /// 3 yin-yang, 4 HEDGES. Each file entry also records its own.
+    /// 3 yin-yang, 4 HEDGES, 5 yin-yang-screened, 6 ternary-screened. Each
+    /// file entry also records its own.
     pub codec: u8,
     /// Nucleotides per data strand.
     pub strand_len: u16,

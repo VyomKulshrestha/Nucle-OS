@@ -33,4 +33,5 @@ pub mod bootstrap;
 mod droplet_rank;
 pub mod hedges;
 pub mod parallel;
+pub mod screened;
 pub mod stable_rng;

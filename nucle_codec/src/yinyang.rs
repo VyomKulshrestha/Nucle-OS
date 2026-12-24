@@ -189,7 +189,7 @@ impl YinYangCodec {
     /// The data is treated as a bitstream. We split it into two parallel
     /// streams: bits at even positions → Segment A, odd positions → Segment B.
     /// Each (bit_a, bit_b) pair encodes one nucleotide.
-    fn encode_bits(data: &[u8], prev_base: Nucleotide) -> Result<Vec<Nucleotide>, DnaError> {
+    pub(crate) fn encode_bits(data: &[u8], prev_base: Nucleotide) -> Result<Vec<Nucleotide>, DnaError> {
         let mut nucleotides = Vec::with_capacity(data.len() * 4);
         let mut prev = prev_base;
 
@@ -213,7 +213,7 @@ impl YinYangCodec {
     }
 
     /// Decode nucleotides back to data bytes.
-    fn decode_bits(
+    pub(crate) fn decode_bits(
         nucleotides: &[Nucleotide],
         prev_base: Nucleotide,
     ) -> Result<Vec<u8>, DnaError> {

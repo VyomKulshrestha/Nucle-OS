@@ -35,7 +35,7 @@ PoolProperty        ::= 'codec' ':' CodecLiteral
 
 MediumLiteral       ::= 'encapsulated' | 'capsule' | 'dnashell' | 'bone' | 'fossil' | 'silica' | 'sio2'
 
-CodecLiteral        ::= 'YinYang' | 'yin-yang' | 'Ternary' | 'ternary-rotating' | 'ternary-rotating-cipher' | 'Fountain' | 'dna-fountain' | 'Hedges' | 'hedges'
+CodecLiteral        ::= 'YinYang' | 'yin-yang' | 'Ternary' | 'ternary-rotating' | 'ternary-rotating-cipher' | 'Fountain' | 'dna-fountain' | 'Hedges' | 'hedges' | 'YinYangScreened' | 'yin-yang-screened' | 'TernaryScreened' | 'ternary-screened'
 ProfileLiteral      ::= 'Illumina' | 'Nanopore' | 'oxfordnanopore' | 'oxford-nanopore' | 'Twist' | 'twistbioscience' | 'twist-bioscience' | 'IDT' | 'idtopools' | 'idt-opools'
 
 // A user-defined sum type -- at most one payload per variant
@@ -295,9 +295,13 @@ list, which can be of any length.
 
 ## Storage codecs and pipeline execution
 
-`Ternary`, `Fountain`, `YinYang`, and `Hedges` are all executable VFS codecs.
+`Ternary`, `Fountain`, `YinYang`, `Hedges`, `YinYangScreened`, and
+`TernaryScreened` are all executable VFS codecs.
 `Hedges` decodes each sequencing read on its own, insertions and deletions
-included, and keeps its parity as HEDGES strands too. A direct
+included, and keeps its parity as HEDGES strands too. The screened two are
+Yin-Yang and ternary in strands a vendor can make whatever the file holds. An
+order writes them for pools that say `YinYang` or `Ternary`
+([hardware-providers.md](hardware-providers.md#strands-a-vendor-can-make)). A direct
 `store` uses its target pool's `codec`; a pipeline uses the codec in its
 `encode` step. For example:
 

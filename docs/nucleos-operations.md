@@ -59,7 +59,12 @@ of the possible retries were made.
 
 Supported storage codecs are `ternary` (alias
 `ternary-rotating-cipher`, the default), `fountain` (canonical persisted name
-`dna-fountain`), and `yin-yang` (alias `yinyang`). The selected codec is
+`dna-fountain`), `yin-yang` (alias `yinyang`), `hedges`, `yin-yang-screened` and
+`ternary-screened`. The last two write every strand within what vendors make
+well, whatever the file holds, so a file that is to be synthesized from the pool
+is stored in one of them, or turned into one with `nucle migrate FILE --codec
+yin-yang-screened` ([which to take](hardware-providers.md#which-codec-to-order-in)).
+Releases up to v0.1.98 cannot read them and say so. The selected codec is
 persisted with each version and returned in JSON write results; reads select
 the decoder from that version's metadata. NucleScript uses the same path:
 `codec: Fountain` on a pool drives direct stores, and
@@ -71,7 +76,8 @@ refused. A pool with simulated noise adds the noise after that check, so what
 it holds can still be past recovery, as strands from a real channel can. A
 file with more
 strands than its codec can number is refused with the limit: 13,286,021
-bytes for ternary, 2,326,524 for Yin-Yang and 266,338,304 for HEDGES at the
+bytes for ternary, 2,326,524 for Yin-Yang, 2,210,812 for
+`yin-yang-screened` and 266,338,304 for HEDGES at the
 default parity (the table is in
 [architecture.md](architecture.md#largest-file-per-codec)). Reed-Solomon
 parity goes up to 255 strands per stripe.

@@ -9,7 +9,7 @@
 
 use nucle_synth::noise::SimulationConfig;
 use nucle_synth::planning::{failure_probability, ParityPlan, RS_MAX_SYMBOLS};
-use nucle_vfs::syscall::{CodecKind, NucleOS};
+use nucle_vfs::syscall::{CodecKind, CODECS, NucleOS};
 
 /// Parity per stripe `nucle store` uses without `--redundancy`.
 const STORE_DEFAULT_PARITY: usize = 2;
@@ -31,7 +31,7 @@ pub fn cmd_parity(args: ParityArgs, json: bool) {
         }
     };
     let Some(codec_kind) = CodecKind::from_codec_name(&args.codec) else {
-        eprintln!("Unknown codec '{}'; expected ternary, fountain, yin-yang, or hedges", args.codec);
+        eprintln!("Unknown codec '{}'; expected {CODECS}", args.codec);
         std::process::exit(1);
     };
     if args.coverage == 0 {

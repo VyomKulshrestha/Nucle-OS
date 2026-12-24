@@ -904,6 +904,10 @@ pub enum Codec {
     /// HEDGES (Press et al. 2020), which decodes single reads through
     /// insertions and deletions.
     Hedges,
+    /// Yin-Yang in strands within the vendors' limits, whatever the file holds.
+    YinYangScreened,
+    /// Ternary with parity strands within the vendors' limits.
+    TernaryScreened,
 }
 
 impl Codec {
@@ -913,6 +917,8 @@ impl Codec {
             "ternary" | "ternary-rotating" | "ternary-rotating-cipher" => Some(Self::Ternary),
             "fountain" | "dna-fountain" => Some(Self::Fountain),
             "hedges" => Some(Self::Hedges),
+            "yinyangscreened" | "yin-yang-screened" => Some(Self::YinYangScreened),
+            "ternaryscreened" | "ternary-screened" => Some(Self::TernaryScreened),
             _ => None,
         }
     }
@@ -925,6 +931,8 @@ impl std::fmt::Display for Codec {
             Self::Ternary => "Ternary",
             Self::Fountain => "Fountain",
             Self::Hedges => "Hedges",
+            Self::YinYangScreened => "YinYangScreened",
+            Self::TernaryScreened => "TernaryScreened",
         };
         write!(f, "{}", name)
     }

@@ -25,5 +25,6 @@ pub mod crypto;
 pub mod scan;
 pub mod metrics;
 pub mod update;
+mod screened;
 mod state;
 mod primers_given;

@@ -1169,6 +1169,48 @@ accepts any other measured kinetics.
 - Highest density: 2.0 bits/nucleotide theoretical, ~1.85 effective
 - Best suited for real-world data with natural bit entropy
 
+### Screened Yin-Yang and ternary
+`yin-yang-screened` and `ternary-screened` (`nucle_codec::screened`) are for
+strands that a vendor has to make. Yin-Yang writes a file of zeros as
+`ATATAT...` from end to end, and Reed-Solomon parity over ternary or Yin-Yang
+strands has any bases at all: 28 to 52% of those strands are outside what
+published pools kept to ([the table](hardware-providers.md#strands-a-vendor-can-make)).
+
+- Each strand is written in 16 ways and the best is kept. Its bytes are XORed
+  with a keystream that depends on the way, or choice, and on the strand's
+  number. A choice is good if the strand with its primers has 40 to 60% G and C
+  and no base more than 4 times in a row. Of the good ones, the one with the
+  fewest runs of 4 is kept, then the fewest runs of 3. All five kinds of file
+  tried, zeros and 0xFF among them, have every strand within that.
+- The choice takes the first four bases, as the byte `choice ^ 0x96` at two bits
+  a base. Readers only need it to undo the keystream, so a later release can
+  choose in another way and write the same format.
+- `yin-yang-screened`: 148 bases for data and parity alike. After the choice, by
+  the Yin-Yang rules, come the strand's number (2 bytes, high first, parity
+  after the data) and 34 bytes. The file, after its length in 4 bytes (high
+  first), fills the data strands, padded with zeros. The parity is over those 34
+  bytes and not over bases, so it has no patterns of the data.
+- `ternary-screened`: the data strands of `ternary`, which are within the limits
+  as they are. A parity strand is the choice and then the 41 bytes of parity
+  over whole data strands at two bits a base, 168 bases. It has no number of its
+  own ([how it is told](#files-from-reads-alone)).
+- The keystream's byte `i` for strand `n` and choice `c` is byte `i % 8`, low
+  first, of the 64-bit word `z` that
+  `z = n<<32 ^ c<<16 ^ i/8 ^ 0x6E75636C77726974`,
+  `z = (z ^ z>>30) * 0xBF58476D1CE4E5B9`,
+  `z = (z ^ z>>27) * 0x94D049BB133111EB`, `z = z ^ z>>31` give. `n` is
+  1,048,576 for the bytes of a number, and 0 for ternary parity.
+- With primers and 16 parity strands to a full stripe, `yin-yang-screened` holds
+  1.336 bits per base, 2.9% less than `yin-yang`, and `ternary-screened` 0.914
+  against 0.915. HEDGES holds 0.619.
+- A wrong base in the last two of the choice or in the number costs the strand.
+  In `yin-yang-screened` its number then almost never fits its place, so it
+  counts as lost, which takes half the parity of a wrong one.
+
+They are not the default: 1.x stores what it stored. `nucle hardware order` and
+`export` use them for pools that say Yin-Yang or ternary, and `--codec` or
+`codec: YinYangScreened` asks for them.
+
 ### HEDGES (Press et al., 2020)
 - `nucle_codec::hedges::HedgesCodec`, a rate-1/2 variant of the PNAS 2020
   code: each base carries one bit, chosen among the three bases that differ
@@ -1279,7 +1321,7 @@ Parity planned for the channel brings it to 10 of 10 (see
 
 ### Largest file per codec
 
-Three codecs write each strand's number into the strand, so the width of
+All codecs but Fountain write each strand's number into the strand, so the width of
 that number caps the file. A file past the cap is refused before anything is
 stored, with the limit and a codec that takes it.
 
@@ -1287,6 +1329,8 @@ stored, with the limit and a codec that takes it.
 |---|---|---:|---:|
 | Ternary | 12 base-3 digits | 531,441 | 13,286,021 bytes |
 | Yin-Yang | 16 bits | 65,536 | 2,326,524 bytes |
+| `ternary-screened` | 12 base-3 digits, parity not included | 531,441 data | 13,286,021 bytes |
+| `yin-yang-screened` | 16 bits, parity included | 65,536 | 2,228,220 bytes, 2,210,812 at the default parity |
 | HEDGES, no parity | 16 bits, 24 past 65,536 strands | 16,777,216 | 268,435,456 bytes |
 | HEDGES, `p` parity per stripe | the same, parity included | 65,536 × (256 − `p`) data | 1,048,576 × (256 − `p`) bytes: 266,338,304 at the default 2 |
 | Fountain | none (64-bit seeds) | | 4,294,967,295 bytes, its 32-bit length |
@@ -2403,7 +2447,7 @@ dropped at write time (search should only ever surface a filename's current
 version, the same "one visible entry per name" principle `Catalog::register`
 already applies), while its catalog/pool data stays fully intact.
 
-Migration and rename obey that same lifecycle. `migrate_object` reads the current bytes and writes the re-encoded representation as the next version; it accepts Ternary, Fountain, and Yin-Yang targets and no longer deletes first, so the pre-migration versions remain readable with their own recorded codec. `dna_rename` changes the logical name on the current record and every historical record while retaining archive IDs, primers, and pool strands, and refreshes the current search entry under the new name. Collisions are rejected before mutation.
+Migration and rename obey that same lifecycle. `migrate_object` reads the current bytes and writes the re-encoded representation as the next version; it accepts every storage codec and no longer deletes first, so the pre-migration versions remain readable with their own recorded codec. `dna_rename` changes the logical name on the current record and every historical record while retaining archive IDs, primers, and pool strands, and refreshes the current search entry under the new name. Collisions are rejected before mutation.
 
 This broke four shipped `docs/examples/*.nsl` programs and their execution tests in a genuinely instructive way: each one demonstrated `Result<T, E>`/`?`/closures'/pattern-matching's error-handling paths by storing the *same filename twice* and relying on the second write failing. Fixed by parameterizing the affected functions to take their target filename as an argument, calling each once with a real, existing file (the `Ok` path) and once with a filename that genuinely doesn't exist under `docs/examples/` (a real, universally reliable `Err` — `std::fs::read` failing — independent of pool state, capacity, or versioning) rather than trying to engineer a still-failing "duplicate write" through some other mechanism. A pool-capacity-based trigger was tried first and abandoned once measured directly: two real fixtures of deliberately different byte sizes (30 vs. 39 bytes) still encoded to byte-identical nucleotide counts under this codec's fixed strand sizing, so a capacity cap couldn't discriminate between "retry the same write" and "a different, smaller write" either — nonexistent-file was both simpler and the only approach that didn't depend on codec-specific size arithmetic at all. `WriteResult`/`DeleteResult` gained `version`/`versions_removed` fields, which meant regenerating `nucle_lang`'s `execution_baseline.txt` golden fixture (every "Stored '...'" line gained a `, version=N` suffix) — an expected, intentional diff the fixture's own test explicitly told me to regenerate, not a regression.
 
@@ -2651,6 +2695,9 @@ strand. `restore` says on standard error what it is trying.
   strands, and Reed-Solomon corrects what is wrong with some of the votes: 200
   of 200 ternary files of 16 bytes come back from 6 nanopore reads per strand,
   where 176 did.
+- A [screened](#screened-yin-yang-and-ternary) strand is read with its choice
+  undone. `yin-yang-screened` strands then have their number, parity included,
+  and `ternary-screened` ones start as ternary strands do.
 - A Fountain droplet starts with its seed. Its place among the droplets, which
   is what the parity is over, follows only when all of them were read. So the
   parity of a Fountain file corrects wrong droplets here and cannot replace

@@ -301,19 +301,21 @@ impl<'g> Voted<'g> {
         let certainty = vote.confidence.iter().copied().fold(1.0, f64::min);
         (Cow::Owned(vote.sequence), certainty)
     }
+
+    /// The votes of groups whose strands were written with these lengths.
+    fn to_lengths(groups: &'g [Vec<DnaStrand>], lengths: &[usize]) -> Self {
+        Self::of(for_each_group(groups, |i, reads| match reads {
+            [read] if !read.is_empty() && lengths.get(i).is_none_or(|&len| len == read.len()) => Some((Cow::Borrowed(read), 1.0)),
+            _ => vote_of_length(reads, lengths.get(i).copied()).map(Self::without_the_bases_votes),
+        }))
+    }
 }
 
 /// Both halves of a file voted, to the lengths its layout gives.
 fn vote_file<'g>(data_groups: &'g [Vec<DnaStrand>], parity_groups: &'g [Vec<DnaStrand>], layout: StrandLayout) -> (Voted<'g>, Voted<'g>) {
-    let to_lengths = |groups: &'g [Vec<DnaStrand>], lengths: &[usize]| {
-        Voted::of(for_each_group(groups, |i, reads| match reads {
-            [read] if !read.is_empty() && lengths.get(i).is_none_or(|&len| len == read.len()) => Some((Cow::Borrowed(read), 1.0)),
-            _ => vote_of_length(reads, lengths.get(i).copied()).map(Voted::without_the_bases_votes),
-        }))
-    };
     let to_the_usual = |groups| Voted::of(vote_groups(groups).into_iter().map(|vote| vote.map(Voted::without_the_bases_votes)).collect());
     match (layout.data_lengths, layout.parity_lengths()) {
-        (Some(data), Some(parity)) => (to_lengths(data_groups, data), to_lengths(parity_groups, &parity)),
+        (Some(data), Some(parity)) => (Voted::to_lengths(data_groups, data), Voted::to_lengths(parity_groups, &parity)),
         _ => (to_the_usual(data_groups), to_the_usual(parity_groups)),
     }
 }
@@ -713,14 +715,39 @@ pub fn retry_decode_within<'a, 'g>(
     parity_groups: &'g [Vec<DnaStrand>],
     layout: impl Into<StrandLayout<'a>>,
     limit: RetryLimit,
-    mut is_valid: impl FnMut(&[Slot], bool) -> bool,
+    is_valid: impl FnMut(&[Slot], bool) -> bool,
 ) -> Retried<'g> {
     let layout = layout.into();
+    let (data, parity) = vote_file(data_groups, parity_groups, layout);
+    retry_voted(data, parity, layout, limit, is_valid)
+}
+
+/// [`retry_decode_within`] for strands that are not written as what their
+/// parity is over. They are voted at the lengths they were `written` with, data
+/// and parity, and `holds` says what a vote stands for, or `None` if it cannot
+/// be the strand of its place. `layout`, `is_valid` and the result are about
+/// what the strands hold.
+pub fn retry_decode_written<'a, 'g>(
+    (data_groups, parity_groups): (&'g [Vec<DnaStrand>], &'g [Vec<DnaStrand>]),
+    written: (&[usize], &[usize]),
+    holds: impl Fn(Place, Cow<'g, DnaStrand>) -> Option<Cow<'g, DnaStrand>>,
+    layout: impl Into<StrandLayout<'a>>,
+    limit: RetryLimit,
+    is_valid: impl FnMut(&[Slot], bool) -> bool,
+) -> Retried<'g> {
+    let of = |groups: &'g [Vec<DnaStrand>], lengths: &[usize], place: fn(usize) -> Place| {
+        let voted = Voted::to_lengths(groups, lengths);
+        let strands = voted.strands.into_iter().enumerate().map(|(i, vote)| holds(place(i), vote?)).collect();
+        Voted { strands, ..voted }
+    };
+    retry_voted(of(data_groups, written.0, Place::Data), of(parity_groups, written.1, Place::Parity), layout.into(), limit, is_valid)
+}
+
+fn retry_voted<'g>(voted_data: Voted<'g>, voted_parity: Voted<'g>, layout: StrandLayout, limit: RetryLimit, mut is_valid: impl FnMut(&[Slot], bool) -> bool) -> Retried<'g> {
     // Consensus voting (POA, multi-round polishing, fold-order ensemble)
     // is expensive and, crucially, doesn't depend on which erasure
-    // combination the search below is currently trying -- compute it
-    // exactly once.
-    let (voted_data, voted_parity) = vote_file(data_groups, parity_groups, layout);
+    // combination this search is currently trying -- so it is done once,
+    // before.
     let (data, parity) = (strands_of(&voted_data.strands), strands_of(&voted_parity.strands));
     // A strand that is too short is wrong, and is left out if it can be spared.
     let too_short = |i: usize, strand: &DnaStrand| limit.spare > 0 && layout.data_lengths.is_some_and(|l| l.get(i).is_some_and(|&len| strand.len() < len));
@@ -887,7 +914,7 @@ pub fn retry_decode_within<'a, 'g>(
 
 /// A strand of a file, by its place among the data or the parity strands.
 #[derive(Debug, Clone, Copy)]
-enum Place {
+pub enum Place {
     Data(usize),
     Parity(usize),
 }

@@ -51,7 +51,7 @@ fn make_wrong(os: &mut NucleOS, file: &str, parity: usize, count: usize, rng: &m
 #[test]
 fn a_stripe_can_have_one_wrong_strand_less_than_parity() {
     let mut rng = StableRng::seed_from_u64(7);
-    for codec in [CodecKind::Ternary, CodecKind::YinYang, CodecKind::Fountain, CodecKind::Hedges] {
+    for codec in CodecKind::ALL {
         let parity = 8;
         for wrong in 5..parity {
             let (mut os, data, file) = stored(codec, 6_500, parity, &mut rng);
@@ -69,7 +69,7 @@ fn a_stripe_can_have_one_wrong_strand_less_than_parity() {
 fn measure_wrong_strands() {
     let cases: usize = std::env::var("NUCLE_WRONG_CASES").ok().and_then(|n| n.parse().ok()).unwrap_or(20);
     let mut rng = StableRng::seed_from_u64(8);
-    for codec in [CodecKind::Ternary, CodecKind::YinYang, CodecKind::Fountain, CodecKind::Hedges] {
+    for codec in CodecKind::ALL {
         for (size, parity) in [(1_000, 4), (20_000, 8), (20_000, 16)] {
             let row: Vec<String> = (parity / 2..=parity + 1)
                 .map(|wrong| {
@@ -100,7 +100,7 @@ fn measure_wrong_strands() {
 #[ignore = "a measurement, best run in release"]
 fn measure_noisy_reads() {
     let cases: usize = std::env::var("NUCLE_WRONG_CASES").ok().and_then(|n| n.parse().ok()).unwrap_or(100);
-    for codec in [CodecKind::Ternary, CodecKind::YinYang] {
+    for codec in [CodecKind::Ternary, CodecKind::YinYang, CodecKind::TernaryScreened, CodecKind::YinYangScreened] {
         for (profile, coverages, parity) in [
             (HardwareProfile::OxfordNanopore, [4, 6, 8], 8),
             (HardwareProfile::OxfordNanopore, [4, 6, 8], 16),

@@ -55,6 +55,23 @@ fn the_same_file_in_two_pools_is_two_independent_replicas() {
     assert_eq!(os.catalog.get_by_name("cold/report.csv").unwrap().codec, "yin-yang");
 }
 
+/// Both spellings, in a pool and in a pipeline.
+#[test]
+fn a_program_can_ask_for_the_screened_codecs() {
+    let dir = scratch_with(&[("a.bin", &[0; 90])]);
+    let source = "pool y: DnaPool { codec: YinYangScreened, redundancy: 3x, profile: Twist }\n\
+                  pool t: DnaPool { codec: ternary-screened, redundancy: 3x, profile: Idt }\n\
+                  store \"a.bin\" into y\nstore \"a.bin\" into t\n\
+                  pipeline p { encode \"a.bin\" using yin-yang-screened, store into t, verify roundtrip }\n";
+    let (os, _) = run(source, &dir);
+    assert_eq!(os.catalog.get_by_name("y/a.bin").unwrap().codec, "yin-yang-screened");
+    let history = os.catalog.history("t/a.bin");
+    assert_eq!((history[0].codec.as_str(), os.catalog.get_by_name("t/a.bin").unwrap().codec.as_str()), ("ternary-screened", "yin-yang-screened"));
+    for name in ["YinYang", "Ternary", "Fountain", "Hedges", "YinYangScreened", "TernaryScreened"] {
+        assert_eq!(nucle_lang::Codec::parse(name).unwrap().to_string(), name);
+    }
+}
+
 #[test]
 fn delete_only_touches_the_named_pool() {
     let dir = scratch_with(&[("a.txt", b"alpha")]);

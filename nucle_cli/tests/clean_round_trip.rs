@@ -162,7 +162,7 @@ fn a_strand_file_from_before_checksums_decodes_with_a_warning() {
 #[test]
 fn stored_files_can_be_retrieved_with_every_codec() {
     std::thread::scope(|scope| {
-        for codec in ["ternary", "fountain", "yin-yang", "hedges"] {
+        for codec in ["ternary", "fountain", "yin-yang", "hedges", "yin-yang-screened", "ternary-screened"] {
             scope.spawn(move || {
                 let dir = scratch(codec);
                 let pool = dir.join("pool");
