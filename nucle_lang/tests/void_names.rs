@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 /// `cold` is a pool, a file on the disk and a file in `hot`, and in every
 /// program a `Void` too. `note` is no pool, for a `let`, which cannot take the
-/// name of one, and `noisy` one that is simulated.
+/// name of one at the top level, and `noisy` one that is simulated.
 const PRELUDE: &str = "pool hot: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }
 pool cold: DnaPool { codec: Ternary, redundancy: 4x, profile: Twist }
 strand tag: Strand = \"TGATACATAGCATACGCAGCGTGCTCATACACATCAGCGACGATGTGTGCTCTATGCTGAGAGACATACGACATAGCGTCACACTCATACAGTGCGTCGCACTATCGTATGCTCAGATGCGTATGACGCTATGATGTGCGAGCAGTGCGTATGATACGCA\"
@@ -68,11 +68,12 @@ const VALUES: [(&str, &str); 18] = [
 
 /// Where: a `Void` called `cold`, that `USE` is in sight of. `f` is called with
 /// the value.
-const PLACES: [(&str, &str); 19] = [
+const PLACES: [(&str, &str); 20] = [
     ("parameter", "fn f(cold: Void) returns Void {\nUSE\n}\nlet done: Void = f(VALUE)\n"),
     ("closure_parameter", "let f: Fn(Void) -> Void = fn(cold: Void) -> Void {\nUSE\n}\nlet done: Void = f(VALUE)\n"),
     ("second_name", "fn f(x: Void) returns Void {\nlet cold: Void = x\nUSE\n}\nlet done: Void = f(VALUE)\n"),
     ("let", "fn f() returns Void {\nlet cold: Void = VALUE\nUSE\n}\nlet done: Void = f()\n"),
+    ("let_at_top", "let cold: Void = VALUE\nUSE\n"),
     ("passed_on", "fn g(cold: Void) returns Void {\nUSE\n}\nfn f(x: Void) returns Void { let d: Void = g(x) }\nlet done: Void = f(VALUE)\n"),
     ("to_a_closure", "fn f(x: Void, k: Fn(Void) -> Void) returns Void { let d: Void = k(x) }\nlet done: Void = f(VALUE, fn(cold: Void) -> Void {\nUSE\n})\n"),
     ("captured", "fn f(cold: Void) returns Void {\nlet k: Fn() -> Void = fn() -> Void {\nUSE\n}\nlet d: Void = k()\n}\nlet done: Void = f(VALUE)\n"),
@@ -164,7 +165,7 @@ impl Program {
             _ => &[],
         };
         let mut does = made_for(self.value);
-        if pool == "noisy" && !matches!(self.usage, "nothing" | "files_deleted" | "retrieve" | "let_retrieve" | "synthesise" | "sequence" | "simulate") {
+        if self.role == "p" && !matches!(pool, "hot" | "cold") && !matches!(self.usage, "nothing" | "files_deleted" | "retrieve" | "let_retrieve" | "synthesise" | "sequence" | "simulate") {
             // It is an `Err` where that is a value.
             return self.usage.starts_with("let_").then_some(does);
         }
@@ -189,8 +190,9 @@ impl Program {
     fn plans(&self) -> Option<Vec<String>> {
         let mut plans = self.does()?;
         match (self.pool(), self.usage) {
-            ("noisy", "let_store_pool") => plans.push("store noisy/c.txt".into()),
-            ("noisy", "let_delete_pool") => plans.push("delete noisy/b.txt".into()),
+            ("hot" | "cold", _) => {}
+            (pool, "let_store_pool") => plans.push(format!("store {pool}/c.txt")),
+            (pool, "let_delete_pool") => plans.push(format!("delete {pool}/b.txt")),
             _ => {}
         }
         Some(plans)
@@ -203,13 +205,14 @@ impl Program {
 
     /// Why 1.0 did something else, where a later version was right to change it.
     fn changed_since(&self) -> Option<&'static str> {
-        let place = self.place.trim_end_matches("_noisy");
+        let place = self.place.trim_end_matches("_noisy").trim_end_matches("_note");
         match () {
             _ if self.value == "closure" => Some("a closure for a `Void` is refused: it could be called under another type"),
             _ if self.usage == "pipeline" => Some("a pipeline in a function runs"),
-            _ if place == "ok_made" || place == "payload_made" || place == "bound_at_top" && matches!(self.value, "called" | "retrieved") => {
+            _ if place == "ok_made" || place == "payload_made" || matches!(place, "bound_at_top" | "let_at_top") && matches!(self.value, "called" | "retrieved") || place == "let_at_top" && self.usage == "let_retrieve" => {
                 Some("a `let` at the top level is evaluated whatever its type")
             }
+            _ if place == "let_at_top" && matches!(self.usage, "store_pool" | "simulate_pool") => Some("a store into a simulated pool fails, and was passed over at the top level"),
             _ => None,
         }
     }
@@ -234,7 +237,7 @@ fn programs() -> Vec<Program> {
             }
             for (value, given) in VALUES {
                 for (usage, role, text) in USES {
-                    if name == "note" && role.contains('p') || name == "noisy" && role != "p" {
+                    if name == "note" && role == "fp" || name == "noisy" && role != "p" {
                         continue;
                     }
                     // An arm is an expression, so a use in one is one that is a
@@ -375,7 +378,7 @@ fn a_void_names_what_it_was_given_as_in_1_0() {
         let of_the_file = if program.value == "file" && program.arrives() { format!("'{name}' is a Void, and this means the file that is passed for it, \"{file}\"") } else { format!("'{name}' is a Void that no file is passed for, so this means the file called \"{name}\"") };
         let of_the_pool = match name {
             _ if matches!(program.value, "pool" | "own" | "called") && program.arrives() => format!("this means the pool that is passed for it, '{pool}'"),
-            "noisy" => "is a Void here that no pool is passed for, so this means the simulated pool 'noisy', which holds no files".to_string(),
+            "noisy" | "note" => format!("is a Void here that no pool is passed for, so this means the simulated pool '{name}', which holds no files"),
             _ => "is a Void here that no pool is passed for, so this means the pool 'cold' that the program declares".to_string(),
         };
         for (role, code, says) in [('f', "E-FILE-NAME-UNDECLARED", of_the_file), ('p', "E-POOL-NAME-VOID", of_the_pool)] {
@@ -383,7 +386,7 @@ fn a_void_names_what_it_was_given_as_in_1_0() {
             // A loop over a pool's files has a second statement in it.
             let statements = if program.role.contains(role) { 1 + usize::from(program.usage == "files_deleted") } else { 0 };
             // Which is not reached if the pool has none.
-            let reached = if pool == "noisy" { statements.min(1) } else { statements };
+            let reached = if matches!(pool, "hot" | "cold") { statements } else { statements.min(1) };
             let right = found.len() == statements && found.iter().take(reached).all(|one| one.contains(&says));
             if !right {
                 wrong.push(format!("{row}: {code} says {found:?}, and not {says}"));

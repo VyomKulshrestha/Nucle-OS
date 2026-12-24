@@ -3867,7 +3867,7 @@ impl TypeChecker {
     fn infer_uncalled(&mut self, expr: &Expr, span: Span) -> Option<ProbPoolType> {
         match expr {
             Expr::SimulatePool { pool, profile } => {
-                if !self.is_pool(pool) && self.known_pool(pool).is_none() {
+                if !self.is_pool(pool) {
                     self.report.error(span, "E-POOL-UNDECLARED", format!("simulate source pool {}", self.undeclared_pool(pool, span)));
                     return None;
                 }
@@ -3878,7 +3878,7 @@ impl TypeChecker {
                 ))
             }
             Expr::SynthesizePool { source, profile, .. } => {
-                if !self.is_pool(source) && self.known_pool(source).is_none() {
+                if !self.is_pool(source) {
                     self.report.error(span, "E-POOL-UNDECLARED", format!("synthesise source pool {}", self.undeclared_pool(source, span)));
                     return None;
                 }
@@ -3888,7 +3888,7 @@ impl TypeChecker {
                 ))
             }
             Expr::SequencePool { source, profile, .. } => {
-                if !self.is_pool(source) && self.known_pool(source).is_none() {
+                if !self.is_pool(source) {
                     self.report.error(span, "E-POOL-UNDECLARED", format!("sequence source pool {}", self.undeclared_pool(source, span)));
                     return None;
                 }
@@ -4677,11 +4677,11 @@ impl TypeChecker {
         })
     }
 
-    /// Whether a statement can name a pool by `name`: one that is declared, or
+    /// Whether a pool can be named by `name`: one that is declared, or
     /// simulated, or a `Void` with the name of one, which means what it was
-    /// given.
+    /// given, or one that a `let` has bound to a simulated pool.
     fn is_pool(&self, name: &str) -> bool {
-        self.pools.contains_key(name) || self.pool_bindings.contains_key(name) || self.is_void(name) && self.hidden_pools.get(name).is_some_and(|hidden| !hidden.known)
+        self.pools.contains_key(name) || self.pool_bindings.contains_key(name) || self.is_void(name) && self.hidden_pools.contains_key(name)
     }
 
     /// The simulated pool that a `let` has bound the `Void` called `name` to.
