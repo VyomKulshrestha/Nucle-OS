@@ -69,6 +69,26 @@ program, is logged below and recorded by running the test with
 
 ## Log
 
+- **24 December 2026, NucleOS v0.1.99:** closures that go through values, and
+  what a plan leaves out.
+  - Programs 1.0 refused are accepted: a closure that a call, a `?` or a
+    `match` gives, as an argument or an enum's payload; a closure in an
+    `Ok(...)`; an `Ok`, an `Err` or a `match` of them as an argument, typed by
+    its parameter; closures in a generic function whose types name its
+    `Pool<P>`; and, at the top level as in a function, a `Pool<Recovered>` for
+    a `Recovery` in an `Ok(...)`, in an enum's variant and in a `let` of a
+    `match`. A closure is held to a ceiling by its body if it is written there
+    or named, and otherwise by the ceiling on the type it comes through, which
+    fits nothing if it names none.
+  - `nucle plan` lists operations it left out, a `delete` among them: those of
+    a function called by a closure of the same name from an arm that may not
+    run, and those of a closure taken for another that a function made from
+    the same literal. A plan that does not follow a call names what the part
+    left out may do: `the plan shows a call of 'maybe' that can repeat itself
+    only once; what it leaves out may delete and store`.
+  - New warning on programs 1.0 accepted: a call of a generic function that
+    passes a pool of one profile to a closure whose type says `Pool<P>`, where
+    `P` is another profile in that call (`E-ARG-TYPE-MISMATCH`, as a warning).
 - **24 December 2026, NucleOS v0.1.99:** fixes to error rates, plans, limits
   and simulated stores, programs that are accepted now, and new warnings.
   - Limits. Expressions, blocks and types can be nested 128 deep in one
