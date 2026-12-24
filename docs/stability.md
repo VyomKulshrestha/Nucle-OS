@@ -69,6 +69,50 @@ program, is logged below and recorded by running the test with
 
 ## Log
 
+- **25 December 2026, NucleOS v0.1.99:** `nucle agent`, which could delete a
+  file it was told not to delete.
+  - **`nucle agent` does what the whole sentence says, or nothing.** In every
+    release before, `agent "save one.txt with the data of the report"` stored
+    the words "of the report" under that name and said Stored: no sentence had
+    its file read. What was stored that way is in the pool as if it were the
+    file; `nucle list` shows its size. `agent "don't delete readme.txt"`
+    deleted it, with every version.
+  - A sentence with a word the agent does not understand is refused, and the
+    answer says what it did understand: two files, a second wish, "not" or
+    "don't", an unquoted name with spaces, a pattern, a codec there is not.
+    Some that used to pass are refused for it. A name has a dot or a slash in
+    it, or stands in quotes.
+  - A store reads the file it names, from the folder the command runs in, as
+    `nucle store` does. A text is stored if it is in quotes and the sentence
+    calls it one: `store the text "..." as note.txt`.
+  - A retrieve shows a file only if it is text, and can write it: `retrieve
+    photo.jpg to copy.jpg`. A file that exists is not replaced without "and
+    replace it".
+  - A delete needs `--confirm`, as `nucle delete` does. A sentence with a
+    question mark ("delete readme.txt?") changes nothing and writes no file.
+  - A step that failed ended with exit code 0. It ends with 1, says why on
+    stderr, and leaves the pool as it was. `--json agent` prints one JSON
+    value whatever happens; it printed text.
+  - `pool status`, `list files` and a search do not wait for a command that is
+    changing the pool, and make no pool where there is none. They took the
+    pool's lock and saved it.
+  - "search for text files" gives the text files; it gave every file as a
+    match.
+  - For programs that use `nucle_agent`: every name is kept. `Executor::run`
+    refuses a sentence that deletes, which it did without asking;
+    `Executor::run_with` does it when told to with `confirm`.
+    `Executor::execute` stops at a step that failed and reports the rest as
+    "not done, because step 2 failed". It went on, so a plan to store a file
+    under a new name and delete the old one deleted it when the store had
+    failed. `Planner::plan` refuses more, and no longer makes up `data` or the
+    name `untitled.dat`. A `store_file` takes `path` (read from the folder the
+    program runs in) or `data`, and `codec`; without both it is an error. A
+    `retrieve_file` takes `output` and `replace`, and fails for a file that is
+    not text and has no `output`. A `redundancy` or `top_k` that is no number
+    is an error; it was the default. New: `Executor::execute_with` and
+    `run_with`, `Plan::deletes`, the trait `Files`, `Folder`,
+    `ToolName::changes_pool`, and `nucle_vfs::pool_files::stored_name`, which
+    `nucle store` uses too.
 - **25 December 2026, NucleOS v0.1.99:** soundness fixes for a `Void` that
   carries a pool, which refuse programs 1.0 accepted.
   - A `Void` that goes on as a pool it is not. In `fn f(hot: Void) returns
