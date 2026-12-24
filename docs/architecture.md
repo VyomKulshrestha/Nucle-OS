@@ -2468,6 +2468,15 @@ reads there were, how many were candidates and how many were compared. Every
 read used to be compared with the others when no header was found, so that
 200,000 random reads took over 150 seconds.
 
+The same goes for a file's reads. How a strand starts depends on its number
+alone, whatever the file holds, so of many reads under a file's primers those
+that start as one of its strands does, with one error at most, are decoded
+first. If there are too few of them or they do not give the file, others
+follow: 64 reads for each strand the file has, or 2,048 for a small one, and
+four times as many if half its strands were found in those. 30,000 reads of
+random bases under one file's primers, with 30 of each of its strands among
+them, took over 150 seconds and take 0.6; 300,000 take 2.5.
+
 Four cores, functions built with optimization, reads of 150 random bases beside
 30 of each strand of a pool with one 500-byte HEDGES file:
 
