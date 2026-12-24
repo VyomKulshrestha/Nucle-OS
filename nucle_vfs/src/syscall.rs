@@ -1508,16 +1508,15 @@ impl NucleOS {
         let codec = codec_kind.to_boxed(fountain_config, dna_file.size, dna_file.rs_parity_per_stripe);
         // The file, once some strands have given it.
         let mut right = None;
-        let is_valid = |strands: &[Slot]| -> bool {
+        let is_right = |file: &[u8]| Sha256::digest(file)[..8] == dna_file.content_hash;
+        let is_valid = |strands: &[Slot], many: bool| -> bool {
             let strands: Vec<DnaStrand> = strands.iter().flatten().map(|strand| strand.as_ref().clone()).collect();
             if strands.is_empty() {
                 return false;
             }
             let collection = StrandCollection::from_strands(strands, dna_file.size);
-            let Ok(decoded) = codec.decode(&collection) else { return false };
-            let valid = Sha256::digest(&decoded)[..8] == dna_file.content_hash;
-            right = valid.then_some(decoded);
-            valid
+            right = codec.decode_right(&collection, many, &is_right);
+            right.is_some()
         };
 
         let consensus_method = if codec_kind == CodecKind::Hedges { "hedges-per-read-vote" } else { "majority-vote" };

@@ -520,9 +520,11 @@ fn rebuild(reads: &FileReads, tried: &Tried, entry: &FileEntry, header_parity: u
 }
 
 /// The file that `strands` decode to, if it has the hash the header gives.
-fn decode_right(codec: &dyn DnaCodec, strands: Vec<DnaStrand>, entry: &FileEntry) -> Option<Vec<u8>> {
-    let bytes = codec.decode(&StrandCollection::from_strands(strands, entry.size as usize)).ok()?;
-    (Sha256::digest(&bytes)[..4] == entry.hash_prefix).then_some(bytes)
+/// `many` sets of strands are being tried, or this is worth more time
+/// ([`DnaCodec::decode_right`]).
+fn decode_right(codec: &dyn DnaCodec, strands: Vec<DnaStrand>, many: bool, entry: &FileEntry) -> Option<Vec<u8>> {
+    let strands = StrandCollection::from_strands(strands, entry.size as usize);
+    codec.decode_right(&strands, many, &|bytes| Sha256::digest(bytes)[..4] == entry.hash_prefix)
 }
 
 /// Every parity per stripe that gives a file of `data` strands the parity
@@ -580,7 +582,7 @@ fn rebuild_hedges(reads: &FileReads, (sorted, most_strands): (&Sorted, usize), e
             let (data_groups, parity_groups) = by_index.split_at(data);
             hedges_rebuild_data_strands(data_groups, parity_groups, p).strands.into_iter().map(|strand| strand.map(Cow::into_owned)).collect()
         });
-        decode_right(&codec, strands.clone()?, entry)
+        decode_right(&codec, strands.clone()?, false, entry)
     });
     restored.ok_or(named)
 }
@@ -711,11 +713,11 @@ fn rebuild_fountain((reads, sorted): (&FileReads, &Sorted), entry: &FileEntry, d
     let mut by_support: Vec<(&u64, &usize)> = droplets.iter().collect();
     by_support.sort_by_key(|&(_, reads)| std::cmp::Reverse(reads));
     let mut strands: Vec<DnaStrand> = by_support.iter().map(|(seed, _)| votes[*seed].1.clone()).collect();
-    for _ in 0..=LEFT_OUT {
+    for left_out in 0..=LEFT_OUT {
         if strands.len() < codec.segment_count(size) {
             break;
         }
-        if let Some(bytes) = decode_right(&codec, strands.clone(), entry) {
+        if let Some(bytes) = decode_right(&codec, strands.clone(), left_out > 0, entry) {
             return Ok(bytes);
         }
         strands.pop();
@@ -741,8 +743,8 @@ fn decode_sorted(
     let limit = RetryLimit { work, per_check, spare };
     let layout = StrandLayout::new(RsConfig::new(parity_per_stripe).with_bases_per_symbol(BASES_PER_SYMBOL), lengths);
     let mut restored = None;
-    retry_decode_within(data_groups, parity_groups, layout, limit, |strands| {
-        restored = decode_right(codec, strands.iter().flatten().map(|strand| strand.as_ref().clone()).collect(), entry);
+    retry_decode_within(data_groups, parity_groups, layout, limit, |strands, many| {
+        restored = decode_right(codec, strands.iter().flatten().map(|strand| strand.as_ref().clone()).collect(), many, entry);
         restored.is_some()
     });
     restored
@@ -1090,6 +1092,30 @@ mod tests {
         }
         let report = restore_from_reads(&os.strands_with_header().unwrap(), None).unwrap();
         assert_eq!(report.files[0].bytes.as_ref(), Some(&bytes), "{:?}", report.files[0].problem);
+    }
+
+    /// With a droplet lost, the places of the others are not known and the
+    /// parity is of no use. A wrong one that has more reads than the others is
+    /// not left out for having few, but it does not agree with them.
+    #[test]
+    fn a_fountain_file_comes_back_with_a_droplet_lost_and_another_wrong() {
+        let bytes = data(500, 4);
+        let mut os = NucleOS::new(100);
+        let written = os.dna_write_with_codec("f", &bytes, 2, CodecKind::Fountain).unwrap();
+        let ids = os.pool.get_file_strand_ids(&written.file_id);
+        for wrong in [0, 5, 20] {
+            let mut reads = crate::header::header_strands(&os.archive_header()).unwrap();
+            for (i, &id) in ids.iter().enumerate().filter(|(i, _)| *i != 3) {
+                let mut bases = os.pool.get_strand(id).unwrap().strand.bases().to_vec();
+                if i == wrong {
+                    bases[70..80].reverse();
+                    bases[90] = Nucleotide::from_bits(bases[90].to_bits() ^ 1).unwrap();
+                }
+                reads.extend(vec![DnaStrand::new(bases); if i == wrong { 5 } else { 2 }]);
+            }
+            let report = restore_from_reads(&reads, None).unwrap();
+            assert_eq!(report.files[0].bytes.as_ref(), Some(&bytes), "{wrong} wrong: {:?}", report.files[0].problem);
+        }
     }
 
     /// 65,025 strands of data and 514 of parity: more than two bytes number.

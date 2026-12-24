@@ -1569,13 +1569,20 @@ puts those aside. It needs neither parity nor the file's hash for it: files of
 5 and 20 KB, with 157 and 626 droplets to spare, came back in 40 of 40 trials
 each with up to 39 and 119 droplets wrong. It does so for up to 4,096 droplets,
 43 KB. A larger file is tried without the stripes that stay past correction, or
-without each stripe in turn if none shows that it is wrong. And where there are
-64 droplets or fewer to spare, `retry_decode_within` also leaves out one, and
-then the least certain and one more, which are the two every file can spare.
+without each stripe in turn if none shows that it is wrong.
+
+The check does not help where the wrong droplets are no minority: in a file of
+under 100 bytes three of its 5 to 15 can be, and the right ones can look wrong
+instead. So the droplets are decoded as they are as well
+(`DnaCodec::decode_right`), and if neither gives a file with the right hash,
+`retry_decode_within` leaves out one, then the least certain and one more, which
+are the two every file can spare, and then tries up to 1,000 sets with some left
+out at random.
 
 Of 3,000 Fountain pools with a file of 100 to 1,000 bytes at parity 2 to 4, with
 up to one strand lost more than the parity and up to two more made wrong,
-v0.1.98 reads 1,529 and this reads those and 1,344 more.
+v0.1.98 reads 1,529 and this reads those and 1,405 more. Of 2,500 with a file of
+1 to 300 bytes, at parity 0 to 4 and one to four droplets wrong, 2,413 are read.
 `nucle_ecc/tests/retry_reference.rs` keeps the search of that release to compare
 with, for all codecs.
 
@@ -2579,7 +2586,8 @@ strands as the reads are of go first.
 - A Fountain droplet starts with its seed. Its place among the droplets, which
   is what the parity is over, follows only when all of them were read. So the
   parity of a Fountain file corrects wrong droplets here and cannot replace
-  lost ones. The file's spare droplets do that.
+  lost ones. The file's spare droplets do that, and with some lost, what is left
+  of them still [shows which of the others are wrong](#how-far-a-failed-read-goes).
 
 A file of 500 bytes with 8 parity strands per stripe came back this often in 100
 simulated runs, from reads as the strands were written, from reads in both

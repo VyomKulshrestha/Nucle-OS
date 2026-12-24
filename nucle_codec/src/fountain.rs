@@ -502,6 +502,10 @@ impl FountainCodec {
     /// checks of more would take longer than reading the file does.
     const CHECKED_DROPLETS: usize = 4_096;
 
+    /// With this many droplets to spare, or fewer, checking them takes no
+    /// longer than decoding.
+    const FEW_TO_SPARE: usize = 64;
+
     /// Files of more segments than this are first asked whether they have the
     /// droplets they need ([`surely_survive_two_losses`]).
     const ACCOUNT_SEGMENTS: usize = 2_048;
@@ -793,6 +797,33 @@ impl FountainCodec {
         Ok(all_data[4..data_end].to_vec())
     }
 
+    /// The bytes of a segment in droplets as long as `strand`.
+    fn segment_size_of(&self, strand: &DnaStrand) -> Result<usize, DnaError> {
+        let payload = strand.len().checked_sub(32).ok_or_else(|| DnaError::DecodingError("strand too short for seed header".into()))?;
+        Ok((payload / 4).min(self.config.segment_size))
+    }
+
+    /// The file of the size that is given, from which the segment count
+    /// follows.
+    fn decode_sized(&self, strands: &StrandCollection, segment_size: usize, tell_wrong_ones: bool) -> Result<Vec<u8>, DnaError> {
+        let num_segments = self.segment_count(strands.original_size);
+        // Before anything is allocated for that many: the size may come from a
+        // header.
+        if num_segments > strands.strand_count() {
+            return Err(DnaError::DecodingError(format!(
+                "fountain equations are rank deficient: {} droplets for {num_segments} segments",
+                strands.strand_count()
+            )));
+        }
+        let decoded = |legacy_raw| {
+            self.decode_droplets(strands, num_segments, segment_size, legacy_raw, tell_wrong_ones)
+                .and_then(|data| Self::of_size(data, strands.original_size))
+        };
+        // Droplets written before seeds and payloads were whitened are tried as
+        // they stand.
+        decoded(false).or_else(|e| decoded(true).map_err(|_| e))
+    }
+
     /// `data`, if it has the size the file was stored with. Droplets read
     /// with the wrong layout can still solve, into nonsense whose first four
     /// bytes make some other length.
@@ -1049,34 +1080,9 @@ impl DnaCodec for FountainCodec {
             return Err(DnaError::DecodingError("no strands to decode".into()));
         }
 
-        let first_strand = &strands.strands[0];
-        if first_strand.len() < 32 {
-            return Err(DnaError::DecodingError(
-                "strand too short for seed header".into(),
-            ));
-        }
-        let payload_nt = first_strand.len() - 32; // minus seed
-        let payload_bytes = payload_nt / 4;
-        let segment_size = payload_bytes.min(self.config.segment_size);
-
-        // Droplets written before seeds and payloads were whitened are
-        // tried as they stand.
+        let segment_size = self.segment_size_of(&strands.strands[0])?;
         if strands.original_size > 0 {
-            let num_segments = self.segment_count(strands.original_size);
-            // Before anything is allocated for that many: the size may come
-            // from a header.
-            if num_segments > strands.strand_count() {
-                return Err(DnaError::DecodingError(format!(
-                    "fountain equations are rank deficient: {} droplets for {num_segments} segments",
-                    strands.strand_count()
-                )));
-            }
-            let whitened = self.decode_droplets(strands, num_segments, segment_size, false, true);
-            return whitened.and_then(|data| Self::of_size(data, strands.original_size)).or_else(|e| {
-                self.decode_droplets(strands, num_segments, segment_size, true, true)
-                    .and_then(|data| Self::of_size(data, strands.original_size))
-                    .map_err(|_| e)
-            });
+            return self.decode_sized(strands, segment_size, true);
         }
 
         for num_segments in 1..=strands.strand_count() {
@@ -1093,6 +1099,18 @@ impl DnaCodec for FountainCodec {
         Err(DnaError::DecodingError(
             "fountain decoder failed: could not reconstruct data with any segment count".into(),
         ))
+    }
+
+    /// The droplets as they are, and without those the others show to be
+    /// wrong. Where half of them are, the right ones look wrong.
+    fn decode_right(&self, strands: &StrandCollection, many: bool, is_right: &dyn Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
+        if strands.original_size == 0 {
+            return self.decode(strands).ok().filter(|file| is_right(file));
+        }
+        let segment_size = self.segment_size_of(strands.strands.first()?).ok()?;
+        let decoded = |tell_wrong_ones| self.decode_sized(strands, segment_size, tell_wrong_ones).ok().filter(|file| is_right(file));
+        let to_spare = strands.strand_count().saturating_sub(self.segment_count(strands.original_size));
+        decoded(false).or_else(|| if many && to_spare > Self::FEW_TO_SPARE { None } else { decoded(true) })
     }
 
     /// Every droplet is an 8-byte seed and one segment, 4 bases to a byte.
@@ -1328,6 +1346,40 @@ mod tests {
             println!("{size} bytes: {read} read of the {without} that decode without the wrong droplets");
             assert!(without > 20 && read * 10 >= without * 8, "{size} bytes: {read} of {without}");
         }
+    }
+
+    /// Where most of the droplets a check is made of are wrong, the right ones
+    /// look wrong. What the droplets give as they are is tried as well.
+    #[test]
+    fn a_file_is_read_although_its_right_droplets_look_wrong() {
+        let codec = FountainCodec::new(FountainConfig::default());
+        let mut rng = StableRng::seed_from_u64(8);
+        let (mut only_as_they_are, mut only_told_apart) = (0, 0);
+        for case in 0..600 {
+            let size = rng.gen_range(30..301);
+            let (data, other) = (random_bytes(size, case), random_bytes(size, case + 1_000));
+            let mut strands = codec.encode_accepted(&data, 0, 2, |_| true).unwrap();
+            // Some droplets are of another file or random: the last ones, which
+            // are used last, or the first.
+            let of_other = codec.encode_accepted(&other, 0, 2, |_| true).unwrap().strands;
+            let (count, wrong) = (strands.strand_count(), rng.gen_range(1..strands.strand_count() / 2));
+            let places = if case % 4 < 2 { count - wrong..count } else { 0..wrong };
+            for (i, strand) in strands.strands.iter_mut().enumerate().filter(|(i, _)| places.contains(i)) {
+                match of_other.get(i) {
+                    Some(other) if case % 2 == 0 => *strand = other.clone(),
+                    _ => *strand = DnaStrand::new((0..strand.len()).map(|_| Nucleotide::ALL[rng.gen_range(0..4)]).collect()),
+                }
+            }
+            let is_right = |tell_wrong_ones| codec.decode_sized(&strands, 16, tell_wrong_ones).is_ok_and(|read| read == data);
+            let (as_they_are, told_apart) = (is_right(false), is_right(true));
+            for many in [false, true] {
+                assert_eq!(codec.decode_right(&strands, many, &|read| read == data).is_some(), as_they_are || told_apart, "case {case}: {size} bytes");
+            }
+            only_as_they_are += usize::from(as_they_are && !told_apart);
+            only_told_apart += usize::from(told_apart && !as_they_are);
+        }
+        println!("{only_as_they_are} files are read only from the droplets as they are, {only_told_apart} only without those that look wrong");
+        assert!(only_as_they_are > 0 && only_told_apart > 0, "{only_as_they_are} and {only_told_apart} say little");
     }
 
     /// Looking at the bases before a strand early leaves out only droplets

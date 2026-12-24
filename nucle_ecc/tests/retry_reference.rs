@@ -146,7 +146,7 @@ fn every_file_the_earlier_retries_read_is_read() {
             let read_before = earlier(&slots(voted_data), &slots(voted_parity), &certainty, parity_count, is_right);
 
             let limit = RetryLimit { work: RETRY_WORK, per_check: 0, spare: strands.len() - codec.strands_needed(size, strands.len()) };
-            let retried = retry_decode_within(data_groups, parity_groups, StrandLayout::new(config, &lengths), limit, |slots| {
+            let retried = retry_decode_within(data_groups, parity_groups, StrandLayout::new(config, &lengths), limit, |slots, _| {
                 is_right(&slots.iter().flatten().map(|strand| strand.as_ref().clone()).collect::<Vec<_>>())
             });
             if read_before && !retried.valid {
@@ -185,7 +185,7 @@ fn a_file_whose_strands_changed_places_is_read() {
                 read[first..first + 3].rotate_left(1);
                 let lengths: Vec<usize> = strands.iter().map(DnaStrand::len).collect();
                 let limit = RetryLimit { work: RETRY_WORK, per_check: 0, spare: 0 };
-                let retried = retry_decode_within(&read, &parity, StrandLayout::new(config, &lengths), limit, |slots| {
+                let retried = retry_decode_within(&read, &parity, StrandLayout::new(config, &lengths), limit, |slots, _| {
                     let strands: Vec<DnaStrand> = slots.iter().flatten().map(|strand| strand.as_ref().clone()).collect();
                     codec.decode(&StrandCollection::from_strands(strands, 600)).is_ok_and(|read| read == data)
                 });
@@ -216,7 +216,7 @@ fn a_strand_in_the_place_of_a_shorter_one_keeps_its_length() {
         read.swap(11, 14);
         read[3].clear();
         let limit = RetryLimit { work: RETRY_WORK, per_check: 0, spare: 0 };
-        let retried = retry_decode_within(&read, &parity, StrandLayout::new(config, &lengths), limit, |slots| {
+        let retried = retry_decode_within(&read, &parity, StrandLayout::new(config, &lengths), limit, |slots, _| {
             let strands: Vec<DnaStrand> = slots.iter().flatten().map(|strand| strand.as_ref().clone()).collect();
             codec.decode(&StrandCollection::from_strands(strands, 506)).is_ok_and(|read| read == data)
         });
@@ -246,7 +246,7 @@ fn a_fountain_file_is_read_without_its_short_droplets() {
         for i in [5, 17, 30] {
             read[i] = vec![wrong(&strands[i], &mut rng)];
         }
-        let retried = retry_decode_within(&read, &parity, StrandLayout::new(config, &lengths), limit, |slots| {
+        let retried = retry_decode_within(&read, &parity, StrandLayout::new(config, &lengths), limit, |slots, _| {
             let strands: Vec<DnaStrand> = slots.iter().flatten().map(|strand| strand.as_ref().clone()).collect();
             codec.decode(&StrandCollection::from_strands(strands, 498)).is_ok_and(|read| read == data)
         });
@@ -280,7 +280,7 @@ fn a_fountain_file_is_read_without_a_stripe_past_correction() {
         }
         let mut checks = 0;
         let limit = RetryLimit { work: RETRY_WORK, per_check: 0, spare: strands.len() - codec.strands_needed(size, strands.len()) };
-        let retried = retry_decode_within(&read, &parity, StrandLayout::new(config, &lengths), limit, |slots| {
+        let retried = retry_decode_within(&read, &parity, StrandLayout::new(config, &lengths), limit, |slots, _| {
             checks += 1;
             let strands: Vec<DnaStrand> = slots.iter().flatten().map(|strand| strand.as_ref().clone()).collect();
             codec.decode(&StrandCollection::from_strands(strands, size)).is_ok_and(|read| read == data)
@@ -288,4 +288,83 @@ fn a_fountain_file_is_read_without_a_stripe_past_correction() {
         assert!(retried.valid, "{size} bytes: {retried}");
         assert!(checks <= if size > 20_000 { 2 + strands.len().div_ceil(248) } else { 2 }, "{size} bytes: {checks} checks");
     }
+}
+
+/// Sets of the droplets that were read, some left out at random: the search
+/// for the wrong ones before droplets were checked against each other.
+fn a_set_at_random_is_right(read: &Slots, spare: usize, is_right: impl Fn(&[DnaStrand]) -> bool) -> bool {
+    let mut arrived: Vec<usize> = (0..read.len()).filter(|&i| read[i].is_some()).collect();
+    let most = (arrived.len() + spare).saturating_sub(read.len());
+    let mut rng = StableRng::seed_from_u64(0);
+    most >= 2
+        && (0..1_000).any(|_| {
+            let mut some = read.clone();
+            for at in 0..rng.gen_range(2..most + 1) {
+                let other = rng.gen_range(at..arrived.len());
+                arrived.swap(at, other);
+                some[arrived[at]] = None;
+            }
+            is_right(&some.into_iter().flatten().collect::<Vec<_>>())
+        })
+}
+
+/// Files of 1 to 300 bytes have 3 to 40 droplets, and in the smallest three
+/// wrong ones are no minority: checked against each other they do not show.
+/// The hash still tells a set without them. `NUCLE_RETRY_CASES` sets how many
+/// files a longer run tries.
+#[test]
+fn a_small_fountain_file_is_read_whichever_droplets_are_wrong() {
+    let cases: usize = std::env::var("NUCLE_RETRY_CASES").ok().and_then(|n| n.parse().ok()).unwrap_or(400);
+    let codec = FountainCodec::new(FountainConfig::default());
+    let mut rng = StableRng::seed_from_u64(54);
+    let (mut before, mut now, mut lost) = (0, 0, Vec::new());
+    for case in 0..cases {
+        let size = [20, 45, 70, rng.gen_range(1..301)][case % 4];
+        let parity_count = [0, 2, 4][case / 4 % 3];
+        let data: Vec<u8> = (0..size).map(|_| rng.gen_u8()).collect();
+        let strands = codec.encode_accepted(&data, 0, 2, |_| true).unwrap().strands;
+        let rows: Vec<Vec<u8>> = strands.iter().map(|s| pack_bases(s.bases(), 4)).collect();
+        let config = RsConfig::new(parity_count).with_bases_per_symbol(4);
+        let parity: Vec<Vec<DnaStrand>> = match parity_count {
+            0 => Vec::new(),
+            _ => ReedSolomon::new(config).encode_block(&rows).unwrap().iter().map(|p| vec![DnaStrand::from_packed_bytes(p)]).collect(),
+        };
+        // Other bases throughout, the same ten in each, one other base, or the
+        // same error in each: in any of them, or in the first.
+        let mut read: Slots = strands.iter().cloned().map(Some).collect();
+        let wrong = rng.gen_range(1..5).min(read.len());
+        let kind = case / 12 % 5;
+        let at = rng.gen_range(32..86);
+        for n in 0..wrong {
+            let i = if kind == 4 { n } else { rng.gen_range(0..read.len()) };
+            let mut bases = strands[i].bases().to_vec();
+            match kind {
+                0 | 4 => bases = random_strand(&mut rng, bases.len()).bases().to_vec(),
+                1 => bases[at..at + 10].copy_from_slice(DnaStrand::from_str("ACGTACGTAC").unwrap().bases()),
+                2 => bases[32 + rng.gen_range(0..64)] = Nucleotide::ALL[rng.gen_range(0..4)],
+                _ => bases[at] = Nucleotide::from_bits(bases[at].to_bits() ^ 2).unwrap(),
+            }
+            read[i] = Some(DnaStrand::new(bases));
+        }
+
+        let is_right = |strands: &[DnaStrand], many: bool| {
+            codec.decode_right(&StrandCollection::from_strands(strands.to_vec(), size), many, &|read| read == data).is_some()
+        };
+        let spare = strands.len() - codec.strands_needed(size, strands.len());
+        let read_before = a_set_at_random_is_right(&read, spare, |strands| is_right(strands, true));
+        let groups: Vec<Vec<DnaStrand>> = read.into_iter().map(Vec::from_iter).collect();
+        let lengths: Vec<usize> = strands.iter().map(DnaStrand::len).collect();
+        let limit = RetryLimit { work: RETRY_WORK, per_check: 0, spare };
+        let retried = retry_decode_within(&groups, &parity, StrandLayout::new(config, &lengths), limit, |slots, many| {
+            is_right(&slots.iter().flatten().map(|strand| strand.as_ref().clone()).collect::<Vec<_>>(), many)
+        });
+        if read_before && !retried.valid {
+            lost.push(format!("case {case}: {size} bytes, {} droplets, {wrong} wrong, kind {kind}, parity {parity_count}; {retried}", strands.len()));
+        }
+        before += usize::from(read_before);
+        now += usize::from(retried.valid);
+    }
+    println!("of {cases} damaged files, sets at random read {before} and {now} are read");
+    assert!(lost.is_empty(), "{} files are read by sets at random and not now:\n{}", lost.len(), lost[..lost.len().min(10)].join("\n"));
+    assert!(before > cases / 2, "{before} of {cases} say little");
 }

@@ -13,6 +13,7 @@ use crate::reed_solomon::{Corrected, ReedSolomon, RsConfig, RsError, TRUSTED_SPA
 use crate::consensus::{self, ConsensusResult};
 use crate::parallel::parallel_map;
 use nucle_codec::base::{DnaStrand, Nucleotide};
+use nucle_codec::stable_rng::StableRng;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::fmt;
@@ -609,9 +610,10 @@ pub fn consensus_then_rs_decode_with_retry<'a>(
     data_groups: &[Vec<DnaStrand>],
     parity_groups: &[Vec<DnaStrand>],
     layout: impl Into<StrandLayout<'a>>,
-    is_valid: impl FnMut(&[Slot]) -> bool,
+    mut is_valid: impl FnMut(&[Slot]) -> bool,
 ) -> Vec<Option<DnaStrand>> {
-    retry_decode_within(data_groups, parity_groups, layout, RetryLimit { work: RETRY_WORK, per_check: 0, spare: 0 }, is_valid)
+    let limit = RetryLimit { work: RETRY_WORK, per_check: 0, spare: 0 };
+    retry_decode_within(data_groups, parity_groups, layout, limit, |strands, _| is_valid(strands))
         .recovered
         .strands
         .into_iter()
@@ -625,10 +627,15 @@ pub fn consensus_then_rs_decode_with_retry<'a>(
 /// for dozens of failed stripes, however large the file is.
 pub const RETRY_WORK: u64 = 60_000_000_000;
 
-/// With this many strands more than it needs, or fewer, a codec can be told
-/// which are wrong by leaving them out. With more it tells that better itself
-/// (see `nucle_codec::fountain`).
-const FEW_TO_SPARE: usize = 64;
+/// Sets of strands tried for a codec that can spare some, when leaving out the
+/// doubtful ones was not enough. Of 49 droplets with 17 to spare, one set in a
+/// few hundred leaves out the three that are wrong.
+const RANDOM_SETS: usize = 1_000;
+
+/// The work they may take: about three seconds. From some 4 KB on that is not
+/// all of them. A large file has a smaller part to spare, and a set is less
+/// likely to be the right one.
+const RANDOM_SETS_WORK: u64 = 500_000_000;
 
 /// Stripes left out in turn to find the one that is wrong and does not show
 /// it, if the work allows as many.
@@ -697,13 +704,16 @@ impl std::fmt::Display for Retried<'_> {
     }
 }
 
-/// [`consensus_then_rs_decode_with_retry`] up to `limit`.
+/// [`consensus_then_rs_decode_with_retry`] up to `limit`. The second argument
+/// of `is_valid` says whether many sets of strands are being tried. It is
+/// false for the first few, which are worth more time (see
+/// `nucle_codec::base::DnaCodec::decode_right`).
 pub fn retry_decode_within<'a, 'g>(
     data_groups: &'g [Vec<DnaStrand>],
     parity_groups: &'g [Vec<DnaStrand>],
     layout: impl Into<StrandLayout<'a>>,
     limit: RetryLimit,
-    mut is_valid: impl FnMut(&[Slot]) -> bool,
+    mut is_valid: impl FnMut(&[Slot], bool) -> bool,
 ) -> Retried<'g> {
     let layout = layout.into();
     // Consensus voting (POA, multi-round polishing, fold-order ensemble)
@@ -717,7 +727,7 @@ pub fn retry_decode_within<'a, 'g>(
     let as_read: Vec<Slot> = voted_data.strands.iter().enumerate().map(|(i, s)| s.clone().filter(|s| !too_short(i, s))).collect();
     let no_parity = parity.iter().all(Option::is_none);
     if no_parity && limit.spare == 0 {
-        let valid = is_valid(&as_read);
+        let valid = is_valid(&as_read, false);
         let recovered = Recovered { strands: as_read, failed: Vec::new() };
         return Retried { recovered, valid, stripes: 0, tried: 0, possible: 0 };
     }
@@ -731,17 +741,14 @@ pub fn retry_decode_within<'a, 'g>(
     let stripes_with_parity = if no_parity { 0 } else { stripes.len() };
     let recovered = Recovered { strands, failed: failed_stripes };
     let mut retried = Retried { recovered, valid: false, stripes: stripes_with_parity, tried: 0, possible: 0 };
-    if is_valid(&retried.recovered.strands) {
+    if is_valid(&retried.recovered.strands, false) {
         return Retried { valid: true, ..retried };
     }
     // A stripe whose strands changed places can come out as another codeword,
     // while a codec that finds their order in them needs no correction.
-    if as_read != retried.recovered.strands && is_valid(&as_read) {
+    if as_read != retried.recovered.strands && is_valid(&as_read, false) {
         return retried.with(as_read, 0);
     }
-
-    let mut budget = Budget { tried: 0, spent: 0, limit: limit.work };
-    let needed = data.len().saturating_sub(limit.spare);
 
     // The strands of the other stripes can be enough. Without those that are
     // past correction, or if none is, without each in turn: one of them came
@@ -751,6 +758,8 @@ pub fn retry_decode_within<'a, 'g>(
             true => (0..stripes.len().min(STRIPES_LEFT_OUT)).map(|stripe| vec![stripe]).collect(),
             false => vec![failed.clone()],
         };
+        let needed = data.len().saturating_sub(limit.spare);
+        let mut budget = Budget { tried: 0, spent: 0, limit: limit.work };
         for out in to_leave_out {
             let mut others = retried.recovered.strands.clone();
             out.into_iter().for_each(|stripe| others[stripes[stripe].0.clone()].fill(None));
@@ -760,10 +769,11 @@ pub fn retry_decode_within<'a, 'g>(
             retried.possible += 1;
             budget.tried += 1;
             budget.spent += limit.per_check;
-            if is_valid(&others) {
+            if is_valid(&others, false) {
                 return retried.with(others, budget.tried);
             }
         }
+        retried.tried = budget.tried;
     }
 
     // The least certain strands of each stripe first.
@@ -774,12 +784,11 @@ pub fn retry_decode_within<'a, 'g>(
         };
         voted.strands[i].as_ref().map(|_| voted.certainty[i])
     };
-    let by_leaving_out = limit.spare > 0 && as_read.iter().flatten().count() <= needed + FEW_TO_SPARE;
     let search_of = |chosen: &[usize]| -> StripeSearch {
         let mut slots: Vec<(Doubted, f64)> = Vec::new();
         // What the codec can always do without (`encode_accepted` leaves two
         // spare droplets), and what the parity of a stripe can restore.
-        let mut rounds = if by_leaving_out { limit.spare.min(2) } else { 0 };
+        let mut rounds = limit.spare.min(2);
         for (at, &stripe) in chosen.iter().enumerate() {
             let (data, parity) = stripes[stripe].clone();
             let of_stripe = data.clone().map(Place::Data).chain(parity.clone().map(Place::Parity));
@@ -799,6 +808,8 @@ pub fn retry_decode_within<'a, 'g>(
     // Each failed stripe on its own, as long as there are several: enough of
     // its parity has to agree with the result.
     let mut found = retried.recovered.strands.clone();
+    let mut budget = Budget { tried: 0, spent: 0, limit: limit.work };
+    let earlier = retried.tried;
     let mut open = failed.clone();
     if failed.len() > 1 {
         open.retain(|&stripe| {
@@ -813,8 +824,8 @@ pub fn retry_decode_within<'a, 'g>(
             })
         });
         if open.is_empty() {
-            if is_valid(&found) {
-                return retried.with(found, budget.tried);
+            if is_valid(&found, true) {
+                return retried.with(found, earlier + budget.tried);
             }
             open = failed;
         }
@@ -830,7 +841,7 @@ pub fn retry_decode_within<'a, 'g>(
     retried.possible += search.retries();
     let before = found.clone();
     let valid = search.run(&mut packed, &mut budget, |corrected, packed| {
-        if !by_leaving_out && corrected.iter().any(Option::is_none) {
+        if limit.spare == 0 && corrected.iter().any(Option::is_none) {
             return (false, 0);
         }
         search.place(corrected, packed, &as_read, &mut found);
@@ -838,13 +849,40 @@ pub fn retry_decode_within<'a, 'g>(
         if search.stripes.iter().all(|(data, _)| found[data.clone()] == before[data.clone()]) {
             return (false, 0);
         }
-        (is_valid(&found), limit.per_check)
+        (is_valid(&found, true), limit.per_check)
     });
     if valid {
-        return retried.with(found, budget.tried);
+        return retried.with(found, earlier + budget.tried);
     }
 
-    Retried { tried: budget.tried, ..retried }
+    // More strands are wrong than were left out, or neither the reads nor the
+    // other strands show which. Any set without them will do if it is large
+    // enough.
+    let all = if retried.recovered.failed.is_empty() { &as_read } else { &retried.recovered.strands };
+    let mut arrived: Vec<usize> = (0..all.len()).filter(|&i| all[i].is_some()).collect();
+    let most = (arrived.len() + limit.spare).saturating_sub(all.len());
+    if most >= 2 {
+        let sets = RANDOM_SETS.min((RANDOM_SETS_WORK / limit.per_check.max(1)) as usize);
+        retried.possible += sets;
+        let mut rng = StableRng::seed_from_u64(0);
+        for _ in 0..sets {
+            if budget.is_spent() {
+                break;
+            }
+            budget.tried += 1;
+            budget.spent += limit.per_check;
+            let mut some = all.clone();
+            for at in 0..rng.gen_range(2..most + 1) {
+                let other = rng.gen_range(at..arrived.len());
+                arrived.swap(at, other);
+                some[arrived[at]] = None;
+            }
+            if is_valid(&some, true) {
+                return retried.with(some, earlier + budget.tried);
+            }
+        }
+    }
+    Retried { tried: earlier + budget.tried, ..retried }
 }
 
 /// A strand of a file, by its place among the data or the parity strands.
@@ -1129,7 +1167,7 @@ mod tests {
     fn retries_stop_at_the_limit_and_say_so() {
         let config = RsConfig::new(4).with_bases_per_symbol(4);
         let (data, parity) = (strands(30), strands(4));
-        let run = |work, per_check| retry_decode_within(&data, &parity, config, RetryLimit { work, per_check, spare: 0 }, |_| false);
+        let run = |work, per_check| retry_decode_within(&data, &parity, config, RetryLimit { work, per_check, spare: 0 }, |_, _| false);
         // 34 strands of 10 symbols, added up 4 + 8 times: 4,080 a retry.
         let all = run(u64::MAX, 0);
         assert_eq!((all.tried, all.possible, all.valid), (130, 34 + 33 + 32 + 31, false));
@@ -1142,7 +1180,7 @@ mod tests {
         // whole file can tell. That check is work too.
         let costly = run(4_080 * 130 + 5_000_000, 1_000_000).tried;
         assert!((34 + 33..130).contains(&costly), "{costly}");
-        let none = retry_decode_within(&data, &[], RsConfig::new(0), RetryLimit { work: u64::MAX, per_check: 0, spare: 0 }, |_| false);
+        let none = retry_decode_within(&data, &[], RsConfig::new(0), RetryLimit { work: u64::MAX, per_check: 0, spare: 0 }, |_, _| false);
         assert_eq!((none.tried, none.possible), (0, 0));
         assert!(none.to_string().contains("no parity"), "{none}");
     }
@@ -1153,10 +1191,10 @@ mod tests {
         let config = RsConfig::new(4).with_bases_per_symbol(4);
         let limit = RetryLimit { work: 0, per_check: 1, spare: 0 };
         let (data, parity) = (strands(30), strands(4));
-        let retried = retry_decode_within(&data, &parity, config, limit, |_| false);
+        let retried = retry_decode_within(&data, &parity, config, limit, |_, _| false);
         assert_eq!((retried.tried, retried.possible), (MIN_RETRIES, 130));
         // Fewer where there are fewer to make.
-        let retried = retry_decode_within(&data[..3], &parity[..1], RsConfig::new(1), limit, |_| false);
+        let retried = retry_decode_within(&data[..3], &parity[..1], RsConfig::new(1), limit, |_, _| false);
         assert_eq!((retried.tried, retried.possible), (4, 4));
     }
 
@@ -1188,7 +1226,7 @@ mod tests {
             doubt(&mut data[wrong], random_strand(&mut rng, 24));
         }
         let mut checks = 0;
-        let retried = retry_decode_within(&data, &parity, config, RetryLimit { work: RETRY_WORK, per_check: 0, spare: 0 }, |got| {
+        let retried = retry_decode_within(&data, &parity, config, RetryLimit { work: RETRY_WORK, per_check: 0, spare: 0 }, |got, _| {
             checks += 1;
             got.iter().zip(&strands).all(|(got, strand)| got.as_deref() == Some(strand))
         });
@@ -1214,7 +1252,7 @@ mod tests {
             }
         }
         let mut checks = 0;
-        let retried = retry_decode_within(&data, &parity, config, RetryLimit { work: RETRY_WORK, per_check: 0, spare: 0 }, |got| {
+        let retried = retry_decode_within(&data, &parity, config, RetryLimit { work: RETRY_WORK, per_check: 0, spare: 0 }, |got, _| {
             checks += 1;
             got.iter().zip(&strands).all(|(got, strand)| got.as_deref() == Some(strand))
         });

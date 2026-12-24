@@ -510,6 +510,15 @@ pub trait DnaCodec {
     /// Decode a collection of DNA strands back to raw bytes.
     fn decode(&self, strands: &StrandCollection) -> Result<Vec<u8>, DnaError>;
 
+    /// The file, if `strands` can be decoded to one that `is_right`, as a hash
+    /// of it can tell. A codec that finds wrong strands by the others tries
+    /// both with and without what it found. If `many` sets of strands are
+    /// being tried, it only looks for wrong ones where that takes no longer
+    /// than decoding.
+    fn decode_right(&self, strands: &StrandCollection, _many: bool, is_right: &dyn Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
+        self.decode(strands).ok().filter(|file| is_right(file))
+    }
+
     /// The length of strand `number` (from 0) of a file of `data_len` bytes,
     /// for a codec whose layout fixes it. Error correction needs it to
     /// restore a strand no read of which arrived.
