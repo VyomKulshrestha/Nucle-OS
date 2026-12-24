@@ -2152,9 +2152,11 @@ the tube, and would be amplified together with those of a new file that got the
 same pair. So the number of pairs given out is also in `primers.json`, written
 before the state that uses them. An older copy of the state, a new pool in the
 directory of one whose state is gone, and a copy put back by hand all go on from
-there. Releases up to v0.1.98 do not write that file; after a loss every store
-the audit log has since the copy counts as one more pair. If both the file and
-the log are gone, the pairs given out since the copy are not known.
+there. The file can be lost or damaged itself, and releases up to v0.1.98 do not
+write it, so the count is also never lower than the number of stores in the
+audit log. After a loss every store the log has since the copy counts as one
+more pair, too. If both the file and the log are gone, the pairs given out
+since the copy are not known.
 
 ##### The key and its copy
 

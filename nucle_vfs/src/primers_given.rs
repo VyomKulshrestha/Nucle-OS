@@ -7,9 +7,10 @@
 //! holds the count as well. It is written before the state that uses new
 //! pairs, and never goes down.
 //!
-//! Releases up to v0.1.98 do not write it. After a loss the audit log helps
-//! out: it has an entry for every file they stored, and each took one pair
-//! ([`crate::audit::pairs_taken_after`]).
+//! Releases up to v0.1.98 do not write it, and it can be lost as well, or a
+//! state put back by hand can be older than it. The audit log has an entry
+//! for every file ever stored, and each took one pair
+//! ([`crate::audit::pairs_taken`]), so no count goes below that.
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -21,15 +22,33 @@ struct Given {
     given_out: usize,
 }
 
-/// Pairs given out in this directory, as far as the file knows.
-pub(crate) fn count(pool_dir: &Path) -> usize {
-    let whole = std::fs::read(pool_dir.join(FILE_NAME)).ok().filter(|bytes| nucle_durable::check_seal(bytes).is_ok());
-    whole.and_then(|bytes| serde_json::from_slice::<Given>(&bytes).ok()).map_or(0, |given| given.given_out)
+/// Pairs given out in this directory, as far as the file knows: none if there
+/// is no file, and an error if there is one that cannot be read.
+fn read(pool_dir: &Path) -> Result<usize, String> {
+    let path = pool_dir.join(FILE_NAME);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(format!("'{}' cannot be read: {e}", path.display())),
+    };
+    let damaged = |why: String| format!("'{}' is damaged: {why}", path.display());
+    nucle_durable::check_seal(&bytes).map_err(damaged)?;
+    serde_json::from_slice::<Given>(&bytes).map(|given| given.given_out).map_err(|e| damaged(e.to_string()))
+}
+
+/// What is wrong with the file, if anything is.
+pub(crate) fn problem(pool_dir: &Path) -> Option<String> {
+    read(pool_dir).err()
+}
+
+/// Pairs given out in this directory, by the file and by the audit log.
+pub(crate) fn count(pool_dir: &Path, events: &[crate::audit::AuditEvent]) -> usize {
+    read(pool_dir).unwrap_or(0).max(crate::audit::pairs_taken(events))
 }
 
 /// Records that `given_out` pairs are about to be in use.
 pub(crate) fn raise(pool_dir: &Path, given_out: usize) -> Result<(), String> {
-    if count(pool_dir) >= given_out {
+    if read(pool_dir).is_ok_and(|known| known >= given_out) {
         return Ok(());
     }
     let path = pool_dir.join(FILE_NAME);

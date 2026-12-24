@@ -238,6 +238,36 @@ fn a_pool_whose_state_is_gone_is_not_an_empty_pool() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// The state put back by hand from a copy is whole, so nothing about it says
+/// that a file was stored since. The count of pairs says it, and the audit log
+/// does when the count is gone, damaged or was never written.
+#[test]
+fn a_primer_pair_does_not_come_back_with_an_older_copy_of_the_state() {
+    for (what, count) in [("count kept", None), ("no count", Some(None)), ("garbage", Some(Some(&b"garbage"[..]))), ("zeros", Some(Some(&[0; 40][..])))] {
+        let dir = scratch(&format!("older_copy_{}", what.replace(' ', "_")));
+        let state = dir.join(STATE_FILE_NAME);
+        let mut os = NucleOS::open(&dir, 10).unwrap();
+        store(&mut os, &dir, "a.txt", b"a");
+        let copy = fs::read(&state).unwrap();
+        store(&mut os, &dir, "b.txt", b"b");
+        assert_eq!(primer(&os, "b.txt"), "P0001");
+        fs::write(&state, copy).unwrap();
+        match count {
+            None => {}
+            Some(None) => fs::remove_file(dir.join("primers.json")).unwrap(),
+            Some(Some(bytes)) => fs::write(dir.join("primers.json"), bytes).unwrap(),
+        }
+
+        let mut os = NucleOS::open(&dir, 10).unwrap();
+        let said = os.recovery_notice().unwrap_or_default().contains("primers.json");
+        assert_eq!(said, matches!(count, Some(Some(_))), "{what}: {:?}", os.recovery_notice());
+        store(&mut os, &dir, "c.txt", b"c");
+        assert_eq!(primer(&os, "c.txt"), "P0002", "{what}");
+        assert_eq!(NucleOS::open(&dir, 10).unwrap().recovery_notice(), None, "{what}: the save wrote the count again");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
 fn primer(os: &NucleOS, name: &str) -> String {
     os.catalog.get_by_name(name).unwrap().primer_id.clone()
 }

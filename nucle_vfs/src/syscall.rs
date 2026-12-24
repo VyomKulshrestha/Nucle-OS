@@ -485,8 +485,14 @@ impl NucleOS {
     /// [`Self::open`] or [`Self::open_encrypted`], and whether the caller
     /// holds the pool's lock and goes on holding it.
     pub(crate) fn open_as(pool_dir: &std::path::Path, max_files: usize, passphrase: Option<&str>, lock_held: bool) -> Result<Self, String> {
-        let Some(passphrase) = passphrase else { return Self::open_plain(pool_dir, max_files, lock_held) };
-        Self::open_with_key(pool_dir, max_files, passphrase, lock_held)
+        let mut os = match passphrase {
+            Some(passphrase) => Self::open_with_key(pool_dir, max_files, passphrase, lock_held)?,
+            None => Self::open_plain(pool_dir, max_files, lock_held)?,
+        };
+        if let Some(problem) = crate::primers_given::problem(pool_dir) {
+            os.notice(format!("{problem}. The primer pairs given out were counted from the pool and its audit log."));
+        }
+        Ok(os)
     }
 
     fn open_plain(pool_dir: &std::path::Path, max_files: usize, lock_held: bool) -> Result<Self, String> {
@@ -559,7 +565,7 @@ impl NucleOS {
                 return Err(gone);
             }
             let mut os = Self::new(max_files);
-            os.primers_used = crate::primers_given::count(pool_dir);
+            os.primers_used = crate::primers_given::count(pool_dir, &crate::audit::read_events(pool_dir).unwrap_or_default());
             os.audit = Some(crate::audit::Trail::new(pool_dir));
             os.dek = dek;
             os.lock_held = lock_held;
@@ -567,11 +573,11 @@ impl NucleOS {
         };
         let recovery_notice = loaded.problem.as_ref().map(|problem| recovery_message(pool_dir, problem, &loaded.value));
         let mut persisted = loaded.value;
+        let events = crate::audit::read_events(pool_dir).unwrap_or_default();
         if loaded.problem.is_some() {
-            let events = crate::audit::read_events(pool_dir).unwrap_or_default();
             persisted.primers_used += crate::audit::pairs_taken_after(&events, persisted.version);
         }
-        persisted.primers_used = persisted.primers_used.max(crate::primers_given::count(pool_dir));
+        persisted.primers_used = persisted.primers_used.max(crate::primers_given::count(pool_dir, &events));
 
         // A caller may reopen an older pool with a smaller max_files value.
         // Generate enough of the deterministic sequence to resolve every

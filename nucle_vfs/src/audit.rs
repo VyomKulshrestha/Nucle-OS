@@ -211,7 +211,12 @@ fn after(events: &[AuditEvent], version: u64) -> &[AuditEvent] {
 /// saved as `version`: one for each file or version stored. Some of those can
 /// be in the pool already, and leaving out a pair too many does no harm.
 pub fn pairs_taken_after(events: &[AuditEvent], version: u64) -> usize {
-    after(events, version).iter().filter(|e| e.is_change() && ["write", "extend-fountain"].contains(&e.operation.as_str())).count()
+    pairs_taken(after(events, version))
+}
+
+/// One pair for each file or version that `events` say was stored.
+pub fn pairs_taken(events: &[AuditEvent]) -> usize {
+    events.iter().filter(|e| e.is_change() && ["write", "extend-fountain"].contains(&e.operation.as_str())).count()
 }
 
 /// Reads every event logged for `pool_dir`, oldest first, skipping any
