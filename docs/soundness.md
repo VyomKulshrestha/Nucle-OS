@@ -489,24 +489,25 @@ that a program they accept keeps all four promises there. The core has:
 - operations, each with its effect and whether its confirmation was
   written;
 - sequencing, and branches of which either side may run (`if`, `match`);
-- closures bound by `let`, with or without a ceiling, taking closures as
-  arguments of their own, each with or without a ceiling of its own, and
-  other names for them;
+- loops over a pool's files, which run their body zero or more times;
+- named functions and closures, which take values of any of the types below,
+  recursion included: a closure can call itself;
+- closures under a ceiling or not, bound by `let` or written where they are
+  passed, other names for them, and closures that take closures, each with or
+  without a ceiling of its own, to any depth;
 - closures the rules cannot see into, such as one returned by a function,
   with or without a ceiling on the type they come through;
-- calls to closures, passing them closures, and named functions that take
-  closures as arguments, with or without ceilings, recursion included;
-- loops over a pool's files, which run their body zero or more times;
-- an early return through `?`, which ends the function or closure it is in,
-  so nothing after it there runs;
 - declared pools, passed to functions that take a pool of one profile or
   are generic over it (`fn keep<P>(source: Pool<P>)`);
-- the `Result` a `store` or `delete` gives back, or a function returning
-  one, unwrapped by `?`;
-- enum values, whose variants carry a plain value such as a `Str` or
-  nothing;
+- `Result`s: what a `store` or `delete` gives back, what a function returns,
+  and `Ok(...)` and `Err(...)` written out, taken apart by `?` and `match`;
+- enum values, whose variants carry nothing or a value of any of these types,
+  a closure under a ceiling among them;
 - `match` on an enum or a `Result`, with an arm for each variant or a
-  wildcard arm.
+  wildcard arm;
+- files and strings, which are values with nothing inside;
+- early ends. A `?` that meets an `Err` ends the function or closure it is
+  in, so nothing after it there runs, and so does anything that fails.
 
 Running a statement gives the list of operations it performed, each with
 its effect, whether it carried its confirmation, and the ceilings of the
@@ -554,15 +555,21 @@ fit, a call through it may do what the ceiling allows, and a closure that
 calls it can still fit a ceiling that allows as much. A call to a closure
 the rules can see counts only what it passes to parameters without a
 ceiling; a call through a parameter counts everything it passes, as the
-Rust checker does. A closure's parameter may reuse any name in scope and
-then hides it; a closure in scope that
-runs the outer parameter of that name counts, inside the body, as doing
-anything, since the name there means the closure's own parameter. The
-Rust checker numbers its parameters, so it knows the closure still runs
-the outer one, and counts that one's closure at the call that passed it in.
-There the core is the stricter of the two; the generator below reuses names
-anywhere and counts how often it matters. A function's effect may be any set
-its body's R fits in; the least fixed point the checker computes is one.
+Rust checker does. Parameters are told apart by a number, as in the Rust
+checker: a closure's parameters get one that nothing in sight of it has. So a
+closure that runs an outer parameter still does where an inner parameter has
+taken its name, and the call that passed the outer one in counts it. The R and
+U of a closure that calls itself are ones its body's fit in if that call has
+the same. A function's effect may be any set its body's R fits in; the least
+fixed point the checker computes is one.
+
+A value that is not a closure runs nothing. For each name that holds one the
+rules keep what its type says about closures: that there are none in it, or
+that it is a `Result` holding this and that, or a value of a certain enum. What
+`?` or a pattern takes out is then a closure known by its ceiling, one that may
+do anything if its type names no ceiling, or a value that is none. The rules
+hold a closure to the ceiling where it goes into the value, so the ceiling can
+be believed where it comes out.
 
 | Theorem | Promise |
 |---|---|
@@ -573,23 +580,22 @@ its body's R fits in; the least fixed point the checker computes is one.
 | `program_progress` | 4: whatever choices a run makes, after any number of statements it has ended or is still running |
 | `interp_means`, `interp_more_fuel`, `interp_stuck_iff` | behind 4: the ways a run can fail are all listed |
 
-A value's shape is its type: for a closure, the ceilings of the closures
-it takes; for a pool, its profile; for a `Result` or an enum value, the
+A value's shape is its type: for a closure, the types of what it
+takes; for a pool, its profile; for a `Result` or an enum value, the
 variants it may be. A program is shaped when every call passes values of
 the types its parameters want, every `let` gives its name the type of its
 value, `?` meets only a `Result`, and `match` meets only an enum or a
 `Result`, with an arm for each variant it may be (an arm that did not
 match rules its variant out for the arms after it). In the core a run
-checks values at a call's arguments and at the name `?` binds, and there
-a generic `Pool<P>` takes any pool, since a running program no longer
-knows `P`. `program_shapes_sound` proves that a shaped program
-never reaches a call to a name with no value or to something that is not
-a closure, arguments that do not conform to their parameters' types, an
-unknown function, a value that does not conform to the type `?` binds it
-to, a `?` on something other than a `Result`, or a `match` none of whose
-arms fits. A generic function's body is checked once, with `P` abstract,
-and the proof covers it for every profile a call gives `P`: the call
-carries the profiles the checker inferred.
+checks values at a call's arguments and at the name `?` binds, and there a generic `Pool<P>` takes any pool, since a running
+program no longer knows `P`. `program_shapes_sound` proves that a shaped
+program never reaches a call to a name with no value or to something that is
+not a closure, arguments that do not conform to their parameters' types, an
+unknown function, an enum's variant nobody declared, a value that does not conform to
+the type `?` binds it to, a `?` on something other than a `Result`, or a
+`match` none of whose arms fits. A generic function's body is checked once,
+with `P` abstract, and the proof covers it for every profile a call gives
+`P`: the call carries the profiles the checker inferred.
 
 `program_shapes_sound` says a run reaches none of the failures on a list,
 `Stuck`, and a list can miss one. `proofs/Interpreter.lean` proves that this
@@ -619,16 +625,11 @@ what no program should come to. A failure the program is given to handle, an
 `Err` or a function that fails on the way, is not on the list: a run goes on
 from it, or ends.
 
-The effect rules see a function's parameter whose type is not a closure's
-as doing nothing. That is sound because a run checks what each call
-passes, so such a parameter never holds a closure. What `?` or a `match`
-arm takes out of a value counts as doing anything, as a closure the rules
-cannot see into does; in the core it is a plain value, so it never runs.
-
 The proof needs two invariants the rules do not state. A closure value
 does at most what the binding holding it says, given what the enclosing
 function's parameters hold and, when it is called, what it is passed, and
-calls none of its arguments if its binding says so (`ValOk` and `EnvOk`).
+calls none of its arguments if its binding says so; any other value holds only
+closures that keep what its type says (`ValOk` and `EnvOk`).
 And every name holds a value of its type, with each type parameter
 standing for the profile the call gave it (`Has` and `EnvShaped`).
 Lean checks the files in under a minute, and the theorems rest on Lean's
@@ -659,26 +660,27 @@ other functions.
 per line.
 
 `nucle_lang/tests/lean_differential.rs` generates programs in the core
-(functions taking closures with and without each ceiling, some of them
-closures that are passed a closure, closures with and without arguments
-of their own, those arguments with and without ceilings, second names
-for them, closures returned from functions, closures carried by an enum
-or a `Result` and taken out by a `match`, branches, loops over a pool's
-files, two pools of different profiles passed to functions that take one
-profile or are generic over it, the `Result`s of stores, deletes and
-functions returning one, unwrapped by `?` in functions that return a
-`Result`, values of an enum, `match`es on those and on `Result`s with an
-arm for each variant or a wildcard, and every operation with and without
-its confirmation; now and then a call passes one closure too many or a
-pool of the wrong profile, a `?` declares the wrong type, or a `match`
-leaves an arm out), writes each as NucleScript and for `nsl-check`, which
-also checks shapes, and fails if the two checkers differ on whether a
-program is accepted or on its worst effect. CI runs 1,000 on every push.
+(functions and closures taking closures with and without each ceiling, pools
+of one profile or, for a function, of any, `Result`s, files, strings and
+enums; closures that call themselves, that are returned,
+and that go into a `Result` or an enum under one ceiling or none and come out
+in a `match`; second names for values of every type; branches, and loops over
+a pool's files; the `Result`s of stores, deletes and calls, unwrapped by `?`
+in functions and closures that return a `Result`; `match`es with an arm for
+each variant or a wildcard; and every operation with and without its
+confirmation; now and then a call passes one closure too many or a pool of
+the wrong profile, a `?` declares the wrong type, or a `match` leaves an arm
+out), writes each as NucleScript and for `nsl-check`, which also checks shapes,
+and fails if the two checkers differ on whether a program is accepted or on its
+worst effect. CI runs 1,000 on every push.
 
-An operation, or a call to a function returning a `Result`, may be written
-as an argument, under `?` or as what a `match` looks at, and a closure as an
-argument. The core has no such form, so for `nsl-check` it is lowered: the
-operation runs first and its value gets a name, which the call then takes.
+An operation, a call or a value may be written as an argument, under `?` or as
+what a `match` looks at, and a closure as an argument. The core has no such
+form, so for `nsl-check` it is lowered: the operation or call runs first and
+its value gets a name, which the call then takes. What a `match` looks at
+always gets one, since in the core the arms after the first know which variant
+it is not, and in the language a closure in one of them may match on the same
+value from the start.
 
 An `if` and a loop over a list are resolved before a program runs, and the
 core has neither. The generator puts statements in them, closures' bodies
@@ -688,10 +690,7 @@ function declared in one is an operation in a body, where the Rust checker
 counts what it would do, confirmed or not, and nothing at top level, where it
 is gone from the program that runs. Loops over closures are nested up to three deep, with
 variables called what the items of the loops around them are and a call to
-one of them at the bottom, under a ceiling. One shape is left out: a closure
-written in an arm of a `match` that matches on the same value again. The core
-remembers in an arm which variants the arms before it took and refuses to
-name one, where the language starts the inner `match` afresh.
+one of them at the bottom, under a ceiling.
 
 Names are used again wherever the language lets them be: for a closure
 bound by `let`, a closure's or a function's parameter, a pattern and a
@@ -701,25 +700,23 @@ closure, a pool or a `Result` in scope, which the Rust checker refuses with
 which binding each use means and gives `nsl-check` the program with every
 binding named apart, so the two agree only if the Rust checker finds the
 binding that was meant. It also gives it the program with the names as
-written, and there the Lean rules may be the stricter, never the more
-lenient.
+written, and the verdict has to be the same.
 
-A run of 100,000 on 24 December 2026 found no disagreement. It accepted
-49,121; 79,644 of the programs reuse a name, 44,572 write an operation in
-place and 86,574 have an `if` or a loop over a list. The Lean rules are
-stricter than the Rust checker in two cases, which the test counts. Both
-checkers are sound there, and the Rust one is the more exact:
+A run of 40,000 on 24 December 2026 found no disagreement, with either set of
+names. It accepted 18,443.
 
-- With the names as written, a closure that runs an outer parameter whose
-  name an inner parameter hides counts as doing anything (above): 50 of the
-  100,000.
-- A plain value taken out by `?` or a pattern counts as a closure no one has
-  seen, even when it is passed to a parameter whose type is a `Str` or a
-  `DnaFile`: 12 of the 226 programs that pass such a value on.
+Some programs are left out because the Rust checker refuses them where the
+rules have no reason to: `Err("...")` for a `Result` whose `Ok` would hold a
+closure under a ceiling, a closure taken out by `?` and called by the name it got, a `match` on a name that a
+pattern bound, and a closure's own name, in its body, bound to a slot with a
+ceiling if the closure has a parameter without one. Neither checker is unsound
+there.
 
 Against the Rust checker as it was at v0.1.85, before the first two closure
 fixes above, the generator as it was then gave 3 disagreements in 20,000,
-each a program that checker accepted and the rules reject.
+each a program that checker accepted and the rules reject. As it is now,
+4,165 of 20,000 come out differently against v0.1.97, whose defects are the
+ones listed above.
 
 Its first run found 40 disagreements, all programs the Lean rules accept
 and the Rust checker rejected. Beyond mistakes in how the test wrote
@@ -770,19 +767,21 @@ that use them, found three more:
   written by hand from `effects.rs` and `typeck.rs`. The two are tied by
   testing, not by proof: the differential test checks that the Rust
   checker gives the rules' verdict on generated core programs, which
-  catches a slip only where the generator reaches. The core's functions
+  catches a slip only where the generator reaches. That the runs of the
+  implementation are among the core's was found by reading `codegen.rs`, not
+  proved. The core's functions
   return nothing: what a call to a function returning a `Result` gives
   back is taken to be a `Result` of its declared type, so the shape of a
-  returned value rests on testing. It also leaves out `Ok(...)` and
-  `Err(...)` written out, enum variants carrying anything but a plain
-  value (a closure carried by an enum is still a closure the rules cannot
-  see into), closures that take a pool, generic closures (`fn<P>(...)`),
-  a second name for a pool or a `Result`, and `Strand`, `Sequence` and
-  `File` values.
+  returned value rests on testing.
+  It also leaves out generic closures (`fn<P>(...)`), and `Strand`, `Sequence` and `Recovery` values, which exist
+  only while checking. An operation in it has an effect and no file or pool.
+  What the test lowers for it, an `if`, a loop over a list, an operation
+  written in an expression, is lowered by the test and not by a proof.
 - **The core has one enum of each name.** They are declared once, for the
-  whole program, and carry plain values, so the rule above for two enums
-  that share a name, and the one that believes the ceiling on a closure an
-  enum carries, are not in the Lean rules and rest on testing: the monitor's
+  whole program, so the rule above for two enums that share a name is not in
+  the Lean rules. In the Rust checker it follows every value of such an enum
+  through the program to see which `match` it may reach. It rests on testing:
+  the monitor's
   programs, and `nucle_lang/tests/name_rules.rs`, which writes every
   combination of 12 payload types, 21 ways for a value to get from one body
   to the other (for 7 of the types; one way for the rest) and up to 19 uses of
@@ -813,10 +812,6 @@ that use them, found three more:
 - **The VFS only.** Hardware submission (`nucle hardware export`) has its
   own confirmation gates, tested separately; see
   [hardware-providers.md](hardware-providers.md).
-- **Closures passed to a closure take no closures themselves.** In the core
-  a closure's own parameters are all `Fn() -> Void`, with or without a
-  ceiling. A named function may take a closure that takes closures; a
-  closure may not, and `nsl-check` rejects a program that passes it one.
 - **The proof says what a program has done at any point, and nothing about
   whether it ends.** A `Run` is cut between statements, never inside an
   operation, so a delete interrupted halfway is outside it. Nor does it say

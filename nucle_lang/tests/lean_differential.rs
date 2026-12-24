@@ -15,20 +15,14 @@
 //! Lean with a name of its own for every binding, so the two agree only if
 //! the Rust checker resolves every name to the binding the generator meant.
 //! The Lean checker gets the program a second time with the names as they
-//! are written.
-//!
-//! The Lean rules are known to be stricter than Rust's in two cases (see
-//! docs/soundness.md, "Checking the Rust checker against the rules"): with
-//! the names as written, a closure that runs a parameter whose name an inner
-//! parameter hides; and a plain value taken out by `?` or a pattern and
-//! passed to a function. For those the test counts the programs on which
-//! the two part, and fails if the Lean rules are the more lenient. For
-//! everything else the verdicts have to be the same.
+//! are written, and has to give the same verdict.
 //!
 //! An operation, or a call that returns a `Result`, may be written as an
 //! argument, under `?` or as what a `match` looks at. The core has no such
-//! form, so for Lean it runs first and its value gets a name. A closure
-//! written as an argument gets one too.
+//! form, so for Lean it runs first and its value gets a name. A closure or an
+//! enum's variant written as an argument gets one too, and so does what a
+//! `match` looks at: the core narrows the type of the name it matches on, and
+//! the language that of nothing.
 //!
 //! The core has no `if` and no loop over a list either: the checker resolves
 //! them before a program runs. For Lean, what is written in one is the branch
@@ -44,7 +38,6 @@ use nucle_codec::stable_rng::StableRng;
 use nucle_lang::effects::effect_summary;
 use nucle_lang::typeck::DiagnosticLevel;
 use nucle_lang::{check_source, compile, Effect};
-use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -110,31 +103,55 @@ enum PTy {
     Var(&'static str),
 }
 
-/// What carries a closure out of the checker's sight.
-#[derive(Clone, Copy, PartialEq)]
-enum Carrier {
-    /// `Task::Run(...)`.
-    Enum,
-    /// `Ok(...)`.
-    Result,
-}
+/// A type as it is written: with the ceiling, if it is a closure's.
+type Slot = (Ty, Ceil);
 
-/// A value's type: a closure's is the ceilings of the closures it takes.
+/// A value's type. A closure's own ceiling is kept beside it.
 #[derive(Clone, PartialEq)]
 enum Ty {
-    Fn(Vec<Ceil>),
+    /// `Fn(...) -> Void`.
+    Fn(Vec<Slot>),
     Pool(PTy),
     /// `DnaFile`, `Void`, `Str` or `File`.
     Base(&'static str),
     Res(Box<Ty>, Box<Ty>),
-    /// The program's one plain enum, `Job { Keep, Wipe(Str) }`.
+    /// `Job { Keep, Wipe(Str) }`.
     Job,
-    /// A `Task` or a `Result` holding a closure that takes nothing.
-    Carried(Carrier),
-    /// A name that is taken but never used: a closure's own inside its
-    /// body, or one an earlier statement of the block bound, which the core
-    /// has no longer in scope.
+    /// The enum whose variants hold closures (see [`kept`]).
+    Kept,
+    /// `Result<Fn() -> Void, Str>`, the closure with this ceiling.
+    Held(Ceil),
+    /// A closure's own name in its body, if it has a parameter without a
+    /// ceiling. It is called there, and not passed on or given another name:
+    /// under a ceiling the Rust checker takes such a closure to run what it is
+    /// passed until it has seen the whole body, and refuses it.
+    Itself(Vec<Slot>),
+    /// A name that is taken but never used: one an earlier statement of the
+    /// block bound, which the core has no longer in scope.
     Taken,
+}
+
+/// `Fn() -> Void`.
+fn nullary() -> Ty {
+    Ty::Fn(Vec::new())
+}
+
+/// The variants of `Kept`, with what each carries.
+fn kept() -> Vec<(&'static str, Option<Slot>)> {
+    let takes = |ceil| Ty::Fn(vec![(nullary(), ceil)]);
+    vec![
+        ("Any", Some((nullary(), Ceil::None))),
+        ("Hw", Some((nullary(), Ceil::Hardware))),
+        ("Syn", Some((nullary(), Ceil::Synthesis))),
+        ("Sqn", Some((nullary(), Ceil::Sequencing))),
+        ("Key", Some((nullary(), Ceil::Key))),
+        ("Takes", Some((takes(Ceil::None), Ceil::None))),
+        ("TakesSyn", Some((takes(Ceil::Synthesis), Ceil::Hardware))),
+        ("Text", Some((Ty::Base("Str"), Ceil::None))),
+        ("Stored", Some((Ty::Base("DnaFile"), Ceil::None))),
+        ("Todo", Some((Ty::Job, Ceil::None))),
+        ("Nothing", None),
+    ]
 }
 
 impl Ty {
@@ -145,33 +162,40 @@ impl Ty {
     /// The NucleScript type, with `k` as the ceiling of a closure's.
     fn nsl(&self, k: Ceil) -> String {
         match self {
-            Ty::Fn(cs) => format!("Fn({}) -> Void{}", cs.iter().map(|c| format!("Fn() -> Void{}", c.nsl())).collect::<Vec<_>>().join(", "), k.nsl()),
+            Ty::Fn(params) => format!("Fn({}) -> Void{}", params.iter().map(|(t, c)| t.nsl(*c)).collect::<Vec<_>>().join(", "), k.nsl()),
             Ty::Pool(PTy::Prof(p)) | Ty::Pool(PTy::Var(p)) => format!("Pool<{p}>"),
             Ty::Base(b) => b.to_string(),
             Ty::Res(t, e) => format!("Result<{}, {}>", t.nsl(Ceil::None), e.nsl(Ceil::None)),
             Ty::Job => "Job".to_string(),
-            Ty::Carried(Carrier::Enum) => "Task".to_string(),
-            Ty::Carried(Carrier::Result) => "Result<Fn() -> Void, Str>".to_string(),
-            Ty::Taken => unreachable!("a taken name is never used"),
+            Ty::Kept => "Kept".to_string(),
+            Ty::Held(c) => format!("Result<{}, Str>", nullary().nsl(*c)),
+            Ty::Itself(_) | Ty::Taken => unreachable!("never written down"),
         }
     }
 
-    fn lean(&self, out: &mut Vec<String>) {
+    /// The Lean checker's, the same way.
+    fn lean(&self, k: Ceil, out: &mut Vec<String>) {
         match self {
-            Ty::Fn(cs) => {
-                out.extend(["fn".to_string(), cs.len().to_string()]);
-                out.extend(cs.iter().map(|c| c.lean().to_string()));
+            Ty::Fn(params) => {
+                out.extend(["fn".to_string(), k.lean().to_string(), params.len().to_string()]);
+                params.iter().for_each(|(t, c)| t.lean(*c, out));
             }
             Ty::Pool(PTy::Prof(p)) => out.extend(["pool".to_string(), p.to_string()]),
             Ty::Pool(PTy::Var(v)) => out.extend(["poolv".to_string(), v.to_string()]),
             Ty::Base(b) => out.extend(["base".to_string(), b.to_string()]),
             Ty::Res(t, e) => {
                 out.push("res".to_string());
-                t.lean(out);
-                e.lean(out);
+                t.lean(Ceil::None, out);
+                e.lean(Ceil::None, out);
             }
             Ty::Job => out.extend(["enum".to_string(), "Job".to_string()]),
-            Ty::Carried(_) | Ty::Taken => unreachable!("never a parameter's type"),
+            Ty::Kept => out.extend(["enum".to_string(), "Kept".to_string()]),
+            Ty::Held(c) => {
+                out.push("res".to_string());
+                nullary().lean(*c, out);
+                Ty::Base("Str").lean(Ceil::None, out);
+            }
+            Ty::Itself(_) | Ty::Taken => unreachable!("never written down"),
         }
     }
 }
@@ -209,9 +233,14 @@ enum Src {
     Op(Op),
     /// A call to a function returning `Result<DnaFile, Str>`.
     Call(String, Vec<Src>, Inst),
-    /// A closure literal without parameters.
-    Closure(Box<St>),
+    /// A closure literal.
+    Closure(Params, Box<St>),
+    /// Anything else that has a value.
+    Value(Box<Value>),
 }
+
+/// Parameters, each with its ceiling (a closure's) and its type.
+type Params = Vec<(Name, Ceil, Ty)>;
 
 /// A block the checker resolves.
 #[derive(Clone, Copy, PartialEq)]
@@ -224,14 +253,31 @@ enum Block {
     For(usize),
 }
 
-/// A value bound by `let` that is not a closure.
+/// An expression whose value is no closure.
 #[derive(Clone)]
 enum Value {
     /// What `store` (`Result<DnaFile, Str>`) or `delete` (`Result<Void,
     /// Str>`) gives back.
     Outcome(Op),
     /// `Job::Keep` or `Job::Wipe("why")`.
-    Variant(&'static str),
+    Job(&'static str),
+    /// `Kept::Tag(...)`.
+    Kept(&'static str, Option<Src>),
+    /// `Ok(name)`, for a `Result` of this type.
+    Ok(Name, Ty),
+    /// `Err("why")`.
+    Err(Ty),
+}
+
+impl Value {
+    fn ty(&self) -> Ty {
+        match self {
+            Value::Outcome(op) => op.gives(),
+            Value::Job(_) => Ty::Job,
+            Value::Kept(..) => Ty::Kept,
+            Value::Ok(_, ty) | Value::Err(ty) => ty.clone(),
+        }
+    }
 }
 
 /// A statement of the core calculus.
@@ -244,22 +290,16 @@ enum St {
     /// Either side may run: written in NucleScript as a `match` whose arms
     /// call one helper function each.
     Alt(Box<St>, Box<St>),
-    /// A closure with its own parameters, each taking a closure, with or
-    /// without a ceiling.
-    Closure(Name, Ceil, Vec<(Name, Ceil)>, Box<St>, Box<St>),
+    /// A closure with its own parameters.
+    Closure(Name, Ceil, Params, Box<St>, Box<St>),
     /// Another name for a value, whose type and ceiling it repeats.
     Alias(Name, Name, Ty, Ceil, Box<St>),
     /// A closure the checker cannot see into: written as a function that
     /// returns it, or as a closure of the name given last that does.
-    Opaque(Name, Ceil, Vec<(Name, Ceil)>, Box<St>, Box<St>, Option<Name>),
-    /// Another such closure: written in place inside an enum or a `Result`.
-    Carry(Name, Carrier, Box<St>, Box<St>),
-    /// Taken out by a `match` whose arm makes one call; a `Result` has an
-    /// arm for `Err` too, calling a helper function.
-    TakeOut(Name, Carrier, Name, Box<St>, Box<St>),
-    /// A call to a closure, passing it closures that take none, with the
-    /// ceilings of the closure's parameters as its type gives them.
-    Call(Name, Vec<Name>, Vec<Ceil>),
+    Opaque(Name, Ceil, Params, Box<St>, Box<St>, Option<Name>),
+    /// A call to a closure, with the types of its parameters as its own type
+    /// gives them.
+    Call(Name, Vec<Name>, Vec<Slot>),
     /// A call to a function, with the profiles its type parameters take,
     /// and, for a function returning a `Result`, the name that holds it
     /// and what follows.
@@ -274,7 +314,7 @@ enum St {
     LetIn(Block, Box<St>),
     /// A loop over closures: a copy of the statement for each, in which the
     /// name stands for it.
-    ForEach(Name, Vec<Name>, Box<St>),
+    ForEach(Name, Ceil, Vec<Name>, Box<St>),
     /// A call written as an argument to `note`, which takes a `Void` and does
     /// nothing, this many times over.
     Noted(usize, Box<St>),
@@ -301,8 +341,7 @@ enum Arm {
 
 struct Function {
     name: String,
-    /// Each parameter's name, ceiling (a closure's), and type.
-    params: Vec<(Name, Ceil, Ty)>,
+    params: Params,
     /// Whether it returns `Result<DnaFile, Str>` rather than `Void`.
     returns_result: bool,
     body: St,
@@ -339,14 +378,14 @@ fn leaves_bound(st: &St, out: &mut Scope) {
             leaves_bound(a, out);
             return leaves_bound(b, out);
         }
-        St::Closure(x, _, _, _, rest) | St::Alias(x, _, _, _, rest) | St::Opaque(x, _, _, _, rest, None) | St::Carry(x, _, _, rest) => (x, rest),
+        St::Closure(x, _, _, _, rest) | St::Alias(x, _, _, _, rest) | St::Opaque(x, _, _, _, rest, None) => (x, rest),
         St::Opaque(x, _, _, _, rest, Some(maker)) => {
             out.push((maker.clone(), Ty::Taken, Ceil::None));
             (x, rest)
         }
-        St::In(_, body, _) | St::LetIn(_, body) | St::ForEach(_, _, body) => return leaves_bound(body, out),
+        St::In(_, body, _) | St::LetIn(_, body) | St::ForEach(_, _, _, body) => return leaves_bound(body, out),
         St::Let(x, _, rest) | St::Try(x, _, _, rest) | St::CallFn(_, _, _, Some((x, rest))) => (x, rest),
-        St::Op(_) | St::Skip | St::Alt(..) | St::TakeOut(..) | St::Call(..) | St::CallFn(_, _, _, None) | St::Loop(..) | St::Match(..) | St::Noted(..) | St::Nested(..) => {
+        St::Op(_) | St::Skip | St::Alt(..) | St::Call(..) | St::CallFn(_, _, _, None) | St::Loop(..) | St::Match(..) | St::Noted(..) | St::Nested(..) => {
             return;
         }
     };
@@ -358,27 +397,17 @@ struct Gen {
     rng: StableRng,
     next: usize,
     functions: Vec<Function>,
-    /// Whether a call passes on a plain value a name holds. One `?` or a
-    /// pattern took out counts as any closure in the Lean rules, which do
-    /// not look at its type.
-    passes_a_value: bool,
     /// Whether an operation or a call is written where its value is used.
     in_place: bool,
     /// Whether an `if` or a loop over a list is written anywhere.
     in_block: bool,
     /// Writing the program's own statements, not a body.
     at_top: bool,
-    /// The values whose `match` has an arm being written, for an arm after
-    /// the first. In the core such an arm knows which variants the ones
-    /// before it took and refuses to name one again, so a closure in it is
-    /// not made to match on the same value: the language, where that match
-    /// starts afresh, would allow it.
-    matched: Vec<String>,
 }
 
 impl Gen {
     fn new(seed: u64) -> Self {
-        Gen { rng: StableRng::seed_from_u64(seed), next: 0, functions: Vec::new(), passes_a_value: false, in_place: false, in_block: false, at_top: false, matched: Vec::new() }
+        Gen { rng: StableRng::seed_from_u64(seed), next: 0, functions: Vec::new(), in_place: false, in_block: false, at_top: false }
     }
 
     fn name(&mut self, prefix: &str) -> String {
@@ -412,7 +441,7 @@ impl Gen {
     /// something hides it (`E-BINDING-DUPLICATE`).
     fn let_name(&mut self, prefix: &str, scope: &Scope) -> Name {
         let visible = visible(scope);
-        let refused = |ty: &Ty| !matches!(ty, Ty::Base(_) | Ty::Job | Ty::Carried(Carrier::Enum));
+        let refused = |ty: &Ty| !matches!(ty, Ty::Base(_) | Ty::Job | Ty::Kept);
         let declared = |n: &str| POOLS.iter().any(|(p, _)| *p == n);
         let free: Vec<String> =
             self.any_name(scope).into_iter().filter(|n| !declared(n) && !visible.iter().any(|(x, ty, _)| x.written == *n && refused(ty))).collect();
@@ -450,7 +479,7 @@ impl Gen {
     /// for a closure in scope. One hidden by anything else is still called.
     fn callable_functions(&self, scope: &Scope) -> Vec<usize> {
         let visible = visible(scope);
-        let hidden = |name: &str| visible.iter().any(|(x, ty, _)| x.written == name && matches!(ty, Ty::Fn(_) | Ty::Taken));
+        let hidden = |name: &str| visible.iter().any(|(x, ty, _)| x.written == name && matches!(ty, Ty::Fn(_) | Ty::Itself(_) | Ty::Taken));
         (0..self.functions.len()).filter(|&i| !hidden(&self.functions[i].name)).collect()
     }
 
@@ -469,33 +498,41 @@ impl Gen {
         St::Op(self.op())
     }
 
-    /// A closure's own parameters, sometimes none, each with a ceiling now
-    /// and then.
-    fn own_params(&mut self, scope: &Scope) -> Vec<(Name, Ceil)> {
+    /// A closure's own parameters, sometimes none.
+    fn own_params(&mut self, scope: &Scope) -> Params {
         if !self.chance(0.4) {
             return Vec::new();
         }
         let names = self.any_name(scope);
-        let mut params: Vec<(Name, Ceil)> = Vec::new();
+        // In a generic function, its type parameter's pools too.
+        let generic = scope.iter().any(|(_, t, _)| matches!(t, Ty::Pool(PTy::Var(_))));
+        let mut params: Params = Vec::new();
         for _ in 0..self.rng.gen_range(1..3) {
-            let ceiling = if self.chance(0.5) { self.ceiling() } else { Ceil::None };
-            let free: Vec<String> = names.iter().filter(|n| !params.iter().any(|(p, _)| p.written == **n)).cloned().collect();
-            params.push((self.fresh("k", &free), ceiling));
+            let ty = if self.chance(0.7) { nullary() } else { self.param_type(generic) };
+            let ceiling = if matches!(ty, Ty::Fn(_)) && self.chance(0.5) { self.ceiling() } else { Ceil::None };
+            let free: Vec<String> = names.iter().filter(|n| !params.iter().any(|(p, _, _)| p.written == **n)).cloned().collect();
+            params.push((self.fresh("k", &free), ceiling, ty));
         }
         params
     }
 
-    /// The scope of a closure's body: its own name, which it is not made to
-    /// call, then its parameters.
-    fn body_scope(scope: &Scope, own: Option<&Name>, params: &[(Name, Ceil)]) -> Scope {
+    /// The scope of a closure's body: its own name, which it may call itself
+    /// by, then its parameters.
+    fn body_scope(scope: &Scope, own: Option<(&Name, Ceil)>, params: &Params) -> Scope {
         let mut inner = scope.clone();
-        inner.extend(own.map(|x| (x.clone(), Ty::Taken, Ceil::None)));
-        inner.extend(params.iter().map(|(p, c)| (p.clone(), Ty::Fn(Vec::new()), *c)));
+        inner.extend(own.map(|(x, k)| {
+            let free = params.iter().any(|(_, c, t)| matches!(t, Ty::Fn(_)) && *c == Ceil::None);
+            match own_type(params) {
+                Ty::Fn(types) if free => (x.clone(), Ty::Itself(types), k),
+                ty => (x.clone(), ty, k),
+            }
+        }));
+        inner.extend(params.iter().map(|(p, c, t)| (p.clone(), t.clone(), *c)));
         inner
     }
 
     /// A closure's body, written in `scope`.
-    fn body(&mut self, scope: &Scope, own: Option<&Name>, params: &[(Name, Ceil)], depth: u32) -> St {
+    fn body(&mut self, scope: &Scope, own: Option<(&Name, Ceil)>, params: &Params, depth: u32) -> St {
         let at_top = std::mem::replace(&mut self.at_top, false);
         let body = self.stmt(&Self::body_scope(scope, own, params), depth, false);
         self.at_top = at_top;
@@ -576,11 +613,37 @@ impl Gen {
             _ if *ty == Ty::result("Void") => Some(Src::Op(Op::Delete(confirmed))),
             Ty::Pool(PTy::Prof("Twist")) => Some(Src::Op(Op::Synthesise(confirmed))),
             Ty::Pool(PTy::Prof("Illumina")) => Some(Src::Op(Op::Sequence(confirmed))),
-            Ty::Fn(cs) if cs.is_empty() => {
-                let body = self.body(scope, None, &[], depth);
-                Some(Src::Closure(Box::new(body)))
+            Ty::Fn(types) => {
+                let names = self.any_name(scope);
+                let mut params: Params = Vec::new();
+                for (t, c) in types {
+                    let free: Vec<String> = names.iter().filter(|n| !params.iter().any(|(p, _, _)| p.written == **n)).cloned().collect();
+                    params.push((self.fresh("k", &free), *c, t.clone()));
+                }
+                let body = self.body(scope, None, &params, depth);
+                Some(Src::Closure(params, Box::new(body)))
             }
+            Ty::Kept => Some(Src::Value(Box::new(self.keep(scope, depth)))),
+            Ty::Job => Some(Src::Value(Box::new(Value::Job(self.pick(&JOB_TAGS))))),
             _ => None,
+        }
+    }
+
+    /// `Kept::Tag(...)`, with a name from `scope` in it or a closure written
+    /// in place.
+    fn keep(&mut self, scope: &Scope, depth: u32) -> Value {
+        loop {
+            let (tag, carried) = self.pick(&kept());
+            let Some((ty, _)) = carried else { return Value::Kept(tag, None) };
+            let named = self.args(scope, std::slice::from_ref(&ty)).map(|mut names| Src::Name(names.remove(0)));
+            let payload = match named {
+                Some(name) if self.chance(0.5) => Some(name),
+                _ if matches!(ty, Ty::Fn(_) | Ty::Job) => self.in_place(scope, &ty, depth),
+                named => named,
+            };
+            if payload.is_some() {
+                return Value::Kept(tag, payload);
+            }
         }
     }
 
@@ -633,7 +696,6 @@ impl Gen {
                 Ty::Pool(PTy::Prof(_)) if self.chance(0.03) && !pools.is_empty() => self.pick(&pools).0,
                 _ => self.args(scope, std::slice::from_ref(want))?.remove(0),
             };
-            self.passes_a_value |= matches!(want, Ty::Base(_));
             args.push(Src::Name(arg));
         }
         Some((args, inst))
@@ -654,42 +716,43 @@ impl Gen {
 
     /// A call to a closure in scope, `only` if it is given.
     fn call_closure(&mut self, scope: &Scope, only: Option<&Name>) -> Option<St> {
-        let callable: Vec<(Name, Vec<Ceil>)> = visible(scope)
+        let callable: Vec<(Name, Vec<Slot>)> = visible(scope)
             .into_iter()
             .filter(|(x, _, _)| only.is_none_or(|only| only.unique == x.unique))
-            .filter_map(|(x, t, _)| if let Ty::Fn(cs) = t { Some((x, cs)) } else { None })
+            .filter_map(|(x, t, _)| if let Ty::Fn(params) | Ty::Itself(params) = t { Some((x, params)) } else { None })
             .collect();
         if callable.is_empty() {
             return None;
         }
         let (x, ty) = self.pick(&callable);
-        let mut args = self.args(scope, &vec![Ty::Fn(Vec::new()); ty.len()])?;
+        let mut args = self.args(scope, &ty.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>())?;
         // Now and then a call passes one closure too many, which both
         // checkers must refuse.
         if self.chance(0.02) {
-            if let Some(extra) = self.args(scope, &[Ty::Fn(Vec::new())]) {
+            if let Some(extra) = self.args(scope, &[nullary()]) {
                 args.extend(extra);
             }
         }
         Some(St::Call(x, args, ty))
     }
 
-    /// The scope inside an arm whose pattern takes out a value of type `ty`,
-    /// and the pattern's name.
-    fn arm_scope(&mut self, scope: &Scope, ty: Ty) -> (Name, Scope) {
-        let names = self.any_name(scope);
-        let z = self.fresh("z", &names);
+    /// The arm for a variant carrying a value of this type.
+    fn arm(&mut self, scope: &Scope, carried: Option<Slot>) -> (Name, Arm) {
         let mut inner = scope.clone();
-        inner.push((z.clone(), ty, Ceil::None));
-        (z, inner)
-    }
-
-    /// The arm for a variant carrying a value of type `carried`.
-    fn arm(&mut self, scope: &Scope, carried: Option<Ty>) -> (Name, Arm) {
-        let (z, inner) = match carried {
-            Some(ty) => self.arm_scope(scope, ty),
-            None => (self.fresh("z", &[]), scope.clone()),
+        let z = if carried.is_some() {
+            let names = self.any_name(scope);
+            self.fresh("z", &names)
+        } else {
+            self.fresh("z", &[])
         };
+        if let Some((ty, ceiling)) = &carried {
+            inner.push((z.clone(), ty.clone(), *ceiling));
+        }
+        if matches!(carried, Some((Ty::Fn(_), _))) && self.chance(0.6) {
+            if let Some(call) = self.call_closure(&inner, Some(&z)) {
+                return (z, Arm::Call(call));
+            }
+        }
         if self.chance(0.5) {
             let call = if self.chance(0.5) { self.call_closure(&inner, None) } else { self.call_function(&inner, 1) };
             if let Some(call) = call {
@@ -707,7 +770,7 @@ impl Gen {
         let mut bound = Vec::new();
         for _ in 0..2 {
             let x = self.let_name("c", &inner);
-            inner.push((x.clone(), Ty::Fn(Vec::new()), Ceil::None));
+            inner.push((x.clone(), nullary(), Ceil::None));
             bound.push((x, self.op()));
         }
         let levels = self.rng.gen_range(2..4);
@@ -719,14 +782,14 @@ impl Gen {
     /// around it is, and at the bottom a call to one of the closures in
     /// scope, inside another that has a ceiling or is passed to a function.
     fn loops(&mut self, scope: &Scope, levels: usize) -> St {
-        let closures: Scope = visible(scope).into_iter().filter(|(_, t, _)| *t == Ty::Fn(Vec::new())).collect();
+        let closures: Scope = visible(scope).into_iter().filter(|(_, t, _)| *t == nullary()).collect();
         if levels == 0 {
             let call = Box::new(St::Call(self.pick(&closures).0, vec![], vec![]));
-            let takes_one = |f: &Function| !f.returns_result && matches!(&f.params[..], [(_, _, Ty::Fn(cs))] if cs.is_empty());
+            let takes_one = |f: &Function| !f.returns_result && matches!(&f.params[..], [(_, _, Ty::Fn(params))] if params.is_empty());
             let takers: Vec<usize> = self.callable_functions(scope).into_iter().filter(|&i| takes_one(&self.functions[i])).collect();
             if !takers.is_empty() && self.chance(0.7) {
                 let f = self.pick(&takers);
-                return St::CallFn(self.functions[f].name.clone(), vec![Src::Closure(call)], Vec::new(), None);
+                return St::CallFn(self.functions[f].name.clone(), vec![Src::Closure(vec![], call)], Vec::new(), None);
             }
             let (c, ceiling) = (self.fresh("c", &[]), self.ceiling());
             return St::Closure(c.clone(), ceiling, vec![], call, Box::new(St::Call(c, vec![], vec![])));
@@ -746,14 +809,14 @@ impl Gen {
             1 => {
                 // Inside a closure, whose parameter hides one of them too.
                 let (c, k) = (self.fresh("c", &[]), hides(self, "k"));
-                let params = vec![(k, Ceil::None)];
-                let body = self.loops(&Self::body_scope(&inner, Some(&c), &params), levels - 1);
-                let passed = self.args(&inner, &[Ty::Fn(Vec::new())]).expect("the variable is one");
-                St::Closure(c.clone(), Ceil::None, params, Box::new(body), Box::new(St::Call(c, passed, vec![Ceil::None])))
+                let params = vec![(k, Ceil::None, nullary())];
+                let body = self.loops(&Self::body_scope(&inner, None, &params), levels - 1);
+                let passed = self.args(&inner, &[nullary()]).expect("the variable is one");
+                St::Closure(c.clone(), Ceil::None, params, Box::new(body), Box::new(St::Call(c, passed, vec![(nullary(), Ceil::None)])))
             }
             _ => self.loops(&inner, levels - 1),
         };
-        St::ForEach(each, vec![item], Box::new(body))
+        St::ForEach(each, ceiling, vec![item], Box::new(body))
     }
 
     /// A statement in a scope holding the names `scope`, each with its
@@ -786,13 +849,13 @@ impl Gen {
                     let x = self.let_name("c", scope);
                     let ceiling = self.ceiling();
                     let params = self.own_params(scope);
-                    let body = self.body(scope, Some(&x), &params, depth - 1);
-                    let rest = self.stmt(&with(&x, Ty::Fn(params.iter().map(|(_, c)| *c).collect()), ceiling), depth - 1, in_result);
+                    let body = self.body(scope, Some((&x, ceiling)), &params, depth - 1);
+                    let rest = self.stmt(&with(&x, own_type(&params), ceiling), depth - 1, in_result);
                     return St::Closure(x, ceiling, params, Box::new(body), Box::new(rest));
                 }
                 6 if depth > 0 => {
-                    // Another name for a closure or an enum value.
-                    let named: Scope = visible(scope).into_iter().filter(|(_, t, _)| matches!(t, Ty::Fn(_) | Ty::Job)).collect();
+                    // Another name for any value.
+                    let named: Scope = visible(scope).into_iter().filter(|(_, t, _)| !matches!(t, Ty::Itself(_) | Ty::Taken)).collect();
                     if named.is_empty() {
                         continue;
                     }
@@ -812,7 +875,7 @@ impl Gen {
                         let params = self.own_params(&around);
                         let body = self.body(&around, None, &params, depth - 1);
                         let mut after = around;
-                        after.push((x.clone(), Ty::Fn(params.iter().map(|(_, c)| *c).collect()), ceiling));
+                        after.push((x.clone(), own_type(&params), ceiling));
                         let rest = self.stmt(&after, depth - 1, in_result);
                         return St::Opaque(x, ceiling, params, Box::new(body), Box::new(rest), Some(maker));
                     }
@@ -821,32 +884,34 @@ impl Gen {
                     let params = self.own_params(&Vec::new());
                     let own = Self::body_scope(&Vec::new(), None, &params);
                     let body = if own.is_empty() { self.closed(1) } else { self.body(&Vec::new(), None, &params, 1) };
-                    let rest = self.stmt(&with(&x, Ty::Fn(params.iter().map(|(_, c)| *c).collect()), ceiling), depth - 1, in_result);
+                    let rest = self.stmt(&with(&x, own_type(&params), ceiling), depth - 1, in_result);
                     return St::Opaque(x, ceiling, params, Box::new(body), Box::new(rest), None);
                 }
-                17 if depth > 0 => {
-                    let carrier = if self.chance(0.5) { Carrier::Enum } else { Carrier::Result };
+                17 | 18 if depth > 0 => {
                     let x = self.let_name("t", scope);
-                    let body = self.body(scope, None, &[], depth - 1);
-                    let rest = self.stmt(&with(&x, Ty::Carried(carrier), Ceil::None), depth - 1, in_result);
-                    return St::Carry(x, carrier, Box::new(body), Box::new(rest));
+                    let value = self.keep(scope, depth - 1);
+                    let rest = self.stmt(&with(&x, Ty::Kept, Ceil::None), depth - 1, in_result);
+                    return St::Let(x, value, Box::new(rest));
                 }
-                18 | 19 => {
-                    let carried: Scope = visible(scope).into_iter().filter(|(_, t, _)| matches!(t, Ty::Carried(_))).collect();
-                    if carried.is_empty() {
-                        continue;
-                    }
-                    let (x, ty, _) = self.pick(&carried);
-                    let Ty::Carried(carrier) = ty else { unreachable!() };
-                    let (z, inner) = self.arm_scope(scope, Ty::Fn(Vec::new()));
-                    let call = match self.rng.gen_range(0..4) {
-                        0 => self.call_function(&inner, 1),
-                        1 => self.call_closure(&inner, None),
-                        _ => self.call_closure(&inner, Some(&z)),
+                19 if depth > 0 => {
+                    // `Ok` or `Err` written out.
+                    let holds = |t: &Ty, k: Ceil| match t {
+                        Ty::Fn(params) if params.is_empty() => Some(Ty::Held(k)),
+                        Ty::Base("DnaFile") => Some(Ty::result("DnaFile")),
+                        _ => None,
                     };
-                    let Some(call) = call else { continue };
-                    let failed = self.closed(1);
-                    return St::TakeOut(x, carrier, z, Box::new(call), Box::new(failed));
+                    let held: Vec<(Name, Ty)> = visible(scope).into_iter().filter_map(|(x, t, k)| holds(&t, k).map(|ty| (x, ty))).collect();
+                    let value = if held.is_empty() || self.chance(0.2) {
+                        // (Not for a closure with a ceiling: the Rust checker cannot
+                        // tell that there is none in it, and refuses it.)
+                        Value::Err(if self.chance(0.5) { Ty::Held(Ceil::None) } else { Ty::result(self.pick(&["DnaFile", "Void"])) })
+                    } else {
+                        let (y, ty) = self.pick(&held);
+                        Value::Ok(y, ty)
+                    };
+                    let x = self.let_name("h", scope);
+                    let rest = self.stmt(&with(&x, value.ty(), Ceil::None), depth - 1, in_result);
+                    return St::Let(x, value, Box::new(rest));
                 }
                 20 if depth > 0 => {
                     // A closure that runs a parameter in scope, called from
@@ -854,7 +919,7 @@ impl Gen {
                     // runs the outer one.
                     let params: Vec<Name> = visible(scope)
                         .into_iter()
-                        .filter(|(x, t, k)| *t == Ty::Fn(Vec::new()) && *k == Ceil::None && x.unique.starts_with(['q', 'k']))
+                        .filter(|(x, t, k)| *t == nullary() && *k == Ceil::None && x.unique.starts_with(['q', 'k']))
                         .map(|(x, _, _)| x)
                         .collect();
                     if params.is_empty() {
@@ -863,8 +928,8 @@ impl Gen {
                     let p = self.pick(&params);
                     let (runs, hides) = (self.fresh("c", &[]), self.fresh("c", &[]));
                     let own = Name { written: p.written.clone(), unique: self.name("k") };
-                    let inner = with(&runs, Ty::Fn(Vec::new()), Ceil::None);
-                    let passed = self.args(&inner, &[Ty::Fn(Vec::new())]).expect("`runs` is one");
+                    let inner = with(&runs, nullary(), Ceil::None);
+                    let passed = self.args(&inner, &[nullary()]).expect("`runs` is one");
                     return St::Closure(
                         runs.clone(),
                         Ceil::None,
@@ -873,9 +938,9 @@ impl Gen {
                         Box::new(St::Closure(
                             hides.clone(),
                             Ceil::None,
-                            vec![(own, Ceil::None)],
+                            vec![(own, Ceil::None, nullary())],
                             Box::new(St::Call(runs, vec![], vec![])),
-                            Box::new(St::Call(hides, passed, vec![Ceil::None])),
+                            Box::new(St::Call(hides, passed, vec![(nullary(), Ceil::None)])),
                         )),
                     );
                 }
@@ -887,7 +952,7 @@ impl Gen {
                 23 | 24 if depth > 0 => {
                     let bound = self.stmt(scope, depth, in_result);
                     let binds = match &bound {
-                        St::Closure(x, ..) | St::Alias(x, ..) | St::Opaque(x, ..) | St::Carry(x, ..) | St::Let(x, ..) => Some(x),
+                        St::Closure(x, ..) | St::Alias(x, ..) | St::Opaque(x, ..) | St::Let(x, ..) => Some(x),
                         _ => None,
                     };
                     if binds.is_none() {
@@ -897,7 +962,7 @@ impl Gen {
                     return St::LetIn(block, Box::new(bound));
                 }
                 25 if depth > 0 => {
-                    let closures: Scope = visible(scope).into_iter().filter(|(_, t, _)| *t == Ty::Fn(Vec::new())).collect();
+                    let closures: Scope = visible(scope).into_iter().filter(|(_, t, _)| *t == nullary()).collect();
                     if closures.is_empty() {
                         continue;
                     }
@@ -910,9 +975,9 @@ impl Gen {
                     // operation on that pool.
                     let names: Vec<String> = self.any_name(scope).into_iter().filter(|n| !POOLS.iter().any(|(p, _)| p == n)).collect();
                     let each = self.fresh("each", &names);
-                    let body = self.stmt(&with(&each, Ty::Fn(Vec::new()), ceiling), depth - 1, in_result);
+                    let body = self.stmt(&with(&each, nullary(), ceiling), depth - 1, in_result);
                     let items = (0..if Self::repeats(&body) { self.rng.gen_range(1..3) } else { 1 }).map(|_| self.pick(&closures)).collect();
-                    return St::ForEach(each, items, Box::new(body));
+                    return St::ForEach(each, ceiling, items, Box::new(body));
                 }
                 26 | 27 => {
                     let Some(call) = self.call_function(scope, 1) else { continue };
@@ -961,7 +1026,7 @@ impl Gen {
                     let x = self.let_name("j", scope);
                     let tag = self.pick(&JOB_TAGS);
                     let rest = self.stmt(&with(&x, Ty::Job, Ceil::None), depth - 1, in_result);
-                    return St::Let(x, Value::Variant(tag), Box::new(rest));
+                    return St::Let(x, Value::Job(tag), Box::new(rest));
                 }
                 13 | 16 if depth > 0 && in_result => {
                     let results: Vec<(Name, Ty)> = visible(scope).into_iter().filter(|(_, t, _)| matches!(t, Ty::Res(..))).map(|(x, t, _)| (x, t)).collect();
@@ -983,7 +1048,9 @@ impl Gen {
                 14 | 15 if depth > 0 => {
                     let matchable: Vec<(Name, Ty)> = visible(scope)
                         .into_iter()
-                        .filter(|(x, t, _)| matches!(t, Ty::Job | Ty::Res(..)) && !self.matched.contains(&x.unique))
+                        // The type rules do not know what a pattern's name
+                        // holds well enough to take it apart again.
+                        .filter(|(x, t, _)| matches!(t, Ty::Job | Ty::Res(..) | Ty::Kept | Ty::Held(_)) && !x.unique.starts_with('z'))
                         .map(|(x, t, _)| (x, t))
                         .collect();
                     let (src, ty) = if self.chance(0.3) {
@@ -995,23 +1062,28 @@ impl Gen {
                         let (y, ty) = self.pick(&matchable);
                         (Src::Name(y), ty)
                     };
-                    let carried: [(&'static str, Option<Ty>); 2] = match ty {
-                        Ty::Job => [(JOB_TAGS[0], None), (JOB_TAGS[1], Some(Ty::Base("Str")))],
-                        Ty::Res(ok, err) => [(RESULT_TAGS[0], Some(*ok)), (RESULT_TAGS[1], Some(*err))],
+                    let plain = |ty: Ty| Some((ty, Ceil::None));
+                    let carried: Vec<(&'static str, Option<Slot>)> = match ty {
+                        Ty::Job => vec![(JOB_TAGS[0], None), (JOB_TAGS[1], plain(Ty::Base("Str")))],
+                        Ty::Res(ok, err) => vec![(RESULT_TAGS[0], plain(*ok)), (RESULT_TAGS[1], plain(*err))],
+                        Ty::Held(k) => vec![(RESULT_TAGS[0], Some((nullary(), k))), (RESULT_TAGS[1], plain(Ty::Base("Str")))],
+                        Ty::Kept => {
+                            // Mostly a few of them and a wildcard.
+                            let all = kept();
+                            if self.chance(0.1) { all } else { all.into_iter().filter(|_| self.chance(0.4)).collect() }
+                        }
                         _ => unreachable!(),
                     };
+                    let whole = carried.len() == if matches!(src, Src::Name(_)) && carried.iter().all(|(tag, _)| kept().iter().any(|(k, _)| k == tag)) { kept().len() } else { 2 };
                     let mut arms: Vec<(&'static str, Name, Arm)> = Vec::new();
-                    let around = self.matched.len();
-                    for (tag, ty) in carried {
-                        let (z, arm) = self.arm(scope, ty);
+                    for (tag, slot) in carried {
+                        let (z, arm) = self.arm(scope, slot);
                         arms.push((tag, z, arm));
-                        if let Src::Name(y) = &src {
-                            self.matched.push(y.unique.clone());
-                        }
                     }
-                    self.matched.truncate(around);
                     let mut wildcard = None;
-                    if self.chance(0.25) {
+                    if !whole {
+                        wildcard = Some(Box::new(self.closed(1)));
+                    } else if self.chance(0.25) {
                         // A wildcard arm for the last variant.
                         arms.pop();
                         wildcard = Some(Box::new(self.closed(1)));
@@ -1027,17 +1099,30 @@ impl Gen {
         }
     }
 
-    fn param_type(&mut self) -> Ty {
-        match self.rng.gen_range(0..12) {
-            // A closure that is sometimes passed a closure itself, with or
+    /// A parameter's type; `generic` if it may be a pool of any profile.
+    fn param_type(&mut self, generic: bool) -> Ty {
+        match self.rng.gen_range(0..15) {
+            // A closure that is sometimes passed something itself, with or
             // without a ceiling: `Fn(Fn() -> Void confirm synthesis) -> Void`.
-            0..=4 => Ty::Fn(if self.chance(0.3) { vec![if self.chance(0.5) { self.ceiling() } else { Ceil::None }] } else { Vec::new() }),
-            5 => Ty::Pool(PTy::Prof(self.pick(&POOLS).1)),
-            6 | 7 => Ty::Pool(PTy::Var("P")),
-            8 => Ty::result("DnaFile"),
-            9 => Ty::result("Void"),
+            0..=5 => {
+                if !self.chance(0.4) {
+                    return nullary();
+                }
+                // Not a pool of any profile: the Rust checker does not pass a
+                // closure taking a `Pool<Illumina>` for one taking a `Pool<P>`.
+                let inner = if self.chance(0.7) { nullary() } else { self.param_type(false) };
+                let ceiling = if matches!(inner, Ty::Fn(_)) && self.chance(0.5) { self.ceiling() } else { Ceil::None };
+                Ty::Fn(vec![(inner, ceiling)])
+            }
+            6 => Ty::Pool(PTy::Prof(self.pick(&POOLS).1)),
+            7 | 8 if generic => Ty::Pool(PTy::Var("P")),
+            7 | 8 => Ty::Pool(PTy::Prof(self.pick(&POOLS).1)),
+            9 => Ty::result("DnaFile"),
+            10 => Ty::result("Void"),
             // What a pattern or `?` takes out.
-            10 => Ty::Base(self.pick(&["Str", "DnaFile"])),
+            11 => Ty::Base(self.pick(&["Str", "DnaFile"])),
+            12 => Ty::Kept,
+            13 => Ty::Held(self.ceiling()),
             _ => Ty::Job,
         }
     }
@@ -1050,13 +1135,13 @@ impl Gen {
             let ceiling = self.pick(&[Ceil::Hardware, Ceil::Synthesis, Ceil::Sequencing, Ceil::Key]);
             let name = self.name("f");
             let body = St::Call(q.clone(), vec![], vec![]);
-            self.functions.push(Function { name, params: vec![(q, ceiling, Ty::Fn(Vec::new()))], returns_result: false, body });
+            self.functions.push(Function { name, params: vec![(q, ceiling, nullary())], returns_result: false, body });
         }
         for _ in 0..self.rng.gen_range(0..4) {
             let name = self.name("f");
-            let mut params: Vec<(Name, Ceil, Ty)> = Vec::new();
+            let mut params: Params = Vec::new();
             for i in 0..self.rng.gen_range(0..3) {
-                let ty = self.param_type();
+                let ty = self.param_type(true);
                 let ceiling = if matches!(ty, Ty::Fn(_)) { self.ceiling() } else { Ceil::None };
                 // Now and then named like a function, the one it belongs to
                 // included.
@@ -1090,13 +1175,13 @@ struct Writer {
 }
 
 /// A closure literal's parameter list.
-fn param_list(params: &[(Name, Ceil)]) -> String {
-    params.iter().map(|(p, c)| format!("{}: Fn() -> Void{}", p.written, c.nsl())).collect::<Vec<_>>().join(", ")
+fn param_list(params: &Params) -> String {
+    params.iter().map(|(p, c, t)| format!("{}: {}", p.written, t.nsl(*c))).collect::<Vec<_>>().join(", ")
 }
 
 /// A closure's type, from its own parameters.
-fn own_type(params: &[(Name, Ceil)]) -> Ty {
-    Ty::Fn(params.iter().map(|(_, c)| *c).collect())
+fn own_type(params: &Params) -> Ty {
+    Ty::Fn(params.iter().map(|(_, c, t)| (t.clone(), *c)).collect())
 }
 
 impl Writer {
@@ -1140,7 +1225,20 @@ impl Writer {
             Src::Name(x) => x.written.clone(),
             Src::Op(op) => self.op_expr(op),
             Src::Call(f, args, _) => self.call(f, args),
-            Src::Closure(body) => format!("fn() -> Void {{\n{}    }}", self.stmt(body, "        ")),
+            Src::Closure(params, body) => format!("fn({}) -> Void {{\n{}    }}", param_list(params), self.stmt(body, "        ")),
+            Src::Value(value) => self.value(value),
+        }
+    }
+
+    fn value(&mut self, value: &Value) -> String {
+        match value {
+            Value::Outcome(op) => self.op_expr(op),
+            Value::Job("Wipe") => "Job::Wipe(\"why\")".to_string(),
+            Value::Job(tag) => format!("Job::{tag}"),
+            Value::Kept(tag, None) => format!("Kept::{tag}"),
+            Value::Kept(tag, Some(payload)) => format!("Kept::{tag}({})", self.src(payload)),
+            Value::Ok(x, _) => format!("Ok({})", x.written),
+            Value::Err(_) => "Err(\"why\")".to_string(),
         }
     }
 
@@ -1221,24 +1319,7 @@ impl Writer {
                     }
                 }
             }
-            St::Carry(x, carrier, body, _) => {
-                let b = self.stmt(body, &deeper);
-                let ty = Ty::Carried(*carrier).nsl(Ceil::None);
-                match carrier {
-                    Carrier::Enum => format!("{indent}let {}: {ty} = Task::Run(fn() -> Void {{\n{b}{indent}}})\n", x.written),
-                    Carrier::Result => {
-                        let made = self.fresh("held");
-                        format!("{indent}let {made}: Fn() -> Void = fn() -> Void {{\n{b}{indent}}}\n{indent}let {}: {ty} = Ok({made})\n", x.written)
-                    }
-                }
-            }
-            St::Let(x, value, _) => match value {
-                Value::Outcome(op) => format!("{indent}let {}: {} = {}\n", x.written, op.gives().nsl(Ceil::None), self.op_expr(op)),
-                Value::Variant(tag) => {
-                    let value = if *tag == "Wipe" { "Job::Wipe(\"why\")".to_string() } else { format!("Job::{tag}") };
-                    format!("{indent}let {}: Job = {value}\n", x.written)
-                }
-            },
+            St::Let(x, value, _) => format!("{indent}let {}: {} = {}\n", x.written, value.ty().nsl(Ceil::None), self.value(value)),
             _ => unreachable!("only a `let`"),
         }
     }
@@ -1254,12 +1335,12 @@ impl Writer {
                 let (fa, fb) = (self.helper(a), self.helper(b));
                 format!("{indent}let {side}: Side = Side::L\n{indent}let {v}: Void = match {side} {{\n{indent}    L => {fa}(),\n{indent}    R => {fb}(),\n{indent}}}\n")
             }
-            St::Closure(.., rest) | St::Alias(.., rest) | St::Opaque(.., rest, _) | St::Carry(.., rest) | St::Let(.., rest) => {
+            St::Closure(.., rest) | St::Alias(.., rest) | St::Opaque(.., rest, _) | St::Let(.., rest) => {
                 format!("{}{}", self.bind(st, indent), self.stmt(rest, indent))
             }
             St::LetIn(block, bound) => {
                 let line = self.bind(bound, &deeper);
-                let (St::Closure(.., rest) | St::Alias(.., rest) | St::Opaque(.., rest, _) | St::Carry(.., rest) | St::Let(.., rest)) = &**bound else {
+                let (St::Closure(.., rest) | St::Alias(.., rest) | St::Opaque(.., rest, _) | St::Let(.., rest)) = &**bound else {
                     unreachable!("only a `let`")
                 };
                 format!("{}{}", self.block(*block, &line, None, indent), self.stmt(rest, indent))
@@ -1268,7 +1349,7 @@ impl Writer {
                 let body = self.stmt(body, &deeper);
                 self.block(*block, &body, other.as_deref(), indent)
             }
-            St::ForEach(each, items, body) => {
+            St::ForEach(each, _, items, body) => {
                 let body = self.stmt(body, &deeper);
                 let items: Vec<&str> = items.iter().map(|x| x.written.as_str()).collect();
                 format!("{indent}for {} in [{}] {{\n{body}{indent}}}\n", each.written, items.join(", "))
@@ -1281,18 +1362,6 @@ impl Writer {
             St::Nested(block, name, op, _) => {
                 let op = self.op_text(op);
                 self.block(*block, &format!("{deeper}fn {name}() returns Void {{\n{deeper}    {op}\n{deeper}}}\n"), None, indent)
-            }
-            St::TakeOut(x, carrier, z, call, failed) => {
-                let v = self.fresh("done");
-                let call = self.call_expr(call);
-                let arms = match carrier {
-                    Carrier::Enum => format!("{indent}    Run({}) => {call},\n", z.written),
-                    Carrier::Result => {
-                        let why = self.fresh("why");
-                        format!("{indent}    Ok({}) => {call},\n{indent}    Err({why}) => {}(),\n", z.written, self.helper(failed))
-                    }
-                };
-                format!("{indent}let {v}: Void = match {} {{\n{arms}{indent}}}\n", x.written)
             }
             St::Call(..) | St::CallFn(_, _, _, None) => {
                 let v = self.fresh("done");
@@ -1315,7 +1384,7 @@ impl Writer {
                 let y = self.src(y);
                 let mut lines = String::new();
                 for (tag, z, arm) in arms {
-                    let pattern = if *tag == "Keep" { tag.to_string() } else { format!("{tag}({})", z.written) };
+                    let pattern = if ["Keep", "Nothing"].contains(tag) { tag.to_string() } else { format!("{tag}({})", z.written) };
                     lines.push_str(&format!("{indent}    {pattern} => {},\n", self.arm(arm)));
                 }
                 if let Some(body) = wildcard {
@@ -1354,38 +1423,48 @@ impl LeanWriter {
         self.out.extend(tokens.iter().map(|t| t.to_string()));
     }
 
+    fn fresh(&mut self, prefix: &str) -> String {
+        self.next += 1;
+        format!("{prefix}_{}", self.next)
+    }
+
     /// A name for `value`, written before the statement that uses it: for
     /// an expression written in place, the operation or call runs first and
     /// its value is bound to a name nothing else has.
     fn src(&mut self, value: &Src) -> String {
-        let ty = match value {
-            Src::Name(x) => return x.lean(self.names),
+        match value {
+            Src::Name(x) => x.lean(self.names),
             Src::Op(op) => {
                 self.put(["seq", "op", lean_op(op)]);
-                op.gives()
+                let x = self.fresh("t");
+                self.given(&x, &op.gives());
+                x
             }
             Src::Call(f, args, inst) => {
                 let args = args.iter().map(|arg| self.src(arg)).collect::<Vec<_>>();
                 self.put(["seq"]);
                 self.call_function(f, &args, inst);
-                Ty::result("DnaFile")
+                let x = self.fresh("t");
+                self.given(&x, &Ty::result("DnaFile"));
+                x
             }
-            Src::Closure(body) => {
-                self.next += 1;
-                let x = format!("t_{}", self.next);
-                self.put(["clo", &x, "none", "0"]);
+            Src::Closure(params, body) => {
+                let x = self.fresh("t");
+                self.put(["clo", &x, "none"]);
+                self.params(params);
                 self.stmt(body);
-                return x;
+                x
             }
-        };
-        self.next += 1;
-        let x = format!("t_{}", self.next);
-        self.bind_value(&x, &ty);
-        x
+            Src::Value(value) => {
+                let written = self.fresh("t");
+                self.value(&written, value);
+                written
+            }
+        }
     }
 
     /// `x` bound to the value an operation or a call gave.
-    fn bind_value(&mut self, x: &str, ty: &Ty) {
+    fn given(&mut self, x: &str, ty: &Ty) {
         self.put(["val", x]);
         match ty {
             Ty::Res(ok, _) => {
@@ -1394,6 +1473,55 @@ impl LeanWriter {
             }
             Ty::Pool(PTy::Prof(p)) => self.put(["pool", p]),
             _ => unreachable!("no operation gives this"),
+        }
+    }
+
+    /// `x` bound to a value, after what is written in it.
+    fn value(&mut self, x: &str, value: &Value) {
+        let text = |writer: &mut Self| {
+            let why = writer.fresh("t");
+            writer.put(["val", &why, "lit", "Str"]);
+            why
+        };
+        match value {
+            Value::Outcome(op) => {
+                self.put(["seq", "op", lean_op(op)]);
+                self.given(x, &op.gives());
+            }
+            Value::Job("Wipe") => {
+                let why = text(self);
+                self.put(["val", x, "vara", "Job", "Wipe", &why]);
+            }
+            Value::Job(tag) => self.put(["val", x, "var", "Job", tag]),
+            Value::Kept(tag, None) => self.put(["val", x, "var", "Kept", tag]),
+            Value::Kept(tag, Some(payload)) => {
+                let payload = self.src(payload);
+                self.put(["val", x, "vara", "Kept", tag, &payload]);
+            }
+            Value::Ok(held, ty) => self.result(x, "ok", ty, &held.lean(self.names)),
+            Value::Err(ty) => {
+                let why = text(self);
+                self.result(x, "err", ty, &why);
+            }
+        }
+    }
+
+    /// `x` bound to `Ok(held)` or `Err(held)`, a `Result` of type `ty`.
+    fn result(&mut self, x: &str, which: &str, ty: &Ty, held: &str) {
+        self.put(["val", x, which]);
+        let mut both = Vec::new();
+        ty.lean(Ceil::None, &mut both);
+        // Without the word that says it is a `Result`.
+        self.out.extend(both.into_iter().skip(1));
+        self.put([held]);
+    }
+
+    fn params(&mut self, params: &Params) {
+        self.put([&params.len().to_string()]);
+        for (p, c, t) in params {
+            let p = p.lean(self.names);
+            self.put([&p]);
+            t.lean(*c, &mut self.out);
         }
     }
 
@@ -1409,13 +1537,10 @@ impl LeanWriter {
         }
     }
 
-    fn closure(&mut self, kind: &str, x: &Name, k: Ceil, params: &[(Name, Ceil)], body: &St, rest: &St) {
+    fn closure(&mut self, kind: &str, x: &Name, k: Ceil, params: &Params, body: &St, rest: &St) {
         let x = x.lean(self.names);
-        self.put([kind, &x, k.lean(), &params.len().to_string()]);
-        for (p, c) in params {
-            let p = p.lean(self.names);
-            self.put([&p, c.lean()]);
-        }
+        self.put([kind, &x, k.lean()]);
+        self.params(params);
         self.stmt(body);
         self.stmt(rest);
     }
@@ -1434,34 +1559,20 @@ impl LeanWriter {
             St::In(_, body, _) | St::LetIn(_, body) | St::Noted(_, body) => self.stmt(body),
             St::Nested(_, _, Op::Delete(_), true) => self.put(["op", lean_op(&Op::Delete(true))]),
             St::Nested(_, _, op, counts) => self.put(["op", if *counts { lean_op(op) } else { "get" }]),
-            St::ForEach(each, items, body) => {
+            St::ForEach(each, k, items, body) => {
                 let each = each.lean(self.names);
                 for (i, item) in items.iter().enumerate() {
                     if i + 1 < items.len() {
                         self.put(["seq"]);
                     }
                     let item = item.lean(self.names);
-                    self.put(["alias", &each, &item]);
+                    self.put(["alias", &each, k.lean(), &item]);
                     self.stmt(body);
                 }
             }
-            // An enum or a `Result` holding a closure is, to the rules, the
-            // closure it holds, out of sight.
-            St::Carry(x, _, body, rest) => self.closure("opq", x, Ceil::None, &[], body, rest),
-            St::TakeOut(x, carrier, z, call, failed) => {
-                if *carrier == Carrier::Result {
-                    self.put(["alt"]);
-                }
-                let (z, x) = (z.lean(self.names), x.lean(self.names));
-                self.put(["alias", &z, &x]);
-                self.stmt(call);
-                if *carrier == Carrier::Result {
-                    self.stmt(failed);
-                }
-            }
-            St::Alias(x, y, _, _, rest) => {
+            St::Alias(x, y, _, k, rest) => {
                 let (x, y) = (x.lean(self.names), y.lean(self.names));
-                self.put(["alias", &x, &y]);
+                self.put(["alias", &x, k.lean(), &y]);
                 self.stmt(rest);
             }
             St::Call(x, args, ty) => {
@@ -1469,7 +1580,7 @@ impl LeanWriter {
                 self.put(["call", &x, &args.len().to_string()]);
                 self.out.extend(args.iter().map(|a| a.lean(self.names)));
                 self.put([&ty.len().to_string()]);
-                self.out.extend(ty.iter().map(|c| c.lean().to_string()));
+                ty.iter().for_each(|(t, c)| t.lean(*c, &mut self.out));
             }
             St::CallFn(f, args, inst, bound) => {
                 let args = args.iter().map(|arg| self.src(arg)).collect::<Vec<_>>();
@@ -1480,36 +1591,32 @@ impl LeanWriter {
                         // declared type, which the core does not follow.
                         self.put(["seq"]);
                         self.call_function(f, &args, inst);
-                        self.bind_value(&v.lean(self.names), &Ty::result("DnaFile"));
+                        self.given(&v.lean(self.names), &Ty::result("DnaFile"));
                         self.stmt(rest);
                     }
                 }
             }
-            St::Loop(_, body) => {
-                self.put(["loop"]);
+            St::Loop(file, body) => {
+                let file = file.lean(self.names);
+                self.put(["loop", "val", &file, "lit", "File"]);
                 self.stmt(body);
             }
             St::Let(x, value, rest) => {
-                let x = x.lean(self.names);
-                match value {
-                    Value::Outcome(op) => {
-                        self.put(["seq", "op", lean_op(op)]);
-                        self.bind_value(&x, &op.gives());
-                    }
-                    Value::Variant(tag) => self.put(["val", &x, "var", "Job", tag, if *tag == "Wipe" { "Str" } else { "Void" }]),
-                }
+                self.value(&x.lean(self.names), value);
                 self.stmt(rest);
             }
             St::Try(x, ty, y, rest) => {
                 let y = self.src(y);
                 let x = x.lean(self.names);
                 self.put(["try", &x]);
-                ty.lean(&mut self.out);
+                ty.lean(Ceil::None, &mut self.out);
                 self.put([&y]);
                 self.stmt(rest);
             }
             St::Match(y, arms, wildcard) => {
-                let y = self.src(y);
+                let scrutinee = self.src(y);
+                let y = self.fresh("m");
+                self.put(["alias", &y, "none", &scrutinee]);
                 for (tag, z, arm) in arms {
                     let z = z.lean(self.names);
                     self.put(["mt", &y, tag, &z]);
@@ -1529,14 +1636,19 @@ impl LeanWriter {
 /// The program as the Lean checker's input line.
 fn render_lean(gen: &Gen, main: &St, names: Names) -> String {
     let mut w = LeanWriter { out: Vec::new(), names, next: 0 };
-    w.put(["enum", "Job", "2", "Keep", "Void", "Wipe", "Str"]);
-    for f in &gen.functions {
-        w.put(["fn", &f.name, &f.params.len().to_string()]);
-        for (p, k, t) in &f.params {
-            let p = p.lean(names);
-            w.put([&p, k.lean()]);
-            t.lean(&mut w.out);
+    let mut declare = |name: &str, variants: &[(&'static str, Option<Slot>)]| {
+        w.put(["enum", name, &variants.len().to_string()]);
+        for (tag, carried) in variants {
+            w.put([tag]);
+            let (ty, k) = carried.clone().unwrap_or((Ty::Base("Void"), Ceil::None));
+            ty.lean(k, &mut w.out);
         }
+    };
+    declare("Job", &[(JOB_TAGS[0], None), (JOB_TAGS[1], Some((Ty::Base("Str"), Ceil::None)))]);
+    declare("Kept", &kept());
+    for f in &gen.functions {
+        w.put(["fn", &f.name]);
+        w.params(&f.params);
         w.stmt(&f.body);
     }
     w.put(["main"]);
@@ -1559,8 +1671,12 @@ fn render(gen: &Gen, main: &St) -> String {
         functions.push_str(&format!("fn {}{generic}({}) returns {returns} {{\n{body}}}\n", f.name, params.join(", ")));
     }
     let body = w.stmt(main, "");
+    let kept: String = kept().iter().map(|(tag, carried)| match carried {
+        Some((ty, k)) => format!("    {tag}({}),\n", ty.nsl(*k)),
+        None => format!("    {tag},\n"),
+    }).collect();
     format!(
-        "enum Side {{\n    L,\n    R,\n}}\nenum Job {{\n    Keep,\n    Wipe(Str),\n}}\nenum Task {{\n    Run(Fn() -> Void),\n}}\n\
+        "enum Side {{\n    L,\n    R,\n}}\nenum Job {{\n    Keep,\n    Wipe(Str),\n}}\nenum Kept {{\n{kept}}}\n\
          pool p0: DnaPool {{ codec: Ternary, redundancy: 3x, profile: Illumina }}\n\
          pool p1: DnaPool {{ codec: Ternary, redundancy: 3x, profile: Twist }}\n\
          let noisy: Pool<Illumina, 0.35%> = simulate p0 under Illumina\nfn note(r: Void) returns Void {{ }}\n{functions}{}{body}",
@@ -1593,14 +1709,6 @@ fn rust_verdict(source: &str) -> String {
     format!("accept {worst:?}")
 }
 
-/// How much a verdict allows: rejecting least, then the worst effects.
-fn strictness(verdict: &str) -> usize {
-    ["accept Pure", "accept Sequencing", "accept Synthesis", "accept Destructive", "reject"]
-        .iter()
-        .position(|v| *v == verdict)
-        .unwrap_or_else(|| panic!("the Lean checker answered '{verdict}'"))
-}
-
 /// The Lean checker's verdict on each line.
 fn lean_verdicts(checker: &str, lines: Vec<String>) -> Vec<String> {
     let asked = lines.len();
@@ -1628,7 +1736,7 @@ fn the_rust_and_lean_checkers_agree_on_generated_programs() {
         return;
     };
     let programs: u64 = std::env::var("NSL_DIFFERENTIAL_PROGRAMS").ok().and_then(|n| n.parse().ok()).unwrap_or(1000);
-    let (mut sources, mut unique, mut written, mut passes_a_value) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut sources, mut unique, mut written) = (Vec::new(), Vec::new(), Vec::new());
     let (mut in_place, mut in_block) = (0, 0);
     for seed in 0..programs {
         let mut gen = Gen::new(seed);
@@ -1636,45 +1744,28 @@ fn the_rust_and_lean_checkers_agree_on_generated_programs() {
         sources.push(render(&gen, &main));
         unique.push(render_lean(&gen, &main, Names::Unique));
         written.push(render_lean(&gen, &main, Names::AsWritten));
-        passes_a_value.push(gen.passes_a_value);
         in_place += usize::from(gen.in_place);
         in_block += usize::from(gen.in_block);
     }
     let on_unique = lean_verdicts(&checker, unique.clone());
     let on_written = lean_verdicts(&checker, written.clone());
 
-    let (mut accepted, mut reused, mut on_values, mut on_names) = (0, 0, 0, 0);
+    let (mut accepted, mut reused) = (0, 0);
     let mut mismatches = Vec::new();
     for (seed, source) in sources.iter().enumerate() {
         let rust = rust_verdict(source);
-        if rust.starts_with("accept") {
-            accepted += 1;
-        }
-        if unique[seed] != written[seed] {
-            reused += 1;
-        }
-        let mut told = |names: &str, lean: &str, core: &str| {
-            let errors: Vec<String> = check_source(source).diagnostics.into_iter().filter(|d| d.level == DiagnosticLevel::Error).map(|d| format!("{}: {}", d.code, d.message)).collect();
-            mismatches.push(format!("seed {seed}, {names}: Rust says {rust}, Lean says {lean}\n  Rust errors: {errors:?}\n  core: {core}\n--- NucleScript ---\n{source}"));
-        };
-        if rust != on_unique[seed] {
-            if passes_a_value[seed] && strictness(&on_unique[seed]) > strictness(&rust) {
-                on_values += 1;
-            } else {
-                told("each binding named apart", &on_unique[seed], &unique[seed]);
+        accepted += usize::from(rust.starts_with("accept"));
+        reused += usize::from(unique[seed] != written[seed]);
+        for (names, lean, core) in [("each binding named apart", &on_unique[seed], &unique[seed]), ("names as written", &on_written[seed], &written[seed])] {
+            if rust != *lean {
+                let errors: Vec<String> = check_source(source).diagnostics.into_iter().filter(|d| d.level == DiagnosticLevel::Error).map(|d| format!("{}: {}", d.code, d.message)).collect();
+                mismatches.push(format!("seed {seed}, {names}: Rust says {rust}, Lean says {lean}\n  Rust errors: {errors:?}\n  core: {core}\n--- NucleScript ---\n{source}"));
             }
-        }
-        match strictness(&on_written[seed]).cmp(&strictness(&on_unique[seed])) {
-            Ordering::Less => told("names as written", &on_written[seed], &written[seed]),
-            Ordering::Greater => on_names += 1,
-            Ordering::Equal => {}
         }
     }
     eprintln!(
-        "{programs} programs, {reused} of them reusing a name, {in_place} writing an operation in place and {in_block} with an `if` or a loop over a list: {accepted} accepted by the Rust checker, {} disagreements. The Lean rules are \
-         stricter on {on_names} for their names, and on {on_values} of the {} that pass a value on",
-        mismatches.len(),
-        passes_a_value.iter().filter(|p| **p).count()
+        "{programs} programs, {reused} of them reusing a name, {in_place} writing an operation in place and {in_block} with an `if` or a loop over a list: {accepted} accepted by the Rust checker, {} disagreements",
+        mismatches.len()
     );
     assert!(accepted as u64 >= programs / 5, "only {accepted} of {programs} programs were accepted");
     assert!(mismatches.is_empty(), "{} disagreements:\n{}", mismatches.len(), mismatches.iter().take(4).cloned().collect::<Vec<_>>().join("\n\n"));

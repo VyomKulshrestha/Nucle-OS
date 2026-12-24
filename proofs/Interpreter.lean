@@ -30,7 +30,7 @@ namespace NucleScript
 
 /-- `Conforms`, computed. -/
 def conformsB : Ty → Val → Bool
-  | .fn pks, .closure ps _ _ _ => decide (ps.map Prod.snd = pks)
+  | .fn _ ts, .closure _ ps _ _ _ => agrees ts ps.types
   | .pool (.prof p), .pool q => decide (p = q)
   | .pool (.var _), .pool _ => true
   | .base b, .base c => decide (b = c)
@@ -72,11 +72,11 @@ theorem argsConformB_iff (ρ : Env) : ∀ ts as, argsConformB ρ ts as = true �
       | cons hl' hc hr => rw [hl] at hl'; cases hl'; exact ⟨hc, hr⟩
 
 /-- `BindArgs`, computed. -/
-def bindArgs (ρ : Env) : List (Name × Option Ceiling) → List Name → Option Env
+def bindArgs (ρ : Env) : Params → List Name → Option Env
   | [], [] => some []
-  | (p, k) :: ps, a :: as =>
+  | (p, t) :: ps, a :: as =>
     match lookup ρ a, bindArgs ρ ps as with
-    | some v, some ρf => some ((p, v.underCeiling k) :: ρf)
+    | some v, some ρf => some ((p, v.underCeiling t.ceiling) :: ρf)
     | _, _ => none
   | _, _ => none
 
@@ -87,7 +87,7 @@ theorem bindArgs_iff (ρ : Env) : ∀ ps as ρf, bindArgs ρ ps as = some ρf �
     · cases h; rfl
   | [], _ :: _, _ => ⟨fun h => (by cases h), fun h => (by cases h)⟩
   | _ :: _, [], _ => ⟨fun h => (by cases h), fun h => (by cases h)⟩
-  | (p, k) :: ps, a :: as, ρf => by
+  | (p, t) :: ps, a :: as, ρf => by
     simp only [bindArgs]
     refine ⟨fun h => ?_, fun h => ?_⟩
     · split at h
@@ -109,14 +109,19 @@ theorem ArgsConform.length {ρ ts as} (h : ArgsConform ρ ts as) : as.length = t
   | nil => rfl
   | cons _ _ _ ih => simp only [List.length_cons, ih]
 
-theorem wantOf_length : ∀ ps ts, (wantOf ps ts).length = ps.length
-  | [], _ => rfl
-  | _ :: ps, [] => congrArg (· + 1) (wantOf_length ps [])
-  | _ :: ps, _ :: ts => congrArg (· + 1) (wantOf_length ps ts)
+theorem agrees_length : ∀ {ts us : List Ty}, agrees ts us = true → ts.length = us.length
+  | [], [], _ => rfl
+  | [], _ :: _, h => by simp [agrees] at h
+  | _ :: _, [], h => by simp [agrees] at h
+  | _ :: ts, _ :: us, h => by
+    simp only [agrees, Bool.and_eq_true] at h
+    simp only [List.length_cons, agrees_length h.2]
+
+theorem Params.types_length (ps : Params) : ps.types.length = ps.length := List.length_map ..
 
 /-- Arguments that have values bind to as many parameters. -/
 theorem bindArgs_some {ρ ts as} (h : ArgsConform ρ ts as) :
-    ∀ {ps : List (Name × Option Ceiling)}, as.length = ps.length → ∃ ρf, BindArgs ρ ps as ρf := by
+    ∀ {ps : Params}, as.length = ps.length → ∃ ρf, BindArgs ρ ps as ρf := by
   induction h with
   | nil =>
     intro ps hps
@@ -131,24 +136,70 @@ theorem bindArgs_some {ρ ts as} (h : ArgsConform ρ ts as) :
       obtain ⟨_, hr⟩ := ih (Nat.succ.inj hps)
       exact ⟨_, .cons hl hr⟩
 
-/-- The value a `VExpr` gives; `worked` is whether the operation did. -/
-def VExpr.value (worked : Bool) : VExpr → Val
-  | .pool p => .pool p
-  | .outcome t => if worked then .ok (.base t) else .err (.base "Str")
-  | .variant e tag b => .variant e tag b
+/-- The value a `VExpr` gives, if it has one; `worked` is whether the
+operation did. -/
+def VExpr.value (P : Program) (ρ : Env) (worked : Bool) : VExpr → Option Val
+  | .pool p => some (.pool p)
+  | .outcome b => some (if worked then .ok (.base b) else .err (.base "Str"))
+  | .lit b => some (.base b)
+  | .ok _ _ a => (lookup ρ a).map .ok
+  | .err _ _ a => (lookup ρ a).map .err
+  | .variant e tag (some a) =>
+    match P.payload e tag, lookup ρ a with
+    | some t, some v => some (.variant e tag (v.underCeiling t.ceiling))
+    | _, _ => none
+  | .variant e tag none => (P.payload e tag).map fun _ => .variant e tag (.base "Void")
 
-theorem VExpr.value_evalV (worked : Bool) (ex : VExpr) : EvalV ex (ex.value worked) := by
+theorem VExpr.value_evalV {P ρ worked v} {ex : VExpr} (h : ex.value P ρ worked = some v) : EvalV P ρ ex v := by
   cases ex with
-  | pool => exact .pool
-  | outcome => cases worked <;> first | exact .outcomeOk | exact .outcomeErr
-  | variant => exact .variant
+  | pool => cases h; exact .pool
+  | outcome => cases worked <;> cases h <;> first | exact .outcomeOk | exact .outcomeErr
+  | lit => cases h; exact .lit
+  | ok t e a =>
+    simp only [VExpr.value, Option.map_eq_some_iff] at h
+    obtain ⟨_, hl, rfl⟩ := h
+    exact .ok hl
+  | err t e a =>
+    simp only [VExpr.value, Option.map_eq_some_iff] at h
+    obtain ⟨_, hl, rfl⟩ := h
+    exact .err hl
+  | variant e tag a =>
+    cases a with
+    | some a =>
+      simp only [VExpr.value] at h
+      split at h
+      · rename_i hp hl
+        cases h
+        exact .variant hp hl
+      · cases h
+    | none =>
+      simp only [VExpr.value, Option.map_eq_some_iff] at h
+      obtain ⟨_, hp, rfl⟩ := h
+      exact .empty hp
 
-theorem EvalV.value {ex v} (h : EvalV ex v) : ∃ worked, ex.value worked = v := by
+theorem EvalV.value {P ρ ex v} (h : EvalV P ρ ex v) : ∃ worked, ex.value P ρ worked = some v := by
   cases h with
   | pool => exact ⟨true, rfl⟩
   | outcomeOk => exact ⟨true, rfl⟩
   | outcomeErr => exact ⟨false, rfl⟩
-  | variant => exact ⟨true, rfl⟩
+  | lit => exact ⟨true, rfl⟩
+  | ok hl => exact ⟨true, by rw [VExpr.value, hl]; rfl⟩
+  | err hl => exact ⟨true, by rw [VExpr.value, hl]; rfl⟩
+  | variant hp hl => exact ⟨true, by rw [VExpr.value, hp, hl]⟩
+  | empty hp => exact ⟨true, by rw [VExpr.value, hp]; rfl⟩
+
+/-- Whether there is a value does not depend on whether an operation worked. -/
+theorem VExpr.value_none {P ρ worked} {ex : VExpr} (h : ex.value P ρ worked = none) : ∀ v, ¬ EvalV P ρ ex v := by
+  intro v hv
+  cases hv with
+  | pool => cases h
+  | outcomeOk => cases h
+  | outcomeErr => cases h
+  | lit => cases h
+  | ok hl => rw [VExpr.value, hl] at h; cases h
+  | err hl => rw [VExpr.value, hl] at h; cases h
+  | variant hp hl => rw [VExpr.value, hp, hl] at h; cases h
+  | empty hp => rw [VExpr.value, hp] at h; cases h
 
 /-! ## The interpreter -/
 
@@ -217,38 +268,41 @@ def proceed (P : Program) (n : Nat) (ch : List Bool) (ρ : Env) (cs : List Ceili
       (interp P n ch.tail ρ cs body).andThen fun left ch => interp P (min left n) ch ρ cs (.loop body)
     else .ended [] false n ch.tail
   | .letClosure x k ps body rest =>
-    interp P n ch ((x, .closure ps body ρ k.toList) :: ρ) cs rest
+    interp P n ch ((x, .closure (some x) ps body ρ k.toList) :: ρ) cs rest
   | .letOpaque x k ps body rest =>
-    interp P n ch ((x, .closure ps body ρ k.toList) :: ρ) cs rest
-  | .letAlias x y rest =>
+    interp P n ch ((x, .closure none ps body ρ k.toList) :: ρ) cs rest
+  | .letAlias x k y rest =>
     match lookup ρ y with
-    | some v => interp P n ch ((x, v) :: ρ) cs rest
+    | some v => interp P n ch ((x, v.underCeiling k) :: ρ) cs rest
     | none => .stuck []
-  | .callClosure x args pks =>
+  | .callClosure x args ts =>
     match lookup ρ x with
-    | some (.closure ps body ρ' ks) =>
-      if ps.map Prod.snd = pks then
-        if argsConformB ρ (List.replicate args.length (.fn [])) args then
+    | some (.closure own ps body ρ' ks) =>
+      if agrees ts ps.types then
+        if argsConformB ρ ts args then
           match bindArgs ρ ps args with
-          | some ρa => (interp P n ch (ρa ++ ρ') (ks ++ cs) body).ofCall
+          | some ρa =>
+            (interp P n ch (ρa ++ (selfEnv own (.closure own ps body ρ' ks) ++ ρ')) (ks ++ cs) body).ofCall
           | none => .stuck []
         else .stuck []
       else .stuck []
     | _ => .stuck []
   | .callFun f args _ =>
-    match P f with
+    match P.fns f with
     | some d =>
-      if argsConformB ρ (wantOf d.params d.ptypes) args then
+      if argsConformB ρ d.params.types args then
         match bindArgs ρ d.params args with
         | some ρf => (interp P n ch ρf cs d.body).ofCall
         | none => .stuck []
       else .stuck []
     | none => .stuck []
   | .letVal x ex rest =>
-    interp P n ch.tail ((x, ex.value (ch.headD false)) :: ρ) cs rest
+    match ex.value P ρ (ch.headD false) with
+    | some v => interp P n ch.tail ((x, v) :: ρ) cs rest
+    | none => .stuck []
   | .tryOk x ty y rest =>
     match lookup ρ y with
-    | some (.ok v) => if conformsB ty v then interp P n ch ((x, v) :: ρ) cs rest else .stuck []
+    | some (.ok v) => if conformsB ty v then interp P n ch ((x, v.underCeiling ty.ceiling) :: ρ) cs rest else .stuck []
     | some (.err _) => .ended [] true n ch
     | _ => .stuck []
   | .matchTag y tag z s₁ s₂ =>
@@ -401,18 +455,18 @@ theorem interp_means (P : Program) : ∀ n ch ρ cs s,
   | letOpaque x k ps body rest =>
     rw [proceed]
     exact (ihn _ _ cs rest).step .letOpaque .opaqueRest
-  | letAlias x y rest =>
+  | letAlias x k y rest =>
     rw [proceed]
     cases hl : lookup ρ y with
     | some v => exact (ihn _ _ cs rest).step (.letAlias hl) (.aliasRest hl)
     | none => exact .here (.aliasUnbound hl)
-  | callClosure x args pks =>
+  | callClosure x args ts =>
     rw [proceed]
     cases hl : lookup ρ x with
     | none => exact .here (.callUnbound hl)
     | some v =>
       cases v with
-      | closure ps body ρ' ks =>
+      | closure own ps body ρ' ks =>
         simp only
         split
         · rename_i hpks
@@ -424,22 +478,23 @@ theorem interp_means (P : Program) : ∀ n ch ρ cs s,
               have hbind := (bindArgs_iff _ _ _ _).mp hb
               exact (ihn _ _ _ body).call (.callClosure hl hpks hconf hbind) (.callBody hl hpks hbind)
             | none =>
-              refine .here (.callType hl (Or.inr fun hlen => ?_))
-              obtain ⟨ρa, hbind⟩ := bindArgs_some hconf hlen
+              -- The types a call must pass are as many as the parameters.
+              obtain ⟨ρa, hbind⟩ := bindArgs_some hconf
+                (hconf.length.trans ((agrees_length hpks).trans ps.types_length))
               rw [(bindArgs_iff _ _ _ _).mpr hbind] at hb
               cases hb
           · rename_i hconf
             exact .here (.callArgType hl fun h => hconf ((argsConformB_iff _ _ _).mpr h))
         · rename_i hpks
-          exact .here (.callType hl (Or.inl hpks))
-      | pool p => exact .here (.callNotClosure hl (fun _ _ _ _ h => by cases h))
-      | base b => exact .here (.callNotClosure hl (fun _ _ _ _ h => by cases h))
-      | ok v => exact .here (.callNotClosure hl (fun _ _ _ _ h => by cases h))
-      | err v => exact .here (.callNotClosure hl (fun _ _ _ _ h => by cases h))
-      | variant e tag b => exact .here (.callNotClosure hl (fun _ _ _ _ h => by cases h))
+          exact .here (.callType hl (Bool.eq_false_iff.mpr hpks))
+      | pool p => exact .here (.callNotClosure hl (fun _ _ _ _ _ h => by cases h))
+      | base b => exact .here (.callNotClosure hl (fun _ _ _ _ _ h => by cases h))
+      | ok v => exact .here (.callNotClosure hl (fun _ _ _ _ _ h => by cases h))
+      | err v => exact .here (.callNotClosure hl (fun _ _ _ _ _ h => by cases h))
+      | variant e tag b => exact .here (.callNotClosure hl (fun _ _ _ _ _ h => by cases h))
   | callFun f args inst =>
     rw [proceed]
-    cases hf : P f with
+    cases hf : P.fns f with
     | none => exact .here (.funUnknown hf)
     | some d =>
       simp only
@@ -452,14 +507,16 @@ theorem interp_means (P : Program) : ∀ n ch ρ cs s,
           exact (ihn _ _ _ d.body).call (.callFun hf hconf hbind) (.funBody hf hbind)
         | none =>
           -- The types a call must pass are as many as the parameters.
-          obtain ⟨ρf, hbind⟩ := bindArgs_some hconf (hconf.length.trans (wantOf_length _ _))
+          obtain ⟨ρf, hbind⟩ := bindArgs_some hconf (hconf.length.trans d.params.types_length)
           rw [(bindArgs_iff _ _ _ _).mpr hbind] at hb
           cases hb
       · rename_i hconf
         exact .here (.funArgType hf fun h => hconf ((argsConformB_iff _ _ _).mpr h))
   | letVal x ex rest =>
     rw [proceed]
-    exact (ihn _ _ cs rest).step (.letVal (ex.value_evalV _)) (.valRest (ex.value_evalV _))
+    cases hv : ex.value P ρ (ch.headD false) with
+    | some v => exact (ihn _ _ cs rest).step (.letVal (ex.value_evalV hv)) (.valRest (ex.value_evalV hv))
+    | none => exact .here (.valNone (ex.value_none hv))
   | tryOk x ty y rest =>
     rw [proceed]
     cases hl : lookup ρ y with
@@ -474,7 +531,7 @@ theorem interp_means (P : Program) : ∀ n ch ρ cs s,
         · rename_i hc
           exact .here (.tryType hl fun h => hc ((conformsB_iff _ _).mpr h))
       | err v => exact ⟨1, Nat.add_comm n 1, .tryErr hl⟩
-      | closure ps body env ks =>
+      | closure own ps body env ks =>
         exact .here (.tryNotResult hl (fun _ h => by cases h) (fun _ h => by cases h))
       | pool p => exact .here (.tryNotResult hl (fun _ h => by cases h) (fun _ h => by cases h))
       | base b => exact .here (.tryNotResult hl (fun _ h => by cases h) (fun _ h => by cases h))
@@ -607,7 +664,7 @@ theorem interp_more_fuel (P : Program) : ∀ n k ch ρ cs s,
     · exact same _ _ _
   | letClosure x c ps body rest => rw [proceed, proceed]; exact ihn _ _ _ _
   | letOpaque x c ps body rest => rw [proceed, proceed]; exact ihn _ _ _ _
-  | letAlias x y rest =>
+  | letAlias x c y rest =>
     rw [proceed, proceed]
     split
     · exact ihn _ _ _ _
@@ -632,7 +689,11 @@ theorem interp_more_fuel (P : Program) : ∀ n k ch ρ cs s,
         · exact fail _
       · exact fail _
     · exact fail _
-  | letVal x ex rest => rw [proceed, proceed]; exact ihn _ _ _ _
+  | letVal x ex rest =>
+    rw [proceed, proceed]
+    split
+    · exact ihn _ _ _ _
+    · exact fail _
   | tryOk x ty y rest =>
     rw [proceed, proceed]
     split
@@ -823,7 +884,7 @@ theorem Eval.under {P ρ cs s t b} (h : Eval P ρ cs s t b) : ∀ cs', ∃ t', E
   | letClosure _ ih => intro cs'; obtain ⟨_, h⟩ := ih cs'; exact ⟨_, .letClosure h⟩
   | letAlias hl _ ih => intro cs'; obtain ⟨_, h⟩ := ih cs'; exact ⟨_, .letAlias hl h⟩
   | letOpaque _ ih => intro cs'; obtain ⟨_, h⟩ := ih cs'; exact ⟨_, .letOpaque h⟩
-  | @callClosure _ _ _ _ _ _ _ _ ks _ _ _ hl hpks hconf hbind _ ih =>
+  | @callClosure _ _ _ _ _ _ _ _ _ ks _ _ _ hl hpks hconf hbind _ ih =>
     intro cs'
     obtain ⟨_, h⟩ := ih (ks ++ cs')
     exact ⟨_, .callClosure hl hpks hconf hbind h⟩
@@ -871,25 +932,14 @@ theorem Stuck.reached {P ρ s} (h : Stuck P ρ s) : ∀ cs, ∃ n ch t, interp P
     refine ⟨1, [false], [], ?_⟩
     rw [interp_proceeds, proceed, hl]
     cases v with
-    | closure ps body ρ' ks => exact absurd rfl (hnc ps body ρ' ks)
+    | closure own ps body ρ' ks => exact absurd rfl (hnc own ps body ρ' ks)
     | _ => rfl
-  | @callType ρ x args pks ps body ρ' ks hl hne =>
+  | callType hl hne =>
     intro cs
     refine ⟨1, [false], [], ?_⟩
     rw [interp_proceeds, proceed, hl]
-    simp only
-    split
-    · rename_i hpks
-      split
-      · cases hb : bindArgs ρ ps args with
-        | none => rfl
-        | some ρa =>
-          rcases hne with h | h
-          · exact absurd hpks h
-          · exact absurd ((bindArgs_iff _ _ _ _).mp hb).length h
-      · rfl
-    · rfl
-  | @callArgType ρ x args pks ps body ρ' ks hl hnc =>
+    simp only [hne, Bool.false_eq_true, ite_false]
+  | callArgType hl hnc =>
     intro cs
     refine ⟨1, [false], [], ?_⟩
     rw [interp_proceeds, proceed, hl]
@@ -900,10 +950,10 @@ theorem Stuck.reached {P ρ s} (h : Stuck P ρ s) : ∀ cs, ∃ n ch t, interp P
         exact absurd ((argsConformB_iff _ _ _).mp hc) hnc
       · rfl
     · rfl
-  | @callBody ρ x args pks ps body ρ' ks ρa hl hpks hbind _ ih =>
+  | @callBody ρ x args ts own ps body ρ' ks ρa hl hpks hbind _ ih =>
     intro cs
     obtain ⟨n, ch, t, h⟩ := ih (ks ++ cs)
-    by_cases hc : argsConformB ρ (List.replicate args.length (.fn [])) args = true
+    by_cases hc : argsConformB ρ ts args = true
     · refine ⟨n + 1, false :: ch, t, ?_⟩
       rw [interp_proceeds, proceed, hl]
       simp only [hpks, hc, (bindArgs_iff _ _ _ _).mpr hbind, ite_true, h]
@@ -924,7 +974,7 @@ theorem Stuck.reached {P ρ s} (h : Stuck P ρ s) : ∀ cs, ∃ n ch t, interp P
   | @funBody ρ f args inst d ρf hf hbind _ ih =>
     intro cs
     obtain ⟨n, ch, t, h⟩ := ih cs
-    by_cases hc : argsConformB ρ (wantOf d.params d.ptypes) args = true
+    by_cases hc : argsConformB ρ d.params.types args = true
     · refine ⟨n + 1, false :: ch, t, ?_⟩
       rw [interp_proceeds, proceed, hf]
       simp only [hc, (bindArgs_iff _ _ _ _).mpr hbind, ite_true, h]
@@ -949,6 +999,14 @@ theorem Stuck.reached {P ρ s} (h : Stuck P ρ s) : ∀ cs, ∃ n ch t, interp P
     obtain ⟨n, ch, t, h⟩ := ih cs
     refine ⟨n + 1, false :: ch, t, ?_⟩
     rw [interp_proceeds, proceed, h]
+  | @valNone _ _ ex _ hno =>
+    intro cs
+    refine ⟨1, [false], [], ?_⟩
+    rw [interp_proceeds, proceed]
+    split
+    · rename_i hv
+      exact absurd (ex.value_evalV hv) (hno _)
+    · rfl
   | valRest hv _ ih =>
     intro cs
     obtain ⟨n, ch, t, h⟩ := ih cs
@@ -1082,7 +1140,7 @@ theorem interp_stuck_iff {P ρ cs s} : (∃ n ch t, interp P n ch ρ cs s = .stu
 /-- A whole shaped program, run from nothing with any choices, whatever fails
 in it, has after any number of statements either ended or gone on: it is
 never stuck. -/
-theorem program_progress {P En s} (hP : ShapeOk P En) (hs : Shaped P En [] s) (n : Nat) (ch : List Bool) :
+theorem program_progress {P s} (hP : ShapeOk P) (hs : Shaped P [] s) (n : Nat) (ch : List Bool) :
     (∃ t b left ch', interp P n ch [] [] s = .ended t b left ch' ∧ Eval P [] [] s t b) ∨
     (∃ t, interp P n ch [] [] s = .running t ∧ Run P [] [] s n t .cut) := by
   have hm := interp_means P n ch [] [] s

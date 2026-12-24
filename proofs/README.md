@@ -18,7 +18,8 @@ The first three are about `Run`, a run so far: ended, or cut at any point.
 They hold of a program that never ends. `Eval` is a run that ended, and
 `eval_iff_run` proves the `Eval`s are exactly the `Run`s that ended, so the
 theorems hold of each `Eval` too. Any statement of either may fail, which
-ends the function it is in.
+ends the function it is in; the caller goes on with an `Err` if the function
+returns a `Result`.
 
 `Interpreter.lean` runs a statement on a given amount of fuel, with the
 choices a run may make read from a list, and answers ended, stuck or still

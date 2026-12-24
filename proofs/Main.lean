@@ -11,29 +11,35 @@ compares these verdicts with the Rust checker's.
 A line is a list of enums and functions followed by the program's
 statement, in prefix form:
 
-    enum <name> <n> <tag> <base> ...                   (repeated)
-    fn <name> <n> <param> <ceiling> <ty> ... <stmt>    (repeated)
+    enum <name> <n> <tag> <ty> ...           (repeated)
+    fn <name> <n> <param> <ty> ... <stmt>    (repeated)
     main <stmt>
 
     <ceiling> ::= none | hw | syn | sqn | key
-    <ty>      ::= fn <m> <ceiling> ... | pool <profile> | poolv <param>
+    <ty>      ::= fn <ceiling> <m> <ty> ... | pool <profile> | poolv <param>
                 | base <name> | res <ty> <ty> | enum <name>
+    <value>   ::= pool <profile> | out <base> | lit <base>
+                | ok <ty> <ty> <a> | err <ty> <ty> <a>
+                | var <enum> <tag> | vara <enum> <tag> <a>
     <stmt>    ::= op <store | sim | get | del1 | del0 | syn1 | syn0 | sqn1 | sqn0>
                 | seq <stmt> <stmt> | alt <stmt> <stmt>
-                | clo <x> <ceiling> <n> <param> <ceiling> ... <stmt> <stmt>
-                | opq <x> <ceiling> <n> <param> <ceiling> ... <stmt> <stmt>
-                | alias <x> <y> <stmt>
-                | call <x> <n> <arg> ... <m> <ceiling> ...
+                | clo <x> <ceiling> <n> <param> <ty> ... <stmt> <stmt>
+                | opq <x> <ceiling> <n> <param> <ty> ... <stmt> <stmt>
+                | alias <x> <ceiling> <y> <stmt>
+                | call <x> <n> <arg> ... <m> <ty> ...
                 | callf <f> <n> <arg> ... <k> <param> <prof <p> | var <q>> ...
-                | val <x> <pool <p> | out <base> | var <enum> <tag> <base>> <stmt>
+                | val <x> <value> <stmt>
                 | try <x> <ty> <y> <stmt> | mt <y> <tag> <z> <stmt> <stmt> | nomatch <y>
                 | loop <stmt> | stop
 
-A `fn <m> <ceiling> ...` type is a closure's: the ceilings of the closures
-it takes. In a call, the ceilings after the arguments are the called
-closure's type, and a function call ends with the profiles the checker
-gave the function's type parameters. `del0` is a delete without its
-confirmation, `syn1`/`sqn1` a synthesis or sequencing with one, and so on.
+A `fn <ceiling> <m> <ty> ...` type is a closure's: its ceiling and the types
+of what it takes. In a call, the types after the arguments are the ones the
+called closure's type gives, and a function call ends with the profiles the
+checker gave the function's type parameters. An enum's variant that carries
+nothing has the payload `base Void`. `ok` and `err` are followed by the two
+types of the `Result` and the name of what goes in it. `del0` is a delete
+without its confirmation, `syn1`/`sqn1` a synthesis or sequencing with one,
+and so on.
 -/
 
 open NucleScript
@@ -60,40 +66,46 @@ def parseOp : String → Option Op
 
 def takeN : Nat → List String → Option (List String × List String)
   | 0, rest => some ([], rest)
-  | n + 1, a :: rest => (takeN n rest).map fun (xs, r) => (a :: xs, r)
+  | n + 1, a :: rest => do
+    let (as, r) ← takeN n rest
+    pure (a :: as, r)
   | _ + 1, [] => none
 
-def parseCeilings : Nat → List String → Option (List (Option Ceiling) × List String)
-  | 0, rest => some ([], rest)
-  | n + 1, c :: rest => do
-    let k ← parseCeiling c
-    let (ks, r) ← parseCeilings n rest
-    pure (k :: ks, r)
-  | _ + 1, [] => none
+/-- The variants of each enum, which a type that names one lists. -/
+abbrev Tags := Name → List Name
 
-def parseOwn : Nat → List String → Option (List (Name × Option Ceiling) × List String)
-  | 0, rest => some ([], rest)
-  | n + 1, p :: c :: rest => do
+mutual
+partial def parseTy (tags : Tags) : List String → Option (Ty × List String)
+  | "fn" :: c :: m :: rest => do
     let k ← parseCeiling c
-    let (ps, r) ← parseOwn n rest
-    pure ((p, k) :: ps, r)
-  | _ + 1, _ => none
-
-partial def parseTy (En : Enums) : List String → Option (Ty × List String)
-  | "fn" :: m :: rest => do
-    let (ks, r) ← parseCeilings (← m.toNat?) rest
-    pure (.fn ks, r)
+    let (ts, r) ← parseTys tags (← m.toNat?) rest
+    pure (.fn k ts, r)
   | "pool" :: p :: rest => some (.pool (.prof p), rest)
   | "poolv" :: v :: rest => some (.pool (.var v), rest)
   | "base" :: b :: rest => some (.base b, rest)
   | "res" :: rest => do
-    let (t, r₁) ← parseTy En rest
-    let (e, r₂) ← parseTy En r₁
+    let (t, r₁) ← parseTy tags rest
+    let (e, r₂) ← parseTy tags r₁
     pure (Ty.res t e, r₂)
-  | "enum" :: e :: rest => do
-    let vs ← En e
-    pure (.enum e (vs.map Prod.fst), rest)
+  | "enum" :: e :: rest => some (.enum e (tags e), rest)
   | _ => none
+
+partial def parseTys (tags : Tags) : Nat → List String → Option (List Ty × List String)
+  | 0, rest => some ([], rest)
+  | n + 1, rest => do
+    let (t, r₀) ← parseTy tags rest
+    let (ts, r) ← parseTys tags n r₀
+    pure (t :: ts, r)
+end
+
+/-- Names, each with a type: a list of parameters, or an enum's variants. -/
+def parseParams (tags : Tags) : Nat → List String → Option (Params × List String)
+  | 0, rest => some ([], rest)
+  | n + 1, p :: rest => do
+    let (t, r₀) ← parseTy tags rest
+    let (ps, r) ← parseParams tags n r₀
+    pure ((p, t) :: ps, r)
+  | _ + 1, [] => none
 
 def parseInst : Nat → List String → Option (List (Name × PTy) × List String)
   | 0, rest => some ([], rest)
@@ -105,37 +117,45 @@ def parseInst : Nat → List String → Option (List (Name × PTy) × List Strin
     pure ((v, .var q) :: is, r)
   | _ + 1, _ => none
 
-partial def parseStmt (En : Enums) : List String → Option (Stmt × List String)
+def parseValue (tags : Tags) : List String → Option (VExpr × List String)
+  | "pool" :: p :: rest => some (.pool p, rest)
+  | "out" :: b :: rest => some (.outcome b, rest)
+  | "lit" :: b :: rest => some (.lit b, rest)
+  | "ok" :: rest => result .ok rest
+  | "err" :: rest => result .err rest
+  | "var" :: e :: tag :: rest => some (.variant e tag none, rest)
+  | "vara" :: e :: tag :: a :: rest => some (.variant e tag (some a), rest)
+  | _ => none
+where
+  result (make : Ty → Ty → Name → VExpr) (rest : List String) : Option (VExpr × List String) := do
+    let (t, r₁) ← parseTy tags rest
+    let (e, r₂) ← parseTy tags r₁
+    match r₂ with
+    | a :: r => some (make t e a, r)
+    | [] => none
+
+partial def parseStmt (tags : Tags) : List String → Option (Stmt × List String)
   | "op" :: k :: rest => (parseOp k).map fun o => (.op o, rest)
   | "seq" :: rest => do
-    let (a, r₁) ← parseStmt En rest
-    let (b, r₂) ← parseStmt En r₁
+    let (a, r₁) ← parseStmt tags rest
+    let (b, r₂) ← parseStmt tags r₁
     pure (.seq a b, r₂)
   | "alt" :: rest => do
-    let (a, r₁) ← parseStmt En rest
-    let (b, r₂) ← parseStmt En r₁
+    let (a, r₁) ← parseStmt tags rest
+    let (b, r₂) ← parseStmt tags r₁
     pure (.choice a b, r₂)
-  | "clo" :: x :: c :: n :: rest => do
+  | "clo" :: rest => closure .letClosure rest
+  | "opq" :: rest => closure .letOpaque rest
+  | "alias" :: x :: c :: y :: rest => do
     let k ← parseCeiling c
-    let (ps, r₀) ← parseOwn (← n.toNat?) rest
-    let (body, r₁) ← parseStmt En r₀
-    let (s, r₂) ← parseStmt En r₁
-    pure (.letClosure x k ps body s, r₂)
-  | "alias" :: x :: y :: rest => do
-    let (s, r) ← parseStmt En rest
-    pure (.letAlias x y s, r)
-  | "opq" :: x :: c :: n :: rest => do
-    let k ← parseCeiling c
-    let (ps, r₀) ← parseOwn (← n.toNat?) rest
-    let (body, r₁) ← parseStmt En r₀
-    let (s, r₂) ← parseStmt En r₁
-    pure (.letOpaque x k ps body s, r₂)
+    let (s, r) ← parseStmt tags rest
+    pure (.letAlias x k y s, r)
   | "call" :: x :: n :: rest => do
     let (args, r₀) ← takeN (← n.toNat?) rest
     match r₀ with
     | m :: r₁ =>
-      let (pks, r) ← parseCeilings (← m.toNat?) r₁
-      pure (.callClosure x args pks, r)
+      let (ts, r) ← parseTys tags (← m.toNat?) r₁
+      pure (.callClosure x args ts, r)
     | [] => none
   | "callf" :: f :: n :: rest => do
     let (args, r₀) ← takeN (← n.toNat?) rest
@@ -144,76 +164,74 @@ partial def parseStmt (En : Enums) : List String → Option (Stmt × List String
       let (inst, r) ← parseInst (← k.toNat?) r₁
       pure (.callFun f args inst, r)
     | [] => none
-  | "val" :: x :: "pool" :: p :: rest => do
-    let (s, r) ← parseStmt En rest
-    pure (.letVal x (.pool p) s, r)
-  | "val" :: x :: "out" :: t :: rest => do
-    let (s, r) ← parseStmt En rest
-    pure (.letVal x (.outcome t) s, r)
-  | "val" :: x :: "var" :: e :: tag :: b :: rest => do
-    let (s, r) ← parseStmt En rest
-    pure (.letVal x (.variant e tag b) s, r)
+  | "val" :: x :: rest => do
+    let (v, r₁) ← parseValue tags rest
+    let (s, r) ← parseStmt tags r₁
+    pure (.letVal x v s, r)
   | "try" :: x :: rest => do
-    let (t, r₀) ← parseTy En rest
+    let (t, r₀) ← parseTy tags rest
     match r₀ with
     | y :: r₁ =>
-      let (s, r) ← parseStmt En r₁
+      let (s, r) ← parseStmt tags r₁
       pure (.tryOk x t y s, r)
     | [] => none
   | "mt" :: y :: tag :: z :: rest => do
-    let (a, r₁) ← parseStmt En rest
-    let (b, r₂) ← parseStmt En r₁
+    let (a, r₁) ← parseStmt tags rest
+    let (b, r₂) ← parseStmt tags r₁
     pure (.matchTag y tag z a b, r₂)
   | "nomatch" :: y :: rest => some (.noMatch y, rest)
   | "stop" :: rest => some (.stop, rest)
   | "loop" :: rest => do
-    let (body, r) ← parseStmt En rest
+    let (body, r) ← parseStmt tags rest
     pure (.loop body, r)
   | _ => none
+where
+  closure (make : Name → Option Ceiling → Params → Stmt → Stmt → Stmt) : List String → Option (Stmt × List String)
+    | x :: c :: n :: rest => do
+      let k ← parseCeiling c
+      let (ps, r₀) ← parseParams tags (← n.toNat?) rest
+      let (body, r₁) ← parseStmt tags r₀
+      let (s, r₂) ← parseStmt tags r₁
+      pure (make x k ps body s, r₂)
+    | _ => none
 
-partial def parseParams (En : Enums) : Nat → List String →
-    Option (List (Name × Option Ceiling) × List Ty × List String)
-  | 0, rest => some ([], [], rest)
-  | n + 1, p :: c :: rest => do
-    let k ← parseCeiling c
-    let (t, r₀) ← parseTy En rest
-    let (ps, ts, r) ← parseParams En n r₀
-    pure ((p, k) :: ps, t :: ts, r)
-  | _ + 1, _ => none
-
-def parseVariants : Nat → List String → Option (List (Name × Name) × List String)
-  | 0, rest => some ([], rest)
-  | n + 1, tag :: b :: rest => do
-    let (vs, r) ← parseVariants n rest
-    pure ((tag, b) :: vs, r)
-  | _ + 1, _ => none
-
-def enumsOf (es : List (Name × List (Name × Name))) : Enums := fun e => lookup es e
-
-partial def parseProgram (es : List (Name × List (Name × Name))) (fs : List (Name × FunDecl)) :
-    List String → Option (List (Name × List (Name × Name)) × List (Name × FunDecl) × Stmt)
+/-- The enums a line starts with, and what follows them. A variant's type may
+name any of them, so the list is read twice: the first time for the tags. -/
+partial def parseEnums (tags : Tags) : List String → Option (List (Name × List (Name × Ty)) × List String)
   | "enum" :: e :: n :: rest => do
-    let (vs, r) ← parseVariants (← n.toNat?) rest
-    parseProgram (es ++ [(e, vs)]) fs r
+    let (vs, r₁) ← parseParams tags (← n.toNat?) rest
+    let (es, r) ← parseEnums tags r₁
+    pure ((e, vs) :: es, r)
+  | rest => some ([], rest)
+
+partial def parseFns (tags : Tags) : List String → Option (List (Name × FunDecl) × Stmt)
   | "fn" :: f :: n :: rest => do
-    let (params, ptypes, r₁) ← parseParams (enumsOf es) (← n.toNat?) rest
-    let (body, r₂) ← parseStmt (enumsOf es) r₁
-    parseProgram es (fs ++ [(f, { params, body, ptypes })]) r₂
+    let (params, r₁) ← parseParams tags (← n.toNat?) rest
+    let (body, r₂) ← parseStmt tags r₁
+    let (fs, s) ← parseFns tags r₂
+    pure ((f, { params, body }) :: fs, s)
   | "main" :: rest => do
-    let (s, r) ← parseStmt (enumsOf es) rest
-    if r.isEmpty then pure (es, fs, s) else none
+    let (s, r) ← parseStmt tags rest
+    if r.isEmpty then pure ([], s) else none
   | _ => none
+
+def parseProgram (tokens : List String) :
+    Option (List (Name × List (Name × Ty)) × List (Name × FunDecl) × Stmt) := do
+  let (named, _) ← parseEnums (fun _ => []) tokens
+  let tags : Tags := fun e => ((lookup named e).getD []).map Prod.fst
+  let (es, rest) ← parseEnums tags tokens
+  let (fs, s) ← parseFns tags rest
+  pure (es, fs, s)
 
 def worst (R : BEffs) : String :=
   if R.des then "Destructive" else if R.syn then "Synthesis" else if R.seq then "Sequencing" else "Pure"
 
-def verdict (es : List (Name × List (Name × Name))) (fs : List (Name × FunDecl)) (s : Stmt) : String :=
-  let P := programOf fs
-  let En := enumsOf es
+def verdict (es : List (Name × List (Name × Ty))) (fs : List (Name × FunDecl)) (s : Stmt) : String :=
+  let P := programOf fs es
   let names := fs.map (·.1)
   let Φ := signature P names
   if programOkB P Φ names && programConfirmedB P names && confirmedB s
-      && programShapedB P En names && shapedB P En [] s then
+      && programShapedB P names && shapedB P [] s then
     match check P Φ [] s with
     | some (R, _) => "accept " ++ worst R
     | none => "reject"
@@ -226,7 +244,7 @@ partial def loop (stdin : IO.FS.Stream) (stdout : IO.FS.Stream) : IO Unit := do
     return
   let tokens := ((line.replace "\r" "").replace "\n" "" |>.splitOn " ").filter (· ≠ "")
   if !tokens.isEmpty then
-    match parseProgram [] [] tokens with
+    match parseProgram tokens with
     | some (es, fs, s) => stdout.putStrLn (verdict es fs s)
     | none => stdout.putStrLn "unparsed"
   loop stdin stdout
