@@ -1,0 +1,424 @@
+{
+  "dataset": {
+    "assignment": "by us: read 1, cut at the adapter (up to 3 errors in its first 13 bases) or else at the ordered length, in whichever direction it was read, goes to the strand most of its 12-mers come from, if at least 20 do and no other strand has as many",
+    "dataset": "ageing",
+    "pool": "0b_twist_gcfix",
+    "reads": {
+      "assigned": 1060408,
+      "sequenced": 1061917,
+      "unassigned": 1509
+    },
+    "source_files": [],
+    "strands": 12000,
+    "strands_with_reads": 11974,
+    "title": "Ageing series, Twist, GC content 50%, not aged, second library",
+    "warning": null
+  },
+  "idle_machine": false,
+  "pairs": [
+    {
+      "a": "bbs",
+      "b": "vote",
+      "cap": null,
+      "only_a": 12,
+      "only_b": 14
+    },
+    {
+      "a": "bbs",
+      "b": "vote_and_polish",
+      "cap": null,
+      "only_a": 4,
+      "only_b": 28
+    },
+    {
+      "a": "vote",
+      "b": "vote_and_polish",
+      "cap": null,
+      "only_a": 2,
+      "only_b": 24
+    },
+    {
+      "a": "bbs",
+      "b": "vote",
+      "cap": 1,
+      "only_a": 247,
+      "only_b": 0
+    },
+    {
+      "a": "bbs",
+      "b": "vote_and_polish",
+      "cap": 1,
+      "only_a": 247,
+      "only_b": 0
+    },
+    {
+      "a": "vote",
+      "b": "vote_and_polish",
+      "cap": 1,
+      "only_a": 0,
+      "only_b": 0
+    },
+    {
+      "a": "bbs",
+      "b": "vote",
+      "cap": 2,
+      "only_a": 2038,
+      "only_b": 1411
+    },
+    {
+      "a": "bbs",
+      "b": "vote_and_polish",
+      "cap": 2,
+      "only_a": 1715,
+      "only_b": 1535
+    },
+    {
+      "a": "vote",
+      "b": "vote_and_polish",
+      "cap": 2,
+      "only_a": 0,
+      "only_b": 447
+    },
+    {
+      "a": "bbs",
+      "b": "vote",
+      "cap": 3,
+      "only_a": 1715,
+      "only_b": 104
+    },
+    {
+      "a": "bbs",
+      "b": "vote_and_polish",
+      "cap": 3,
+      "only_a": 60,
+      "only_b": 139
+    },
+    {
+      "a": "vote",
+      "b": "vote_and_polish",
+      "cap": 3,
+      "only_a": 1,
+      "only_b": 1691
+    },
+    {
+      "a": "bbs",
+      "b": "vote",
+      "cap": 5,
+      "only_a": 440,
+      "only_b": 14
+    },
+    {
+      "a": "bbs",
+      "b": "vote_and_polish",
+      "cap": 5,
+      "only_a": 10,
+      "only_b": 15
+    },
+    {
+      "a": "vote",
+      "b": "vote_and_polish",
+      "cap": 5,
+      "only_a": 0,
+      "only_b": 431
+    },
+    {
+      "a": "bbs",
+      "b": "vote",
+      "cap": 10,
+      "only_a": 133,
+      "only_b": 3
+    },
+    {
+      "a": "bbs",
+      "b": "vote_and_polish",
+      "cap": 10,
+      "only_a": 2,
+      "only_b": 3
+    },
+    {
+      "a": "vote",
+      "b": "vote_and_polish",
+      "cap": 10,
+      "only_a": 0,
+      "only_b": 131
+    },
+    {
+      "a": "bbs",
+      "b": "vote",
+      "cap": 20,
+      "only_a": 29,
+      "only_b": 5
+    },
+    {
+      "a": "bbs",
+      "b": "vote_and_polish",
+      "cap": 20,
+      "only_a": 4,
+      "only_b": 7
+    },
+    {
+      "a": "vote",
+      "b": "vote_and_polish",
+      "cap": 20,
+      "only_a": 0,
+      "only_b": 27
+    }
+  ],
+  "raw_error": 0.009617507111867773,
+  "scores": [
+    {
+      "bases": 1293192,
+      "cap": null,
+      "decode_seconds": 27.3,
+      "decoder": "bbs",
+      "edits": 479,
+      "exact": 11877,
+      "reads": 1060408,
+      "strands": 12000,
+      "strands_with_reads": 11974,
+      "version": "2690d13e2810"
+    },
+    {
+      "bases": 1293192,
+      "cap": null,
+      "decode_seconds": 68.2014558,
+      "decoder": "vote",
+      "edits": 1067,
+      "exact": 11879,
+      "reads": 1060408,
+      "strands": 12000,
+      "strands_with_reads": 11974,
+      "version": "754f386cf689"
+    },
+    {
+      "bases": 1293192,
+      "cap": null,
+      "decode_seconds": 410.1791507,
+      "decoder": "vote_and_polish",
+      "edits": 664,
+      "exact": 11901,
+      "reads": 1060408,
+      "strands": 12000,
+      "strands_with_reads": 11974,
+      "version": "754f386cf689"
+    },
+    {
+      "bases": 1293192,
+      "cap": 1,
+      "decode_seconds": 0.9,
+      "decoder": "bbs",
+      "edits": 11965,
+      "exact": 5652,
+      "reads": 11974,
+      "strands": 12000,
+      "strands_with_reads": 11974,
+      "version": "2690d13e2810"
+    },
+    {
+      "bases": 1293192,
+      "cap": 1,
+      "decode_seconds": 0.0318013,
+      "decoder": "vote",
+      "edits": 12485,
+      "exact": 5405,
+      "reads": 11974,
+      "strands": 12000,
+      "strands_with_reads": 11974,
+      "version": "754f386cf689"
+    },
+    {
+      "bases": 1293192,
+      "cap": 1,
+      "decode_seconds": 0.0405208,
+      "decoder": "vote_and_polish",
+      "edits": 12485,
+      "exact": 5405,
+      "reads": 11974,
+      "strands": 12000,
+      "strands_with_reads": 11974,
+      "version": "754f386cf689"
+    },
+    {
+      "bases": 1293192,
+      "cap": 2,
+      "decode_seconds": 6.9,
+      "decoder": "bbs",
+      "edits": 11303,
+      "exact": 5861,
+      "reads": 23934,
+      "strands": 12000,
+      "strands_with_reads": 11974,
+      "version": "2690d13e2810"
+    },
+    {
+      "bases": 1293192,
+      "cap": 2,
+      "decode_seconds": 4.4772782,
+      "decoder": "vote",
+      "edits": 12026,
+      "exact": 5234,
+      "reads": 23934,
+      "strands": 12000,
+      "strands_with_reads": 11974,
+      "version": "754f386cf689"
+    },
+    {
+      "bases": 1293192,
+      "cap": 2,
+      "decode_seconds": 11.7593337,
+      "decoder": "vote_and_polish",
+      "edits": 12890,
+      "exact": 5681,
+      "reads": 23934,
+      "strands": 12000,
+      "strands_with_reads": 11974,
+      "version": "754f386cf689"
+    },
+    {
+      "bases": 1293192,
+      "cap": 3,
+      "decode_seconds": 4.4,
+      "decoder": "bbs",
+      "edits": 1986,
+      "exact": 11460,
+      "reads": 35884,
+      "strands": 12000,
+      "strands_with_reads": 11974,
+      "version": "2690d13e2810"
+    },
+    {
+      "bases": 1293192,
+      "cap": 3,
+      "decode_seconds": 4.3966298,
+      "decoder": "vote",
+      "edits": 3786,
+      "exact": 9849,
+      "reads": 35884,
+      "strands": 12000,
+      "strands_with_reads": 11974,
+      "version": "754f386cf689"
+    },
+    {
+      "bases": 1293192,
+      "cap": 3,
+      "decode_seconds": 15.1468208,
+      "decoder": "vote_and_polish",
+      "edits": 3004,
+      "exact": 11539,
+      "reads": 35884,
+      "strands": 12000,
+      "strands_with_reads": 11974,
+      "version": "754f386cf689"
+    },
+    {
+      "bases": 1293192,
+      "cap": 5,
+      "decode_seconds": 12.2,
+      "decoder": "bbs",
+      "edits": 1277,
+      "exact": 11838,
+      "reads": 59753,
+      "strands": 12000,
+      "strands_with_reads": 11974,
+      "version": "2690d13e2810"
+    },
+    {
+      "bases": 1293192,
+      "cap": 5,
+      "decode_seconds": 6.6519601999999995,
+      "decoder": "vote",
+      "edits": 1939,
+      "exact": 11412,
+      "reads": 59753,
+      "strands": 12000,
+      "strands_with_reads": 11974,
+      "version": "754f386cf689"
+    },
+    {
+      "bases": 1293192,
+      "cap": 5,
+      "decode_seconds": 23.3439303,
+      "decoder": "vote_and_polish",
+      "edits": 2201,
+      "exact": 11843,
+      "reads": 59753,
+      "strands": 12000,
+      "strands_with_reads": 11974,
+      "version": "754f386cf689"
+    },
+    {
+      "bases": 1293192,
+      "cap": 10,
+      "decode_seconds": 18.0,
+      "decoder": "bbs",
+      "edits": 1008,
+      "exact": 11859,
+      "reads": 119310,
+      "strands": 12000,
+      "strands_with_reads": 11974,
+      "version": "2690d13e2810"
+    },
+    {
+      "bases": 1293192,
+      "cap": 10,
+      "decode_seconds": 9.3677672,
+      "decoder": "vote",
+      "edits": 1281,
+      "exact": 11729,
+      "reads": 119310,
+      "strands": 12000,
+      "strands_with_reads": 11974,
+      "version": "754f386cf689"
+    },
+    {
+      "bases": 1293192,
+      "cap": 10,
+      "decode_seconds": 42.3220335,
+      "decoder": "vote_and_polish",
+      "edits": 1669,
+      "exact": 11860,
+      "reads": 119310,
+      "strands": 12000,
+      "strands_with_reads": 11974,
+      "version": "754f386cf689"
+    },
+    {
+      "bases": 1293192,
+      "cap": 20,
+      "decode_seconds": 19.1,
+      "decoder": "bbs",
+      "edits": 743,
+      "exact": 11862,
+      "reads": 238027,
+      "strands": 12000,
+      "strands_with_reads": 11974,
+      "version": "2690d13e2810"
+    },
+    {
+      "bases": 1293192,
+      "cap": 20,
+      "decode_seconds": 16.0831495,
+      "decoder": "vote",
+      "edits": 1206,
+      "exact": 11838,
+      "reads": 238027,
+      "strands": 12000,
+      "strands_with_reads": 11974,
+      "version": "754f386cf689"
+    },
+    {
+      "bases": 1293192,
+      "cap": 20,
+      "decode_seconds": 85.1649927,
+      "decoder": "vote_and_polish",
+      "edits": 1106,
+      "exact": 11865,
+      "reads": 238027,
+      "strands": 12000,
+      "strands_with_reads": 11974,
+      "version": "754f386cf689"
+    }
+  ],
+  "seed": 2021,
+  "shared_16mers": 0.0002670250896057348
+}

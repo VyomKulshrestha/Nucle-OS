@@ -217,10 +217,24 @@ reads harder to assign: one that fits two strands equally well is left out.
 | LCRC, low-cost synthesis after accelerated ageing, Illumina | 11,745 | 268 | 60,574 | 5.3 | 1.40% | 0.06% |
 | Ageing series, Genscript, GC content free, not aged, first library | 12,472 | 110 | 1,065,745 | 86.2 | 2.00% | 0.05% |
 | Ageing series, Genscript, GC content free, not aged, second library | 12,472 | 137 | 925,708 | 75.0 | 2.38% | 0.05% |
+| Ageing series, Genscript, GC content free, aged 2 days | 12,472 | 112 | 976,908 | 79.0 | 2.30% | 0.05% |
+| Ageing series, Genscript, GC content free, aged 4 days | 12,472 | 104 | 1,080,941 | 87.4 | 2.56% | 0.05% |
+| Ageing series, Genscript, GC content free, aged 7 days | 12,472 | 103 | 1,078,351 | 87.2 | 2.75% | 0.05% |
 | Ageing series, Genscript, GC content 50%, not aged, first library | 12,402 | 0 | 1,169,935 | 94.3 | 2.57% | 0.03% |
 | Ageing series, Genscript, GC content 50%, not aged, second library | 12,402 | 0 | 1,137,014 | 91.7 | 2.58% | 0.03% |
+| Ageing series, Genscript, GC content 50%, aged 2 days | 12,402 | 0 | 1,045,913 | 84.3 | 2.72% | 0.03% |
+| Ageing series, Genscript, GC content 50%, aged 4 days | 12,402 | 2 | 1,059,902 | 85.5 | 3.06% | 0.03% |
+| Ageing series, Genscript, GC content 50%, aged 7 days | 12,402 | 0 | 1,123,976 | 90.6 | 2.92% | 0.03% |
 | Ageing series, Twist, GC content free, not aged, first library | 12,000 | 9 | 1,152,303 | 96.1 | 0.94% | 0.02% |
+| Ageing series, Twist, GC content free, not aged, second library | 12,000 | 12 | 1,245,240 | 103.9 | 0.96% | 0.02% |
+| Ageing series, Twist, GC content free, aged 2 days | 12,000 | 16 | 1,001,819 | 83.6 | 1.08% | 0.02% |
+| Ageing series, Twist, GC content free, aged 4 days | 12,000 | 17 | 975,999 | 81.4 | 1.03% | 0.02% |
+| Ageing series, Twist, GC content free, aged 7 days | 12,000 | 11 | 1,168,384 | 97.5 | 1.13% | 0.02% |
 | Ageing series, Twist, GC content 50%, not aged, first library | 12,000 | 13 | 962,070 | 80.3 | 0.89% | 0.03% |
+| Ageing series, Twist, GC content 50%, not aged, second library | 12,000 | 26 | 1,060,408 | 88.6 | 0.96% | 0.03% |
+| Ageing series, Twist, GC content 50%, aged 2 days | 12,000 | 18 | 1,105,138 | 92.2 | 1.09% | 0.03% |
+| Ageing series, Twist, GC content 50%, aged 4 days | 12,000 | 20 | 1,159,589 | 96.8 | 1.18% | 0.03% |
+| Ageing series, Twist, GC content 50%, aged 7 days | 12,000 | 23 | 1,126,402 | 94.0 | 1.15% | 0.03% |
 
 ### All reads, next to published figures
 
@@ -260,11 +274,11 @@ Recovered exactly, % of the strands with a read. All run here on the same reads.
 
 | Pool | NucleOS | BBS | CPL | ACOR | Trellis BMA |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 94.60 | 96.60 | 95.00 | 94.90 |  |
-| Clustered Nanopore Reads, MinION | 94.10 | 95.96 | 94.95 | 94.33 |  |
-| ERP173549, high fidelity, 1000 copies per strand | 99.74 | 99.79 | 99.58 | 96.24 |  |
-| ERP173549, low fidelity, 1000 copies per strand | 96.95 | 96.81 | 96.21 | 92.69 |  |
-| ERP173549, low fidelity, 5 copies per strand | 80.25 | 78.81 |  | 76.69 |  |
+| Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 94.60 | 96.60 (+0.81 to +3.18) | 95.00 | 94.90 |  |
+| Clustered Nanopore Reads, MinION | 94.10 | 95.96 (+1.48 to +2.24) | 94.95 | 94.33 |  |
+| ERP173549, high fidelity, 1000 copies per strand | 99.74 | 99.79 (-0.01 to +0.12) | 99.58 | 96.24 |  |
+| ERP173549, low fidelity, 1000 copies per strand | 96.95 | 96.81 (-0.35 to +0.07) | 96.21 | 92.69 |  |
+| ERP173549, low fidelity, 5 copies per strand | 80.25 | 78.81 (-1.82 to -1.05) |  | 76.69 |  |
 
 ### Head to head, at most 10 reads per strand
 
@@ -272,11 +286,11 @@ Recovered exactly, % of the strands with a read. All run here on the same reads.
 
 | Pool | NucleOS | BBS | CPL | ACOR | Trellis BMA |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 91.60 | 92.80 | 92.30 | 90.70 | 55.90 |
-| Clustered Nanopore Reads, MinION | 90.65 | 92.69 | 91.75 | 89.87 |  |
-| ERP173549, high fidelity, 1000 copies per strand | 99.73 | 99.78 | 99.57 | 95.00 |  |
-| ERP173549, low fidelity, 1000 copies per strand | 96.60 | 96.53 | 95.96 | 92.45 |  |
-| ERP173549, low fidelity, 5 copies per strand | 74.06 | 72.76 |  | 70.15 |  |
+| Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 91.60 | 92.80 (-0.25 to +2.65) | 92.30 | 90.70 | 55.90 |
+| Clustered Nanopore Reads, MinION | 90.65 | 92.69 (+1.55 to +2.54) | 91.75 | 89.87 |  |
+| ERP173549, high fidelity, 1000 copies per strand | 99.73 | 99.78 (-0.02 to +0.11) | 99.57 | 95.00 |  |
+| ERP173549, low fidelity, 1000 copies per strand | 96.60 | 96.53 (-0.31 to +0.17) | 95.96 | 92.45 |  |
+| ERP173549, low fidelity, 5 copies per strand | 74.06 | 72.76 (-1.78 to -0.82) |  | 70.15 |  |
 
 ### Head to head, at most 5 reads per strand
 
@@ -284,11 +298,11 @@ Recovered exactly, % of the strands with a read. All run here on the same reads.
 
 | Pool | NucleOS | BBS | CPL | ACOR | Trellis BMA |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 72.90 | 73.80 | 67.30 | 67.60 | 20.60 |
-| Clustered Nanopore Reads, MinION | 71.43 | 74.13 |  | 68.69 |  |
-| ERP173549, high fidelity, 1000 copies per strand | 99.63 | 99.76 | 99.04 | 94.94 |  |
-| ERP173549, low fidelity, 1000 copies per strand | 95.01 | 94.18 | 88.48 | 90.44 |  |
-| ERP173549, low fidelity, 5 copies per strand | 66.70 | 64.13 |  | 61.00 |  |
+| Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 72.90 | 73.80 (-1.64 to +3.43) | 67.30 | 67.60 | 20.60 |
+| Clustered Nanopore Reads, MinION | 71.43 | 74.13 (+1.86 to +3.53) |  | 68.69 |  |
+| ERP173549, high fidelity, 1000 copies per strand | 99.63 | 99.76 (+0.04 to +0.21) | 99.04 | 94.94 |  |
+| ERP173549, low fidelity, 1000 copies per strand | 95.01 | 94.18 (-1.17 to -0.48) | 88.48 | 90.44 |  |
+| ERP173549, low fidelity, 5 copies per strand | 66.70 | 64.13 (-3.08 to -2.07) |  | 61.00 |  |
 
 ### Head to head, at most 3 reads per strand
 
@@ -296,23 +310,60 @@ Recovered exactly, % of the strands with a read. All run here on the same reads.
 
 | Pool | NucleOS | BBS | CPL | ACOR | Trellis BMA |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 32.50 | 36.40 | 1.00 | 31.10 | 3.00 |
-| Clustered Nanopore Reads, MinION | 31.93 | 37.52 |  | 32.39 |  |
-| ERP173549, high fidelity, 1000 copies per strand | 99.22 | 99.46 | 85.48 | 94.67 |  |
-| ERP173549, low fidelity, 1000 copies per strand | 86.72 | 83.00 | 11.86 | 77.60 |  |
-| ERP173549, low fidelity, 5 copies per strand | 55.16 | 52.90 |  | 49.42 |  |
+| Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 32.50 | 36.40 (+1.08 to +6.70) | 1.00 | 31.10 | 3.00 |
+| Clustered Nanopore Reads, MinION | 31.93 | 37.52 (+4.69 to +6.49) |  | 32.39 |  |
+| ERP173549, high fidelity, 1000 copies per strand | 99.22 | 99.46 (+0.12 to +0.34) | 85.48 | 94.67 |  |
+| ERP173549, low fidelity, 1000 copies per strand | 86.72 | 83.00 (-4.30 to -3.14) | 11.86 | 77.60 |  |
+| ERP173549, low fidelity, 5 copies per strand | 55.16 | 52.90 (-2.79 to -1.75) |  | 49.42 |  |
 
-### NucleOS and BBS on every pool
+### NucleOS and BBS on all 41 pools
 
 NucleOS / BBS, in the same form as above.
 
 | Pool | 3 reads | 5 reads | 10 reads | all reads |
 | --- | ---: | ---: | ---: | ---: |
-| Clustered Nanopore Reads, MinION | 31.93 / 37.52 | 71.43 / 74.13 | 90.65 / 92.69 | 94.10 / 95.96 |
-| ERP173549, high fidelity, 1000 copies per strand | 99.22 / 99.46 | 99.63 / 99.76 | 99.73 / 99.78 | 99.74 / 99.79 |
-| ERP173549, high fidelity, 2 copies per strand | 93.21 / 93.73 | 94.35 / 94.69 | 95.29 / 95.58 | 96.12 / 96.27 |
-| ERP173549, low fidelity, 1000 copies per strand | 86.72 / 83.00 | 95.01 / 94.18 | 96.60 / 96.53 | 96.95 / 96.81 |
-| ERP173549, low fidelity, 5 copies per strand | 55.16 / 52.90 | 66.70 / 64.13 | 74.06 / 72.76 | 80.25 / 78.81 |
+| Clustered Nanopore Reads, MinION | 31.93 / **37.52** (+4.69 to +6.49) | 71.43 / **74.13** (+1.86 to +3.53) | 90.65 / **92.69** (+1.55 to +2.54) | 94.10 / **95.96** (+1.48 to +2.24) |
+| ERP173549, high fidelity, 1000 copies per strand | 99.22 / **99.46** (+0.12 to +0.34) | 99.63 / **99.76** (+0.04 to +0.21) | 99.73 / 99.78 (-0.02 to +0.11) | 99.74 / 99.79 (-0.01 to +0.12) |
+| ERP173549, high fidelity, 25 copies per strand | 97.62 / **98.13** (+0.35 to +0.67) | 98.73 / **99.04** (+0.19 to +0.43) | 99.29 / **99.46** (+0.07 to +0.27) | 99.43 / **99.53** (+0.04 to +0.18) |
+| ERP173549, high fidelity, 10 copies per strand | 95.17 / **95.90** (+0.55 to +0.91) | 97.33 / **97.73** (+0.26 to +0.54) | 98.19 / **98.58** (+0.25 to +0.54) | 98.71 / **98.98** (+0.15 to +0.38) |
+| ERP173549, high fidelity, 5 copies per strand | 93.75 / **94.14** (+0.25 to +0.54) | 95.53 / **95.82** (+0.17 to +0.39) | 96.75 / 96.78 (-0.13 to +0.18) | 97.34 / **97.55** (+0.10 to +0.31) |
+| ERP173549, high fidelity, 2 copies per strand | 93.21 / **93.73** (+0.37 to +0.67) | 94.35 / **94.69** (+0.21 to +0.46) | 95.29 / **95.58** (+0.12 to +0.45) | 96.12 / **96.27** (+0.04 to +0.27) |
+| ERP173549, low fidelity, 1000 copies per strand | **86.72** / 83.00 (-4.30 to -3.14) | **95.01** / 94.18 (-1.17 to -0.48) | 96.60 / 96.53 (-0.31 to +0.17) | 96.95 / 96.81 (-0.35 to +0.07) |
+| ERP173549, low fidelity, 50 copies per strand | **72.74** / 68.78 (-4.53 to -3.39) | **84.23** / 82.38 (-2.29 to -1.41) | 88.88 / 88.85 (-0.37 to +0.31) | 90.60 / 90.76 (-0.14 to +0.45) |
+| ERP173549, low fidelity, 25 copies per strand | **71.51** / 68.07 (-4.00 to -2.88) | **83.04** / 81.14 (-2.33 to -1.47) | 87.61 / 87.81 (-0.15 to +0.56) | 89.69 / **90.21** (+0.23 to +0.81) |
+| ERP173549, low fidelity, 10 copies per strand | **58.56** / 56.66 (-2.44 to -1.35) | **71.47** / 69.38 (-2.59 to -1.60) | 77.97 / 77.61 (-0.83 to +0.10) | **83.36** / 82.87 (-0.88 to -0.10) |
+| ERP173549, low fidelity, 5 copies per strand | **55.16** / 52.90 (-2.79 to -1.75) | **66.70** / 64.13 (-3.08 to -2.07) | **74.06** / 72.76 (-1.78 to -0.82) | **80.25** / 78.81 (-1.82 to -1.05) |
+| DNA-MGC+ in vitro, six codecs, Illumina | **97.19** / 96.79 (-0.55 to -0.23) | **98.64** / 98.49 (-0.25 to -0.06) | **98.84** / 98.72 (-0.21 to -0.03) | **98.90** / 98.74 (-0.24 to -0.08) |
+| DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, super-accurate calls | 90.06 / 90.41 (-0.14 to +0.84) | 98.36 / 98.19 (-0.37 to +0.03) | 99.02 / 98.91 (-0.23 to +0.01) | **99.07** / 98.91 (-0.28 to -0.05) |
+| DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, high-accuracy calls | 79.37 / **81.88** (+1.83 to +3.18) | 96.66 / **97.02** (+0.06 to +0.65) | 98.64 / 98.64 (-0.13 to +0.13) | 98.76 / 98.66 (-0.22 to +0.03) |
+| DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, fast calls | 17.45 / **18.69** (+0.52 to +1.96) | 56.04 / 56.27 (-0.65 to +1.12) | 86.02 / **88.26** (+1.67 to +2.82) | 93.49 / **94.72** (+0.89 to +1.57) |
+| LCRC, high-fidelity synthesis, Illumina | 99.71 / 99.68 (-0.07 to +0.02) | 99.86 / 99.86 (-0.03 to +0.05) | 99.90 / 99.91 (-0.02 to +0.04) | 99.90 / 99.91 (-0.02 to +0.04) |
+| LCRC, high-fidelity synthesis, MinION, fast calls | 12.80 / **14.99** (+1.56 to +2.83) | 42.92 / **46.02** (+2.24 to +3.97) | 67.41 / **71.65** (+3.50 to +4.97) | 70.83 / **75.13** (+3.61 to +5.00) |
+| LCRC, high-fidelity synthesis, MinION, fast calls, real-time run | 4.74 / **5.27** (+0.09 to +0.97) | 15.37 / **16.44** (+0.43 to +1.70) | 20.51 / **22.38** (+1.23 to +2.52) | 20.74 / **22.66** (+1.28 to +2.56) |
+| LCRC, low-cost synthesis, Illumina | 98.10 / 98.03 (-0.25 to +0.12) | 99.38 / 99.30 (-0.16 to +0.01) | **99.47** / 99.39 (-0.16 to -0.01) | **99.51** / 99.40 (-0.18 to -0.03) |
+| LCRC, low-cost synthesis, MinION, super-accurate calls | 90.29 / **93.47** (+2.70 to +3.66) | 98.93 / **99.31** (+0.23 to +0.54) | 99.69 / 99.74 (-0.01 to +0.12) | 99.72 / 99.75 (-0.03 to +0.09) |
+| LCRC, low-cost synthesis after accelerated ageing, Illumina | 85.29 / **85.82** (+0.05 to +0.99) | 88.55 / **89.00** (+0.09 to +0.81) | 88.66 / **89.13** (+0.12 to +0.84) | 88.66 / **89.13** (+0.12 to +0.84) |
+| Ageing series, Genscript, GC content free, not aged, first library | **85.28** / 80.21 (-5.67 to -4.48) | **94.85** / 93.10 (-2.04 to -1.45) | **95.75** / 95.08 (-0.86 to -0.46) | **96.54** / 95.63 (-1.13 to -0.68) |
+| Ageing series, Genscript, GC content free, not aged, second library | **82.42** / 74.48 (-8.60 to -7.29) | **93.34** / 91.11 (-2.57 to -1.88) | **94.47** / 93.81 (-0.90 to -0.43) | **95.31** / 94.41 (-1.16 to -0.66) |
+| Ageing series, Genscript, GC content free, aged 2 days | **82.44** / 75.05 (-8.05 to -6.73) | **93.83** / 91.76 (-2.41 to -1.75) | **94.85** / 94.30 (-0.77 to -0.33) | **95.65** / 94.79 (-1.10 to -0.61) |
+| Ageing series, Genscript, GC content free, aged 4 days | **81.41** / 72.73 (-9.37 to -8.00) | **93.93** / 91.21 (-3.06 to -2.37) | **95.39** / 94.59 (-1.01 to -0.59) | **96.34** / 95.36 (-1.21 to -0.75) |
+| Ageing series, Genscript, GC content free, aged 7 days | **80.44** / 71.61 (-9.54 to -8.13) | **93.86** / 91.00 (-3.21 to -2.49) | **95.22** / 94.42 (-1.02 to -0.58) | **96.09** / 95.15 (-1.17 to -0.70) |
+| Ageing series, Genscript, GC content 50%, not aged, first library | **85.02** / 77.20 (-8.47 to -7.17) | **97.05** / 94.82 (-2.53 to -1.94) | **98.17** / 97.93 (-0.35 to -0.13) | **99.28** / 98.82 (-0.61 to -0.31) |
+| Ageing series, Genscript, GC content 50%, not aged, second library | **84.65** / 76.90 (-8.41 to -7.08) | **96.76** / 94.50 (-2.56 to -1.96) | **97.96** / 97.61 (-0.47 to -0.23) | **99.08** / 98.39 (-0.86 to -0.53) |
+| Ageing series, Genscript, GC content 50%, aged 2 days | **83.51** / 74.93 (-9.26 to -7.89) | **96.75** / 94.36 (-2.69 to -2.08) | **98.13** / 97.73 (-0.53 to -0.26) | **99.12** / 98.49 (-0.80 to -0.46) |
+| Ageing series, Genscript, GC content 50%, aged 4 days | **81.15** / 71.98 (-9.88 to -8.46) | **96.21** / 93.31 (-3.26 to -2.53) | **98.34** / 97.74 (-0.76 to -0.43) | **99.40** / 98.63 (-0.94 to -0.59) |
+| Ageing series, Genscript, GC content 50%, aged 7 days | **81.41** / 72.75 (-9.38 to -7.96) | **96.65** / 93.79 (-3.20 to -2.51) | **98.14** / 97.85 (-0.42 to -0.16) | **99.18** / 98.69 (-0.65 to -0.32) |
+| Ageing series, Twist, GC content free, not aged, first library | **96.66** / 95.79 (-1.13 to -0.62) | 98.97 / 98.92 (-0.13 to +0.03) | 99.08 / 99.12 (-0.01 to +0.08) | **99.53** / 99.32 (-0.32 to -0.11) |
+| Ageing series, Twist, GC content free, not aged, second library | **96.15** / 95.60 (-0.78 to -0.30) | 98.78 / 98.70 (-0.17 to +0.01) | 99.04 / 99.07 (-0.03 to +0.10) | **99.51** / 99.31 (-0.30 to -0.10) |
+| Ageing series, Twist, GC content free, aged 2 days | **96.26** / 95.05 (-1.47 to -0.95) | **98.85** / 98.73 (-0.22 to -0.01) | 99.07 / 99.06 (-0.07 to +0.04) | **99.57** / 99.23 (-0.46 to -0.22) |
+| Ageing series, Twist, GC content free, aged 4 days | **96.19** / 95.42 (-1.03 to -0.51) | **98.87** / 98.66 (-0.30 to -0.10) | 99.09 / 99.03 (-0.12 to +0.00) | **99.45** / 99.25 (-0.30 to -0.10) |
+| Ageing series, Twist, GC content free, aged 7 days | **95.80** / 94.39 (-1.70 to -1.12) | **98.83** / 98.68 (-0.25 to -0.05) | 99.02 / 99.00 (-0.08 to +0.03) | **99.39** / 99.24 (-0.25 to -0.05) |
+| Ageing series, Twist, GC content 50%, not aged, first library | 96.59 / 96.45 (-0.34 to +0.05) | 98.87 / 98.85 (-0.09 to +0.05) | 99.02 / 99.04 (-0.05 to +0.08) | 99.29 / 99.24 (-0.13 to +0.03) |
+| Ageing series, Twist, GC content 50%, not aged, second library | **96.37** / 95.71 (-0.89 to -0.43) | 98.91 / 98.86 (-0.13 to +0.04) | 99.05 / 99.04 (-0.05 to +0.03) | **99.39** / 99.19 (-0.29 to -0.11) |
+| Ageing series, Twist, GC content 50%, aged 2 days | **96.24** / 95.19 (-1.31 to -0.79) | **98.78** / 98.60 (-0.27 to -0.10) | 98.94 / 98.91 (-0.07 to +0.00) | **99.40** / 99.14 (-0.37 to -0.15) |
+| Ageing series, Twist, GC content 50%, aged 4 days | **96.09** / 94.77 (-1.58 to -1.04) | **98.75** / 98.57 (-0.28 to -0.07) | 98.96 / 98.91 (-0.10 to +0.02) | **99.47** / 99.23 (-0.34 to -0.13) |
+| Ageing series, Twist, GC content 50%, aged 7 days | **95.59** / 94.83 (-1.04 to -0.48) | **98.82** / 98.65 (-0.27 to -0.08) | 99.04 / 99.01 (-0.08 to +0.03) | **99.47** / 99.27 (-0.29 to -0.09) |
+| **Pools ahead beyond chance** | 25 / 12 | 22 / 11 | 13 / 8 | 24 / 10 |
 
 ### NucleOS by reads per strand
 
@@ -345,10 +396,24 @@ Vote + length-aware polish. Recovered exactly, % of the strands with a read:
 | LCRC, low-cost synthesis after accelerated ageing, Illumina | 32.94 | 48.84 | 85.29 | 88.55 | 88.66 | 88.66 | 88.66 |
 | Ageing series, Genscript, GC content free, not aged, first library | 19.75 | 38.16 | 85.28 | 94.85 | 95.75 | 95.89 | 96.54 |
 | Ageing series, Genscript, GC content free, not aged, second library | 16.04 | 31.73 | 82.42 | 93.34 | 94.47 | 94.77 | 95.31 |
+| Ageing series, Genscript, GC content free, aged 2 days | 15.87 | 31.42 | 82.44 | 93.83 | 94.85 | 95.09 | 95.65 |
+| Ageing series, Genscript, GC content free, aged 4 days | 13.85 | 28.35 | 81.41 | 93.93 | 95.39 | 95.73 | 96.34 |
+| Ageing series, Genscript, GC content free, aged 7 days | 13.20 | 27.64 | 80.44 | 93.86 | 95.22 | 95.50 | 96.09 |
 | Ageing series, Genscript, GC content 50%, not aged, first library | 14.36 | 33.77 | 85.02 | 97.05 | 98.17 | 98.40 | 99.28 |
 | Ageing series, Genscript, GC content 50%, not aged, second library | 13.98 | 32.22 | 84.65 | 96.76 | 97.96 | 98.27 | 99.08 |
+| Ageing series, Genscript, GC content 50%, aged 2 days | 13.23 | 30.55 | 83.51 | 96.75 | 98.13 | 98.34 | 99.12 |
+| Ageing series, Genscript, GC content 50%, aged 4 days | 11.39 | 28.16 | 81.15 | 96.21 | 98.34 | 98.82 | 99.40 |
+| Ageing series, Genscript, GC content 50%, aged 7 days | 11.34 | 27.25 | 81.41 | 96.65 | 98.14 | 98.38 | 99.18 |
 | Ageing series, Twist, GC content free, not aged, first library | 49.32 | 52.09 | 96.66 | 98.97 | 99.08 | 99.16 | 99.53 |
+| Ageing series, Twist, GC content free, not aged, second library | 45.35 | 46.91 | 96.15 | 98.78 | 99.04 | 99.13 | 99.51 |
+| Ageing series, Twist, GC content free, aged 2 days | 43.83 | 46.30 | 96.26 | 98.85 | 99.07 | 99.17 | 99.57 |
+| Ageing series, Twist, GC content free, aged 4 days | 41.84 | 43.50 | 96.19 | 98.87 | 99.09 | 99.19 | 99.45 |
+| Ageing series, Twist, GC content free, aged 7 days | 41.24 | 43.66 | 95.80 | 98.83 | 99.02 | 99.10 | 99.39 |
 | Ageing series, Twist, GC content 50%, not aged, first library | 48.79 | 51.14 | 96.59 | 98.87 | 99.02 | 99.08 | 99.29 |
+| Ageing series, Twist, GC content 50%, not aged, second library | 45.14 | 47.44 | 96.37 | 98.91 | 99.05 | 99.09 | 99.39 |
+| Ageing series, Twist, GC content 50%, aged 2 days | 43.70 | 45.73 | 96.24 | 98.78 | 98.94 | 98.97 | 99.40 |
+| Ageing series, Twist, GC content 50%, aged 4 days | 40.56 | 42.90 | 96.09 | 98.75 | 98.96 | 98.96 | 99.47 |
+| Ageing series, Twist, GC content 50%, aged 7 days | 40.08 | 41.75 | 95.59 | 98.82 | 99.04 | 99.13 | 99.47 |
 
 Recovered exactly, % of all strands designed:
 
@@ -379,10 +444,24 @@ Recovered exactly, % of all strands designed:
 | LCRC, low-cost synthesis after accelerated ageing, Illumina | 32.18 | 47.72 | 83.35 | 86.53 | 86.63 | 86.63 | 86.63 |
 | Ageing series, Genscript, GC content free, not aged, first library | 19.57 | 37.82 | 84.53 | 94.01 | 94.90 | 95.04 | 95.69 |
 | Ageing series, Genscript, GC content free, not aged, second library | 15.86 | 31.38 | 81.52 | 92.31 | 93.43 | 93.73 | 94.27 |
+| Ageing series, Genscript, GC content free, aged 2 days | 15.72 | 31.13 | 81.70 | 92.99 | 93.99 | 94.24 | 94.79 |
+| Ageing series, Genscript, GC content free, aged 4 days | 13.73 | 28.11 | 80.73 | 93.14 | 94.60 | 94.93 | 95.53 |
+| Ageing series, Genscript, GC content free, aged 7 days | 13.09 | 27.41 | 79.78 | 93.08 | 94.44 | 94.72 | 95.29 |
 | Ageing series, Genscript, GC content 50%, not aged, first library | 14.36 | 33.77 | 85.02 | 97.05 | 98.17 | 98.40 | 99.28 |
 | Ageing series, Genscript, GC content 50%, not aged, second library | 13.98 | 32.22 | 84.65 | 96.76 | 97.96 | 98.27 | 99.08 |
+| Ageing series, Genscript, GC content 50%, aged 2 days | 13.23 | 30.55 | 83.51 | 96.75 | 98.13 | 98.34 | 99.12 |
+| Ageing series, Genscript, GC content 50%, aged 4 days | 11.39 | 28.16 | 81.13 | 96.19 | 98.32 | 98.81 | 99.38 |
+| Ageing series, Genscript, GC content 50%, aged 7 days | 11.34 | 27.25 | 81.41 | 96.65 | 98.14 | 98.38 | 99.18 |
 | Ageing series, Twist, GC content free, not aged, first library | 49.28 | 52.05 | 96.59 | 98.89 | 99.01 | 99.08 | 99.46 |
+| Ageing series, Twist, GC content free, not aged, second library | 45.30 | 46.87 | 96.05 | 98.68 | 98.94 | 99.03 | 99.41 |
+| Ageing series, Twist, GC content free, aged 2 days | 43.77 | 46.23 | 96.13 | 98.72 | 98.94 | 99.03 | 99.44 |
+| Ageing series, Twist, GC content free, aged 4 days | 41.78 | 43.44 | 96.05 | 98.72 | 98.95 | 99.05 | 99.31 |
+| Ageing series, Twist, GC content free, aged 7 days | 41.20 | 43.62 | 95.71 | 98.74 | 98.93 | 99.01 | 99.30 |
 | Ageing series, Twist, GC content 50%, not aged, first library | 48.73 | 51.08 | 96.48 | 98.76 | 98.92 | 98.97 | 99.18 |
+| Ageing series, Twist, GC content 50%, not aged, second library | 45.04 | 47.34 | 96.16 | 98.69 | 98.83 | 98.88 | 99.17 |
+| Ageing series, Twist, GC content 50%, aged 2 days | 43.63 | 45.66 | 96.10 | 98.63 | 98.79 | 98.82 | 99.25 |
+| Ageing series, Twist, GC content 50%, aged 4 days | 40.49 | 42.83 | 95.92 | 98.58 | 98.79 | 98.80 | 99.30 |
+| Ageing series, Twist, GC content 50%, aged 7 days | 40.00 | 41.67 | 95.41 | 98.63 | 98.85 | 98.94 | 99.28 |
 
 <details><summary>Errors left, % of bases</summary>
 
@@ -413,10 +492,24 @@ Recovered exactly, % of all strands designed:
 | LCRC, low-cost synthesis after accelerated ageing, Illumina | 1.430 | 0.964 | 0.262 | 0.223 | 0.223 | 0.223 | 0.223 |
 | Ageing series, Genscript, GC content free, not aged, first library | 2.459 | 1.418 | 0.452 | 0.268 | 0.206 | 0.168 | 0.122 |
 | Ageing series, Genscript, GC content free, not aged, second library | 2.792 | 1.560 | 0.415 | 0.228 | 0.190 | 0.156 | 0.133 |
+| Ageing series, Genscript, GC content free, aged 2 days | 2.764 | 1.698 | 0.511 | 0.296 | 0.244 | 0.206 | 0.167 |
+| Ageing series, Genscript, GC content free, aged 4 days | 2.946 | 1.715 | 0.443 | 0.233 | 0.179 | 0.148 | 0.113 |
+| Ageing series, Genscript, GC content free, aged 7 days | 3.161 | 1.911 | 0.479 | 0.241 | 0.183 | 0.161 | 0.135 |
 | Ageing series, Genscript, GC content 50%, not aged, first library | 2.769 | 1.538 | 0.430 | 0.216 | 0.130 | 0.090 | 0.029 |
 | Ageing series, Genscript, GC content 50%, not aged, second library | 2.737 | 1.563 | 0.417 | 0.199 | 0.126 | 0.092 | 0.034 |
+| Ageing series, Genscript, GC content 50%, aged 2 days | 2.868 | 1.675 | 0.429 | 0.194 | 0.122 | 0.095 | 0.043 |
+| Ageing series, Genscript, GC content 50%, aged 4 days | 3.236 | 1.839 | 0.395 | 0.134 | 0.072 | 0.036 | 0.016 |
+| Ageing series, Genscript, GC content 50%, aged 7 days | 3.135 | 1.897 | 0.477 | 0.197 | 0.116 | 0.087 | 0.035 |
 | Ageing series, Twist, GC content free, not aged, first library | 0.926 | 0.812 | 0.133 | 0.102 | 0.093 | 0.070 | 0.026 |
+| Ageing series, Twist, GC content free, not aged, second library | 0.989 | 1.017 | 0.228 | 0.171 | 0.122 | 0.083 | 0.035 |
+| Ageing series, Twist, GC content free, aged 2 days | 1.091 | 0.937 | 0.136 | 0.100 | 0.077 | 0.052 | 0.024 |
+| Ageing series, Twist, GC content free, aged 4 days | 1.044 | 1.048 | 0.211 | 0.149 | 0.103 | 0.075 | 0.042 |
+| Ageing series, Twist, GC content free, aged 7 days | 1.128 | 0.984 | 0.137 | 0.095 | 0.085 | 0.066 | 0.030 |
 | Ageing series, Twist, GC content 50%, not aged, first library | 0.905 | 0.924 | 0.233 | 0.181 | 0.123 | 0.099 | 0.056 |
+| Ageing series, Twist, GC content 50%, not aged, second library | 0.965 | 0.997 | 0.232 | 0.170 | 0.129 | 0.086 | 0.051 |
+| Ageing series, Twist, GC content 50%, aged 2 days | 1.070 | 0.914 | 0.144 | 0.116 | 0.095 | 0.087 | 0.027 |
+| Ageing series, Twist, GC content 50%, aged 4 days | 1.165 | 1.025 | 0.150 | 0.117 | 0.098 | 0.088 | 0.027 |
+| Ageing series, Twist, GC content 50%, aged 7 days | 1.176 | 1.195 | 0.244 | 0.174 | 0.126 | 0.088 | 0.033 |
 
 </details>
 
@@ -449,10 +542,24 @@ Recovered exactly, % of all strands designed:
 | LCRC, low-cost synthesis after accelerated ageing, Illumina | 32.94 | 42.21 | 75.69 | 83.65 | 84.73 | 84.75 | 84.75 |
 | Ageing series, Genscript, GC content free, not aged, first library | 19.75 | 34.78 | 70.87 | 91.51 | 94.78 | 94.99 | 95.03 |
 | Ageing series, Genscript, GC content free, not aged, second library | 16.04 | 28.16 | 67.69 | 89.34 | 92.78 | 92.98 | 93.02 |
+| Ageing series, Genscript, GC content free, aged 2 days | 15.87 | 28.37 | 67.10 | 89.55 | 93.69 | 94.02 | 94.10 |
+| Ageing series, Genscript, GC content free, aged 4 days | 13.85 | 24.91 | 66.73 | 89.57 | 93.87 | 94.19 | 94.24 |
+| Ageing series, Genscript, GC content free, aged 7 days | 13.20 | 24.74 | 65.15 | 89.65 | 93.74 | 94.02 | 94.00 |
 | Ageing series, Genscript, GC content 50%, not aged, first library | 14.36 | 29.86 | 66.96 | 92.96 | 97.45 | 98.19 | 98.28 |
 | Ageing series, Genscript, GC content 50%, not aged, second library | 13.98 | 28.41 | 66.45 | 92.63 | 97.24 | 97.92 | 98.21 |
+| Ageing series, Genscript, GC content 50%, aged 2 days | 13.23 | 26.88 | 65.51 | 92.56 | 97.35 | 98.01 | 98.18 |
+| Ageing series, Genscript, GC content 50%, aged 4 days | 11.39 | 24.25 | 62.99 | 90.32 | 96.31 | 97.49 | 97.62 |
+| Ageing series, Genscript, GC content 50%, aged 7 days | 11.34 | 23.86 | 62.68 | 91.99 | 97.31 | 97.98 | 98.29 |
 | Ageing series, Twist, GC content free, not aged, first library | 49.32 | 47.64 | 94.43 | 96.58 | 98.62 | 98.85 | 99.05 |
+| Ageing series, Twist, GC content free, not aged, second library | 45.35 | 43.77 | 82.99 | 95.70 | 98.14 | 98.86 | 99.25 |
+| Ageing series, Twist, GC content free, aged 2 days | 43.83 | 41.85 | 93.83 | 96.39 | 98.46 | 98.81 | 98.96 |
+| Ageing series, Twist, GC content free, aged 4 days | 41.84 | 40.62 | 82.44 | 95.48 | 98.23 | 98.97 | 99.30 |
+| Ageing series, Twist, GC content free, aged 7 days | 41.24 | 39.29 | 93.34 | 96.41 | 98.35 | 98.71 | 98.94 |
 | Ageing series, Twist, GC content 50%, not aged, first library | 48.79 | 46.88 | 82.69 | 95.39 | 98.16 | 98.89 | 99.10 |
+| Ageing series, Twist, GC content 50%, not aged, second library | 45.14 | 43.71 | 82.25 | 95.31 | 97.95 | 98.86 | 99.21 |
+| Ageing series, Twist, GC content 50%, aged 2 days | 43.70 | 42.03 | 94.32 | 97.05 | 98.51 | 98.69 | 98.82 |
+| Ageing series, Twist, GC content 50%, aged 4 days | 40.56 | 38.87 | 93.77 | 96.84 | 98.51 | 98.66 | 98.86 |
+| Ageing series, Twist, GC content 50%, aged 7 days | 40.08 | 38.43 | 80.67 | 94.75 | 97.95 | 98.82 | 99.25 |
 
 </details>
 

@@ -139,7 +139,10 @@ def tables():
             body.append([label, *cells])
     if body:
         header = ["Pool", "3 reads", "5 reads", "10 reads", "all reads"]
-        out += ["### NucleOS and BBS on every pool", "NucleOS / BBS, in the same form as above.", table(header, body)]
+        both = [row for _, _, row in data if ("bbs", None) in row["scores"]]
+        tally = [[sum(ahead_of_all(row, (POLISH, "bbs"), cap) == d for row in both) for d in (POLISH, "bbs")] for cap in caps]
+        body.append(["**Pools ahead beyond chance**"] + [f"{ours} / {theirs}" for ours, theirs in tally])
+        out += [f"### NucleOS and BBS on all {len(both)} pools", "NucleOS / BBS, in the same form as above.", table(header, body)]
 
     def folded(title, text):
         return f"<details><summary>{title}</summary>\n\n{text}\n\n</details>"
