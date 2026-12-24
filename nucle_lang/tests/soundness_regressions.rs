@@ -1287,3 +1287,15 @@ fn a_test_can_call_a_function_from_a_loop_over_files() {
     assert_eq!(all_three(&under).0, ["E-FN-EFFECT-ARG-MISMATCH"]);
 }
 
+/// A `match` on a pool that passed for an enum ran no arm, and the name the
+/// arms would have given a closure to was then a function's.
+#[test]
+fn a_value_of_another_type_is_not_returned() {
+    for value in ["archive", "simulate archive under Illumina", "retrieve from archive"] {
+        for gives in [format!("fn bogus() returns E {{ let k: E = {value} }}\n"), format!("let bogus: Fn() -> E = fn() -> E {{ let k: E = {value} }}\n"), format!("fn bogus() returns E {{ let k: E = E::A\n let k: E = {value} }}\n")] {
+            let src = format!("{POOL}{HELD}enum E {{ A }}\nfn act() returns Void {{ delete \"a.txt\" from archive confirm physical_key }}\n{gives}fn call(act: Fn() -> Void confirm hardware) returns Void {{ let u: Void = act() }}\nlet nop: Fn() -> Void = fn() -> Void {{ }}\nlet t: Void = call(match bogus() {{ A => nop }})\n");
+            assert!(!all_three(&src).0.is_empty(), "{src}");
+        }
+    }
+}
+

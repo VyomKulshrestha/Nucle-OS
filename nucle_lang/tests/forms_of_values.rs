@@ -330,3 +330,67 @@ fn every_accepted_form_runs() {
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(ran > 100, "only {ran} programs ran");
 }
+
+/// Any value under the type of any other, in every place it can go: refused, or
+/// what runs meets no value it did not expect. The checker of effects goes by
+/// what a type says, so a name that holds something else is a way past it.
+#[test]
+fn a_value_under_the_type_of_another_is_refused_or_does_no_harm() {
+    let dir = std::env::temp_dir().join(format!("nucle_mistaken_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), b"alpha").unwrap();
+    // What comes out is put to use, beside functions with the names it gets.
+    let uses = |ty: &str| match ty {
+        "Str" | "File" => "let u: Void = says(x)".to_string(),
+        "Job" => "let u: Void = match x { Named(quiet) => says(quiet), Kept(r) => quiet(), Idle => quiet() }".to_string(),
+        "Task" => "let u: Void = match x { Free(wipes) => wipes(), Held(wipes) => wipes(), Wipe(wipes) => wipes(), None => quiet() }".to_string(),
+        "Side" => "let u: Void = match x { Left => quiet(), Right => quiet() }".to_string(),
+        ty if ty.starts_with("Fn() -> Void") => "let u: Void = x()".to_string(),
+        ty if ty.starts_with("Result<Fn() -> Void") => "let u: Void = match x { Ok(wipes) => wipes(), Err(why) => says(why) }".to_string(),
+        ty if ty.starts_with("Result<") => "let u: Void = match x { Ok(f) => quiet(), Err(why) => says(why) }".to_string(),
+        _ => String::new(),
+    };
+    let own = "fn wipes() returns Void { delete \"a.txt\" from hot confirm physical_key }\nfn says(s: Str) returns Void { }\nstore \"a.txt\" into hot\n";
+    let types: Vec<Type> = types().into_iter().filter(|t| !t.ty.contains("<P>")).collect();
+    let mut programs = Vec::new();
+    for Type { ty, .. } in &types {
+        let uses = uses(ty);
+        for (kind, value) in types.iter().filter(|other| other.ty != *ty).flat_map(|other| &other.values) {
+            let mut add = |place, needs: String, body: String| programs.push(Program { row: format!("{ty} given {kind}: {value}"), place, source: format!("{PRELUDE}{own}{needs}{body}") });
+            add("let", String::new(), format!("let x: {ty} = {value}\n{uses}\n"));
+            add("name", String::new(), format!("fn run() returns Void {{\n    let a: {ty} = {value}\n    let x: {ty} = a\n    {uses}\n}}\nlet ran: Void = run()\n"));
+            add("return", String::new(), format!("fn gives() returns {ty} {{\n    let k: {ty} = {value}\n}}\nlet x: {ty} = gives()\n{uses}\n"));
+            add("closure_return", String::new(), format!("let gives: Fn() -> {ty} = fn() -> {ty} {{\n    let k: {ty} = {value}\n}}\nlet x: {ty} = gives()\n{uses}\n"));
+            add("argument", format!("fn take(x: {ty}) returns Void {{\n    {uses}\n}}\n"), format!("let done: Void = take({value})\n"));
+            add("payload", format!("enum Full {{ With({ty}), Empty }}\nfn take(x: {ty}) returns Void {{\n    {uses}\n}}\n"), format!("let v: Full = Full::With({value})\nlet u: Void = match v {{ With(x) => take(x), Empty => quiet() }}\n"));
+            add("ok", format!("fn take(x: {ty}) returns Void {{\n    {uses}\n}}\n"), format!("let v: Result<{ty}, Str> = Ok({value})\nlet u: Void = match v {{ Ok(x) => take(x), Err(why) => quiet() }}\n"));
+            add("arm", String::new(), format!("let side: Side = Side::Left\nlet x: {ty} = match side {{ Left => {value}, Right => {value} }}\n{uses}\n"));
+        }
+    }
+    let spare = NucleOS::new(1);
+    let found = each(&programs, |Program { row, place, source }| {
+        let mut plan = compile(source).ok()?;
+        let mut os = NucleOS::new(1);
+        os.primers = spare.primers.clone();
+        let _ = execute_program(&mut os, &mut plan, &dir);
+        let trace = take_run_trace();
+        // Some mismatches are warnings, as 1.0 took them, and leave nothing to
+        // go wrong: a value for a `Void` parameter, which is lost, and a name
+        // for what `retrieve` gives or for a pool of another profile, which
+        // then stands for nothing, so that no program can use it.
+        let warned = plan.type_report.diagnostics.iter().any(|d| match d.code.as_str() {
+            "E-ARG-TYPE-MISMATCH" => place == &"argument" && row.starts_with("Void "),
+            "E-BINDING-TYPE-MISMATCH" => place == &"let" && trace.faults.len() == 1,
+            _ => false,
+        });
+        let summary = nucle_lang::effects::effect_summary(&plan.program);
+        let deletes = |effect| effect == nucle_lang::Effect::Destructive;
+        let unreported = trace.effects.iter().any(|seen| deletes(seen.effect) && !deletes(summary.declarations[seen.declaration].effect));
+        Some((unreported || !warned && !trace.faults.is_empty()).then(|| format!("{row}, {place}: {:?}", trace.faults)))
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    let accepted = found.iter().flatten().count();
+    let harm: Vec<&String> = found.iter().flatten().flatten().collect();
+    eprintln!("{} programs, {accepted} accepted, {} met a value they did not expect", programs.len(), harm.len());
+    assert!(harm.is_empty(), "{}", harm.iter().map(|line| line.as_str()).collect::<Vec<_>>().join("\n"));
+}

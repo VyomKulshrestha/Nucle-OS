@@ -1537,11 +1537,25 @@ impl TypeChecker {
 
         self.check_type_names(&binding.annotation, binding.span);
         self.check_operations(&binding.expr);
+        let before = self.report.diagnostics.len();
         self.check_binding_type(binding);
+        // A run binds the name to whatever there is. Where 1.0 let a value pass
+        // that is not of the type, with a warning now, the name is of no use,
+        // and must not go on standing for what it did before.
+        if !self.binds(binding) && !self.report.has_errors_since(before) {
+            self.hide_name(&binding.name);
+        }
         // The name may have stood for an enum value before.
         if !matches!(binding.annotation, TypeExpr::Enum(_)) {
             self.enum_bindings.remove(&binding.name);
         }
+    }
+
+    /// Whether the name of `binding` stands for its value here, and so for one
+    /// of the type it is annotated with: every path that finds a value to fit
+    /// puts it in `bindings`, and no other does.
+    fn binds(&self, binding: &LetDecl) -> bool {
+        self.bindings.get(&binding.name).is_some_and(|bound| bound.span == binding.span && bound.annotation == binding.annotation)
     }
 
     /// Checks every operation written anywhere in `expr` the way the
@@ -1819,19 +1833,38 @@ impl TypeChecker {
                         binding.name, crate::docgen::render_type(&binding.annotation)
                     ));
                 }
+            } else if self.report.diagnostics.len() == complaints {
+                self.report.error(binding.span, "E-BINDING-TYPE-MISMATCH", format!(
+                    "binding '{}' is annotated as {} but the expression gives no value of that type",
+                    binding.name, crate::docgen::render_type(&binding.annotation)
+                ));
             }
             return;
         };
 
-        if let TypeExpr::Pool(expected) = &binding.annotation {
-            if expected.state != inferred.state {
-                self.report.error(binding.span, "E-BINDING-TYPE-MISMATCH", format!(
-                    "binding '{}' is annotated as Pool<{}> but expression produces Pool<{}>",
-                    binding.name, expected.state, inferred.state
-                ));
+        match &binding.annotation {
+            TypeExpr::Pool(expected) => {
+                if expected.state != inferred.state {
+                    self.report.error(binding.span, "E-BINDING-TYPE-MISMATCH", format!(
+                        "binding '{}' is annotated as Pool<{}> but expression produces Pool<{}>",
+                        binding.name, expected.state, inferred.state
+                    ));
+                }
+                if let Some(expected) = expected.error_rate_percent {
+                    self.check_binding_rate(binding, expected, &inferred, "E-BINDING-ERROR-RATE-MISMATCH");
+                }
             }
-            if let Some(expected) = expected.error_rate_percent {
-                self.check_binding_rate(binding, expected, &inferred, "E-BINDING-ERROR-RATE-MISMATCH");
+            // A pool goes under no other type, but for a guarantee. 1.0 let it,
+            // and a `match` on it then ran no arm.
+            annotation => {
+                let pool = TypeExpr::Pool(inferred.as_type());
+                if !stands_for_recovery(annotation, &pool) {
+                    self.report.error(binding.span, "E-BINDING-TYPE-MISMATCH", format!(
+                        "binding '{}' is annotated as {} but the expression produces {}",
+                        binding.name, crate::docgen::render_type(annotation), crate::docgen::render_type(&pool)
+                    ));
+                    return;
+                }
             }
         }
 
@@ -1955,7 +1988,12 @@ impl TypeChecker {
             }
             Expr::Variable(name) => match self.bindings.get(name) {
                 Some(existing) => existing.annotation.clone(),
-                None => return false,
+                None if self.strands.contains_key(name) => TypeExpr::Strand,
+                None if self.sequences.contains_key(name) => TypeExpr::Sequence,
+                None => match self.pools.get(name) {
+                    Some(pool) => TypeExpr::Pool(PoolType { state: PoolState::Profile(pool.profile), error_rate_percent: None }),
+                    None => return false,
+                },
             },
             Expr::FunctionCall { name, args, .. } => {
                 if name == "consensus_vote" {
@@ -2812,9 +2850,9 @@ impl TypeChecker {
             },
             TypeExpr::Void => true,
             expected => desugared_body.iter().rev().find_map(|declaration| match declaration {
-                Declaration::Let(binding) => Some(&binding.annotation),
+                Declaration::Let(binding) => Some(Some(&binding.annotation).filter(|_| closure_checker.binds(binding))),
                 _ => None,
-            }) == Some(expected),
+            }) == Some(Some(expected)),
         };
 
         self.check_rate_given_back(return_type, &closure_checker, &desugared_body, "this closure");
@@ -3170,7 +3208,10 @@ impl TypeChecker {
     /// with the parameter's name would run it instead. Any other value is lost
     /// on a function of the program's, which is worth a warning.
     fn check_void_argument(&mut self, arg: &Expr, param_name: &str, built_in: bool, span: Span) {
-        let ty = self.argument_type(arg, span);
+        let ty = self.argument_type(arg, span).or_else(|| match arg {
+            Expr::Variable(name) => self.pools.get(name).map(|pool| TypeExpr::Pool(PoolType { state: PoolState::Profile(pool.profile), error_rate_percent: None })),
+            _ => None,
+        });
         if matches!(arg, Expr::Closure { .. }) || matches!(ty, Some(TypeExpr::Fn(..))) {
             self.report.error(span, "E-ARG-TYPE-MISMATCH", format!("argument for parameter '{}' expects Void, but got a closure", param_name));
         }
@@ -4062,15 +4103,14 @@ impl TypeChecker {
         // richer validation above; ordinary values compare directly.
         if !tail_is_wrong && !matches!(func.return_type, TypeExpr::Void | TypeExpr::Pool(_) | TypeExpr::Result(_, _)) {
             let actual = desugared_body.iter().rev().find_map(|declaration| match declaration {
-                Declaration::Let(binding) => Some((&binding.annotation, binding.span)),
-                Declaration::Sequence(sequence) => Some((&TypeExpr::Sequence, sequence.span)),
-                Declaration::Strand(strand) => Some((&TypeExpr::Strand, strand.span)),
+                Declaration::Let(binding) => Some((Some(&binding.annotation).filter(|_| body_checker.binds(binding)), binding.span)),
+                Declaration::Sequence(sequence) => Some((Some(&TypeExpr::Sequence), sequence.span)),
+                Declaration::Strand(strand) => Some((Some(&TypeExpr::Strand), strand.span)),
                 _ => None,
             });
-            if actual.is_none_or(|(actual, _)| actual != &func.return_type) {
-                let (span, produced) = actual.map_or((func.span, "no value".to_string()), |(actual, span)| {
-                    (span, crate::docgen::render_type(actual))
-                });
+            if actual.is_none_or(|(actual, _)| actual != Some(&func.return_type)) {
+                let (actual, span) = actual.unwrap_or((None, func.span));
+                let produced = actual.map_or("no value".to_string(), crate::docgen::render_type);
                 self.report.error(span, "E-RETURN-TYPE-MISMATCH", format!(
                     "function '{}' is declared to return {} but its body produces {}",
                     func.name,
