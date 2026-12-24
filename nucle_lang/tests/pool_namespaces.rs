@@ -101,7 +101,9 @@ fn simulate_store_into_a_sequencer_pool_uses_twist_synthesis() {
         "pool reads: DnaPool { codec: Ternary, redundancy: 3x, profile: Nanopore }\nsimulate store \"a.txt\" into reads { coverage: 12x }\n",
         &dir,
     );
-    let manifest = os.catalog.get_by_name("reads/a.txt").unwrap().manifest.as_ref().unwrap();
+    assert!(os.catalog.get_by_name("reads/a.txt").is_none(), "the pool holds no simulated file");
+    let simulated = nucle_lang::take_simulated_files().unwrap();
+    let manifest = simulated.catalog.get_by_name("reads/a.txt").unwrap().manifest.as_ref().unwrap();
     let noise = manifest.simulation_assumptions.as_ref().expect("the store went through the noise model");
     assert_eq!(noise.synthesis_profile, HardwareProfile::TwistBioscience.name());
     assert_eq!(noise.sequencing_profile, HardwareProfile::OxfordNanopore.name());

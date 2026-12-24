@@ -387,11 +387,11 @@ fn a_file_from_a_loop_over_a_pool_can_be_copied_and_deleted() {
 
 // Noise.
 
-/// How many strands the pool holds of `name`, and how many it would with
-/// one clean copy of each.
-fn strands(r: &Run, name: &str) -> (usize, usize) {
-    let file = r.os.catalog.get_by_name(name).unwrap_or_else(|| panic!("{name} is not stored"));
-    (r.os.pool.get_file_strands(&file.file_id).len(), file.total_strands())
+/// How many strands `files` holds of `name`, and how many it would with one
+/// clean copy of each.
+fn strands(files: &NucleOS, name: &str) -> (usize, usize) {
+    let file = files.catalog.get_by_name(name).unwrap_or_else(|| panic!("{name} is not stored"));
+    (files.pool.get_file_strands(&file.file_id).len(), file.total_strands())
 }
 
 #[test]
@@ -400,10 +400,11 @@ fn noise_ends_with_the_simulated_store_that_asked_for_it() {
         "simulate store \"a.txt\" into hot { coverage: 5x }\nstore \"b.txt\" into hot\n\
          let s: Result<DnaFile, Str> = simulate store \"a.txt\" into cold { coverage: 5x }\nlet t: Result<DnaFile, Str> = store \"b.txt\" into cold\n",
     );
+    let simulated = nucle_lang::take_simulated_files().unwrap();
     for pool in ["hot", "cold"] {
-        let (held, clean) = strands(&r, &format!("{pool}/a.txt"));
+        let (held, clean) = strands(&simulated, &format!("{pool}/a.txt"));
         assert!(held > clean, "{pool}: the simulated store wrote {held} strands of {clean}");
-        let (held, clean) = strands(&r, &format!("{pool}/b.txt"));
+        let (held, clean) = strands(&r.os, &format!("{pool}/b.txt"));
         assert_eq!(held, clean, "{pool}: the real store is noisy");
     }
     assert!(!r.os.simulate_noise);
