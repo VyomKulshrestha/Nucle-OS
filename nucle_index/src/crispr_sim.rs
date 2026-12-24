@@ -1,12 +1,15 @@
 //! # CRISPR Random Access Simulation
 //!
-//! Simulates selective amplification of DNA strands using primer-based
-//! targeting, modeling the key aspects of CRISPR-Cas9 random access:
+//! Simulates picking strands out of a pool by their primer:
 //!
-//! - **Specific amplification**: Target strands matching the query primer
-//! - **Cross-talk**: Non-specific amplification of similar sequences
-//! - **PCR bias**: Amplification efficiency varies by strand composition
-//! - **Strand loss**: Some target strands may not amplify
+//! - **Targets**: strands that start with the primer, each picked with one
+//!   probability, the same for all ([`CrisprConfig::amplification_efficiency`]).
+//! - **Cross-talk**: other strands picked at a low rate, higher if they start
+//!   like the primer.
+//!
+//! The rates are parameters, not measurements, and amplification that favours
+//! some strands is not simulated here; the simulated channel has it
+//! (`nucle_synth::molecules`).
 
 use crate::primer::PrimerPair;
 use nucle_codec::base::DnaStrand;
@@ -30,10 +33,6 @@ pub struct CrisprConfig {
     /// 0.0 = no cross-talk, higher = more noise.
     pub cross_talk_rate: f64,
 
-    /// Number of PCR cycles to simulate.
-    /// More cycles = more copies but also more bias.
-    pub pcr_cycles: u32,
-
     /// Minimum Hamming distance fraction for a primer to "match" a strand.
     /// Lower = more permissive matching = more cross-talk.
     pub match_threshold: f64,
@@ -47,7 +46,6 @@ impl Default for CrisprConfig {
         Self {
             amplification_efficiency: 0.95,
             cross_talk_rate: 0.01,
-            pcr_cycles: 1,
             match_threshold: 0.8,
             seed: 42,
         }
@@ -60,7 +58,6 @@ impl CrisprConfig {
         Self {
             amplification_efficiency: 1.0,
             cross_talk_rate: 0.0,
-            pcr_cycles: 1,
             match_threshold: 1.0,
             seed: 42,
         }
@@ -71,7 +68,6 @@ impl CrisprConfig {
         Self {
             amplification_efficiency: 0.90,
             cross_talk_rate: 0.02,
-            pcr_cycles: 1,
             match_threshold: 0.75,
             seed: 42,
         }

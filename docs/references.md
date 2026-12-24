@@ -21,18 +21,19 @@ The paper also introduced **overlapping segments** with 75-nt windows sharing a 
 |---|---|
 | Ternary encoding | `nucle_codec::ternary::TernaryCodec` — the `ROTATION_TABLE` directly implements the 4×3 rotating mapping |
 | Homopolymer-free guarantee | Enforced structurally by the rotation rule; validated by `nucle_codec::constraints::ConstraintValidator` |
-| Overlapping windows | `TernaryConfig { overlap: true, segment_size: 75, overlap_size: 25 }` — toggled via `TernaryConfig::with_overlap()` |
+| Overlapping windows | `TernaryConfig { overlap: true, segment_size: 75, overlap_size: 25 }` — `TernaryConfig::default()` has it on, `TernaryConfig::no_overlap()` off |
 | GC content targeting | `ConstraintConfig` with `gc_min: 0.40, gc_max: 0.60` — strands outside range are flagged |
-| Information density | **1.58 bits/nt** theoretical; the current built-in 89-byte `nucle bench` payload measures **1.099 bits/nt** without overlap and **0.628 bits/nt** with overlap |
+| Information density | **1.33 bits/nt** at most, 6 bases for each byte (log₂(3) ≈ 1.58 for the cipher itself); the current built-in 89-byte `nucle bench` payload measures **1.099 bits/nt** without overlap and **0.628 bits/nt** with overlap |
 
-### Density gap: 1.099 vs 1.58 bits/nt
+### Density: 1.099 of at most 1.33 bits/nt
 
-The theoretical limit of the ternary rotating cipher is log₂(3) ≈ 1.58
-bits/nt — each nucleotide encodes one trit. On the current 89-byte built-in
+Each nucleotide of the ternary rotating cipher holds one trit, log₂(3) ≈ 1.58
+bits. NucleOS writes every byte as 6 trits, which 243 (5 trits) would be too
+few for, so its codec holds at most 8/6 = 1.33 bits/nt. On the 89-byte built-in
 benchmark payload, NucleOS measures **1.099 bits/nt** with overlap disabled;
 the default overlap configuration measures **0.628 bits/nt** because it emits
-additional overlapping segments. The non-overlap gap comes from three
-sources:
+additional overlapping segments. The rest of the gap without overlap comes
+from three sources:
 
 1. **Segment framing** — each strand carries a segment index header (4 bytes = 16 nt) that doesn't encode user data but is required for reassembly.
 2. **Length prefix** — a 4-byte big-endian length header is prepended to the payload so the decoder knows the original file size.
@@ -73,7 +74,7 @@ Strands that violate biological constraints (GC content, homopolymers) are simpl
 | Rateless property | `encode_batch(data, start_seed, count)` returns an exact batch and continuation seed; `overhead` selects the default batch size |
 | Constraint screening | Reversible seed/payload whitening, core screening, and VFS primer-tagged screening reject GC/local-GC/homopolymer/palindrome/length violations |
 | Erasure resilience | `nucle_ecc::fountain_code::FountainErasure` — outer-code layer that recovers from strand dropout |
-| Near-optimal density | Achieved **1.57 bits/nt** theoretical; benchmarked via `nucle bench` |
+| Density | 1.57 bits/nt in the paper. Not reached here: a droplet's 16 payload bytes share a strand with its seed, and by default half as many droplets again are written as the file has segments. `nucle bench` measures it |
 
 ### Source files
 

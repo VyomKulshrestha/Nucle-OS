@@ -323,8 +323,9 @@ What the table does not show:
   parity makes up for it.
 - HEDGES was run on random files only.
 - All files have 1,000 bytes. Zeros and 0xFF are one file each, read 100 times.
-  The simulator that draws reads from a number of molecules is not part of
-  NucleOS yet.
+  They were read through a simulator of their own, before NucleOS had one that
+  draws reads from a number of molecules ([channel.md](channel.md)), and have not
+  been taken again with it.
 
 `--flank FORWARD,REVERSE` adds one primer pair to every oligo, header
 strands included: the forward primer in front, the reverse primer's

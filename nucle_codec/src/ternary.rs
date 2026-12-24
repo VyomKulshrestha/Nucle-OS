@@ -13,7 +13,8 @@
 //!
 //! ## Properties
 //!
-//! - **Density**: ~1.58 bits/nucleotide (log₂(3))
+//! - **Density**: at most 1.33 bits/nucleotide, since each byte takes 6 of
+//!   the cipher's trits (log₂(3) = 1.58 bits each)
 //! - **Homopolymers**: Impossible by construction
 //! - **Overlapping segments**: Optional redundancy via overlapping encoding
 //!
@@ -654,8 +655,7 @@ mod tests {
 
         let encoded = codec.encode(&data).unwrap();
 
-        // Should achieve roughly 1.58 bits/nt
-        // With the 4-byte data-length header plus the per-strand
+        // At most 1.33 bits/nt. With the 4-byte data-length header plus the per-strand
         // STRAND_INDEX_TRITS-wide index header on 100 bytes, density is
         // lower than the theoretical maximum -- and can legitimately dip
         // just under 1.0 for small inputs, since header overhead is a

@@ -1,15 +1,15 @@
 //! # nucle_index — DNA Retrieval & Indexing
 //!
-//! Solves the hardest unsolved software problem in DNA storage:
-//! retrieving a single file from millions of pooled strands without
-//! reading everything.
+//! Primers that tell one file's strands from another's in a shared pool,
+//! and ways to find a file by its name and metadata.
 //!
 //! ## Components
 //!
 //! - **Primer addressing** — unique PCR primer pairs per file
 //! - **Primer search** — a file's strands found in sequencing reads, in
 //!   either direction and behind adapters
-//! - **CRISPR random access** — simulated selective amplification
+//! - **CRISPR random access** — a simulation of picking strands by primer,
+//!   with a rate of targets missed and one of others picked
 //! - **Vector index** — content-addressable similarity lookup
 //! - **Metadata similarity search** — ranks files by structural
 //!   resemblance (filename, size, type, content hash), not full-text

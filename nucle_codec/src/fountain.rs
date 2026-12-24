@@ -15,7 +15,8 @@
 //! ## Properties
 //!
 //! - **Rateless**: Can generate deterministic continuation batches on demand
-//! - **Near-optimal density**: ~1.57 bits/nucleotide
+//! - **Density**: 1.57 bits/nucleotide in the paper, much less here, where
+//!   seeds and spare droplets weigh more on short strands and small files
 //! - **Erasure resilient**: Any full-rank surviving equation set reconstructs
 //! - **Constraint-aware**: Rejects strands violating biological constraints
 //!

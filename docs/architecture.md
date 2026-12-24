@@ -1001,7 +1001,9 @@ Both frontends call into the exact same logic — `nucle_wasm` and `nucle_playgr
 
 ## Biological Constraints
 
-All encoding must satisfy hard constraints imposed by DNA chemistry:
+DNA chemistry sets limits that a strand should stay within. Only Fountain's data
+strands are screened against them when they are made; the other codecs keep some
+by construction, and `nucle hardware order` checks the oligos of an order:
 
 | Constraint | Value | Reason |
 |-----------|-------|--------|
@@ -1127,7 +1129,7 @@ accepts any other measured kinetics.
 - Converts binary → base-3 (ternary)
 - Rotating mapping rule eliminates all homopolymers by construction
 - Overlapping segments provide natural redundancy
-- Effective density: ~1.58 bits/nucleotide
+- Density: at most 1.33 bits/nucleotide, 6 bases for each byte, before indices and primers
 
 ### DNA Fountain (Erlich & Zielinski, 2017)
 - Luby Transform (LT) codes applied to DNA storage
@@ -1137,7 +1139,7 @@ accepts any other measured kinetics.
   `extend-fountain`, preserving the prior representation and history
 - Reversible seed/payload whitening makes constraint screening effective for
   arbitrary binary input; the VFS also screens the final primer-tagged strand
-- Near-optimal density: ~1.57 bits/nucleotide
+- Density: well under the paper's 1.57 bits/nucleotide; see [references.md](references.md)
 - Peeling falls back to GF(2) Gaussian elimination for every full-rank subset
 - The encoder checks the equations of the droplets it chose and adds more
   until the file decodes (`DnaCodec::encode`), or decodes with any two of
@@ -2215,13 +2217,15 @@ reads per strand, so nothing past 30x was measured.
 ## Retrieval Architecture
 
 ```
-Query → [Vector Index] → [Primer Resolution] → [CRISPR-sim Amplification] → [Strand Retrieval]
+Query → [Vector Index] → [Primer Resolution] → [Strands of the file]
 ```
 
 - Each file tagged with unique PCR primer pair
 - Vector index enables content-addressable lookup
-- CRISPR simulation models selective amplification
-- Cross-talk modeling accounts for non-specific amplification
+- `nucle_index::crispr_sim` simulates picking strands by primer, with a share
+  of targets missed and of other strands picked. `dna_read` runs it on the
+  pool and stops if it finds nothing, but takes the file's strands from the
+  catalog, so what it misses or picks wrongly does not reach the decoder
 
 **Honest naming: this is metadata similarity, not semantic search.**
 `nucle_index::vector_index` represents each file as a fixed-length vector
