@@ -69,6 +69,53 @@ program, is logged below and recorded by running the test with
 
 ## Log
 
+- **25 December 2026, NucleOS v0.1.99:** soundness fixes for a `Void` that
+  carries a pool, which refuse programs 1.0 accepted.
+  - A `Void` that goes on as a pool it is not. In `fn f(hot: Void) returns
+    Void { let d: Void = g(hot) }`, with a pool `hot` in the program and `g(p:
+    Pool<Illumina>)`, 1.0 took `hot` for that pool, and its run went on with
+    what was passed: `f(cold)` stored into a Twist pool by way of a
+    `Pool<Illumina>`. The checker goes by what every call passes. A pool of
+    the profile that is wanted, or nothing, goes on, with a warning
+    (`E-POOL-NAME-VOID`). Anything else is `E-ARG-TYPE-MISMATCH`, or
+    `E-CONSENSUS-INVALID-SOURCE` for a vote, and the message names the line
+    that leads there and what it passes. Of the 75 programs of this kind in
+    `tests/void_names.rs` that v0.1.98 ran, 21 run and 54 are refused. The
+    reason for simulated pools is the error rate: the checker went by that of
+    another profile.
+  - An `if` or an `assert` on the error rate of a parameter that is a `Void`,
+    called as a simulated pool of the program: 1.0 took the rate of that pool,
+    whatever was passed. An `if` is decided when the program is checked,
+    before any call (`E-CONDITION-UNDECLARED`).
+  - A parameter of any other type, a `File` say, with the name of a pool,
+    passed on as that pool: `E-ARG-TYPE-MISMATCH`; used there as a pool,
+    `E-STORE-POOL-UNDECLARED` or `E-POOL-UNDECLARED`. The run had the file.
+  - `C::Has(noisy)` in a function, with a simulated pool of another profile
+    than the variant takes, or for a variant that takes no pool: 1.0 made
+    nothing of it and said nothing. It is the only other way in which v0.1.98
+    ran a program that gives a simulated pool another profile (1,379 programs,
+    all types and places). The reason is the error rate that the payload would
+    have had.
+- **25 December 2026, NucleOS v0.1.99:** other changes to the checker, the
+  plan and the editor.
+  - `E-POOL-NAME-VOID` is given for `synthesise hot via Twist`, `sequence` and
+    `simulate` too: an order through a `Void` is of the pool that was passed.
+  - `f(synthesise typo via Twist confirm hardware)`, for a parameter that is a
+    `Void`, warns that 'typo' is not declared (`E-POOL-UNDECLARED`).
+  - An arm can use the pool that its pattern binds: `match o { Has(p) => store
+    "a.txt" into p, ... }`, `delete`, `retrieve` and the rest. v0.1.98 refused
+    it.
+  - A run knows the profile of a simulated pool, and stops where the program
+    says another, as it does for a declared one.
+  - Where a `let` has taken the name of a pool, a `store` into it says that,
+    and no longer that the pool is declared further down.
+  - "Did you mean" gives the same name every time: the first by the alphabet
+    of those equally close. The outline that the language server gives an
+    editor is in the order of the source.
+  - Every pass over a program fits in 1 MB of stack in a build without
+    optimisations too: at most 840 KB for the deepest program the parser
+    takes, from 2,272. With optimisations, as in a browser, the parser went
+    from 520 to 136 KB.
 - **24 December 2026, NucleOS v0.1.99:** strands that a DNA company can make,
   and what else changed for orders.
   - **Addition:** two storage codecs, `yin-yang-screened` and
