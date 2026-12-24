@@ -33,7 +33,7 @@ pub struct Program {
     pub declarations: Vec<Declaration>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub enum Declaration {
     Import(ImportDecl),
     Pool(PoolDecl),
@@ -47,6 +47,32 @@ pub enum Declaration {
     For(ForDecl),
     Test(TestDecl),
     Enum(EnumDecl),
+}
+
+/// As `derive` has it, but for one thing. That keeps room for a declaration of
+/// every kind on the stack, and needs it again for every block in a block (see
+/// `parser::MAX_NESTING`).
+impl Clone for Declaration {
+    fn clone(&self) -> Self {
+        #[inline(never)]
+        fn cloned<T: Clone>(part: &T, make: fn(T) -> Declaration) -> Declaration {
+            make(part.clone())
+        }
+        match self {
+            Declaration::Import(d) => cloned(d, Declaration::Import),
+            Declaration::Pool(d) => cloned(d, Declaration::Pool),
+            Declaration::Strand(d) => cloned(d, Declaration::Strand),
+            Declaration::Sequence(d) => cloned(d, Declaration::Sequence),
+            Declaration::Let(d) => cloned(d, Declaration::Let),
+            Declaration::Operation(op) => cloned(op, Declaration::Operation),
+            Declaration::Pipeline(d) => cloned(d, Declaration::Pipeline),
+            Declaration::Function(d) => cloned(d, Declaration::Function),
+            Declaration::If(d) => cloned(d, Declaration::If),
+            Declaration::For(d) => cloned(d, Declaration::For),
+            Declaration::Test(d) => cloned(d, Declaration::Test),
+            Declaration::Enum(d) => cloned(d, Declaration::Enum),
+        }
+    }
 }
 
 impl Declaration {

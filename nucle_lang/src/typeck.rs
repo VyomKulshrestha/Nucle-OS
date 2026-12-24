@@ -367,6 +367,13 @@ struct Constants {
     sequences: Names<Span>,
 }
 
+/// What the arguments of a call that have been looked at say: what each type
+/// parameter stands for, and the pool each parameter is given.
+struct Called {
+    types: HashMap<String, PoolState>,
+    pools: HashMap<String, ProbPoolType>,
+}
+
 /// A closure as it was written, and a checker holding the scope it was
 /// written in: its names mean there what they mean here, whatever they
 /// stand for where it is called.
@@ -538,13 +545,45 @@ pub(crate) fn never_runs(decl: &Declaration) -> Option<(NeverRuns, &[Declaration
     }
 }
 
-fn left_untaken(branch: Vec<Declaration>, span: Span) -> Declaration {
-    Declaration::If(IfDecl { condition: Expr::Number(f64::NAN), then_branch: branch, else_branch: None, span })
+#[inline(never)]
+fn left_untaken(branch: Vec<Declaration>, span: Span) -> Box<Declaration> {
+    Box::new(Declaration::If(IfDecl { condition: Expr::Number(f64::NAN), then_branch: branch, else_branch: None, span }))
 }
 
-fn left_uncalled(func: FunctionDecl) -> Declaration {
-    let span = func.span;
-    Declaration::If(IfDecl { condition: Expr::Number(f64::NEG_INFINITY), then_branch: vec![Declaration::Function(func)], else_branch: None, span })
+#[inline(never)]
+fn left_uncalled(function: Box<Declaration>) -> Box<Declaration> {
+    let span = if let Declaration::Function(func) = &*function { func.span } else { Span::default() };
+    let mut inside = Vec::new();
+    add(&mut inside, function);
+    Box::new(Declaration::If(IfDecl { condition: Expr::Number(f64::NEG_INFINITY), then_branch: inside, else_branch: None, span }))
+}
+
+/// Takes the next declaration out of a block, and adds one to a block, by way
+/// of a box: a declaration is large, and is not to be on the stack while what is
+/// in it is checked.
+#[inline(never)]
+fn next_of(left: &mut std::vec::IntoIter<Declaration>) -> Option<Box<Declaration>> {
+    left.next().map(Box::new)
+}
+
+#[allow(clippy::boxed_local)]
+#[inline(never)]
+fn add(block: &mut Vec<Declaration>, last: Box<Declaration>) {
+    block.push(*last);
+}
+
+/// What a loop over files declares is declared after it, however often it runs:
+/// 1.0 let the rest of the program use its enums. A `test` can call the
+/// functions in it, which are the ones a run looks for there.
+#[inline(never)]
+fn after_files_loop(mut declaration: Box<Declaration>, checked: &mut Vec<Declaration>) {
+    let Declaration::For(for_decl) = &mut *declaration else { return };
+    let (functions, body): (Vec<_>, Vec<_>) = std::mem::take(&mut for_decl.body).into_iter().partition(|decl| matches!(decl, Declaration::Function(_)));
+    let enums: Vec<Declaration> = body.iter().filter(|decl| matches!(decl, Declaration::Enum(_))).cloned().collect();
+    for_decl.body = body;
+    checked.push(*declaration);
+    checked.extend(enums);
+    checked.extend(functions);
 }
 
 /// The `let` a checked body gives back, if nothing that runs comes after it,
@@ -716,9 +755,20 @@ impl TypeChecker {
 
     /// Checks each declaration in the scope the ones before it leave, and
     /// returns them resolved.
+    ///
+    /// This, and what it calls for a declaration that has a block in it, is on
+    /// the stack once for every block around the innermost one. So they hand on
+    /// boxes and references, and what comes before and after a block is done in
+    /// functions that are not there while it is checked (see
+    /// `parser::MAX_NESTING`).
     #[inline(never)]
     fn check_block(&mut self, block: Vec<Declaration>) -> Vec<Declaration> {
-        block.into_iter().flat_map(|declaration| self.check_declaration(declaration)).collect()
+        let mut checked = Vec::with_capacity(block.len());
+        let mut left = block.into_iter();
+        while let Some(declaration) = next_of(&mut left) {
+            self.check_declaration(declaration, &mut checked);
+        }
+        checked
     }
 
     /// Collect top-level signatures before checking any body, making
@@ -743,30 +793,39 @@ impl TypeChecker {
         }
     }
 
-    /// Checks one declaration and returns its desugared form: every
+    /// Checks one declaration and adds its desugared form to `checked`: every
     /// variant except `If`/`For` type-checks itself and passes through as
     /// one element, with the names of loop variables and the bodies of
     /// closures resolved in it; `If`/`For` expand into zero or
     /// more declarations from their resolved branch/unrolled body. A
     /// nested `Function`'s body is recursively desugared the same way, so
     /// control flow inside a function body is resolved too.
-    fn check_declaration(&mut self, mut declaration: Declaration) -> Vec<Declaration> {
+    fn check_declaration(&mut self, mut declaration: Box<Declaration>, checked: &mut Vec<Declaration>) {
         self.write_out_declaration(&mut declaration);
-        match declaration {
-            Declaration::Function(func) => vec![self.check_function(func)],
-            Declaration::If(if_decl) => self.check_if(if_decl),
-            Declaration::For(for_decl) => self.check_for(for_decl),
-            Declaration::Test(test) => vec![Declaration::Test(self.check_test(test))],
-            mut declaration => {
-                self.check_simple_declaration(&mut declaration);
+        match &mut *declaration {
+            Declaration::Function(func) => {
+                self.check_function(func);
+                if self.cannot_be_called() {
+                    declaration = left_uncalled(declaration);
+                }
+            }
+            Declaration::If(if_decl) => return self.check_if(if_decl, checked),
+            Declaration::For(for_decl) if for_decl.files_of.is_none() => return self.check_for(for_decl, checked),
+            Declaration::For(for_decl) => {
+                self.check_files_loop(for_decl);
+                return after_files_loop(declaration, checked);
+            }
+            Declaration::Test(test) => self.check_test(test),
+            simple => {
+                self.check_simple_declaration(simple);
                 // Only an `import` at the top level brings something in. One in
                 // an `if` or a loop would seem to be there once that is resolved.
-                if self.in_block && matches!(declaration, Declaration::Import(_)) {
-                    return Vec::new();
+                if self.in_block && matches!(simple, Declaration::Import(_)) {
+                    return;
                 }
-                vec![declaration]
             }
         }
+        add(checked, declaration);
     }
 
     /// Checks a declaration without a block of its own. Apart from
@@ -1004,8 +1063,8 @@ impl TypeChecker {
     }
 
     /// What every name stands for at this point, for `back_to`.
-    fn in_scope(&self) -> InScope {
-        InScope {
+    fn in_scope(&self) -> Box<InScope> {
+        Box::new(InScope {
             pools: self.pools.clone(),
             pool_bindings: self.pool_bindings.clone(),
             bindings: self.bindings.clone(),
@@ -1018,14 +1077,15 @@ impl TypeChecker {
             guarantees: self.guarantees.clone(),
             enum_bindings: self.enum_bindings.clone(),
             loop_vars: self.loop_vars.clone(),
-        }
+        })
     }
 
     /// Gives every name the meaning it had at an earlier point.
     ///
     /// Every table of the checker is named here, so that a new one does not
     /// compile until it says whether what a block puts there ends with it.
-    fn back_to(&mut self, earlier: InScope) {
+    #[allow(clippy::boxed_local)]
+    fn back_to(&mut self, earlier: Box<InScope>) {
         let TypeChecker {
             pools,
             pool_bindings,
@@ -1148,22 +1208,26 @@ impl TypeChecker {
     /// test gets its own copy, so one test's local `let`s are never visible
     /// to another.
     #[inline(never)]
-    fn check_test(&mut self, test: TestDecl) -> TestDecl {
-        let mut body_checker = TypeChecker {
+    fn check_test(&mut self, test: &mut TestDecl) {
+        let mut body_checker = self.test_checker();
+        test.body = body_checker.check_block(std::mem::take(&mut test.body));
+        self.report.diagnostics.append(&mut body_checker.report.diagnostics);
+    }
+
+    #[inline(never)]
+    fn test_checker(&self) -> Box<TypeChecker> {
+        Box::new(TypeChecker {
             instances: Instances::default(),
             type_substitution: HashMap::new(),
             nested_functions: HashSet::new(),
             in_callable: false,
             ..self.closure_body_checker()
-        };
-        let body = body_checker.check_block(test.body);
-        self.report.diagnostics.extend(body_checker.report.diagnostics);
-        TestDecl { body, ..test }
+        })
     }
 
     /// Evaluates `condition` at compile time and keeps only the taken
-    /// branch (see `IfDecl`'s doc comment). Returns that branch's desugared
-    /// declarations, or an empty `Vec` if `condition` couldn't be evaluated
+    /// branch (see `IfDecl`'s doc comment). Adds that branch's desugared
+    /// declarations to `out`, or nothing if `condition` couldn't be evaluated
     /// (the error is already recorded by `eval_condition`).
     ///
     /// The untaken branch is checked too, on a copy of the checker so that
@@ -1172,27 +1236,32 @@ impl TypeChecker {
     /// 1.x promises no new errors on programs 1.0 accepted, so a mistake
     /// in a branch that does not run is a warning until 2.0.
     #[inline(never)]
-    fn check_if(&mut self, if_decl: IfDecl) -> Vec<Declaration> {
-        let Some(Verdict { holds, held_in_1_0 }) = self.eval_condition(&if_decl.condition, if_decl.span, "if") else {
-            return Vec::new();
-        };
+    fn check_if(&mut self, if_decl: &mut IfDecl, out: &mut Vec<Declaration>) {
+        let Some(taken) = self.is_taken_branch(if_decl) else { return };
+        let then_branch = std::mem::take(&mut if_decl.then_branch);
+        let else_branch = if_decl.else_branch.take().unwrap_or_default();
+        let (branch, untaken) = if taken { (then_branch, else_branch) } else { (else_branch, then_branch) };
+        let around = std::mem::replace(&mut self.in_block, true);
+        if !untaken.is_empty() {
+            let untaken = self.check_untaken_branch(untaken);
+            add(out, left_untaken(untaken, if_decl.span));
+        }
+        out.append(&mut self.check_block(branch));
+        self.in_block = around;
+    }
+
+    /// Whether the first branch of the `if` runs, unless that cannot be
+    /// evaluated.
+    #[inline(never)]
+    fn is_taken_branch(&mut self, if_decl: &IfDecl) -> Option<bool> {
+        let Verdict { holds, held_in_1_0 } = self.eval_condition(&if_decl.condition, if_decl.span, "if")?;
         // The branch is chosen here, once, for every call of the function it
         // is in, so a rate that only a call would know is no help.
-        let taken = holds.unwrap_or_else(|| {
+        Some(holds.unwrap_or_else(|| {
             let (unknown, branch) = (self.unknown_in(&if_decl.condition), if held_in_1_0 { "taken" } else { "not taken" });
             self.report.warning(if_decl.span, "E-RATE-UNKNOWN", format!("this `if` is {branch}, as if the rate were 0%, because it is decided when the program is checked and {unknown}"));
             held_in_1_0
-        });
-        let else_branch = if_decl.else_branch.unwrap_or_default();
-        let (branch, untaken) = if taken { (if_decl.then_branch, else_branch) } else { (else_branch, if_decl.then_branch) };
-        let around = std::mem::replace(&mut self.in_block, true);
-        let mut out = Vec::new();
-        if !untaken.is_empty() {
-            out.push(left_untaken(self.check_untaken_branch(untaken), if_decl.span));
-        }
-        out.extend(self.check_block(branch));
-        self.in_block = around;
-        out
+        }))
     }
 
     /// Checks the branch an `if` does not take, on a copy of this checker,
@@ -1202,11 +1271,22 @@ impl TypeChecker {
     /// looked at later, so it stays in the program until then.
     #[inline(never)]
     fn check_untaken_branch(&mut self, branch: Vec<Declaration>) -> Vec<Declaration> {
-        let mut shadow = TypeChecker { report: TypeReport::default(), void_uses: Rc::default(), ..self.clone() };
-        shadow.instances.untaken += 1;
+        let mut shadow = self.shadow();
         let branch = shadow.check_block(branch);
-        self.report.diagnostics.extend(shadow.report.diagnostics.into_iter().filter_map(in_untaken_branch));
+        self.report_untaken(shadow);
         branch
+    }
+
+    #[inline(never)]
+    fn shadow(&self) -> Box<TypeChecker> {
+        let mut shadow = Box::new(TypeChecker { report: TypeReport::default(), void_uses: Rc::default(), ..self.clone() });
+        shadow.instances.untaken += 1;
+        shadow
+    }
+
+    #[inline(never)]
+    fn report_untaken(&mut self, shadow: Box<TypeChecker>) {
+        self.report.diagnostics.extend(shadow.report.diagnostics.into_iter().filter_map(in_untaken_branch));
     }
 
     /// Writes the loop out: a copy of `body` per item, which names the item
@@ -1227,12 +1307,36 @@ impl TypeChecker {
     /// not before, since that is when it does as the copies run. The last
     /// iteration's bindings stay visible after the loop.
     #[inline(never)]
-    fn check_for(&mut self, for_decl: ForDecl) -> Vec<Declaration> {
-        if for_decl.files_of.is_some() {
-            return self.check_files_loop(for_decl);
+    fn check_for(&mut self, for_decl: &mut ForDecl, out: &mut Vec<Declaration>) {
+        let copies = self.copies_of(for_decl, out);
+        let around = std::mem::replace(&mut self.in_block, true);
+        let said_before = self.report.diagnostics.len();
+        let earlier = self.earlier_copy.clone();
+        let mut bound: Names<()> = Names::new();
+        let count = copies.len();
+        for (i, copy) in copies.into_iter().enumerate() {
+            self.earlier_copy = earlier.clone();
+            self.earlier_copy.extend(bound.keys().map(|name| (name, ())));
+            let body = if i + 1 == count { std::mem::take(&mut for_decl.body) } else { for_decl.body.clone() };
+            self.loop_vars.push(copy);
+            let mut checked = self.check_block(body);
+            self.loop_vars.pop();
+            bound.extend(checked.iter().filter_map(|decl| if let Declaration::Let(binding) = decl { Some((&binding.name, ())) } else { None }));
+            out.append(&mut checked);
         }
-        let ForDecl { binding, items, literal_items, mut body, span, .. } = for_decl;
-        let mut out = Vec::new();
+        self.earlier_copy = earlier;
+        bound.keys().for_each(|name| {
+            self.earlier_copy.remove(name);
+        });
+        self.in_block = around;
+        self.report.say_once(said_before);
+    }
+
+    /// The loop's variable in each copy of its body. The names its items are
+    /// given are bound in `out`.
+    #[inline(never)]
+    fn copies_of(&mut self, for_decl: &ForDecl, out: &mut Vec<Declaration>) -> Vec<LoopVar> {
+        let ForDecl { binding, items, literal_items, body, span, .. } = for_decl;
         let mut copies: Vec<LoopVar> = Vec::new();
         for (i, item) in items.iter().enumerate() {
             let mut copy = LoopVar { name: binding.clone(), item: item.clone(), quoted: literal_items.get(i) == Some(&true), callable: false, hidden: false };
@@ -1240,8 +1344,8 @@ impl TypeChecker {
                 copy.callable = self.closures.contains_key(item);
                 if let Some(seen) = (0..i).find(|&seen| items[seen] == *item && literal_items.get(seen) != Some(&true)) {
                     copy = copies[seen].clone();
-                } else if takes_name(&body, item) || (copy.callable && BuiltIn::named(item).is_some()) {
-                    match self.second_name(item, span) {
+                } else if takes_name(body, item) || (copy.callable && BuiltIn::named(item).is_some()) {
+                    match self.second_name(item, *span) {
                         Some((name, alias)) => {
                             copy.item = name;
                             out.extend(alias.map(Declaration::Let));
@@ -1253,29 +1357,7 @@ impl TypeChecker {
             }
             copies.push(copy);
         }
-
-        let around = std::mem::replace(&mut self.in_block, true);
-        let said_before = self.report.diagnostics.len();
-        let earlier = self.earlier_copy.clone();
-        let mut bound: Names<()> = Names::new();
-        let count = copies.len();
-        for (i, copy) in copies.into_iter().enumerate() {
-            self.earlier_copy = earlier.clone();
-            self.earlier_copy.extend(bound.keys().map(|name| (name, ())));
-            let body = if i + 1 == count { std::mem::take(&mut body) } else { body.clone() };
-            self.loop_vars.push(copy);
-            let checked = self.check_block(body);
-            self.loop_vars.pop();
-            bound.extend(checked.iter().filter_map(|decl| if let Declaration::Let(binding) = decl { Some((&binding.name, ())) } else { None }));
-            out.extend(checked);
-        }
-        self.earlier_copy = earlier;
-        bound.keys().for_each(|name| {
-            self.earlier_copy.remove(name);
-        });
-        self.in_block = around;
-        self.report.say_once(said_before);
-        out
+        copies
     }
 
     /// Gives what `item`, an unquoted item of the loop at `span`, stands for
@@ -1319,7 +1401,19 @@ impl TypeChecker {
     /// are its body's, whether it runs zero times or many. Names the body
     /// binds, and the loop variable, end with the loop.
     #[inline(never)]
-    fn check_files_loop(&mut self, for_decl: ForDecl) -> Vec<Declaration> {
+    fn check_files_loop(&mut self, for_decl: &mut ForDecl) {
+        let outside = self.enter_files_loop(for_decl);
+        let around = std::mem::replace(&mut self.in_block, true);
+        for_decl.body = self.check_block(std::mem::take(&mut for_decl.body));
+        // Every name is what it was before the loop, those a `let` in the
+        // body took included.
+        self.back_to(outside);
+        self.in_block = around;
+    }
+
+    /// Binds the loop's variable, and gives back what every name was.
+    #[inline(never)]
+    fn enter_files_loop(&mut self, for_decl: &ForDecl) -> Box<InScope> {
         let pool = for_decl.files_of.as_deref().unwrap_or_default();
         self.note_void(pool, Role::Pool, for_decl.span);
         if !self.pools.contains_key(pool) && !self.pool_bindings.contains_key(pool) {
@@ -1329,19 +1423,8 @@ impl TypeChecker {
             ));
         }
         let outside = self.in_scope();
-        let around = std::mem::replace(&mut self.in_block, true);
         self.bind_param(&FnParam { name: for_decl.binding.clone(), ty: TypeExpr::File }, for_decl.span);
-        let body = self.check_block(for_decl.body);
-        // Every name is what it was before the loop, those a `let` in the
-        // body took included.
-        self.back_to(outside);
-        self.in_block = around;
-        // What it declares is declared after it, however often it runs: 1.0
-        // let the rest of the program use its enums. A `test` can call the
-        // functions in it, which are the ones a run looks for there.
-        let (functions, body): (Vec<_>, Vec<_>) = body.into_iter().partition(|decl| matches!(decl, Declaration::Function(_)));
-        let enums: Vec<Declaration> = body.iter().filter(|decl| matches!(decl, Declaration::Enum(_))).cloned().collect();
-        std::iter::once(Declaration::For(ForDecl { body, ..for_decl })).chain(enums).chain(functions).collect()
+        outside
     }
 
     /// The closure a call of `name` runs, if it runs one: what
@@ -2257,36 +2340,39 @@ impl TypeChecker {
                 _ => None,
             },
             Expr::Variable(name) => self.result_bindings.get(name).cloned(),
-            // Closures resolve first, same priority as `infer_expr`'s own
-            // `FunctionCall` arm -- see its comment for why.
-            Expr::FunctionCall { name, args, .. } if self.closure_called(name).is_some() => {
-                let (type_params, param_types, return_type) = self.closure_called(name).cloned()?;
-                if !matches!(return_type, TypeExpr::Result(_, _)) {
-                    return None;
-                }
-                let resolved_return = self.check_closure_call_args(name, &type_params, &param_types, &return_type, args, span);
-                match resolved_return {
-                    Some(TypeExpr::Result(ok, err)) => Some(((*ok).clone(), (*err).clone())),
-                    _ => None,
-                }
+            Expr::FunctionCall { name, args, .. } => self.called_result(expr, name, args, span),
+            _ => None,
+        }
+    }
+
+    #[inline(never)]
+    fn called_result(&mut self, expr: &Expr, name: &str, args: &[Expr], span: Span) -> Option<(TypeExpr, TypeExpr)> {
+        // Closures resolve first, same priority as `infer_call`'s -- see its
+        // comment for why.
+        if self.closure_called(name).is_some() {
+            let (type_params, param_types, return_type) = self.closure_called(name).cloned()?;
+            if !matches!(return_type, TypeExpr::Result(_, _)) {
+                return None;
             }
-            Expr::FunctionCall { name, .. } => {
-                let func = self.lookup_function(name)?;
-                if !matches!(func.return_type, TypeExpr::Result(_, _)) {
-                    return None;
-                }
-                // `infer_expr` is the authoritative call validator even
-                // when the call does not produce a Pool. Reusing it here
-                // closes the old Result-only shortcut around arity,
-                // generic unification, and ordinary argument checks.
-                self.call_gave = None;
-                let _ = self.infer_expr(expr, span);
-                // Where the call is refused, what it says it returns.
-                match self.call_gave.take().unwrap_or_else(|| func.return_type.clone()) {
-                    TypeExpr::Result(ok, err) => Some((*ok, *err)),
-                    _ => None,
-                }
-            }
+            let resolved_return = self.check_closure_call_args(name, &type_params, &param_types, &return_type, args, span);
+            return match resolved_return {
+                Some(TypeExpr::Result(ok, err)) => Some(((*ok).clone(), (*err).clone())),
+                _ => None,
+            };
+        }
+        let func = self.lookup_function(name)?;
+        if !matches!(func.return_type, TypeExpr::Result(_, _)) {
+            return None;
+        }
+        // `infer_expr` is the authoritative call validator even
+        // when the call does not produce a Pool. Reusing it here
+        // closes the old Result-only shortcut around arity,
+        // generic unification, and ordinary argument checks.
+        self.call_gave = None;
+        let _ = self.infer_expr(expr, span);
+        // Where the call is refused, what it says it returns.
+        match self.call_gave.take().unwrap_or_else(|| func.return_type.clone()) {
+            TypeExpr::Result(ok, err) => Some((*ok, *err)),
             _ => None,
         }
     }
@@ -2532,55 +2618,10 @@ impl TypeChecker {
         // What the `let` this `match` is the value of expects, if there is
         // one. It is for this arm's body itself and not for anything in it.
         let expected = self.expected.take();
-        // 1. The pattern's own bound name, used directly.
-        if let (Some(pattern), Expr::Variable(name)) = (binding, body) {
-            if name == pattern {
-                return match pattern_ty {
-                    Some(ty) => Some(ty.clone()),
-                    None => {
-                        self.report.error(span, "E-MATCH-ARM-UNTYPABLE", "this arm's variant has no payload to bind, but its body uses the pattern name as a value");
-                        None
-                    }
-                };
-            }
-        }
-        // 2. `Ok(<pattern>)`/`Err(<pattern>)` -- Result-specific re-wrap.
-        // The pattern's own name is deliberately never registered in any
-        // typeck scope map (see `Expr::Match`'s doc comment in ast.rs),
-        // so `check_ok_expr`/`check_err_expr`'s generic,
-        // externally-resolvable-expression path can't see it.
-        if let (Some(pattern), Expr::Ok(inner)) = (binding, body) {
-            if matches!(inner.as_ref(), Expr::Variable(name) if name == pattern) {
-                let err_ty = declared_variants.iter().find(|v| v.name == "Err").and_then(|v| v.payload_ty.clone()).unwrap_or(TypeExpr::Str);
-                let Some(ok_ty) = pattern_ty.cloned() else {
-                    self.report.error(span, "E-MATCH-ARM-UNTYPABLE", "this arm's variant has no payload to bind for Ok(...) to re-wrap");
-                    return None;
-                };
-                return Some(TypeExpr::Result(Box::new(ok_ty), Box::new(err_ty)));
-            }
-        }
-        if let (Some(pattern), Expr::Err(inner)) = (binding, body) {
-            if matches!(inner.as_ref(), Expr::Variable(name) if name == pattern) {
-                let wanted = if let Some(TypeExpr::Result(ok, _)) = &expected { Some((**ok).clone()) } else { None };
-                let Some(ok_ty) = wanted.or_else(|| declared_variants.iter().find(|v| v.name == "Ok").and_then(|v| v.payload_ty.clone())) else {
-                    self.report.error(span, "E-ERR-CONSTRUCTOR-AMBIGUOUS", "cannot infer Err(...)'s Ok type here -- this match's scrutinee has no declared Ok side");
-                    return None;
-                };
-                let Some(err_ty) = pattern_ty.cloned() else {
-                    self.report.error(span, "E-MATCH-ARM-UNTYPABLE", "this arm's variant has no payload to bind for Err(...) to re-wrap");
-                    return None;
-                };
-                return Some(TypeExpr::Result(Box::new(ok_ty), Box::new(err_ty)));
-            }
-        }
-        // 3. `EnumName::Variant(<pattern>)` -- the general form of (2),
-        // for user enums. Needs no "other side" at all: constructing
-        // `EnumName::Variant` just needs `EnumName`'s own name and this
-        // variant's own declared payload type, both already known.
-        if let (Some(pattern), Expr::EnumConstruct { enum_name, variant, payload: Some(inner) }) = (binding, body) {
-            if matches!(inner.as_ref(), Expr::Variable(name) if name == pattern) {
-                return self.check_enum_construct(enum_name, variant, Some(inner.as_ref()), span);
-            }
+        // It is on the stack once for each `match` in an arm of another, so
+        // what else an arm can be is looked at elsewhere.
+        if let Some(of_pattern) = self.arm_of_its_pattern(body, binding, pattern_ty, declared_variants, expected.as_ref(), span) {
+            return of_pattern;
         }
         // 4. `?`.
         if let Expr::Try(inner) = body {
@@ -2601,6 +2642,74 @@ impl TypeChecker {
             self.expected = expected;
             return self.check_match(body, span);
         }
+        self.arm_value(body, expected, span)
+    }
+
+    /// The type of an arm that is what its pattern binds, or that in an `Ok`, an
+    /// `Err` or a variant. `None` if it is none of these.
+    #[inline(never)]
+    fn arm_of_its_pattern(
+        &mut self,
+        body: &Expr,
+        binding: Option<&str>,
+        pattern_ty: Option<&TypeExpr>,
+        declared_variants: &[VariantSignature],
+        expected: Option<&TypeExpr>,
+        span: Span,
+    ) -> Option<Option<TypeExpr>> {
+        // 1. The pattern's own bound name, used directly.
+        if let (Some(pattern), Expr::Variable(name)) = (binding, body) {
+            if name == pattern {
+                if pattern_ty.is_none() {
+                    self.report.error(span, "E-MATCH-ARM-UNTYPABLE", "this arm's variant has no payload to bind, but its body uses the pattern name as a value");
+                }
+                return Some(pattern_ty.cloned());
+            }
+        }
+        // 2. `Ok(<pattern>)`/`Err(<pattern>)` -- Result-specific re-wrap.
+        // The pattern's own name is deliberately never registered in any
+        // typeck scope map (see `Expr::Match`'s doc comment in ast.rs),
+        // so `check_ok_expr`/`check_err_expr`'s generic,
+        // externally-resolvable-expression path can't see it.
+        if let (Some(pattern), Expr::Ok(inner)) = (binding, body) {
+            if matches!(inner.as_ref(), Expr::Variable(name) if name == pattern) {
+                let err_ty = declared_variants.iter().find(|v| v.name == "Err").and_then(|v| v.payload_ty.clone()).unwrap_or(TypeExpr::Str);
+                let Some(ok_ty) = pattern_ty.cloned() else {
+                    self.report.error(span, "E-MATCH-ARM-UNTYPABLE", "this arm's variant has no payload to bind for Ok(...) to re-wrap");
+                    return Some(None);
+                };
+                return Some(Some(TypeExpr::Result(Box::new(ok_ty), Box::new(err_ty))));
+            }
+        }
+        if let (Some(pattern), Expr::Err(inner)) = (binding, body) {
+            if matches!(inner.as_ref(), Expr::Variable(name) if name == pattern) {
+                let wanted = if let Some(TypeExpr::Result(ok, _)) = expected { Some((**ok).clone()) } else { None };
+                let Some(ok_ty) = wanted.or_else(|| declared_variants.iter().find(|v| v.name == "Ok").and_then(|v| v.payload_ty.clone())) else {
+                    self.report.error(span, "E-ERR-CONSTRUCTOR-AMBIGUOUS", "cannot infer Err(...)'s Ok type here -- this match's scrutinee has no declared Ok side");
+                    return Some(None);
+                };
+                let Some(err_ty) = pattern_ty.cloned() else {
+                    self.report.error(span, "E-MATCH-ARM-UNTYPABLE", "this arm's variant has no payload to bind for Err(...) to re-wrap");
+                    return Some(None);
+                };
+                return Some(Some(TypeExpr::Result(Box::new(ok_ty), Box::new(err_ty))));
+            }
+        }
+        // 3. `EnumName::Variant(<pattern>)` -- the general form of (2),
+        // for user enums. Needs no "other side" at all: constructing
+        // `EnumName::Variant` just needs `EnumName`'s own name and this
+        // variant's own declared payload type, both already known.
+        if let (Some(pattern), Expr::EnumConstruct { enum_name, variant, payload: Some(inner) }) = (binding, body) {
+            if matches!(inner.as_ref(), Expr::Variable(name) if name == pattern) {
+                return Some(self.check_enum_construct(enum_name, variant, Some(inner.as_ref()), span));
+            }
+        }
+        None
+    }
+
+    /// The type of an arm that is any other expression.
+    #[inline(never)]
+    fn arm_value(&mut self, body: &Expr, expected: Option<TypeExpr>, span: Span) -> Option<TypeExpr> {
         // A quoted path where a `File` is expected.
         if matches!(body, Expr::StringLiteral(_)) && expected == Some(TypeExpr::File) {
             return Some(TypeExpr::File);
@@ -2694,41 +2803,42 @@ impl TypeChecker {
                     }
                     Some(TypeExpr::Enum(enum_name.to_string()))
                 }
-                Some(ty) => {
-                    let message = format!("'{enum_name}::{variant}' expects a payload of type {}, got {}", crate::docgen::render_type(expected_ty), crate::docgen::render_type(&ty));
-                    // The name of a declared pool was no value to 1.0, and
-                    // nothing was made of one.
-                    if matches!(payload_expr, Expr::Variable(name) if !self.pool_bindings.contains_key(name) && self.pools.contains_key(name)) {
-                        self.report.warning(span, "E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH", format!("{message}; nothing is made of it"));
-                    } else {
-                        self.report.error(span, "E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH", message);
-                    }
-                    None
-                }
-                None => {
-                    if matches!(payload_expr, Expr::Closure { .. }) {
-                        self.report.error(span, "E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH", format!(
-                            "'{}::{}' expects a payload of type {}, got a closure",
-                            enum_name, variant, crate::docgen::render_type(expected_ty)
-                        ));
-                    } else if self.report.diagnostics.len() == complaints {
-                        // Dropped without a word in 1.0, with whatever it was
-                        // to be bound to.
-                        let what = match payload_expr {
-                            Expr::Variable(name) if self.pools.contains_key(name) => format!("'{name}' is a pool"),
-                            Expr::Variable(name) if self.strands.get(name).is_some() => format!("'{name}' is a strand"),
-                            Expr::Variable(name) if self.sequences.contains_key(name) => format!("'{name}' is a sequence"),
-                            Expr::Variable(name) => self.undeclared_name(name),
-                            _ => "this has no value".to_string(),
-                        };
-                        self.report.warning(span, "E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH", format!(
-                            "'{}::{}' expects a payload of type {}, but {}; nothing is made of it",
-                            enum_name, variant, crate::docgen::render_type(expected_ty), what
-                        ));
-                    }
+                ty => {
+                    self.wrong_payload(&format!("'{enum_name}::{variant}'"), expected_ty, payload_expr, ty, complaints, span);
                     None
                 }
             },
+        }
+    }
+
+    /// Complains of what goes into the variant `of`, which is of the type `ty`,
+    /// if it has one. `complaints` is how many there were before it was looked
+    /// at.
+    #[cold]
+    #[inline(never)]
+    fn wrong_payload(&mut self, of: &str, expected: &TypeExpr, payload: &Expr, ty: Option<TypeExpr>, complaints: usize, span: Span) {
+        let expects = format!("{of} expects a payload of type {}", crate::docgen::render_type(expected));
+        match ty {
+            // The name of a declared pool was no value to 1.0, and nothing was
+            // made of one.
+            Some(ty) if matches!(payload, Expr::Variable(name) if !self.pool_bindings.contains_key(name) && self.pools.contains_key(name)) => {
+                self.report.warning(span, "E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH", format!("{expects}, got {}; nothing is made of it", crate::docgen::render_type(&ty)));
+            }
+            Some(ty) => self.report.error(span, "E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH", format!("{expects}, got {}", crate::docgen::render_type(&ty))),
+            None if matches!(payload, Expr::Closure { .. }) => self.report.error(span, "E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH", format!("{expects}, got a closure")),
+            // Dropped without a word in 1.0, with whatever it was to be bound
+            // to.
+            None if self.report.diagnostics.len() == complaints => {
+                let what = match payload {
+                    Expr::Variable(name) if self.pools.contains_key(name) => format!("'{name}' is a pool"),
+                    Expr::Variable(name) if self.strands.get(name).is_some() => format!("'{name}' is a strand"),
+                    Expr::Variable(name) if self.sequences.contains_key(name) => format!("'{name}' is a sequence"),
+                    Expr::Variable(name) => self.undeclared_name(name),
+                    _ => "this has no value".to_string(),
+                };
+                self.report.warning(span, "E-ENUM-CONSTRUCT-PAYLOAD-MISMATCH", format!("{expects}, but {what}; nothing is made of it"));
+            }
+            None => {}
         }
     }
 
@@ -2831,31 +2941,36 @@ impl TypeChecker {
             return Some(TypeExpr::Result(Box::new(ok), Box::new(err)));
         }
         if let Expr::FunctionCall { name, args, .. } = expr {
-            if let Some((type_params, params, return_type)) = self.closure_called(name).cloned() {
-                return self.check_closure_call_args(name, &type_params, &params, &return_type, args, span);
-            }
-            let return_type = self.lookup_function(name).map(|function| function.return_type.clone());
-            self.call_gave = None;
-            let inferred_pool = self.infer_expr(expr, span);
-            let return_type = self.call_gave.take().or(return_type);
-            // `consensus_vote`'s table entry carries a placeholder return
-            // type (see `stdlib::consensus_vote_decl`); its real result is
-            // the recovered pool `infer_expr` just computed.
-            if name == "consensus_vote" {
-                if let Some(pool_ty) = inferred_pool {
-                    return Some(TypeExpr::Pool(pool_ty.as_type()));
-                }
-            }
-            return match (return_type, inferred_pool) {
-                (Some(TypeExpr::Pool(_)), Some(pool_ty)) => Some(TypeExpr::Pool(pool_ty.as_type())),
-                (Some(return_type), _) => Some(return_type),
-                (None, _) => None,
-            };
+            return self.called_value_type(expr, name, args, span);
         }
         if let Some(pool_ty) = self.infer_expr(expr, span) {
             return Some(TypeExpr::Pool(pool_ty.as_type()));
         }
         None
+    }
+
+    #[inline(never)]
+    fn called_value_type(&mut self, expr: &Expr, name: &str, args: &[Expr], span: Span) -> Option<TypeExpr> {
+        if let Some((type_params, params, return_type)) = self.closure_called(name).cloned() {
+            return self.check_closure_call_args(name, &type_params, &params, &return_type, args, span);
+        }
+        let return_type = self.lookup_function(name).map(|function| function.return_type.clone());
+        self.call_gave = None;
+        let inferred_pool = self.infer_expr(expr, span);
+        let return_type = self.call_gave.take().or(return_type);
+        // `consensus_vote`'s table entry carries a placeholder return
+        // type (see `stdlib::consensus_vote_decl`); its real result is
+        // the recovered pool `infer_expr` just computed.
+        if name == "consensus_vote" {
+            if let Some(pool_ty) = inferred_pool {
+                return Some(TypeExpr::Pool(pool_ty.as_type()));
+            }
+        }
+        match (return_type, inferred_pool) {
+            (Some(TypeExpr::Pool(_)), Some(pool_ty)) => Some(TypeExpr::Pool(pool_ty.as_type())),
+            (Some(return_type), _) => Some(return_type),
+            (None, _) => None,
+        }
     }
 
     /// `Ok(<expr>)`'s validity: `<expr>`'s own type becomes the `Ok`
@@ -2902,7 +3017,18 @@ impl TypeChecker {
     /// the *call site* (`check_closure_call_args`), which needs the
     /// declared list to check every one was actually resolved -- the
     /// same reason `FunctionDecl::type_params` exists.
+    #[inline(never)]
     fn check_closure_body(&mut self, params: &[FnParam], return_type: &TypeExpr, body: Vec<Declaration>, span: Span) -> Vec<Declaration> {
+        let mut closure_checker = self.closure_checker(params, return_type, span);
+        let body = closure_checker.check_block(body);
+        self.check_what_a_closure_gives(return_type, &body, closure_checker, span);
+        body
+    }
+
+    /// Checks what is written of a closure apart from its body, and gives the
+    /// checker for that.
+    #[inline(never)]
+    fn closure_checker(&mut self, params: &[FnParam], return_type: &TypeExpr, span: Span) -> Box<TypeChecker> {
         let mut param_names = HashSet::new();
         for param in params {
             if !param_names.insert(&param.name) {
@@ -2918,7 +3044,7 @@ impl TypeChecker {
         // everything already in scope at this literal's own position --
         // params, `let` bindings of any shape, and other already-defined
         // closures.
-        let mut closure_checker = self.closure_body_checker();
+        let mut closure_checker = Box::new(self.closure_body_checker());
         // Set from the CLOSURE's own return type, not inherited from the
         // outer scope's `self.enclosing_result_return` -- a `?` inside
         // this closure's body validates against this closure's own
@@ -2933,14 +3059,20 @@ impl TypeChecker {
             closure_checker.any_profile |= matches!(&param.ty, TypeExpr::Pool(PoolType { state: PoolState::Var(_), .. }));
         }
 
-        let desugared_body = closure_checker.check_block(body);
-        let tail_is_wrong = closure_checker.tail_is_wrong(&desugared_body);
+        closure_checker
+    }
+
+    /// Holds what a closure's body, which `closure_checker` has been through,
+    /// gives back to the type the closure says.
+    #[inline(never)]
+    fn check_what_a_closure_gives(&mut self, return_type: &TypeExpr, desugared_body: &[Declaration], mut closure_checker: Box<TypeChecker>, span: Span) {
+        let tail_is_wrong = closure_checker.tail_is_wrong(desugared_body);
         self.report.diagnostics.append(&mut closure_checker.report.diagnostics);
 
         // Mirrors `check_function`'s return validation, including the
         // "unwrapped tail auto-wraps at the boundary" rule for Result.
         let ok = match return_type {
-            TypeExpr::Result(expected_ok, expected_err) => match ends_in(&desugared_body) {
+            TypeExpr::Result(expected_ok, expected_err) => match ends_in(desugared_body) {
                 Some(last_binding)
                     if matches!(last_binding.expr, Expr::Try(_))
                         || (matches!(last_binding.expr, Expr::Match { .. }) && !matches!(last_binding.annotation, TypeExpr::Result(_, _))) =>
@@ -2953,21 +3085,20 @@ impl TypeChecker {
                     .is_some_and(|(ok, err)| same_but_rates(expected_ok, ok) && same_but_rates(expected_err, err)),
                 None => false,
             },
-            TypeExpr::Pool(expected) => ends_in(&desugared_body)
+            TypeExpr::Pool(expected) => ends_in(desugared_body)
                 .and_then(|last_binding| closure_checker.pool_bindings.get(&last_binding.name))
                 .is_some_and(|actual| actual.state == expected.state),
             TypeExpr::Void => true,
-            expected => closure_checker.given_back(&desugared_body).is_some_and(|(actual, _)| actual == Some(expected)),
+            expected => closure_checker.given_back(desugared_body).is_some_and(|(actual, _)| actual == Some(expected)),
         };
 
-        self.check_rate_given_back(return_type, &closure_checker, &desugared_body, "this closure");
+        self.check_rate_given_back(return_type, &closure_checker, desugared_body, "this closure");
         if !ok && !tail_is_wrong {
             self.report.error(span, "E-CLOSURE-RETURN-TYPE-MISMATCH", format!(
                 "this closure is declared to return {} but its body does not produce that",
                 crate::docgen::render_type(return_type)
             ));
         }
-        desugared_body
     }
 
     /// Validates a call's arguments against a closure's own `(param_types,
@@ -3294,20 +3425,7 @@ impl TypeChecker {
                 .or_else(|| self.pool_bindings.get(name).map(|pool| TypeExpr::Pool(pool.as_type())))
                 .or_else(|| self.strands.contains_key(name).then_some(TypeExpr::Strand))
                 .or_else(|| self.sequences.contains_key(name).then_some(TypeExpr::Sequence)),
-            Expr::FunctionCall { name, args, .. } => {
-                if let Some((type_params, params, return_type)) = self.closure_called(name).cloned() {
-                    self.check_closure_call_args(name, &type_params, &params, &return_type, args, span)
-                } else if let Some(function) = self.lookup_function(name) {
-                    let return_type = function.return_type.clone();
-                    // Scalar-returning calls still route through the
-                    // shared call checker so nested calls cannot evade
-                    // arity, generic, Pool, or argument validation.
-                    Some(self.type_given(arg, return_type, span))
-                } else {
-                    let _ = self.infer_expr(arg, span);
-                    None
-                }
-            }
+            Expr::FunctionCall { name, args, .. } => self.called_argument_type(arg, name, args, span),
             Expr::Try(inner) => self.check_try(inner, span),
             Expr::Match { .. } => self.check_match(arg, span),
             Expr::EnumConstruct { enum_name, variant, payload } => {
@@ -3318,6 +3436,22 @@ impl TypeChecker {
             Expr::Ok(_) | Expr::Err(_) => self.infer_result_expr(arg, span)
                 .map(|(ok, err)| TypeExpr::Result(Box::new(ok), Box::new(err))),
             _ => None,
+        }
+    }
+
+    #[inline(never)]
+    fn called_argument_type(&mut self, arg: &Expr, name: &str, args: &[Expr], span: Span) -> Option<TypeExpr> {
+        if let Some((type_params, params, return_type)) = self.closure_called(name).cloned() {
+            self.check_closure_call_args(name, &type_params, &params, &return_type, args, span)
+        } else if let Some(function) = self.lookup_function(name) {
+            let return_type = function.return_type.clone();
+            // Scalar-returning calls still route through the
+            // shared call checker so nested calls cannot evade
+            // arity, generic, Pool, or argument validation.
+            Some(self.type_given(arg, return_type, span))
+        } else {
+            let _ = self.infer_expr(arg, span);
+            None
         }
     }
 
@@ -3392,6 +3526,203 @@ impl TypeChecker {
     /// inferring an expression's type.
     fn infer_expr(&mut self, expr: &Expr, span: Span) -> Option<ProbPoolType> {
         match expr {
+            Expr::FunctionCall { name, args, explicit_type_args } => self.infer_call(name, args, explicit_type_args, span),
+            _ => self.infer_uncalled(expr, span),
+        }
+    }
+
+    /// A call. It is on the stack once for each call around the innermost, and
+    /// leaves what comes before and after its arguments to others.
+    #[inline(never)]
+    fn infer_call(&mut self, name: &str, args: &[Expr], explicit_type_args: &[Profile], span: Span) -> Option<ProbPoolType> {
+        // Closures resolve first: a name bound to a `let`-closure or a
+        // `Fn(...)`-typed parameter shadows a same-named global
+        // function/stdlib entry, exactly like typeck resolves it
+        // consistently for `codegen::eval_expr`'s own env-before-`funcs`
+        // lookup order. A name in neither table is
+        // `E-FUNCTION-UNDECLARED`.
+        if self.closure_called(name).is_some() {
+            return self.infer_closure_call(name, args, span);
+        }
+        let func = self.function_called(name, args.len(), span)?;
+        let mut call = Called { types: self.types_given(name, &func, explicit_type_args, span), pools: HashMap::new() };
+        for (param, arg) in func.params.iter().zip(args) {
+            match &param.ty {
+                TypeExpr::Pool(expected) => self.check_pool_argument(name, param, expected, arg, &mut call, span),
+                // Once the pools have said what each type parameter is.
+                TypeExpr::Fn(..) => {}
+                TypeExpr::Void => self.check_void_argument(arg, &param.name, BuiltIn::named(name).is_some(), span),
+                ty => self.check_value_argument(ty, arg, &param.name, span),
+            }
+        }
+        self.infer_called(name, &func, args, call, span)
+    }
+
+    #[inline(never)]
+    fn infer_closure_call(&mut self, name: &str, args: &[Expr], span: Span) -> Option<ProbPoolType> {
+        let (type_params, param_types, return_type) = self.closure_called(name).cloned()?;
+        let in_1_0 = given_pool(&return_type).and_then(|pool| pool.error_rate_percent).unwrap_or(0.0);
+        let resolved_return = self.check_closure_call_args(name, &type_params, &param_types, &return_type, args, span);
+        match resolved_return {
+            Some(TypeExpr::Pool(pool)) => Some(ProbPoolType { state: pool.state, error_rate_percent: pool.error_rate_percent, rate_in_1_0: in_1_0 }),
+            _ => None,
+        }
+    }
+
+    /// The function `name`, if there is one that takes as many arguments as are
+    /// given.
+    #[inline(never)]
+    fn function_called(&mut self, name: &str, given: usize, span: Span) -> Option<Rc<FunctionDecl>> {
+        let Some(func) = self.lookup_function(name) else {
+            if self.nested_functions.contains(name) {
+                self.report.error(span, "E-FUNCTION-UNDECLARED", format!(
+                    "function '{name}' is declared inside another function, a closure, an `if` or a loop, and only functions declared at the top level can be called"
+                ));
+                return None;
+            }
+            let candidates = self.function_name_candidates();
+            let suggestion = suggest_name(name, &candidates);
+            self.report.error(span, "E-FUNCTION-UNDECLARED", format!("function '{}' is undeclared{}", name, did_you_mean(suggestion)));
+            return None;
+        };
+        if func.params.len() != given {
+            self.report.error(span, "E-FUNCTION-ARITY", format!(
+                "function '{}' expects {} arguments, but {} were provided",
+                name, func.params.len(), given
+            ));
+            return None;
+        }
+        Some(func)
+    }
+
+    /// `name::<Illumina, Nanopore>(...)` -- explicit type arguments, seeded
+    /// *before* the arguments are looked at, so an explicit one counts exactly
+    /// like an inferred one (a later inferred argument that disagrees still
+    /// reports `E-TYPE-PARAM-CONFLICT`). Only needed when a type parameter
+    /// can't be inferred from any argument; a wrong count is
+    /// `E-TYPE-PARAM-ARITY`.
+    #[inline(never)]
+    fn types_given(&mut self, name: &str, func: &FunctionDecl, explicit_type_args: &[Profile], span: Span) -> HashMap<String, PoolState> {
+        let mut substitution = HashMap::new();
+        if !explicit_type_args.is_empty() {
+            if explicit_type_args.len() != func.type_params.len() {
+                self.report.error(span, "E-TYPE-PARAM-ARITY", format!(
+                    "'{}' declares {} type parameter(s), but {} explicit type argument(s) were provided",
+                    name, func.type_params.len(), explicit_type_args.len()
+                ));
+            } else {
+                for (t, profile) in func.type_params.iter().zip(explicit_type_args.iter()) {
+                    substitution.insert(t.clone(), PoolState::Profile(*profile));
+                }
+            }
+        }
+        substitution
+    }
+
+    /// Checks `arg` against a `Pool<...>` parameter. A `Pool<T>`-typed one's
+    /// `PoolState::Var` is unified against the argument's real concrete state
+    /// here, building `call.types`.
+    #[inline(never)]
+    fn check_pool_argument(&mut self, name: &str, param: &FnParam, expected_pool: &PoolType, arg: &Expr, call: &mut Called, span: Span) {
+        let before = self.report.diagnostics.len();
+        let Some(inferred_arg) = self.infer_pool_argument(arg, span) else {
+            // Unless what is wrong with it has been said.
+            if !self.report.has_errors_since(before) {
+                self.report.error(span, "E-ARG-TYPE-INVALID", format!(
+                    "argument for parameter '{}' must be a Pool type",
+                    param.name
+                ));
+            }
+            return;
+        };
+        match &expected_pool.state {
+            PoolState::Var(t) => match call.types.get(t) {
+                Some(bound) if *bound != inferred_arg.state => {
+                    self.report.error(span, "E-TYPE-PARAM-CONFLICT", format!(
+                        "type parameter '{}' was already resolved to Pool<{}> by an earlier argument, but argument for parameter '{}' implies Pool<{}>",
+                        t, bound, param.name, inferred_arg.state
+                    ));
+                }
+                Some(_) => {}
+                None => {
+                    call.types.insert(t.clone(), inferred_arg.state.clone());
+                }
+            },
+            _ => {
+                if expected_pool.state != inferred_arg.state {
+                    self.report.error(span, "E-ARG-TYPE-MISMATCH", format!(
+                        "argument for parameter '{}' expects Pool<{}>, but got Pool<{}>",
+                        param.name, expected_pool.state, inferred_arg.state
+                    ));
+                    return;
+                }
+            }
+        }
+        self.check_argument_rate(expected_pool, inferred_arg.error_rate_percent, &format!("argument for parameter '{}' of '{}'", param.name, name), span);
+        call.pools.insert(param.name.clone(), inferred_arg);
+    }
+
+    /// The pool a call to `func` gives, after its arguments but for the
+    /// closures among them.
+    #[inline(never)]
+    fn infer_called(&mut self, name: &str, func: &Rc<FunctionDecl>, args: &[Expr], call: Called, span: Span) -> Option<ProbPoolType> {
+        let Called { types: substitution, pools: passed } = call;
+        // Now that the pools among them have said what each type
+        // parameter is.
+        let mut taken_in_1_0 = true;
+        for (param, arg) in func.params.iter().zip(args) {
+            let TypeExpr::Fn(expected_params, expected_return, _) = &param.ty else { continue };
+            taken_in_1_0 &= self.check_fn_typed_arg(expected_params, expected_return, arg, &param.name, &substitution, span);
+        }
+
+        // `consensus_vote`'s result genuinely depends on its
+        // *argument values* (the source binding's inferred error
+        // rate and the requested coverage), not just a fixed
+        // declared signature -- arity and effect classification
+        // for it already went through the exact same
+        // `FunctionTable`-based machinery above as any user
+        // function (see `stdlib::builtin_functions`), but this
+        // one intrinsic-recognition-by-name branch is still
+        // needed for its actual return type, the same way a real
+        // compiler special-cases a handful of true intrinsics
+        // rather than pretending every one of them fits an
+        // ordinary statically-typed function signature.
+        if name == "consensus_vote" {
+            return self.infer_consensus_vote(args, span);
+        }
+
+        // A type parameter that no argument ever bound can't
+        // produce a concrete return type -- there's no explicit
+        // type-argument syntax to fall back on, so this is a
+        // real error, not a case to silently leave unresolved.
+        for t in &func.type_params {
+            if !substitution.contains_key(t) {
+                self.report.error(span, "E-TYPE-PARAM-UNRESOLVED", format!(
+                    "type parameter '{}' of function '{}' could not be resolved from any argument",
+                    t, name
+                ));
+                return None;
+            }
+        }
+        if !func.type_params.is_empty() {
+            let scope = self.function_body_checker(self.declared_with.get(name).cloned().unwrap_or_else(|| self.constants()));
+            self.check_instantiation(scope, "function", func, &substitution, taken_in_1_0, span);
+        }
+
+        let returns = substitute(&func.return_type, &substitution);
+        let in_1_0 = given_pool(&returns).and_then(|pool| pool.error_rate_percent).unwrap_or(0.0);
+        let returns = self.returned_type(&self.function_body(func), returns, passed, span);
+        self.call_gave = Some(returns.clone());
+        match returns {
+            TypeExpr::Pool(pool) => Some(ProbPoolType { state: pool.state, error_rate_percent: pool.error_rate_percent, rate_in_1_0: in_1_0 }),
+            _ => None,
+        }
+    }
+
+    /// Any other expression.
+    #[inline(never)]
+    fn infer_uncalled(&mut self, expr: &Expr, span: Span) -> Option<ProbPoolType> {
+        match expr {
             Expr::SimulatePool { pool, profile } => {
                 if !self.pools.contains_key(pool) && !self.pool_bindings.contains_key(pool) {
                     self.report.error(span, "E-POOL-UNDECLARED", format!("simulate source pool {}", self.undeclared_pool(pool)));
@@ -3423,164 +3754,8 @@ impl TypeChecker {
                     profile_error_rate_percent(*profile),
                 ))
             }
-            Expr::FunctionCall { name, args, explicit_type_args } => {
-                // Closures resolve first: a name bound to a `let`-closure
-                // or a `Fn(...)`-typed parameter shadows a same-named
-                // global function/stdlib entry, exactly like typeck
-                // resolves it consistently for `codegen::eval_expr`'s
-                // own env-before-`funcs` lookup order. A name in neither
-                // table falls through to the pre-existing
-                // `E-FUNCTION-UNDECLARED` below, completely unaffected.
-                if let Some((type_params, param_types, return_type)) = self.closure_called(name).cloned() {
-                    let in_1_0 = given_pool(&return_type).and_then(|pool| pool.error_rate_percent).unwrap_or(0.0);
-                    let resolved_return = self.check_closure_call_args(name, &type_params, &param_types, &return_type, args, span);
-                    return match resolved_return {
-                        Some(TypeExpr::Pool(pool)) => Some(ProbPoolType { state: pool.state, error_rate_percent: pool.error_rate_percent, rate_in_1_0: in_1_0 }),
-                        _ => None,
-                    };
-                }
-                let Some(func) = self.lookup_function(name) else {
-                    if self.nested_functions.contains(name) {
-                        self.report.error(span, "E-FUNCTION-UNDECLARED", format!(
-                            "function '{name}' is declared inside another function, a closure, an `if` or a loop, and only functions declared at the top level can be called"
-                        ));
-                        return None;
-                    }
-                    let candidates = self.function_name_candidates();
-                    let suggestion = suggest_name(name, &candidates);
-                    self.report.error(span, "E-FUNCTION-UNDECLARED", format!("function '{}' is undeclared{}", name, did_you_mean(suggestion)));
-                    return None;
-                };
-                if func.params.len() != args.len() {
-                    self.report.error(span, "E-FUNCTION-ARITY", format!(
-                        "function '{}' expects {} arguments, but {} were provided",
-                        name, func.params.len(), args.len()
-                    ));
-                    return None;
-                }
-                // Generics: a `Pool<T>`-typed parameter's `PoolState::Var`
-                // is unified against each argument's real concrete state
-                // here, building `substitution`. The pre-existing
-                // concrete-vs-concrete branch (now the `_` arm below) is
-                // completely untouched.
-                let mut substitution: HashMap<String, PoolState> = HashMap::new();
-                let mut passed: HashMap<String, ProbPoolType> = HashMap::new();
-                let mut closures = Vec::new();
-                // `name::<Illumina, Nanopore>(...)` -- explicit type
-                // arguments, seeded *before* the per-argument inference
-                // loop below so an explicit argument counts exactly like
-                // an inferred one (a later inferred argument that
-                // disagrees still reports `E-TYPE-PARAM-CONFLICT`). Only
-                // needed when a type parameter can't be inferred from any
-                // argument; a wrong count is `E-TYPE-PARAM-ARITY`.
-                if !explicit_type_args.is_empty() {
-                    if explicit_type_args.len() != func.type_params.len() {
-                        self.report.error(span, "E-TYPE-PARAM-ARITY", format!(
-                            "'{}' declares {} type parameter(s), but {} explicit type argument(s) were provided",
-                            name, func.type_params.len(), explicit_type_args.len()
-                        ));
-                    } else {
-                        for (t, profile) in func.type_params.iter().zip(explicit_type_args.iter()) {
-                            substitution.insert(t.clone(), PoolState::Profile(*profile));
-                        }
-                    }
-                }
-                for (param, arg) in func.params.iter().zip(args.iter()) {
-                    if let TypeExpr::Pool(expected_pool) = &param.ty {
-                        let before = self.report.diagnostics.len();
-                        let Some(inferred_arg) = self.infer_pool_argument(arg, span) else {
-                            // Unless what is wrong with it has been said.
-                            if !self.report.has_errors_since(before) {
-                                self.report.error(span, "E-ARG-TYPE-INVALID", format!(
-                                    "argument for parameter '{}' must be a Pool type",
-                                    param.name
-                                ));
-                            }
-                            continue;
-                        };
-                        match &expected_pool.state {
-                            PoolState::Var(t) => match substitution.get(t) {
-                                Some(bound) if *bound != inferred_arg.state => {
-                                    self.report.error(span, "E-TYPE-PARAM-CONFLICT", format!(
-                                        "type parameter '{}' was already resolved to Pool<{}> by an earlier argument, but argument for parameter '{}' implies Pool<{}>",
-                                        t, bound, param.name, inferred_arg.state
-                                    ));
-                                }
-                                Some(_) => {}
-                                None => {
-                                    substitution.insert(t.clone(), inferred_arg.state.clone());
-                                }
-                            },
-                            _ => {
-                                if expected_pool.state != inferred_arg.state {
-                                    self.report.error(span, "E-ARG-TYPE-MISMATCH", format!(
-                                        "argument for parameter '{}' expects Pool<{}>, but got Pool<{}>",
-                                        param.name, expected_pool.state, inferred_arg.state
-                                    ));
-                                    continue;
-                                }
-                            }
-                        }
-                        self.check_argument_rate(expected_pool, inferred_arg.error_rate_percent, &format!("argument for parameter '{}' of '{}'", param.name, name), span);
-                        passed.insert(param.name.clone(), inferred_arg);
-                    } else if let TypeExpr::Fn(expected_params, expected_return, _) = &param.ty {
-                        closures.push((expected_params, expected_return, arg, &param.name));
-                    } else if param.ty != TypeExpr::Void {
-                        self.check_value_argument(&param.ty, arg, &param.name, span);
-                    } else {
-                        self.check_void_argument(arg, &param.name, BuiltIn::named(name).is_some(), span);
-                    }
-                }
-                // Now that the pools among them have said what each type
-                // parameter is.
-                let mut taken_in_1_0 = true;
-                for (expected_params, expected_return, arg, param) in closures {
-                    taken_in_1_0 &= self.check_fn_typed_arg(expected_params, expected_return, arg, param, &substitution, span);
-                }
-
-                // `consensus_vote`'s result genuinely depends on its
-                // *argument values* (the source binding's inferred error
-                // rate and the requested coverage), not just a fixed
-                // declared signature -- arity and effect classification
-                // for it already went through the exact same
-                // `FunctionTable`-based machinery above as any user
-                // function (see `stdlib::builtin_functions`), but this
-                // one intrinsic-recognition-by-name branch is still
-                // needed for its actual return type, the same way a real
-                // compiler special-cases a handful of true intrinsics
-                // rather than pretending every one of them fits an
-                // ordinary statically-typed function signature.
-                if name == "consensus_vote" {
-                    return self.infer_consensus_vote(args, span);
-                }
-
-                // A type parameter that no argument ever bound can't
-                // produce a concrete return type -- there's no explicit
-                // type-argument syntax to fall back on, so this is a
-                // real error, not a case to silently leave unresolved.
-                for t in &func.type_params {
-                    if !substitution.contains_key(t) {
-                        self.report.error(span, "E-TYPE-PARAM-UNRESOLVED", format!(
-                            "type parameter '{}' of function '{}' could not be resolved from any argument",
-                            t, name
-                        ));
-                        return None;
-                    }
-                }
-                if !func.type_params.is_empty() {
-                    let scope = self.function_body_checker(self.declared_with.get(name).cloned().unwrap_or_else(|| self.constants()));
-                    self.check_instantiation(scope, "function", &func, &substitution, taken_in_1_0, span);
-                }
-
-                let returns = substitute(&func.return_type, &substitution);
-                let in_1_0 = given_pool(&returns).and_then(|pool| pool.error_rate_percent).unwrap_or(0.0);
-                let returns = self.returned_type(&self.function_body(&func), returns, passed, span);
-                self.call_gave = Some(returns.clone());
-                match returns {
-                    TypeExpr::Pool(pool) => Some(ProbPoolType { state: pool.state, error_rate_percent: pool.error_rate_percent, rate_in_1_0: in_1_0 }),
-                    _ => None,
-                }
-            }
+            // `infer_expr` has these.
+            Expr::FunctionCall { .. } => None,
             Expr::Variable(name) => {
                 if let Some(pool) = self.pool_bindings.get(name).cloned() {
                     Some(pool)
@@ -4046,23 +4221,29 @@ impl TypeChecker {
     /// nothing can call must not become one of the program's when the block
     /// it is in is written out, so it is left to be looked at and dropped.
     #[inline(never)]
-    fn check_function(&mut self, func: FunctionDecl) -> Declaration {
-        if !self.cannot_be_called() {
-            return Declaration::Function(self.check_function_body(func));
-        }
+    fn check_function(&mut self, func: &mut FunctionDecl) {
         let around = self.report.diagnostics.len();
         let duplicate = self.functions.contains_key(&func.name) && !self.functions_predeclared;
-        let name = func.name.clone();
-        let func = self.check_function_body(func);
-        if duplicate {
-            return left_uncalled(func);
+        if let Some(mut body_checker) = self.function_checker(func) {
+            func.body = body_checker.check_block(std::mem::take(&mut func.body));
+            self.check_what_it_gives(func, body_checker);
         }
-        let inside = self.report.diagnostics.split_off(around);
-        self.report.diagnostics.extend(inside.into_iter().filter_map(|diagnostic| in_uncalled_function(diagnostic, &name)));
-        left_uncalled(func)
+        if self.cannot_be_called() && !duplicate {
+            self.report_uncalled(around, &func.name);
+        }
     }
 
-    fn check_function_body(&mut self, mut func: FunctionDecl) -> FunctionDecl {
+    /// What was said since `around` of a function that nothing can call.
+    #[inline(never)]
+    fn report_uncalled(&mut self, around: usize, name: &str) {
+        let inside = self.report.diagnostics.split_off(around);
+        self.report.diagnostics.extend(inside.into_iter().filter_map(|diagnostic| in_uncalled_function(diagnostic, name)));
+    }
+
+    /// Checks what is written of a function apart from its body, and gives the
+    /// checker for that. `None` if another has its name.
+    #[inline(never)]
+    fn function_checker(&mut self, func: &FunctionDecl) -> Option<Box<TypeChecker>> {
         if self.functions_predeclared && self.in_block {
             self.report.warning(func.span, "E-FUNCTION-NESTED", format!(
                 "function '{}' is declared inside an `if` or a loop, where nothing can call it; declare it outside, or bind a closure with `let`",
@@ -4073,12 +4254,12 @@ impl TypeChecker {
             // A different span under this name is the duplicate already
             // diagnosed by `predeclare_functions`.
             if self.functions.get(&func.name).is_some_and(|decl| decl.span != func.span) {
-                return func;
+                return None;
             }
         } else {
             if self.functions.contains_key(&func.name) {
                 self.report.error(func.span, "E-FUNCTION-DUPLICATE", format!("function '{}' is declared more than once", func.name));
-                return func;
+                return None;
             }
             if self.in_callable {
                 // Only the program's own functions exist when it runs. One
@@ -4110,7 +4291,7 @@ impl TypeChecker {
         if !self.nested_functions.contains(&func.name) {
             self.declared_with.insert(&func.name, constants.clone());
         }
-        let mut body_checker = self.function_body_checker(constants);
+        let mut body_checker = Box::new(self.function_body_checker(constants));
         body_checker.any_profile = !func.type_params.is_empty();
         // Must be set before the body is checked below (not after): it's
         // what `check_try` (reached through `check_let`, reached through
@@ -4122,12 +4303,17 @@ impl TypeChecker {
         for param in &func.params {
             body_checker.bind_param(param, func.span);
         }
+        Some(body_checker)
+    }
 
-        let desugared_body = body_checker.check_block(std::mem::take(&mut func.body));
-
+    /// Holds what a function's body, which `body_checker` has been through,
+    /// gives back to the type the function says.
+    #[inline(never)]
+    fn check_what_it_gives(&mut self, func: &FunctionDecl, body_checker: Box<TypeChecker>) {
+        let desugared_body = &func.body[..];
         // A value that is wrong in itself is reported as that, and not again
         // for giving nothing of the type the function returns.
-        let tail_is_wrong = body_checker.tail_is_wrong(&desugared_body);
+        let tail_is_wrong = body_checker.tail_is_wrong(desugared_body);
 
         // Return-type validation: the language has no explicit `return`
         // expression (a function body is a statement sequence), so the only
@@ -4139,7 +4325,7 @@ impl TypeChecker {
         // there's no reliable inferred value to compare against without
         // inventing semantics the AST doesn't otherwise support.
         if let (TypeExpr::Pool(expected), false) = (&func.return_type, tail_is_wrong) {
-            match ends_in(&desugared_body) {
+            match ends_in(desugared_body) {
                 Some(last_binding) => {
                     match body_checker.pool_bindings.get(&last_binding.name) {
                         Some(actual) => {
@@ -4167,7 +4353,7 @@ impl TypeChecker {
             }
         }
 
-        self.check_rate_given_back(&func.return_type, &body_checker, &desugared_body, &format!("function '{}'", func.name));
+        self.check_rate_given_back(&func.return_type, &body_checker, desugared_body, &format!("function '{}'", func.name));
 
         // Same idea as the `Pool<...>` case above, extended to `Result<T,
         // E>`: the body's last `let` is the implicit return. Two valid
@@ -4177,7 +4363,7 @@ impl TypeChecker {
         // function auto-wraps a successful unwrapped tail into `Ok(...)`
         // at the call boundary (see `codegen::call_user_function`).
         if let (TypeExpr::Result(expected_ok, expected_err), false) = (&func.return_type, tail_is_wrong) {
-            match ends_in(&desugared_body) {
+            match ends_in(desugared_body) {
                 Some(last_binding)
                     if matches!(last_binding.expr, Expr::Try(_))
                         || (matches!(last_binding.expr, Expr::Match { .. }) && !matches!(last_binding.annotation, TypeExpr::Result(_, _))) =>
@@ -4238,7 +4424,7 @@ impl TypeChecker {
         // (operations after it do not replace it). Pool and Result have
         // richer validation above; ordinary values compare directly.
         if !tail_is_wrong && !matches!(func.return_type, TypeExpr::Void | TypeExpr::Pool(_) | TypeExpr::Result(_, _)) {
-            let actual = body_checker.given_back(&desugared_body);
+            let actual = body_checker.given_back(desugared_body);
             if actual.is_none_or(|(actual, _)| actual != Some(&func.return_type)) {
                 let (actual, span) = actual.unwrap_or((None, func.span));
                 let produced = actual.map_or("no value".to_string(), crate::docgen::render_type);
@@ -4252,8 +4438,6 @@ impl TypeChecker {
         }
 
         self.report.diagnostics.extend(body_checker.report.diagnostics);
-
-        FunctionDecl { body: desugared_body, ..func }
     }
 
     fn check_strand(&mut self, strand: &StrandDecl) {

@@ -1472,14 +1472,6 @@ impl Gen {
     }
 }
 
-#[test]
-fn generated_programs_keep_their_effect_and_type_promises_when_run() {
-    // A closure that calls itself from a `match` arm nests 64 calls before
-    // the interpreter's limit stops it, more than a test's thread has stack
-    // for in a debug build.
-    std::thread::Builder::new().stack_size(64 << 20).spawn(generated_programs_keep_their_promises).unwrap().join().unwrap();
-}
-
 /// A folder with the files the generated programs name.
 fn files_of_the_programs(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("nsl-soundness-{name}-{}", std::process::id()));
@@ -1527,10 +1519,6 @@ fn a_program_with_a_warning_runs_as_it_did_in_1_0() {
 /// promises.
 #[test]
 fn every_shape_stands_in_every_place() {
-    std::thread::Builder::new().stack_size(64 << 20).spawn(shapes_keep_their_promises).unwrap().join().unwrap();
-}
-
-fn shapes_keep_their_promises() {
     let dir = files_of_the_programs("shapes");
     let spare = NucleOS::new(400);
     let parsed = |source: &str| Parser::new(Lexer::new(source).tokenize().unwrap()).parse_program();
@@ -1585,7 +1573,8 @@ fn shapes_keep_their_promises() {
     assert!(stale.is_empty(), "{}", stale.join("\n"));
 }
 
-fn generated_programs_keep_their_promises() {
+#[test]
+fn generated_programs_keep_their_effect_and_type_promises_when_run() {
     let dir = files_of_the_programs("programs");
 
     // Primers take longer to make than most programs do to run.

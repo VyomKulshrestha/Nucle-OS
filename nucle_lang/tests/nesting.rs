@@ -57,6 +57,15 @@ fn in_a_stack_of(megabytes: usize, run: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new().stack_size(megabytes << 20).spawn(run).unwrap().join().unwrap();
 }
 
+/// Runs in the 1 MB that a browser gives, the smallest stack there is. A build
+/// without optimisations has to do with that too, though it takes several times
+/// what one with takes: see `parser::MAX_NESTING`. What it takes is not the same
+/// everywhere, so it is held to 1 MB on Windows, where the most that anything
+/// here needs is 910 KB, and has elsewhere the 2 MB that every test gets.
+fn in_the_smallest_stack(run: impl FnOnce() + Send + 'static) {
+    in_a_stack_of(if cfg!(debug_assertions) && !cfg!(windows) { 2 } else { 1 }, run);
+}
+
 /// Brackets with nothing to say, as a fuzzer or a broken generator writes
 /// them. Any one of these ended the process.
 ///
@@ -163,7 +172,7 @@ fn a_chain_is_the_same_with_brackets_around_its_start() {
 /// of which can be as deep as the parser takes.
 #[test]
 fn calls_from_the_bottom_of_deep_expressions_are_followed_only_so_far() {
-    in_a_stack_of(if cfg!(debug_assertions) { 8 } else { 1 }, || {
+    in_the_smallest_stack(|| {
         let deep = |inner: &str| format!("{}{inner}{}", "match m { One(a) => quiet(), Two => ".repeat(115), " }".repeat(115));
         let mut source = PRELUDE.to_string();
         for i in 0..40 {
@@ -187,9 +196,7 @@ fn calls_from_the_bottom_of_deep_expressions_are_followed_only_so_far() {
 /// The deepest program the parser takes, in each form, through every pass.
 #[test]
 fn a_program_within_the_limit_goes_through_everything() {
-    // 1 MB is what a browser gives, and the smallest there is. A build
-    // without optimisations uses several times the stack of one with.
-    in_a_stack_of(if cfg!(debug_assertions) { 8 } else { 1 }, || {
+    in_the_smallest_stack(|| {
         for (what, step, form) in forms() {
             let source = |n: usize| format!("{PRELUDE}{}", form(n));
             // `n` stops just short of the limit, whatever is around it.

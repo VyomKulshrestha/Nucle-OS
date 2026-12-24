@@ -983,20 +983,13 @@ fn nested_closures_are_checked_in_a_step_each() {
         assert!(effect_summary(&program).declarations.iter().all(|d| d.effect == Effect::Pure));
         start.elapsed()
     };
-    std::thread::Builder::new()
-        .stack_size(64 << 20)
-        .spawn(move || {
-            nested(10, 1);
-            // The same 800 closures, 40 deep (as deep as the parser takes
-            // them) or 4. A step for each closure around one would make ten
-            // times as many. The best of three, since the machine may be busy.
-            let best = |depth: usize, times: usize| (0..3).map(|_| nested(depth, times)).min().unwrap();
-            let (flat, deep) = (best(4, 200), best(40, 20));
-            assert!(deep < flat * 4, "{flat:?} for 800 closures 4 deep and {deep:?} for as many 40 deep");
-        })
-        .unwrap()
-        .join()
-        .unwrap();
+    nested(10, 1);
+    // The same 800 closures, 40 deep (as deep as the parser takes
+    // them) or 4. A step for each closure around one would make ten
+    // times as many. The best of three, since the machine may be busy.
+    let best = |depth: usize, times: usize| (0..3).map(|_| nested(depth, times)).min().unwrap();
+    let (flat, deep) = (best(4, 200), best(40, 20));
+    assert!(deep < flat * 4, "{flat:?} for 800 closures 4 deep and {deep:?} for as many 40 deep");
 }
 
 /// A closure bound by `let` can be held to a ceiling inside its own body,

@@ -773,7 +773,67 @@ impl<'p> Planner<'p> {
         held
     }
 
+    /// Each form that has others in it has a function of its own, as the arms of
+    /// a `match` have.
     fn expr_here(&mut self, expr: &'p Expr, scope: &Names<Held<'p>>) -> Held<'p> {
+        match expr {
+            Expr::Match { scrutinee, arms } => self.matched(scrutinee, arms, scope),
+            Expr::FunctionCall { name, args, .. } => self.called(name, args, scope),
+            Expr::Try(_) | Expr::Ok(_) | Expr::Err(_) | Expr::EnumConstruct { .. } => self.wrapped(expr, scope),
+            Expr::Chain { .. } | Expr::BinaryOp { .. } | Expr::Not(_) => self.condition(expr, scope),
+            _ => self.innermost(expr, scope),
+        }
+    }
+
+    #[inline(never)]
+    fn matched(&mut self, scrutinee: &'p Expr, arms: &'p [MatchArm], scope: &Names<Held<'p>>) -> Held<'p> {
+        let looked_at = self.expr(scrutinee, scope);
+        self.arms(&looked_at, arms, scope)
+    }
+
+    #[inline(never)]
+    fn called(&mut self, name: &'p str, args: &'p [Expr], scope: &Names<Held<'p>>) -> Held<'p> {
+        let passed: Vec<Held> = args.iter().map(|arg| self.expr(arg, scope)).collect();
+        self.call(name, passed, scope)
+    }
+
+    #[inline(never)]
+    fn wrapped(&mut self, expr: &'p Expr, scope: &Names<Held<'p>>) -> Held<'p> {
+        match expr {
+            Expr::Try(inner) => {
+                let held = self.expr(inner, scope);
+                self.settled(&held).unwrapped().unwrap_or(Held::Other)
+            }
+            Expr::Ok(inner) => Held::Variant("Ok", Some(Rc::new(self.expr(inner, scope)))),
+            Expr::Err(inner) => Held::Variant("Err", Some(Rc::new(self.expr(inner, scope)))),
+            Expr::EnumConstruct { variant, payload, .. } => {
+                let payload = payload.as_deref().map(|inner| Rc::new(self.expr(inner, scope)));
+                Held::Enum(variant, payload)
+            }
+            _ => Held::Unknown,
+        }
+    }
+
+    #[inline(never)]
+    fn condition(&mut self, expr: &'p Expr, scope: &Names<Held<'p>>) -> Held<'p> {
+        match expr {
+            Expr::Chain { terms, .. } => terms.iter().for_each(|term| {
+                self.expr(term, scope);
+            }),
+            Expr::BinaryOp { left, right, .. } => {
+                self.expr(left, scope);
+                self.expr(right, scope);
+            }
+            Expr::Not(inner) => {
+                self.expr(inner, scope);
+            }
+            _ => {}
+        }
+        Held::Other
+    }
+
+    #[inline(never)]
+    fn innermost(&mut self, expr: &'p Expr, scope: &Names<Held<'p>>) -> Held<'p> {
         match expr {
             Expr::StringLiteral(text) => Held::Text(text.clone()),
             Expr::Variable(name) => match scope.get(name) {
@@ -786,88 +846,68 @@ impl<'p> Planner<'p> {
                 self.retrieve(op, scope);
                 Held::Other
             }
-            Expr::Try(inner) => {
-                let held = self.expr(inner, scope);
-                self.settled(&held).unwrapped().unwrap_or(Held::Other)
-            }
-            Expr::Ok(inner) => Held::Variant("Ok", Some(Rc::new(self.expr(inner, scope)))),
-            Expr::Err(inner) => Held::Variant("Err", Some(Rc::new(self.expr(inner, scope)))),
-            Expr::EnumConstruct { variant, payload, .. } => {
-                let payload = payload.as_deref().map(|inner| Rc::new(self.expr(inner, scope)));
-                Held::Enum(variant, payload)
-            }
             Expr::Closure { params, return_type, body, .. } => literal(None, params, return_type, body, scope),
-            Expr::Match { scrutinee, arms } => {
-                let looked_at = self.expr(scrutinee, scope);
-                self.arms(&looked_at, arms, scope)
-            }
-            Expr::FunctionCall { name, args, .. } => {
-                let passed: Vec<Held> = args.iter().map(|arg| self.expr(arg, scope)).collect();
-                self.call(name, passed, scope)
-            }
-            Expr::Chain { terms, .. } => {
-                terms.iter().for_each(|term| {
-                    self.expr(term, scope);
-                });
-                Held::Other
-            }
-            Expr::BinaryOp { left, right, .. } => {
-                self.expr(left, scope);
-                self.expr(right, scope);
-                Held::Other
-            }
-            Expr::Not(inner) => {
-                self.expr(inner, scope);
-                Held::Other
-            }
+            // These have others in them, and so a function of their own.
+            Expr::Try(_) | Expr::Ok(_) | Expr::Err(_) | Expr::EnumConstruct { .. } | Expr::Match { .. } | Expr::FunctionCall { .. } | Expr::Chain { .. } | Expr::BinaryOp { .. } | Expr::Not(_) => Held::Unknown,
             Expr::SimulatePool { .. } | Expr::SynthesizePool { .. } | Expr::SequencePool { .. } => Held::Simulated,
             Expr::Number(_) => Held::Other,
         }
     }
 
     /// The arm for a variant that is known, and otherwise every one, each with
-    /// what it hangs on.
+    /// what it hangs on. Each way has a function of its own: a plan goes from
+    /// deep in one function into the next (see `MAX_DEPTH_FOLLOWED`).
     fn arms(&mut self, looked_at: &Held<'p>, arms: &'p [MatchArm], scope: &Names<Held<'p>>) -> Held<'p> {
-        let find = |variant: &str| arms.iter().find(|arm| arm.variant.as_deref() == Some(variant)).or_else(|| arms.iter().find(|arm| arm.variant.is_none()));
         match self.settled(looked_at) {
-            Held::Variant(variant, payload) | Held::Enum(variant, payload) => {
-                let Some(arm) = find(variant) else { return Held::Other };
-                let payload = payload.as_ref().map(|held| (**held).clone());
-                self.expr(&arm.body, &names::in_arm(scope, arm, payload))
-            }
-            Held::Attempt(cause, held) => {
-                let (Some(ok), Some(err)) = (find("Ok"), find("Err")) else { return Held::Other };
-                if std::ptr::eq(ok, err) {
-                    return self.expr(&ok.body, &names::in_arm(scope, ok, Some(Held::Other)));
-                }
-                let (mut worked, mut failed) = (Held::Other, Held::Other);
-                // In the order they are written.
-                for arm in arms {
-                    if std::ptr::eq(arm, ok) {
-                        worked = self.on(Side::Of(cause.clone(), true), |planner| planner.expr(&arm.body, &names::in_arm(scope, arm, Some((*held).clone()))));
-                    } else if std::ptr::eq(arm, err) {
-                        failed = self.on(Side::Of(cause.clone(), false), |planner| planner.expr(&arm.body, &names::in_arm(scope, arm, Some(Held::Other))));
-                    }
-                }
-                Held::either(cause, worked, failed)
-            }
-            Held::Either(choice) => {
-                let worked = self.on(Side::Of(choice.cause.clone(), true), |planner| planner.arms(&choice.worked, arms, scope));
-                let failed = self.on(Side::Of(choice.cause.clone(), false), |planner| planner.arms(&choice.failed, arms, scope));
-                Held::either(choice.cause.clone(), worked, failed)
-            }
-            unknown => {
-                let payload = if matches!(unknown, Held::Lost(_)) { unknown } else { Held::Unknown };
-                let gives: Vec<Held> = arms
-                    .iter()
-                    .map(|arm| {
-                        let side = Side::Variant(arm.variant.clone().unwrap_or_else(|| "_".to_string()));
-                        self.on(side, |planner| planner.expr(&arm.body, &names::in_arm(scope, arm, Some(payload.clone()))))
-                    })
-                    .collect();
-                Held::lost(&gives)
+            Held::Variant(variant, payload) | Held::Enum(variant, payload) => self.arm_for(variant, payload, arms, scope),
+            Held::Attempt(cause, held) => self.arms_of_attempt(cause, &held, arms, scope),
+            Held::Either(choice) => self.arms_of_choice(&choice, arms, scope),
+            unknown => self.every_arm(unknown, arms, scope),
+        }
+    }
+
+    #[inline(never)]
+    fn arm_for(&mut self, variant: &str, payload: Option<Rc<Held<'p>>>, arms: &'p [MatchArm], scope: &Names<Held<'p>>) -> Held<'p> {
+        let Some(arm) = arm_of(arms, variant) else { return Held::Other };
+        let inside = names::in_arm(scope, arm, payload.map(|held| (*held).clone()));
+        self.expr(&arm.body, &inside)
+    }
+
+    #[inline(never)]
+    fn arms_of_attempt(&mut self, cause: Cause, held: &Held<'p>, arms: &'p [MatchArm], scope: &Names<Held<'p>>) -> Held<'p> {
+        let (Some(ok), Some(err)) = (arm_of(arms, "Ok"), arm_of(arms, "Err")) else { return Held::Other };
+        if std::ptr::eq(ok, err) {
+            return self.expr(&ok.body, &names::in_arm(scope, ok, Some(Held::Other)));
+        }
+        let (mut worked, mut failed) = (Held::Other, Held::Other);
+        // In the order they are written.
+        for arm in arms {
+            if std::ptr::eq(arm, ok) {
+                worked = self.on(Side::Of(cause.clone(), true), |planner| planner.expr(&arm.body, &names::in_arm(scope, arm, Some(held.clone()))));
+            } else if std::ptr::eq(arm, err) {
+                failed = self.on(Side::Of(cause.clone(), false), |planner| planner.expr(&arm.body, &names::in_arm(scope, arm, Some(Held::Other))));
             }
         }
+        Held::either(cause, worked, failed)
+    }
+
+    #[inline(never)]
+    fn arms_of_choice(&mut self, choice: &Choice<'p>, arms: &'p [MatchArm], scope: &Names<Held<'p>>) -> Held<'p> {
+        let worked = self.on(Side::Of(choice.cause.clone(), true), |planner| planner.arms(&choice.worked, arms, scope));
+        let failed = self.on(Side::Of(choice.cause.clone(), false), |planner| planner.arms(&choice.failed, arms, scope));
+        Held::either(choice.cause.clone(), worked, failed)
+    }
+
+    #[inline(never)]
+    fn every_arm(&mut self, unknown: Held<'p>, arms: &'p [MatchArm], scope: &Names<Held<'p>>) -> Held<'p> {
+        let payload = if matches!(unknown, Held::Lost(_)) { unknown } else { Held::Unknown };
+        let mut gives: Vec<Held> = Vec::new();
+        for arm in arms {
+            let side = Side::Variant(arm.variant.clone().unwrap_or_else(|| "_".to_string()));
+            let inside = names::in_arm(scope, arm, Some(payload.clone()));
+            gives.push(self.on(side, |planner| planner.expr(&arm.body, &inside)));
+        }
+        Held::lost(&gives)
     }
 
     fn call(&mut self, name: &'p str, passed: Vec<Held<'p>>, scope: &Names<Held<'p>>) -> Held<'p> {
@@ -1078,6 +1118,11 @@ fn bound<'p>(ty: &TypeExpr, held: Held<'p>) -> Held<'p> {
 
 fn as_passed<'p>(params: &[FnParam], passed: &[Held<'p>]) -> Vec<Held<'p>> {
     params.iter().zip(passed).map(|(param, held)| bound(&param.ty, held.clone())).collect()
+}
+
+/// The arm that a `match` takes for `variant`.
+fn arm_of<'p>(arms: &'p [MatchArm], variant: &str) -> Option<&'p MatchArm> {
+    arms.iter().find(|arm| arm.variant.as_deref() == Some(variant)).or_else(|| arms.iter().find(|arm| arm.variant.is_none()))
 }
 
 fn cannot_tell(name: &str) -> String {

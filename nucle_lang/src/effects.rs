@@ -10,8 +10,8 @@
 //! call that happens.
 
 use crate::ast::{
-    DeleteOp, Declaration, Effect, EnumDecl, Expr, FnEffectAnnotation, FnParam, ForDecl, FunctionDecl, LetDecl, MatchArm, Operation, PipelineStep, Program,
-    Span, TypeExpr,
+    Declaration, DeleteOp, Effect, EnumDecl, Expr, FnEffectAnnotation, FnParam, ForDecl, FunctionDecl,
+    IfDecl, LetDecl, MatchArm, Operation, PipelineStep, Program, Span, TestDecl, TypeExpr,
 };
 use crate::names::{self, Callee, Held, Names};
 use crate::tables::Tables;
@@ -1402,9 +1402,34 @@ impl Walk<'_> {
 
     /// What evaluating `expr` does. `span` is where the declaration or the
     /// `match` arm it is in is, for complaints.
+    ///
+    /// Each form has a function of its own, so that an expression many levels
+    /// deep costs the stack only what the forms it is made of need (see
+    /// `parser::MAX_NESTING`).
     fn expr(&self, expr: &Expr, scope: &Scope, span: Span) -> Walked {
         match expr {
-            Expr::SimulatePool { .. } | Expr::Number(_) => Walked::value(Does::nothing(), None),
+            Expr::FunctionCall { name, args, explicit_type_args: _ } => self.call(name, args, scope, span),
+            Expr::Closure { type_params: _, params, return_type, body, span: _ } => self.literal(params, return_type, body, scope, span),
+            Expr::Chain { .. } | Expr::BinaryOp { .. } | Expr::Not(_) => self.condition(expr, scope, span),
+            Expr::Try(_) | Expr::Ok(_) | Expr::Err(_) => self.wrapped(expr, scope, span),
+            Expr::EnumConstruct { enum_name, variant, payload } => self.variant(enum_name, variant, payload.as_deref(), scope, span),
+            Expr::Match { scrutinee, arms } => self.matched(scrutinee, arms, None, scope, span),
+            Expr::SimulatePool { .. }
+            | Expr::Number(_)
+            | Expr::StringLiteral(_)
+            | Expr::SynthesizePool { .. }
+            | Expr::SequencePool { .. }
+            | Expr::StoreExpr(_)
+            | Expr::RetrieveExpr(_)
+            | Expr::DeleteExpr(_)
+            | Expr::Variable(_) => self.innermost(expr, scope),
+        }
+    }
+
+    /// An expression with no others in it.
+    #[inline(never)]
+    fn innermost(&self, expr: &Expr, scope: &Scope) -> Walked {
+        match expr {
             Expr::StringLiteral(_) => Walked::value(Does::nothing(), Some(TypeExpr::Str)),
             Expr::SynthesizePool { confirmed, .. } => Walked::value(Does::operation(Effect::Synthesis, *confirmed), None),
             Expr::SequencePool { confirmed, .. } => Walked::value(Does::operation(Effect::Sequencing, *confirmed), None),
@@ -1413,7 +1438,6 @@ impl Walk<'_> {
             Expr::StoreExpr(op) => {
                 Walked::value(Does::store(operation_effect(&Operation::Store(op.clone()))), Some(result_of(TypeExpr::DnaFile)))
             }
-            Expr::RetrieveExpr(_) => Walked::value(Does::nothing(), None),
             Expr::DeleteExpr(op) => Walked::value(Does::operation(Effect::Destructive, op.confirmed), Some(result_of(TypeExpr::Void))),
             Expr::Variable(name) => {
                 let Some(bound) = scope.names.get(name) else { return Walked::value(Does::nothing(), None) };
@@ -1424,92 +1448,107 @@ impl Walk<'_> {
                     ty => Walked { does: Does::nothing(), ty: ty.clone(), closure: bound.closure.clone(), certain: bound.certain, unclear: bound.unclear.clone() },
                 }
             }
-            // A call evaluates its arguments, then runs its callee, which
-            // may run the closures among them (see `Takes`).
-            Expr::FunctionCall { name, args, explicit_type_args: _ } => {
-                let Called { closure: callee, takes, returns } = self.callee(name, scope);
-                let mut does = callee.does;
-                for (i, arg) in args.iter().enumerate() {
-                    let value = self.given(takes.as_ref().and_then(|takes| takes.get(i)), arg, scope, span);
-                    does.add(value.does);
-                    let runs = match &callee.takes {
-                        Takes::Anything => value.closure,
-                        Takes::Nothing => None,
-                        Takes::Params(params) => match params.get(i) {
-                            Some(Param::Held) => None,
-                            // What the callee will call is here even when
-                            // the walk cannot say what it is.
-                            Some(Param::Free) => Some(value.closure.unwrap_or_else(Callable::untraced)),
-                            Some(Param::Value) | None => value.closure,
-                        },
-                    };
-                    if let Some(closure) = runs {
-                        does.add(closure.does);
-                    }
-                }
-                Walked::value(does, returns)
-            }
-            // Defining a closure runs nothing. Calling it does what its
-            // body does here, where it is written.
-            Expr::Closure { type_params: _, params, return_type, body, span: _ } => Walked {
-                does: Does::nothing(),
-                ty: Some(self.meant(&closure_type(params, return_type), scope)),
-                closure: Some(self.closure(None, params, return_type, body, scope, span)),
-                certain: true,
-                unclear: None,
-            },
-            Expr::Chain { op: _, terms } => {
-                let mut does = Does::nothing();
-                terms.iter().for_each(|term| does.add(self.expr(term, scope, span).does));
-                Walked::value(does, None)
-            }
-            Expr::BinaryOp { op: _, left, right } => {
-                Walked::value(self.expr(left, scope, span).does.and(self.expr(right, scope, span).does), None)
-            }
-            Expr::Not(inner) => Walked::value(self.expr(inner, scope, span).does, None),
-            // `?`, `Ok`, `Err` and enum constructors do nothing themselves.
-            Expr::Try(inner) => {
-                let inner = self.expr(inner, scope, span);
-                let ok = match inner.ty {
-                    Some(TypeExpr::Result(ok, _)) => Some(*ok),
-                    _ => None,
-                };
-                Walked::value(inner.does, ok).unclear(inner.unclear)
-            }
-            Expr::Ok(inner) => {
-                let inner = self.expr(inner, scope, span);
-                Walked::value(inner.does, inner.ty.map(result_of)).unclear(inner.unclear)
-            }
-            Expr::Err(inner) => {
-                let inner = self.expr(inner, scope, span);
-                Walked::value(inner.does, None).unclear(inner.unclear)
-            }
-            Expr::EnumConstruct { enum_name, variant, payload } => {
-                let mut does = Does::nothing();
-                let ty = self.meant(&TypeExpr::Enum(enum_name.clone()), scope);
-                if let (Some(inner), TypeExpr::Enum(id)) = (payload.as_deref(), &ty) {
-                    // The payload the enum in sight has, whatever else is
-                    // called that.
-                    let slot = self.program.enums.known.borrow().get(id).and_then(|variants| variants.get(variant)).cloned().flatten();
-                    does = self.given(slot.as_ref(), inner, scope, span).does;
-                }
-                Walked::value(does, Some(ty))
-            }
-            Expr::Match { scrutinee, arms } => self.matched(scrutinee, arms, None, scope, span),
+            _ => Walked::value(Does::nothing(), None),
         }
+    }
+
+    /// A call evaluates its arguments, then runs its callee, which may run the
+    /// closures among them (see `Takes`).
+    #[inline(never)]
+    fn call(&self, name: &str, args: &[Expr], scope: &Scope, span: Span) -> Walked {
+        let Called { closure: callee, takes, returns } = self.callee(name, scope);
+        let mut does = callee.does;
+        for (i, arg) in args.iter().enumerate() {
+            let value = self.given(takes.as_ref().and_then(|takes| takes.get(i)), arg, scope, span);
+            does.add(value.does);
+            let runs = match &callee.takes {
+                Takes::Anything => value.closure,
+                Takes::Nothing => None,
+                Takes::Params(params) => match params.get(i) {
+                    Some(Param::Held) => None,
+                    // What the callee will call is here even when the walk
+                    // cannot say what it is.
+                    Some(Param::Free) => Some(value.closure.unwrap_or_else(Callable::untraced)),
+                    Some(Param::Value) | None => value.closure,
+                },
+            };
+            if let Some(closure) = runs {
+                does.add(closure.does);
+            }
+        }
+        Walked::value(does, returns)
+    }
+
+    /// Defining a closure runs nothing. Calling it does what its body does
+    /// here, where it is written.
+    #[inline(never)]
+    fn literal(&self, params: &[FnParam], return_type: &TypeExpr, body: &[Declaration], scope: &Scope, span: Span) -> Walked {
+        Walked {
+            does: Does::nothing(),
+            ty: Some(self.meant(&closure_type(params, return_type), scope)),
+            closure: Some(self.closure(None, params, return_type, body, scope, span)),
+            certain: true,
+            unclear: None,
+        }
+    }
+
+    /// A chain, a comparison or a `!`.
+    #[inline(never)]
+    fn condition(&self, mut expr: &Expr, scope: &Scope, span: Span) -> Walked {
+        while let Expr::Not(inner) = expr {
+            expr = inner;
+        }
+        let mut does = Does::nothing();
+        match expr {
+            Expr::Chain { op: _, terms } => terms.iter().for_each(|term| self.also(&mut does, term, scope, span)),
+            Expr::BinaryOp { op: _, left, right } => {
+                self.also(&mut does, left, scope, span);
+                self.also(&mut does, right, scope, span);
+            }
+            inner => self.also(&mut does, inner, scope, span),
+        }
+        Walked::value(does, None)
+    }
+
+    /// Adds what evaluating `expr` does to `does`.
+    fn also(&self, does: &mut Does, expr: &Expr, scope: &Scope, span: Span) {
+        does.add(self.expr(expr, scope, span).does);
+    }
+
+    /// `?`, `Ok` and `Err` do nothing themselves.
+    #[inline(never)]
+    fn wrapped(&self, expr: &Expr, scope: &Scope, span: Span) -> Walked {
+        let (Expr::Try(inner) | Expr::Ok(inner) | Expr::Err(inner)) = expr else { unreachable!("`expr` sends no other here") };
+        let mut value = self.expr(inner, scope, span);
+        // A closure in it is no longer one that can be called.
+        value.ty = match (expr, value.ty.take()) {
+            (Expr::Try(_), Some(TypeExpr::Result(ok, _))) => Some(*ok),
+            (Expr::Ok(_), Some(ty)) => Some(result_of(ty)),
+            _ => None,
+        };
+        value.closure = value.ty.as_ref().and_then(Callable::of_type);
+        value.certain = true;
+        value
+    }
+
+    /// Nor does an enum's constructor.
+    #[inline(never)]
+    fn variant(&self, enum_name: &str, variant: &str, payload: Option<&Expr>, scope: &Scope, span: Span) -> Walked {
+        let mut does = Does::nothing();
+        let ty = self.meant(&TypeExpr::Enum(enum_name.to_string()), scope);
+        if let (Some(inner), TypeExpr::Enum(id)) = (payload, &ty) {
+            // The payload the enum in sight has, whatever else is called that.
+            let slot = self.program.enums.known.borrow().get(id).and_then(|variants| variants.get(variant)).cloned().flatten();
+            does = self.given(slot.as_ref(), inner, scope, span).does;
+        }
+        Walked::value(does, Some(ty))
     }
 
     /// A `match`: the scrutinee and every arm, taken or not. With a `slot` for
     /// its value, each arm is held to that.
     fn matched(&self, scrutinee: &Expr, arms: &[MatchArm], slot: Option<&TypeExpr>, scope: &Scope, span: Span) -> Walked {
         let scrutinee = self.expr(scrutinee, scope, span);
-        if let Some(checking) = self.checking {
-            if let Some(name) = self.program.enums.may_clash(scrutinee.ty.as_ref(), arms, |name| self.in_sight(name, scope)) {
-                checking.warn("E-ENUM-NAME-CLASH", format!(
-                    "the value matched here may be of another enum called '{name}', with other variants or payloads; the run stops if no arm takes its variant, or if the arm uses what it carries and that is of another kind; declare '{name}' once, at the top level"
-                ), span);
-            }
-        }
+        self.warn_of_clash(&scrutinee, arms, scope, span);
         let mut does = scrutinee.does;
         let mut types = Vec::new();
         let mut unclear = scrutinee.unclear;
@@ -1530,6 +1569,12 @@ impl Walk<'_> {
                 types.push(body.ty);
             }
         }
+        self.of_arms(does, types, unclear, slot)
+    }
+
+    /// What a `match` gives whose arms do this together, and have these types.
+    #[inline(never)]
+    fn of_arms(&self, does: Does, types: Vec<Option<TypeExpr>>, unclear: Option<Rc<str>>, slot: Option<&TypeExpr>) -> Walked {
         if let Some(slot) = slot.filter(|slot| names_a_ceiling(slot)) {
             // Every arm has been held to it.
             return Walked::value(does, Some(slot.clone())).unclear(unclear);
@@ -1542,6 +1587,17 @@ impl Walk<'_> {
         }
         let alike = |ty: &TypeExpr| types.iter().all(|other| other.as_ref().is_some_and(|other| same_ceilings(ty, other)));
         Walked::value(does, ty.filter(|ty| !holds_a_closure(ty) || alike(ty))).unclear(unclear)
+    }
+
+    /// Warns of a value that may be of another enum than the arms are for.
+    #[inline(never)]
+    fn warn_of_clash(&self, scrutinee: &Walked, arms: &[MatchArm], scope: &Scope, span: Span) {
+        let Some(checking) = self.checking else { return };
+        if let Some(name) = self.program.enums.may_clash(scrutinee.ty.as_ref(), arms, |name| self.in_sight(name, scope)) {
+            checking.warn("E-ENUM-NAME-CLASH", format!(
+                "the value matched here may be of another enum called '{name}', with other variants or payloads; the run stops if no arm takes its variant, or if the arm uses what it carries and that is of another kind; declare '{name}' once, at the top level"
+            ), span);
+        }
     }
 
     /// `ty`, written where `scope` holds, with the enums it means.
@@ -1669,64 +1725,78 @@ impl Walk<'_> {
             }
             // Left behind by an `if` that has been resolved, or a function
             // nothing can call.
-            Declaration::If(_) if never_runs(decl).is_some() => {
-                let Some((kind, code)) = never_runs(decl) else { return Does::nothing() };
-                let counts = matches!(kind, NeverRuns::Function(_));
-                if let Some(checking) = self.checking {
-                    checking.never_runs.borrow_mut().push(kind);
-                }
-                let does = self.block(code, &mut scope.clone());
-                if let Some(checking) = self.checking {
-                    checking.never_runs.borrow_mut().pop();
-                }
-                // A function counts as in the program as written (above),
-                // but for a confirmation it lacks: that stops nothing.
-                if counts { Does { unconfirmed: EffectSet::default(), ..does } } else { Does::nothing() }
-            }
-            // `if` and list `for` are resolved while checking
-            // (`typeck::check_and_desugar`), but the program as written
-            // still has them, as `nucle explain` does. Every branch counts,
-            // and what a branch binds stays in scope after it, as it does
-            // once resolved.
-            Declaration::If(if_decl) => {
-                let mut does = self.expr(&if_decl.condition, scope, if_decl.span).does;
-                let (mut then_scope, mut else_scope) = (scope.clone(), std::mem::take(scope));
-                does.add(self.block(&if_decl.then_branch, &mut then_scope));
-                does.add(self.block(if_decl.else_branch.as_deref().unwrap_or_default(), &mut else_scope));
-                *scope = then_scope.either(else_scope);
-                does
-            }
+            Declaration::If(_) if never_runs(decl).is_some() => self.what_never_runs(decl, scope),
+            Declaration::If(if_decl) => self.branches(if_decl, scope),
             Declaration::For(for_decl) if for_decl.files_of.is_none() && !for_decl.items.is_empty() => self.list_loop(for_decl, scope),
-            // A loop over a pool's files runs its body zero times or more;
-            // the names it binds end with it. (So does a list with nothing
-            // in it, whose body still counts.) The enums it declares do not:
-            // the checker declares them again after it (`check_files_loop`).
-            Declaration::For(for_decl) => {
-                let file = Bound::of_type(&TypeExpr::File);
-                let mut inside = Scope { names: names::in_pass(&scope.names, &for_decl.binding, file), ..scope.clone() };
-                let does = self.block(&for_decl.body, &mut inside);
-                if for_decl.files_of.is_some() {
-                    scope.enums = inside.enums;
-                }
-                does
-            }
-            Declaration::Test(test) if test.body.iter().any(|decl| matches!(decl, Declaration::Function(_))) => {
-                // Its functions see its enums, wherever in it they are.
-                let mut of_test = Names::new();
-                for decl in enums_in(&test.body) {
-                    self.program.enums.declare(decl, &mut of_test, &self.program.own_enums);
-                }
-                let program = self.program.with_those_of(&test.body, of_test);
-                Walk { checking: self.checking, ..program.walk() }.block(&test.body, &mut scope.clone())
-            }
-            Declaration::Test(test) => self.block(&test.body, &mut scope.clone()),
+            Declaration::For(for_decl) => self.files_loop(for_decl, scope),
+            Declaration::Test(test) => self.test(test, scope),
         }
+    }
+
+    #[inline(never)]
+    fn what_never_runs(&self, decl: &Declaration, scope: &Scope) -> Does {
+        let Some((kind, code)) = never_runs(decl) else { return Does::nothing() };
+        let counts = matches!(kind, NeverRuns::Function(_));
+        if let Some(checking) = self.checking {
+            checking.never_runs.borrow_mut().push(kind);
+        }
+        let does = self.block(code, &mut scope.clone());
+        if let Some(checking) = self.checking {
+            checking.never_runs.borrow_mut().pop();
+        }
+        // A function counts as in the program as written (above),
+        // but for a confirmation it lacks: that stops nothing.
+        if counts { Does { unconfirmed: EffectSet::default(), ..does } } else { Does::nothing() }
+    }
+
+    /// `if` and list `for` are resolved while checking
+    /// (`typeck::check_and_desugar`), but the program as written still has
+    /// them, as `nucle explain` does. Every branch counts, and what a branch
+    /// binds stays in scope after it, as it does once resolved.
+    #[inline(never)]
+    fn branches(&self, if_decl: &IfDecl, scope: &mut Scope) -> Does {
+        let mut does = self.expr(&if_decl.condition, scope, if_decl.span).does;
+        let (mut then_scope, mut else_scope) = (scope.clone(), std::mem::take(scope));
+        does.add(self.block(&if_decl.then_branch, &mut then_scope));
+        does.add(self.block(if_decl.else_branch.as_deref().unwrap_or_default(), &mut else_scope));
+        *scope = then_scope.either(else_scope);
+        does
+    }
+
+    /// A loop over a pool's files runs its body zero times or more; the names
+    /// it binds end with it. (So does a list with nothing in it, whose body
+    /// still counts.) The enums it declares do not: the checker declares them
+    /// again after it (`after_files_loop`).
+    #[inline(never)]
+    fn files_loop(&self, for_decl: &ForDecl, scope: &mut Scope) -> Does {
+        let file = Bound::of_type(&TypeExpr::File);
+        let mut inside = Scope { names: names::in_pass(&scope.names, &for_decl.binding, file), ..scope.clone() };
+        let does = self.block(&for_decl.body, &mut inside);
+        if for_decl.files_of.is_some() {
+            scope.enums = inside.enums;
+        }
+        does
+    }
+
+    #[inline(never)]
+    fn test(&self, test: &TestDecl, scope: &Scope) -> Does {
+        if !test.body.iter().any(|decl| matches!(decl, Declaration::Function(_))) {
+            return self.block(&test.body, &mut scope.clone());
+        }
+        // Its functions see its enums, wherever in it they are.
+        let mut of_test = Names::new();
+        for decl in enums_in(&test.body) {
+            self.program.enums.declare(decl, &mut of_test, &self.program.own_enums);
+        }
+        let program = self.program.with_those_of(&test.body, of_test);
+        Walk { checking: self.checking, ..program.walk() }.block(&test.body, &mut scope.clone())
     }
 
     /// `for item in [a, b] { ... }`, which the checker writes out as one
     /// copy of the body per item, one after another in the scope around it
     /// (`typeck::TypeChecker::check_for`). See `Scope::bind_item` for what
     /// the loop variable means in a copy.
+    #[inline(never)]
     fn list_loop(&self, for_decl: &ForDecl, scope: &mut Scope) -> Does {
         let mut does = Does::nothing();
         let items: Vec<Option<Rc<Bound>>> = for_decl
