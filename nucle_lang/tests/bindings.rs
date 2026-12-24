@@ -172,3 +172,29 @@ fn a_top_level_let_is_evaluated_whatever_its_type() {
 fn a_function_can_give_back_a_sequence_it_writes() {
     does("fn pick() returns Sequence {\n    let s: Sequence = seq\"ACCTGATTGCAG\"\n}\nfn use_it(s: Sequence) returns Void { }\nlet x: Void = use_it(pick())\n", &[]);
 }
+
+/// 1.0 dropped a second name for a declared pool, so a later `let` could have
+/// the name.
+#[test]
+fn a_second_name_for_a_pool_can_be_bound_again() {
+    let pool = "pool a: DnaPool { codec: Ternary, redundancy: 3x, profile: Illumina }\nlet n: Pool<Illumina> = a\n";
+    let duplicates = |source: &str| -> Vec<(DiagnosticLevel, usize)> {
+        nucle_lang::check_source(source).diagnostics.into_iter().filter(|d| d.code == "E-BINDING-DUPLICATE").map(|d| (d.level, d.span.line)).collect()
+    };
+    for again in ["let n: Pool<Illumina> = a", "let n: Result<DnaFile, Str> = store \"a.txt\" into a", "let n: Fn() -> Void = fn() -> Void { }", "let n: Pool<Nanopore> = simulate a under Nanopore"] {
+        for source in [format!("{pool}{again}\n"), format!("{}fn f() returns Void {{\n    let n: Pool<Illumina> = a\n    {again}\n}}\nlet x: Void = f()\n", pool.replace("let n: Pool<Illumina> = a\n", ""))] {
+            assert_eq!(duplicates(&source).iter().map(|(level, _)| *level).collect::<Vec<_>>(), [DiagnosticLevel::Warning], "{source}");
+            assert!(nucle_lang::check_source(&source).ok, "{:?}\n{source}", nucle_lang::check_source(&source).diagnostics);
+        }
+        // Only the first one was dropped.
+        if !again.ends_with("= a") {
+            assert_eq!(duplicates(&format!("{pool}{again}\n{again}\n")), [(DiagnosticLevel::Warning, 3), (DiagnosticLevel::Error, 4)], "{again}");
+        }
+    }
+    // The name is the new one's for everything that follows.
+    let source = format!("{pool}let n: Fn() -> Void = fn() -> Void {{ delete \"a.txt\" from a confirm physical_key }}\nstore \"a.txt\" into a\nlet x: Void = n()\n");
+    let summary = nucle_lang::effects::effect_summary(&nucle_lang::compile(&source).unwrap().program);
+    assert_eq!(summary.declarations.last().unwrap().effect, nucle_lang::Effect::Destructive);
+    let gone = format!("{pool}let n: Str = \"a.txt\"\nstore \"a.txt\" into n\n");
+    assert!(!nucle_lang::check_source(&gone).ok, "{gone}");
+}

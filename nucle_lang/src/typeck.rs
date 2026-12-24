@@ -1340,6 +1340,14 @@ impl TypeChecker {
         self.pool_bindings.contains_key(name) || self.pools.contains_key(name) || self.result_bindings.contains_key(name) || self.closures.contains_key(name)
     }
 
+    /// Whether `name` is another name for a pool the program declares, `let name:
+    /// Pool<...> = pool`. 1.0 dropped one without a word, so that the name was
+    /// free for a later `let`.
+    fn is_second_name(&self, name: &str) -> bool {
+        let binding = self.bindings.get(name).filter(|_| !self.pools.contains_key(name));
+        matches!(binding, Some(LetDecl { expr: Expr::Variable(of), .. }) if self.pools.contains_key(of))
+    }
+
     /// Remove `name` from every binding scope map, so it can be bound again.
     fn forget_binding(&mut self, name: &str) {
         self.bindings.remove(name);
@@ -1569,8 +1577,13 @@ impl TypeChecker {
             self.pools.remove(&binding.name);
         }
         if self.is_taken(&binding.name) {
-            self.report.error(binding.span, "E-BINDING-DUPLICATE", format!("binding '{}' is declared more than once", binding.name));
-            return;
+            let message = format!("binding '{}' is declared more than once", binding.name);
+            if !self.is_second_name(&binding.name) {
+                self.report.error(binding.span, "E-BINDING-DUPLICATE", message);
+                return;
+            }
+            self.report.warning(binding.span, "E-BINDING-DUPLICATE", format!("{message}: from here on it is this one, and no longer another name for a pool"));
+            self.hide_name(&binding.name);
         }
 
         self.check_type_names(&binding.annotation, binding.span);
@@ -1985,10 +1998,11 @@ impl TypeChecker {
     }
 
     /// `binding` as `bindings` keeps it. Its expression is only of interest
-    /// for the program's own, to tools (`SymbolTable`); a body's may hold
-    /// more bodies, which would be copied once for each one around them.
+    /// for the program's own, to tools (`SymbolTable`), or if it is another
+    /// name (`is_second_name`); a body's may hold more bodies, which would be
+    /// copied once for each one around them.
     fn as_bound(&self, binding: &LetDecl) -> LetDecl {
-        if self.in_callable {
+        if self.in_callable && !matches!(binding.expr, Expr::Variable(_)) {
             LetDecl { name: binding.name.clone(), annotation: binding.annotation.clone(), expr: Expr::Variable(binding.name.clone()), span: binding.span }
         } else {
             binding.clone()
