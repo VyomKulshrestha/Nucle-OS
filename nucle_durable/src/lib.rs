@@ -70,10 +70,13 @@ fn write_beside(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     fill(file, tmp, bytes)
 }
 
-/// The same under a name that nothing has.
+/// The same under a name that nothing has, and that is short enough for a disk
+/// if the file's is.
 fn write_beside_others(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    let name = path.file_name().unwrap_or_default();
+    let whole = if name.len() > 200 { path.with_file_name("nucle-output") } else { path.to_path_buf() };
     let names = std::iter::once(".tmp".to_string()).chain((2..).map(|n| format!(".tmp-{n}")));
-    for tmp in names.map(|name| beside(path, &name)) {
+    for tmp in names.map(|name| beside(&whole, &name)) {
         match OpenOptions::new().write(true).create_new(true).open(&tmp) {
             Ok(file) => return fill(file, tmp, bytes),
             // It is there, or a folder is.
@@ -627,6 +630,13 @@ mod tests {
         replace(&path, b"new").unwrap();
         assert_eq!((fs::read(&path).unwrap(), fs::read(dir.join("a.txt.tmp")).unwrap()), (b"new".to_vec(), b"a file".to_vec()));
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 3, "something was left behind");
+        // The longest name a disk takes leaves no room for `.tmp`.
+        let long = dir.join("n".repeat(255));
+        for bytes in [b"1", b"2"] {
+            replace(&long, bytes).unwrap();
+            assert_eq!(fs::read(&long).unwrap(), bytes);
+        }
+        fs::remove_file(&long).unwrap();
         // And a file that is not there yet.
         replace(&dir.join("b.txt"), b"b").unwrap();
         assert_eq!(fs::read(dir.join("b.txt")).unwrap(), b"b");

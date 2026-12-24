@@ -1227,6 +1227,7 @@ impl NucleOS {
         codec_kind: CodecKind,
         extended_fountain: Option<(FountainConfig, usize)>,
     ) -> Result<WriteResult, String> {
+        crate::pool_name::check_length(filename)?;
         // A write to an existing filename is a new version, not a
         // rejected duplicate -- `Catalog::register` (below) archives
         // whatever was current into that filename's history rather than
@@ -1605,6 +1606,7 @@ impl NucleOS {
         if new_name.is_empty() {
             return Err("new filename cannot be empty".to_string());
         }
+        crate::pool_name::check_length(new_name)?;
         let current = self
             .catalog
             .get_by_name(old_name)
@@ -1833,6 +1835,7 @@ impl NucleOS {
     pub fn archive_header(&self) -> nucle_codec::bootstrap::ArchiveHeader {
         use nucle_codec::bootstrap::{codec_id, ArchiveHeader, FileEntry};
         let mut files: Vec<&DnaFile> = self.catalog.list();
+        files.retain(|file| crate::pool_name::check_length(&file.filename).is_ok());
         files.sort_by(|a, b| a.filename.cmp(&b.filename));
         let entries: Vec<FileEntry> = files
             .iter()

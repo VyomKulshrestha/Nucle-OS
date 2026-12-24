@@ -7,6 +7,7 @@
 //! and version, in the order of their numbers.
 
 use crate::file::DnaFile;
+use crate::pool_name::check_length;
 use crate::syscall::NucleOS;
 use nucle_codec::base::DnaStrand;
 use nucle_codec::bootstrap::{codec_id, ArchiveHeader, FileEntry};
@@ -38,6 +39,9 @@ pub struct PoolExport {
     /// Name and version of each older version the pool holds and the export
     /// does not.
     pub left_out: Vec<(String, u32)>,
+    /// Files whose names are longer than the header can list, which releases up
+    /// to v0.1.98 took. No version of them is in the export.
+    pub names_too_long: Vec<String>,
 }
 
 impl PoolExport {
@@ -53,7 +57,8 @@ pub fn export(os: &NucleOS, all_versions: bool) -> Result<PoolExport, String> {
     let mut files = Vec::new();
     let mut header = os.archive_header();
     let mut left_out = Vec::new();
-    for file in os.catalog.list() {
+    let (fitting, too_long): (Vec<&DnaFile>, Vec<&DnaFile>) = os.catalog.list().into_iter().partition(|file| check_length(&file.filename).is_ok());
+    for file in fitting {
         for older in os.catalog.history(&file.filename) {
             if all_versions {
                 files.push(exported(os, older, false));
@@ -72,7 +77,8 @@ pub fn export(os: &NucleOS, all_versions: bool) -> Result<PoolExport, String> {
     let average = (bases + strands / 2).checked_div(strands).unwrap_or(0);
     header.strand_len = u16::try_from(average).unwrap_or(u16::MAX);
     let header_strands = crate::header::header_strands(&header)?;
-    Ok(PoolExport { header, header_strands, files, left_out })
+    let names_too_long = too_long.into_iter().map(|file| file.filename.clone()).collect();
+    Ok(PoolExport { header, header_strands, files, left_out, names_too_long })
 }
 
 fn exported(os: &NucleOS, file: &DnaFile, current: bool) -> ExportedFile {

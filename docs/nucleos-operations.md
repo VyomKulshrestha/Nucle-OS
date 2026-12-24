@@ -222,9 +222,13 @@ nucle delete archive/2026/report.bin --confirm
 absolute one. `./docs/a.txt` and `docs//a.txt` are `docs/a.txt`, and so is
 `docs\a.txt` on Windows, for every command that takes a name and in a sentence for
 `nucle agent`. Older releases kept a path as it was typed. Such a file is found by any spelling of its path and keeps
-its name; if a pool has two that differ in the spelling only, each is found by its
-own, with a note about the other, and `rename` tells them apart. Upper and lower
-case are two names on every system.
+its name. If a pool has two that differ in the spelling only, a name means the one
+that is called exactly so, else the one in the usual spelling, for every command;
+a note mentions the other, and `rename` tells them apart. Upper and lower case are
+two names on every system. A name has at most 255 bytes, which is what the archive
+header has room for, with the pool's name in front for a file that a program
+stores. `bootstrap export` leaves out a file whose name an older release took and
+that is longer, says so, writes the others and exits with 1.
 
 A deleted file's strands are in none of the pool's files afterwards: the state
 from before, which is kept as `state.json.previous` after any other command, is

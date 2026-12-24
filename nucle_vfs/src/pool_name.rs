@@ -14,6 +14,7 @@
 //! The functions of [`NucleOS`](crate::syscall::NucleOS) take a name as it is.
 
 use crate::catalog::Catalog;
+use nucle_codec::bootstrap::MAX_NAME_BYTES;
 
 /// A name in a pool.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +37,15 @@ impl Found {
             )
         })
     }
+}
+
+/// Whether a file can have this name: the archive header lists every file of a
+/// pool, and one that it has no room for would not come back from its strands.
+pub fn check_length(name: &str) -> Result<(), String> {
+    if name.len() <= MAX_NAME_BYTES {
+        return Ok(());
+    }
+    Err(format!("the name '{name}' is {} bytes long, and the archive header, which names a pool's files in its strands, has room for {MAX_NAME_BYTES} bytes", name.len()))
 }
 
 /// The file the pool has that is called `given`, exactly or in another spelling.

@@ -234,6 +234,60 @@ fn a_name_that_is_there_exactly_is_the_one_that_is_meant() {
     let _ = std::fs::remove_dir_all(&place.dir);
 }
 
+/// The archive header has room for 255 bytes of a name. `rename` took a longer
+/// one, and then the whole pool could not be exported any more.
+#[test]
+fn a_name_is_not_longer_than_the_archive_header_can_hold() {
+    let place = Place::new("long");
+    place.write("content");
+    place.run(&["store", "sub/a.txt"]);
+    place.run(&["store", "sub/a.txt"]);
+    let refused = |args: &[&str]| {
+        let out = Command::new(nucle_cli_bin()).current_dir(&place.dir).args(["--pool-dir", "pool"]).args(args).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success() && said.contains("255 bytes"), "{args:?}: {said}");
+    };
+    // By bytes: these are 128 letters, and 256 bytes.
+    let (long, wide, longest) = ("n".repeat(256), "\u{e9}".repeat(128), "m".repeat(255));
+    for name in [&long, &wide] {
+        refused(&["rename", "sub/a.txt", name]);
+        refused(&["agent", &format!("store sub/a.txt as \"{name}\"")]);
+        refused(&["agent", &format!("store the text \"x\" as \"{name}\"")]);
+    }
+    assert_eq!(place.names(), ["sub/a.txt"]);
+    // A path of a program is kept under its pool's name.
+    let folder = "f".repeat(120);
+    std::fs::create_dir_all(place.dir.join(&folder).join(&folder)).unwrap();
+    for (leaf, ok) in [("1234567.txt", true), ("12345678.txt", false)] {
+        let path = format!("{folder}/{folder}/{leaf}");
+        std::fs::write(place.dir.join(&folder).join(&folder).join(leaf), "x").unwrap();
+        std::fs::write(place.dir.join("p.nsl"), format!("pool p: DnaPool {{ codec: Hedges, redundancy: 2x, profile: Twist }}\nstore \"{path}\" into p\n")).unwrap();
+        assert_eq!(format!("p/{path}").len() <= 255, ok);
+        if ok { drop(place.run(&["run", "p.nsl"])) } else { refused(&["run", "p.nsl"]) }
+        if ok { drop(place.run(&["store", &path])) }
+    }
+    place.run(&["rename", "sub/a.txt", &longest]);
+    assert_eq!(place.run(&["retrieve", &longest]).0, "content");
+    place.run(&["bootstrap", "export", "all.fasta"]);
+    for more in [&[][..], &["--force"]] {
+        place.run(&[&["restore", "all.fasta", "--out", "back"], more].concat());
+        assert_eq!(std::fs::read(place.dir.join("back").join(&longest)).unwrap(), b"content", "{more:?}");
+    }
+
+    // One that an older release took is exported around, and gets a name.
+    place.rename_in_the_state(&[(&longest, &long)]);
+    let out = Command::new(nucle_cli_bin()).current_dir(&place.dir).args(["--pool-dir", "pool", "bootstrap", "export", "rest.fasta"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(!out.status.success() && said.contains(&long) && said.contains("nucle") && said.contains("rename"), "{said}");
+    let listed: serde_json::Value = serde_json::from_str(&place.run(&["--json", "bootstrap", "inspect", "rest.fasta"]).0).unwrap();
+    assert!(listed.to_string().contains("1234567.txt") && !listed.to_string().contains(&long), "{listed}");
+    refused(&["migrate", &long, "--codec", "hedges"]);
+    place.run(&["rename", &long, "short.txt"]);
+    place.run(&["bootstrap", "export", "again.fasta"]);
+    assert_eq!(place.run(&["retrieve", "short.txt"]).0, "content");
+    let _ = std::fs::remove_dir_all(&place.dir);
+}
+
 /// Windows takes both separators, so `store sub\a.txt` and `store sub/a.txt`
 /// are of one file. They were two in the pool, and `retrieve` of the one gave
 /// what had been stored before the other.

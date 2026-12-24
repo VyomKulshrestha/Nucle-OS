@@ -191,6 +191,10 @@ impl FileEntry {
     }
 }
 
+/// The longest name of a file that the header can list, in bytes of UTF-8: its
+/// length is one byte.
+pub const MAX_NAME_BYTES: usize = u8::MAX as usize;
+
 /// Parity strands a data strand can have: a Reed-Solomon stripe is 256
 /// strands with at least one of data.
 const MAX_PARITY_PER_STRAND: usize = 255;
@@ -402,7 +406,7 @@ impl ArchiveHeader {
         let mut out = (self.files.len() as u16).to_le_bytes().to_vec();
         for f in &self.files {
             let name = f.name.as_bytes();
-            if name.len() > u8::MAX as usize {
+            if name.len() > MAX_NAME_BYTES {
                 return Err(BootstrapError::TooLarge(format!("file name '{}' exceeds 255 bytes", f.name)));
             }
             out.push(name.len() as u8);

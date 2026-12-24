@@ -8,6 +8,7 @@ use nucle_codec::base::DnaStrand;
 use nucle_codec::bootstrap::ArchiveHeader;
 use nucle_ecc::realdata::parse_sequences;
 use nucle_index::primer::DEFAULT_PRIMER_LENGTH;
+use nucle_vfs::pool_name::check_length;
 use nucle_vfs::export::{export, ExportedFile};
 use nucle_vfs::header::{is_header_strand, read_headers, row_counts};
 use nucle_vfs::syscall::{NucleOS, MOST_PRIMER_PAIRS, STATE_FILE_NAME};
@@ -128,6 +129,9 @@ fn read_pool(path: &str, passphrase: Option<&str>) -> Result<Part, String> {
     // apart from.
     let unwritten = |e: String| format!("the archive header of '{path}' cannot be written: {e}");
     let (current, all) = (export(&os, false).map_err(unwritten)?, export(&os, true).map_err(unwritten)?);
+    if let Some(name) = all.names_too_long.first() {
+        return Err(unwritten(check_length(name).err().unwrap_or_default()));
+    }
     let headers: Vec<DnaStrand> = current.header_strands.iter().chain(&all.header_strands).cloned().collect();
     let pair_of = |file: &ExportedFile| os.primers.primers.iter().position(|p| p.id == file.primer_id);
     let of_files = all.files.iter().flat_map(|file| file.strands().map(move |strand| (pair_of(file), strand.clone())));

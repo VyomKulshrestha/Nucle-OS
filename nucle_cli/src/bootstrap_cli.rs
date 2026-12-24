@@ -70,6 +70,10 @@ pub fn cmd_export(out: &str, force: bool, all_versions: bool, pool_dir: &Path, p
     if !left_out.is_empty() {
         eprintln!("Note: {} older version(s) are not in the export: {}. --all-versions puts them in, and in its header.", left_out.len(), left_out.join(", "));
     }
+    for name in &export.names_too_long {
+        let why = nucle_vfs::pool_name::check_length(name).err().unwrap_or_default();
+        eprintln!("Not exported: {why}. Give the file a shorter one with `nucle rename`, and export again.");
+    }
     let hard = hard_to_make(&os, pool_dir, &export.files);
     if !hard.is_empty() {
         const NAMED: usize = 10;
@@ -92,13 +96,16 @@ pub fn cmd_export(out: &str, force: bool, all_versions: bool, pool_dir: &Path, p
             .collect();
         let left_out: Vec<serde_json::Value> = export.left_out.iter().map(|(name, version)| serde_json::json!({ "name": name, "version": version })).collect();
         let hard_to_make: Vec<serde_json::Value> = hard.iter().map(|file| serde_json::json!({ "name": file.name, "strands": file.strands, "command": file.command })).collect();
-        println!("{}", serde_json::json!({ "out": out, "header_strands": header_strands, "total_strands": total, "files": files, "older_versions_left_out": left_out, "hard_to_make": hard_to_make }));
+        println!("{}", serde_json::json!({ "out": out, "header_strands": header_strands, "total_strands": total, "files": files, "older_versions_left_out": left_out, "hard_to_make": hard_to_make, "names_too_long": export.names_too_long }));
     } else {
         println!("Wrote {total} strands to {out} ({header_strands} header + {} data).", total - header_strands);
         for f in &export.files {
             println!("  {} v{}{}: {} strands under {}", f.name, f.version, if f.current { "" } else { " (older)" }, f.strands().count(), f.primer_id);
         }
         println!("`nucle bootstrap inspect {out}` recovers the file table from the strands alone.");
+    }
+    if !export.names_too_long.is_empty() {
+        std::process::exit(1);
     }
 }
 

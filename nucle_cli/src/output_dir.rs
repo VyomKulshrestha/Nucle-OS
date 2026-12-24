@@ -65,10 +65,22 @@ impl<'a> OutputDir<'a> {
     }
 }
 
+/// The most bytes that every disk takes for a name.
+const LONGEST: usize = 255;
+
+/// `name` and `end`, with as much taken off `name` as it takes to fit.
+fn fitting(name: &str, end: &str) -> String {
+    let mut most = name.len().min(LONGEST - end.len());
+    while !name.is_char_boundary(most) {
+        most -= 1;
+    }
+    format!("{}{end}", &name[..most])
+}
+
 /// `name` in `folder`, or the first of `name-2`, `name-3`, ... that is not
 /// `taken`.
 fn first_of(folder: &Path, name: &str, taken: impl Fn(&Path) -> bool) -> PathBuf {
-    let numbered = (2..).map(|n| format!("{name}-{n}"));
+    let numbered = (2..).map(|n| fitting(name, &format!("-{n}")));
     let mut paths = std::iter::once(name.to_string()).chain(numbered).map(|name| folder.join(name));
     paths.find(|path| !taken(path)).unwrap_or_else(|| folder.join(name))
 }
@@ -77,6 +89,7 @@ fn first_of(folder: &Path, name: &str, taken: impl Fn(&Path) -> bool) -> PathBuf
 /// `None` if it is absolute or climbs out with `..`: it is not trusted.
 fn parts(name: &str) -> Option<Vec<String>> {
     let parts = if cfg!(windows) { name.split(['/', '\\']).map(on_windows).collect::<Option<Vec<String>>>()? } else { name.split('/').map(str::to_string).collect() };
+    let parts: Vec<String> = parts.iter().map(|part| fitting(part, "")).collect();
     let is_name = |part: &String| Path::new(part).components().eq([Component::Normal(part.as_ref())]);
     parts.iter().all(is_name).then_some(parts)
 }
@@ -134,6 +147,19 @@ mod tests {
         assert!(!root.parent().unwrap().join("escape.txt").exists());
         assert_eq!(out.write("pilot/pilot.txt", b"x").unwrap(), root.join("pilot").join("pilot.txt"));
         std::fs::remove_dir_all(root.parent().unwrap()).unwrap();
+    }
+
+    /// The longest name a disk takes has no room for `-2`.
+    #[test]
+    fn a_long_name_can_be_numbered_too() {
+        let root = scratch("long");
+        let mut out = OutputDir::new(&root, true);
+        for name in ["n".repeat(255), "n".repeat(255), format!("{}.v1", "n".repeat(255)), "\u{e9}".repeat(127), "\u{e9}".repeat(127)] {
+            let path = out.write(&name, b"x").unwrap();
+            assert!(path.file_name().unwrap().len() <= 255, "{}", path.display());
+        }
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 5);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
