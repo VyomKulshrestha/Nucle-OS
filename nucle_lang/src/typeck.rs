@@ -4089,10 +4089,16 @@ impl TypeChecker {
         let parity = redundancy_written(profile, coverage, asked.unwrap_or(0));
         let unread = recovery::unread(profile, coverage);
         let Some(most) = recovery::most_data_strands(unread, parity, target) else { return };
-        let files = if most == 0 { "any file".to_string() } else { format!("a file of more than about {most} strands of data") };
+        // Only strands without a read are counted. What errors in the reads
+        // cost hangs on the codec and shows when the file is stored.
+        let (files, smaller) = if most == 0 {
+            ("any file".to_string(), "")
+        } else {
+            (format!("a file of more than about {most} strands of data"), ", so a smaller file can fall short too")
+        };
         let at_least = if asked.is_some() { "" } else { "at least " };
         self.report.warning(store.span, code, format!(
-            "expect recovery > {target}% cannot be met for {files}: at {coverage}x coverage about {:.1}% of the strands of '{}' ({profile}) get no read, and it has {at_least}{parity} parity strands a stripe to make up for them; raise `coverage`, or plan the parity with `nucle parity`",
+            "expect recovery > {target}% cannot be met for {files}: at {coverage}x coverage about {:.1}% of the strands of '{}' ({profile}) get no read, and it has {at_least}{parity} parity strands a stripe to make up for them. Errors in the reads come on top of that{smaller}. Raise `coverage`, or plan the parity with `nucle parity`",
             unread * 100.0, store.pool
         ));
     }

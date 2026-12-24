@@ -46,7 +46,7 @@ fn a_target_the_channel_and_parity_cannot_reach_is_warned_of() {
     let store = |pool: &str, options: &str, target: &str| of_target(&format!("store \"a.txt\" into {pool} {{ {options}, expect recovery > {target} }}\n"));
     for (pool, options, target) in [("nano", "coverage: 1x", "99.9%"), ("nano", "coverage: 1x", "90%"), ("lit", "coverage: 1x", "99.9%"), ("lit", "coverage: 1x, redundancy: 6x", "99.9%")] {
         let found = store(pool, options, target);
-        assert!(matches!(&found[..], [one] if one.contains(target) && one.contains("1x coverage") && one.contains("get no read")), "{pool} {options} {target}: {found:?}");
+        assert!(matches!(&found[..], [one] if one.contains(target) && one.contains("1x coverage") && one.contains("get no read") && one.contains("so a smaller file can fall short too")), "{pool} {options} {target}: {found:?}");
     }
     // Enough reads, or enough parity.
     for (pool, options, target) in [("nano", "coverage: 30x, redundancy: 60x", "99.9%"), ("lit", "coverage: 30x, redundancy: 60x", "99.9%"), ("nano", "coverage: 1x, redundancy: 250x", "99.9%")] {
