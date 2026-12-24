@@ -142,7 +142,7 @@ def tables():
         both = [row for _, _, row in data if ("bbs", None) in row["scores"]]
         tally = [[sum(ahead_of_all(row, (POLISH, "bbs"), cap) == d for row in both) for d in (POLISH, "bbs")] for cap in caps]
         body.append(["**Pools ahead beyond chance**"] + [f"{ours} / {theirs}" for ours, theirs in tally])
-        out += [f"### NucleOS and BBS on all {len(both)} pools", "NucleOS / BBS, in the same form as above.", table(header, body)]
+        out += [f"### NucleOS and BBS on all {len(both)} pools", "NucleOS / BBS, in the same form as above. The last row counts pools, and 20 of them are the ageing series, which is four sets of strands.", table(header, body)]
 
     def folded(title, text):
         return f"<details><summary>{title}</summary>\n\n{text}\n\n</details>"

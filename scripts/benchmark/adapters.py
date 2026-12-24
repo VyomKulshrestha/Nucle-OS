@@ -487,7 +487,7 @@ def ageing_pool(raw, name):
     maker, design = pool.split("_")
     return Pool(
         name,
-        f"Ageing series, {maker}, {'GC content free' if design == 'GCall' else 'GC content 50%'}, {AGEING_DAYS[day]}",
+        f"Ageing series, {maker.replace('Genscript', 'GenScript')}, {'any GC content' if design == 'GCall' else '50% GC'}, {AGEING_DAYS[day]}",
         zip(names, references, grouped(assigned(), len(references)), strict=True),
         "by us: read 1, cut at the adapter (up to 3 errors in its first 13 bases) or else at the ordered length, in whichever "
         "direction it was read, goes to the strand most of its 12-mers come from, if at least 20 do and no other strand has as many",
