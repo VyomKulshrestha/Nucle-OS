@@ -50,7 +50,7 @@ EnumVariant         ::= Identifier ( '(' TypeExpr ')' )?
 StrandDecl          ::= 'strand' Identifier ':' 'Strand' '=' StringLiteral
 SequenceDecl        ::= 'seq' Identifier ':' 'Sequence' '=' StringLiteral
 
-LetDecl             ::= 'let' Identifier ( ':' TypeExpr )? '=' Expr
+LetDecl             ::= 'let' Identifier ':' TypeExpr '=' Expr
                       | 'let' Identifier ':' 'Sequence' '=' 'seq' StringLiteral
                       | 'let' Identifier '=' 'seq' StringLiteral
 

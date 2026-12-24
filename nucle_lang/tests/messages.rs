@@ -167,3 +167,39 @@ fn an_argument_that_does_not_fit_is_named() {
     let found = errors(&format!("{note}let x: Void = note(nowhere(reason))\n"));
     assert!(matches!(&found[..], [one] if one.contains("E-FUNCTION-UNDECLARED")), "{found:?}");
 }
+
+/// The message was "expected 'seq'", which is the one value that goes without
+/// a type.
+#[test]
+fn a_let_without_a_type_is_told_which() {
+    let program = "pool a: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }\nlet noisy: Pool<Illumina, 0.35%> = simulate a under Illumina\nenum Job { Keep, Wipe(Str) }\nfn later(k: Fn() -> Void) returns Result<Job, Str> { let r: Result<Job, Str> = Ok(Job::Keep) }\nfn any<P>(q: Pool<P>) returns Pool<P> { let r: Pool<P> = q }\nlet made: Fn() -> DnaFile = fn() -> DnaFile { let f: DnaFile = early() }\n";
+    for (value, ty) in [
+        ("store \"a.txt\" into a", Some("Result<DnaFile, Str>")),
+        ("delete \"a.txt\" from a confirm physical_key", Some("Result<Void, Str>")),
+        ("retrieve from a", Some("Void")),
+        ("simulate a under Nanopore", Some("Pool<Nanopore>")),
+        ("consensus_vote(noisy, coverage: 10x)", Some("Pool<Recovered>")),
+        ("noisy", Some("Pool<Illumina, 0.35%>")),
+        ("later(quiet)", Some("Result<Job, Str>")),
+        ("made()", Some("DnaFile")),
+        ("made", Some("Fn() -> DnaFile")),
+        ("fn(s: Str) -> Void { }", Some("Fn(Str) -> Void")),
+        ("Job::Wipe(\"x\")", Some("Job")),
+        ("Ok(Job::Keep)", Some("Result<Job, Str>")),
+        ("match later(quiet) { Ok(j) => j, Err(why) => Job::Keep }", Some("Job")),
+        ("Err(\"no\")", None),
+        ("any(noisy)", None),
+    ] {
+        let report = nucle_lang::check_source(&format!("{program}let x = {value}\n"));
+        let says = ty.map_or("'x' needs a type: write `let x: T = ...`, where T is the type of its value".to_string(), |ty| format!("'x' needs a type: write `let x: {ty} = ...`"));
+        let found: Vec<_> = report.diagnostics.iter().map(|d| (d.code.as_str(), d.span.line, d.span.column)).collect();
+        assert_eq!(found, [("E-PARSE-ERROR", 7, 5)], "{:?}", report.diagnostics);
+        assert!(report.diagnostics[0].message.contains(&says), "{value}: {}", report.diagnostics[0].message);
+    }
+    // In a function, `?` leaves what the `Result` holds.
+    let inside = nucle_lang::check_source(&format!("{program}fn f() returns Result<Str, Str> {{\n    let x = later(quiet)?\n}}\n"));
+    assert!(inside.diagnostics[0].message.contains("write `let x: Job = ...`"), "{:?}", inside.diagnostics);
+    let text = nucle_lang::check_source("let x = \"a.txt\"\n");
+    assert!(text.diagnostics[0].message.contains("write `let x: Str = ...`, or `let x: File = ...` for a path"), "{:?}", text.diagnostics);
+    assert!(nucle_lang::check_source("let x = seq\"ACCTGATTGCAG\"\n").ok);
+}

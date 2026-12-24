@@ -644,10 +644,65 @@ impl Parser {
             let expr = self.parse_expr()?;
             return Ok(Declaration::Let(LetDecl { name, annotation, expr, span: self.span_since(start) }));
         }
+        let missing = self.error_previous("");
         self.expect(TokenKind::Eq, "'=' before binding expression")?;
-        self.expect_ident_text("seq")?;
+        if !self.check_ident("seq") {
+            // What is wrong in the value comes first.
+            let value = self.parse_expr()?;
+            let message = match (&value, self.type_of(&value)) {
+                (Expr::StringLiteral(_), _) => format!("'{name}' needs a type: write `let {name}: Str = ...`, or `let {name}: File = ...` for a path"),
+                (_, Some(ty)) => format!("'{name}' needs a type: write `let {name}: {} = ...`", crate::docgen::render_type(&ty)),
+                (_, None) => format!("'{name}' needs a type: write `let {name}: T = ...`, where T is the type of its value"),
+            };
+            return Err(ParseError { message, ..missing });
+        }
+        self.advance();
         let sequence = self.expect_string("sequence literal")?;
         Ok(Declaration::Sequence(SequenceDecl { name, sequence, span: self.span_since(start), doc }))
+    }
+
+    /// The type of `value`, for the message to a `let` without one, as far as
+    /// the program says it: by the kind of value, or by the last declaration of
+    /// a name or a function before here or, for a function, after.
+    fn type_of(&self, value: &Expr) -> Option<TypeExpr> {
+        let pool = |profile: Profile| TypeExpr::Pool(PoolType { state: PoolState::Profile(profile), error_rate_percent: None });
+        let result = |ok: TypeExpr| TypeExpr::Result(Box::new(ok), Box::new(TypeExpr::Str));
+        // Reads on from the token after `at`, whatever comes of it.
+        let from = |at: usize| Parser::new(self.tokens[at..].to_vec());
+        let named = |i: usize, name: &str| matches!(&self.tokens[i].kind, TokenKind::Ident(word) if word == name);
+        match value {
+            Expr::StoreExpr(_) => Some(result(TypeExpr::DnaFile)),
+            Expr::DeleteExpr(_) => Some(result(TypeExpr::Void)),
+            Expr::RetrieveExpr(_) => Some(TypeExpr::Void),
+            Expr::StringLiteral(_) => Some(TypeExpr::Str),
+            Expr::SimulatePool { profile, .. } | Expr::SynthesizePool { profile, .. } | Expr::SequencePool { profile, .. } => Some(pool(*profile)),
+            Expr::FunctionCall { name, .. } if name == "consensus_vote" => Some(TypeExpr::Pool(PoolType { state: PoolState::Recovered, error_rate_percent: None })),
+            Expr::FunctionCall { name, .. } if name == "protect" => Some(TypeExpr::DnaFile),
+            Expr::FunctionCall { name, .. } => {
+                let of_closure = match self.type_of(&Expr::Variable(name.clone())) {
+                    Some(TypeExpr::Fn(_, returns, _)) => Some(*returns),
+                    _ => None,
+                };
+                of_closure.or_else(|| {
+                    let at = (1..self.tokens.len()).find(|&i| named(i, name) && named(i - 1, "fn"))?;
+                    let func = from(at - 1).parse_function_decl(None).ok()?;
+                    Some(func.return_type).filter(|_| func.type_params.is_empty())
+                })
+            }
+            Expr::Variable(name) => {
+                let at = (0..self.index.saturating_sub(1)).rev().find(|&i| named(i, name) && self.tokens[i + 1].kind == TokenKind::Colon)?;
+                from(at + 2).parse_type_expr().ok()
+            }
+            Expr::Closure { params, return_type, .. } => Some(crate::effects::closure_type(params, return_type)),
+            Expr::EnumConstruct { enum_name, .. } => Some(TypeExpr::Enum(enum_name.clone())),
+            Expr::Ok(inner) => self.type_of(inner).map(result),
+            Expr::Try(inner) => match self.type_of(inner)? {
+                TypeExpr::Result(ok, _) => Some(*ok),
+                _ => None,
+            },
+            Expr::Match { arms, .. } => arms.iter().filter(|arm| !matches!(*arm.body, Expr::Variable(_))).find_map(|arm| self.type_of(&arm.body)),
+            Expr::Err(_) | Expr::Number(_) | Expr::BinaryOp { .. } | Expr::Chain { .. } | Expr::Not(_) => None,
+        }
     }
 
     fn parse_type_expr(&mut self) -> Result<TypeExpr, ParseError> {
