@@ -264,7 +264,7 @@ failed test. It runs two sets of programs:
 
 - every shipped example in `docs/examples` that compiles: 30 of the 31,
   which ran 48 stores and deletes between them;
-- 300 programs generated from seeds 0 to 299 in CI, from a generator
+- 350 programs generated from seeds 0 to 349 in CI, from a generator
   (`Gen` in the same file) that writes:
   - functions, closures held in `let`s, and higher-order functions with
     and without ceilings, passed closures inline or by name that call other
@@ -322,20 +322,48 @@ failed test. It runs two sets of programs:
     each put to use under a ceiling beside a function that deletes. One program
     in six holds nothing else.
 
+  To these come 50 programs, one in seven, that have a shape of the table
+  below, with whatever chance puts around it.
+
   About one delete in twenty-five drops its confirmation, and about one
   closure in twenty is given a ceiling its body does not fit, so the
   checker's rejections are exercised too. Some functions take a closure
   without a ceiling and pass it on to one that has a ceiling, by name or
-  inside a closure of their own. Of the 300, 137 were accepted; they ran
-  940 stores and 141 deletes.
+  inside a closure of their own. Of the 350, 178 were accepted; they ran
+  1,043 stores and 160 deletes.
 
-A longer run of 5,000 programs (`NSL_SOUNDNESS_PROGRAMS=5000`) on 24
-December 2026 accepted 2,258, ran 17,058 stores and 2,639 deletes, and broke
-no promise. The reports are also close to exact: of the 17,376 top-level
-declarations that ran an operation, 581 were reported with a worse effect
+A longer run of 5,833 programs (`NSL_SOUNDNESS_PROGRAMS=5000`) on 24
+December 2026 accepted 2,866, ran 18,575 stores and 2,892 deletes, and broke
+no promise. The reports are also close to exact: of the 19,104 top-level
+declarations that ran an operation, 600 were reported with a worse effect
 than they performed. The rules allow that: a closure the analysis cannot
 trace may do anything, every arm counts whether it runs or not, and a run
 that stops early never reaches its later operations.
+
+### Every shape in every place
+
+More than once, a hole in the checker was a shape that no generated program had.
+`nucle_lang/tests/shapes` holds a table of what can be written, 18 kinds of
+declarations and statements and 20 of expressions, against where: the top level,
+a function, a closure, a `match` arm, an `if`, a loop over a list, a loop over
+files, a `test`, a declaration that an import brings in, and the last line of a
+body. The kinds come from the AST by a `match` that names every variant, so a new
+one does not compile until it has a row.
+
+`every_shape_stands_in_every_place` writes programs for each of the 380 cells
+until the checker takes some that have it, and runs each under the monitor. It
+fails for a cell without a program, unless `cannot_be` says why there can be none:
+an arm holds an expression and no declaration, a `?` needs a function to leave,
+no package exports one. A reason that a program contradicts fails as well.
+The last line of a body is written out in full: each kind after each of eight
+others, with every type the body can return. Enums, pools and functions in a
+block often have a namesake at the top level that is something else.
+`NSL_SHAPES_ROUND=1` and up put other things around the same cells.
+
+On a checker with seven of the holes below open again, this test alone finds
+five: a closure under the name of a sequence, an enum from a loop
+over files, a pool of a `test`, an `import` in an `if` and a pool in a body. The
+older generators find the other two.
 
 ## What it found
 
@@ -535,6 +563,23 @@ found these:
   function that returns a `Result`, `E::Err("no")` in an `Ok` was taken for the
   `Result`'s own `Err`, and `nucle plan` showed the wrong arm of a `match` on
   it, without a delete that ran. The checker had it right.
+- **A closure went on under the name of a sequence.** In a body that binds a
+  closure and then declares a sequence, the checker of types took the sequence
+  for what the function gives back and the run the closure. A call by the name of
+  a parameter of type `Sequence`, which the checker took for a call of a
+  function, ran the closure: a delete past a ceiling, in no report. One function
+  decides what a body gives back now (`names::given_back`).
+- **A test's pool stood for the program's.** While a `test` ran, a pool it
+  declares took the place of the program's own of the same name, for the
+  program's statements as well, and a value of another profile went where a
+  `Pool<Illumina>` was asked for. The checker of effects, the plan and the run
+  build their tables in one place now (`tables.rs`), and look a name up where the
+  code that uses it is written.
+- **An `import` in an `if` hid a delete from the plan.** It brings nothing in,
+  and the plan and the effects of the checked program took the package's function
+  for the program's own of that name.
+- **A pool in a body was the program's.** With a pool of the same name at the top
+  level, the run passed that one on. The table of shapes found it.
 
 A ceiling also used to be passed over in silence if the checker could not
 resolve the closure under it. No program was found to get there. What the

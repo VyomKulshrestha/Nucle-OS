@@ -25,6 +25,8 @@
 //! says of the program as written is held to the run too, and `test` blocks
 //! run as `nucle test` runs them.
 
+mod shapes;
+
 use nucle_codec::stable_rng::StableRng;
 use nucle_lang::effects::{effect_summary, explained, written_in};
 use nucle_lang::{
@@ -1473,13 +1475,85 @@ fn generated_programs_keep_their_effect_and_type_promises_when_run() {
     std::thread::Builder::new().stack_size(64 << 20).spawn(generated_programs_keep_their_promises).unwrap().join().unwrap();
 }
 
-fn generated_programs_keep_their_promises() {
-    let dir = std::env::temp_dir().join(format!("nsl-soundness-{}", std::process::id()));
+/// A folder with the files the generated programs name.
+fn files_of_the_programs(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("nsl-soundness-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     for file in 0..4u8 {
         let bytes: Vec<u8> = (0..48u8).map(|i| i.wrapping_mul(37).wrapping_add(file * 11)).collect();
         std::fs::write(dir.join(format!("f{file}.txt")), bytes).unwrap();
     }
+    let strands = ["ACGTTGCAAGCTTACGGATCCTAGACTGACCTGATTGCAGTCAAGCTGAT", "TTGACCATGCAAGTCCGATAGCATCGGATTACAGCATTCGAACCTGTTGC"];
+    std::fs::write(dir.join("strands.txt"), strands.join("\n")).unwrap();
+    std::fs::write(dir.join("reads.txt"), strands.iter().flat_map(|strand| [*strand; 3]).collect::<Vec<_>>().join("\n")).unwrap();
+    dir
+}
+
+/// Every kind of declaration and expression stands in every place it can in
+/// some program that the checker takes, and each such program keeps the
+/// promises.
+#[test]
+fn every_shape_stands_in_every_place() {
+    std::thread::Builder::new().stack_size(64 << 20).spawn(shapes_keep_their_promises).unwrap().join().unwrap();
+}
+
+fn shapes_keep_their_promises() {
+    let dir = files_of_the_programs("shapes");
+    let spare = NucleOS::new(400);
+    let parsed = |source: &str| Parser::new(Lexer::new(source).tokenize().unwrap()).parse_program();
+    let exported = shapes::in_packages();
+    // NSL_SHAPES_ROUND puts other things around each shape, for a longer search
+    // by hand.
+    let round: u64 = std::env::var("NSL_SHAPES_ROUND").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
+    let (mut written, mut accepted) = (0, 0);
+    let (mut missing, mut stale, mut violations) = (Vec::new(), Vec::new(), Vec::new());
+    let mut broken = std::collections::BTreeMap::new();
+    for (k, &kind) in shapes::KINDS.iter().enumerate() {
+        for (p, &place) in shapes::PLACES.iter().enumerate() {
+            let reason = shapes::cannot_be(kind, place, &exported);
+            let mut hits = 0;
+            let mut refused = std::collections::BTreeMap::new();
+            let (least, most) = shapes::programs_for(kind, place);
+            for n in 0..if reason.is_some() { 6 } else { most } {
+                if hits >= 2 && n >= least {
+                    break;
+                }
+                let source = shapes::program(kind, place, n, round * 10_000_000 + ((k * 100 + p) * 1000 + n) as u64);
+                written += 1;
+                let has_it = parsed(&source).is_ok_and(|program| shapes::cells(&program).contains(&(kind, place)));
+                let Some(outcome) = run_monitored(&source, &dir, &spare) else {
+                    for error in nucle_lang::check_source(&source).diagnostics.into_iter().filter(|d| d.level == nucle_lang::DiagnosticLevel::Error) {
+                        *refused.entry(format!("{}: {}", error.code, error.message)).or_insert(0) += 1;
+                    }
+                    continue;
+                };
+                accepted += 1;
+                hits += usize::from(has_it);
+                if !outcome.violations.is_empty() {
+                    *broken.entry((kind, place)).or_insert(0) += 1;
+                    violations.push(format!("{kind:?} in {place:?}:\n  {}\n--- program ---\n{source}", outcome.violations.join("\n  ")));
+                }
+            }
+            match reason {
+                None if hits == 0 => {
+                    let mut why: Vec<_> = refused.into_iter().collect();
+                    why.sort_by_key(|(_, times)| std::cmp::Reverse(*times));
+                    missing.push(format!("{kind:?} in {place:?}, refused for {:?}", why.into_iter().take(2).collect::<Vec<_>>()));
+                }
+                Some(reason) if hits > 0 => stale.push(format!("{kind:?} in {place:?} is accepted, and not to be, because {reason}")),
+                _ => {}
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    eprintln!("{} cells, {accepted} of {written} programs accepted", shapes::KINDS.len() * shapes::PLACES.len());
+    assert!(missing.is_empty(), "{} cells have no program:\n{}", missing.len(), missing.join("\n"));
+    assert!(violations.is_empty(), "{} programs broke a promise, by the cell they were written for {broken:?}. The first:\n{}", violations.len(), violations.iter().take(5).cloned().collect::<Vec<_>>().join("\n\n"));
+    assert!(stale.is_empty(), "{}", stale.join("\n"));
+}
+
+fn generated_programs_keep_their_promises() {
+    let dir = files_of_the_programs("programs");
 
     // Primers take longer to make than most programs do to run.
     let spare = NucleOS::new(400);
@@ -1487,8 +1561,11 @@ fn generated_programs_keep_their_promises() {
     let programs: u64 = std::env::var("NSL_SOUNDNESS_PROGRAMS").ok().and_then(|n| n.parse().ok()).unwrap_or(300);
     let (mut accepted, mut deletes, mut stores, mut over, mut ran, mut exact) = (0, 0, 0, 0, 0, 0);
     let mut violations = Vec::new();
+    // One in seven is one of the shapes, with whatever chance puts around it.
+    let (seeds, programs) = (programs, programs + programs / 6);
     for seed in 0..programs {
         let source = match seed % 6 {
+            _ if seed >= seeds => shapes::any_program(seed),
             5 => Gen::new(seed).mistaken_program(),
             4 => Gen::new(seed).loops_program(),
             3 => Gen::new(seed).enums_program(),
@@ -1514,5 +1591,5 @@ fn generated_programs_keep_their_promises() {
     assert!(violations.is_empty(), "{} programs broke a promise:\n{}", violations.len(), violations.iter().take(5).cloned().collect::<Vec<_>>().join("\n\n"));
     assert!(exact >= accepted / 4, "only {exact} of {accepted} plans could be held to be exactly what ran");
     assert!(accepted >= programs / 3, "only {accepted} of {programs} generated programs were accepted");
-    assert!(deletes as u64 >= programs / 3 && stores as u64 >= programs * 3, "too few operations ran: {deletes} deletes, {stores} stores");
+    assert!(deletes as u64 >= seeds / 3 && stores as u64 >= seeds * 3, "too few operations ran: {deletes} deletes, {stores} stores");
 }
