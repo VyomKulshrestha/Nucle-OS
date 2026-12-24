@@ -23,7 +23,7 @@ mod tube;
 use clap::{Parser, Subcommand};
 use nucle_hardware::JobHandle;
 use nucle_vfs::pool_name;
-use nucle_vfs::syscall::NucleOS;
+use nucle_vfs::syscall::{CodecKind, NucleOS};
 use nucle_agent::tools;
 use nucle_codec::base::DnaCodec;
 use nucle_codec::ternary::{TernaryCodec, TernaryConfig};
@@ -480,9 +480,9 @@ enum Commands {
         /// Hardware profile for noise simulation: illumina, nanopore, twist, pristine
         #[arg(short, long, default_value = "illumina")]
         profile: String,
-        /// Number of RS parity strands for ECC
-        #[arg(short, long, default_value = "4")]
-        redundancy: usize,
+        /// Reed-Solomon parity strands per stripe (planned for the profile if not given)
+        #[arg(short, long)]
+        redundancy: Option<usize>,
         /// Molecules of each strand taken from the tube, on average; several
         /// give a row for each
         #[arg(long, value_delimiter = ',', default_value = "1000,10")]
@@ -513,9 +513,9 @@ enum Commands {
         /// Molecules of each strand taken from the tube, on average
         #[arg(long, default_value = "1000")]
         copies: f64,
-        /// RS parity strands per file
-        #[arg(short, long, default_value = "4")]
-        redundancy: usize,
+        /// Reed-Solomon parity strands per stripe (planned for the profile if not given)
+        #[arg(short, long)]
+        redundancy: Option<usize>,
     },
 
     /// Run compile-only validation on a NucleScript source file
@@ -2166,6 +2166,10 @@ fn cmd_bench(file: Option<&str>, profile: &str, json: bool) {
     }
 }
 
+/// How often a file may be lost through the channel `nucle benchmark` and
+/// `nucle pipeline` plan parity for, as for `nucle store --channel`.
+const PLANNED_LOSS: f64 = 0.001;
+
 /// What `nucle benchmark` runs on when it is given no file: the fixtures of
 /// `docs/examples`, built in, so that they are the same files wherever it
 /// runs.
@@ -2176,7 +2180,7 @@ const BENCHMARK_FILES: [(&str, &[u8]); 4] = [
     ("image.png", include_bytes!("../../docs/examples/fixtures/image.png")),
 ];
 
-fn cmd_benchmark(file: Option<&str>, profile: &str, redundancy: usize, copies: &[f64], json: bool) {
+fn cmd_benchmark(file: Option<&str>, profile: &str, redundancy: Option<usize>, copies: &[f64], json: bool) {
     let hw_profile = parse_hw_profile(profile);
 
     let files_to_bench: Vec<(String, Vec<u8>)> = if let Some(f) = file {
@@ -2209,8 +2213,9 @@ fn cmd_benchmark(file: Option<&str>, profile: &str, redundancy: usize, copies: &
             .and_then(|n| n.to_str())
             .unwrap_or(name);
 
-        let write_result = match os.dna_write(filename, data, redundancy) {
-            Ok(res) => res,
+        let parity = redundancy.map_or_else(|| os.plan_parity(data, CodecKind::Ternary, PLANNED_LOSS).map(|plan| plan.parity), Ok);
+        let (per_stripe, write_result) = match parity.and_then(|parity| Ok((parity, os.dna_write(filename, data, parity)?))) {
+            Ok(written) => written,
             Err(e) => {
                 eprintln!("Benchmark store failed for '{}': {}", filename, e);
                 continue;
@@ -2233,15 +2238,18 @@ fn cmd_benchmark(file: Option<&str>, profile: &str, redundancy: usize, copies: &
         // density) instead of re-deriving them ad hoc — reuses the same
         // benchmark_codec() the `bench` command uses, avoiding duplicate logic.
         let codec_bench = benchmark_codec(&codec, data).ok();
-        let total_nt = codec_bench.as_ref()
-            .map(|b| b.total_nucleotides)
-            .unwrap_or(write_result.total_strand_count * 150);
-        let estimated_cost = total_nt as f64 * profile_cost_per_base(hw_profile);
+        // Parity strands are as long as data strands, and are made too.
+        let of_data: usize = encoded.strands.iter().map(nucle_codec::base::DnaStrand::len).sum();
+        let total_nt = of_data as f64 * write_result.total_strand_count as f64 / write_result.data_strand_count.max(1) as f64;
+        let estimated_cost = total_nt * profile_cost_per_base(hw_profile);
 
         results.push(serde_json::json!({
             "file": filename,
             "size_bytes": data.len(),
             "strands": write_result.total_strand_count,
+            "parity_strands": write_result.parity_strand_count,
+            "parity": per_stripe,
+            "parity_planned": redundancy.is_none(),
             "coverage": COVERAGE,
             "copies": copies,
             "observed_error_rate": observed_error_rate,
@@ -2258,17 +2266,22 @@ fn cmd_benchmark(file: Option<&str>, profile: &str, redundancy: usize, copies: &
         println!("{}", serde_json::to_string_pretty(&results).unwrap());
     } else {
         println!("Reads per strand: {COVERAGE}. Copies: molecules of each strand taken from the tube, on average.");
-        println!("╔════════════════════════════════════════════════════════════════════════════════════════════════════════════╗");
-        println!("║                                   NucleOS Full-Pipeline Benchmark                                           ║");
-        println!("╠════════════════════════════════════════════════════════════════════════════════════════════════════════════╣");
-        println!("║ {:<18} │ {:>7} │ {:>7} │ {:>7} │ {:>10} │ {:>7} │ {:>9} │ {:>6} │ {:>6} ║",
-            "File", "Size(B)", "Strands", "Copies", "Error Rate", "Recover", "Cost(USD)", "GC%", "HpolV");
-        println!("╟────────────────────┼─────────┼─────────┼─────────┼────────────┼─────────┼───────────┼────────┼────────╢");
+        match redundancy {
+            None => println!("Parity: Reed-Solomon strands per stripe, planned so that a file is lost at most once in {:.0} times.", 1.0 / PLANNED_LOSS),
+            Some(_) => println!("Parity: Reed-Solomon strands per stripe, as given; without -r it is planned for the reads."),
+        }
+        println!("╔═════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╗");
+        println!("║                                        NucleOS Full-Pipeline Benchmark                                              ║");
+        println!("╠═════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╣");
+        println!("║ {:<18} │ {:>7} │ {:>7} │ {:>6} │ {:>7} │ {:>10} │ {:>7} │ {:>9} │ {:>6} │ {:>6} ║",
+            "File", "Size(B)", "Strands", "Parity", "Copies", "Error Rate", "Recover", "Cost(USD)", "GC%", "HpolV");
+        println!("╟────────────────────┼─────────┼─────────┼────────┼─────────┼────────────┼─────────┼───────────┼────────┼────────╢");
         for r in &results {
-            println!("║ {:<18} │ {:>7} │ {:>7} │ {:>7} │ {:>9.2}% │ {:>7} │ ${:>8.4} │ {:>5.1}% │ {:>6} ║",
+            println!("║ {:<18} │ {:>7} │ {:>7} │ {:>6} │ {:>7} │ {:>9.2}% │ {:>7} │ ${:>8.4} │ {:>5.1}% │ {:>6} ║",
                 r["file"].as_str().unwrap(),
                 r["size_bytes"].as_u64().unwrap(),
                 r["strands"].as_u64().unwrap(),
+                r["parity"].as_u64().unwrap(),
                 r["copies"].as_f64().unwrap(),
                 r["observed_error_rate"].as_f64().unwrap() * 100.0,
                 if r["recovery_ok"].as_bool().unwrap() { "PASS" } else { "FAIL" },
@@ -2277,7 +2290,7 @@ fn cmd_benchmark(file: Option<&str>, profile: &str, redundancy: usize, copies: &
                 r["homopolymer_violation_count"].as_u64().unwrap_or(0),
             );
         }
-        println!("╚════════════════════════════════════════════════════════════════════════════════════════════════════════════╝");
+        println!("╚═════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╝");
     }
 }
 
@@ -4094,16 +4107,28 @@ fn cmd_stress(size: usize, json: bool) {
     }
 }
 
-fn cmd_pipeline(files: usize, size: usize, profile: &str, coverage: usize, copies: f64, redundancy: usize, json: bool) {
+fn cmd_pipeline(files: usize, size: usize, profile: &str, coverage: usize, copies: f64, given: Option<usize>, json: bool) {
     let copies = at_least_some(copies);
     let hw_profile = parse_hw_profile(profile);
+    // One plan for all: they are of one size, and random.
+    let redundancy = given.unwrap_or_else(|| {
+        let mut rng = StdRng::seed_from_u64(41);
+        let like_them: Vec<u8> = (0..size).map(|_| rng.random()).collect();
+        let channel = SimulationConfig::realistic(hw_profile, coverage as u32, 41).with_copies(copies);
+        match NucleOS::new(10).with_noise(channel).plan_parity(&like_them, CodecKind::Ternary, PLANNED_LOSS) {
+            Ok(plan) => plan.parity,
+            Err(e) => {
+                fail!("Parity plan failed: {e}");
+            }
+        }
+    });
 
     if !json {
         println!("╔══════════════════════════════════════════════════════════════╗");
         println!("║           NucleOS Full-Pipeline Stress Test                 ║");
         println!("╠══════════════════════════════════════════════════════════════╣");
         println!("║ Files:      {:>6}   Size: {:>6} B   Profile: {:>12} ║", files, size, profile);
-        println!("║ Coverage:   {:>5}×   ECC parity: {:>2} strands               ║", coverage, redundancy);
+        println!("║ Coverage:   {:>5}×   ECC parity: {:>3} strands, {:<7}     ║", coverage, redundancy, if given.is_some() { "given" } else { "planned" });
         println!("║ Copies:     {:>6} per strand                              ║", copies);
         println!("╚══════════════════════════════════════════════════════════════╝");
         println!();

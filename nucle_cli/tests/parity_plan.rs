@@ -141,6 +141,29 @@ fn the_benchmark_gives_a_row_at_ten_copies_too() {
     assert!(simulated["strands_read"].as_u64().unwrap() <= simulated["input_strands"].as_u64().unwrap());
 }
 
+/// The benchmark wrote 4 parity strands whatever the channel lost, so what it
+/// showed of Nanopore was files that had never been given a chance.
+#[test]
+fn the_benchmark_and_the_pipeline_plan_their_parity() {
+    let dir = scratch("planned");
+    let file = dir.join("payload.bin");
+    std::fs::write(&file, (0..400u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect::<Vec<u8>>()).unwrap();
+    let rows = json(nucle().args(["--json", "benchmark", "-p", "nanopore"]).arg(&file));
+    let rows = rows.as_array().unwrap();
+    let parity: Vec<u64> = rows.iter().map(|r| r["parity"].as_u64().unwrap()).collect();
+    assert!(rows.iter().all(|r| r["parity_planned"] == true && r["recovery_ok"] == true), "{rows:?}");
+    assert!(parity[0] > 8 && parity[1] > parity[0], "{parity:?}");
+    let shown = nucle().args(["benchmark", "-p", "illumina"]).arg(&file).output().unwrap();
+    assert!(String::from_utf8_lossy(&shown.stdout).contains("planned so that a file is lost at most once in 1000 times"));
+
+    let given = json(nucle().args(["--json", "benchmark", "-p", "illumina", "-r", "5"]).arg(&file));
+    assert!(given.as_array().unwrap().iter().all(|r| r["parity"] == 5 && r["parity_planned"] == false), "{given}");
+
+    let run = nucle().args(["pipeline", "-f", "2", "-s", "200", "-p", "nanopore"]).output().unwrap();
+    let text = String::from_utf8_lossy(&run.stdout);
+    assert!(run.status.success() && text.contains("strands, planned"), "{text}");
+}
+
 /// What a Nanopore figure is worth is said where it is printed.
 #[test]
 fn a_profile_says_what_its_figures_leave_out() {
