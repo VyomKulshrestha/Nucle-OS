@@ -626,21 +626,28 @@ impl Starts {
         Self::Of { len, starts: starts.map(|start| Self::packed(&start[..len])).collect() }
     }
 
-    fn packed(bases: &[Nucleotide]) -> u32 {
+    pub(crate) fn packed(bases: &[Nucleotide]) -> u32 {
         bases.iter().fold(0, |bits, base| bits << 2 | u32::from(base.to_bits()))
     }
 
     /// Whether a read starts as one of the strands, with one error at most.
     pub(crate) fn fit(&self, read: &DnaStrand) -> bool {
-        let (len, starts) = match self {
-            Self::Of { len, starts } => (*len, starts),
-            Self::Seeds(seeds) => return FountainCodec::seed_of(read).is_some_and(|seed| seeds.contains(&seed)),
-        };
+        match self {
+            Self::Of { .. } => self.any(read, |_| true),
+            Self::Seeds(seeds) => FountainCodec::seed_of(read).is_some_and(|seed| seeds.contains(&seed)),
+        }
+    }
+
+    /// Whether `is_it` holds for any of the starts, [`Self::packed`], that a
+    /// read has with one error at most.
+    pub(crate) fn any(&self, read: &DnaStrand, is_it: impl Fn(u32) -> bool) -> bool {
+        let Self::Of { len, starts } = self else { return false };
+        let len = *len;
         let bases = read.bases();
         if bases.len() <= len {
             return false;
         }
-        let has = |start: u32| starts.contains(&start);
+        let has = |start: u32| starts.contains(&start) && is_it(start);
         let start = Self::packed(&bases[..len]);
         // The first `at` bases as they are, and `rest` after `base`.
         let changed = |at: usize, base: u32, rest: &[Nucleotide]| {
@@ -1826,6 +1833,24 @@ mod tests {
         let both = OtherReads { of_header: 6, of_files: 212 }.note().unwrap();
         assert!(both.starts_with("212 reads carry primers that no listed file has, and 6 reads"), "{both}");
         assert_eq!(OtherReads::default().note(), None);
+    }
+
+    /// Archives in one tube that were all read well account for every read,
+    /// though their headers have strands that are alike.
+    #[test]
+    fn archives_that_are_all_listed_leave_no_reads_over() {
+        for (seed, copies) in [(0, &[60, 12][..]), (1, &[12, 60]), (2, &[50, 12, 25])] {
+            let mut reads = Vec::new();
+            for (archive, &copies) in (0u32..).zip(copies) {
+                let mut os = NucleOS::new(4);
+                os.dna_write_with_codec(&format!("archive {archive}/a file"), &data(60 + 9 * archive, 7 * archive + seed), 4, CodecKind::Ternary).unwrap();
+                reads.extend(reads_of(&os.strands_with_header().unwrap(), HardwareProfile::OxfordNanopore, copies, u64::from(10 * seed + archive)));
+            }
+            let report = restore_from_reads(&reads, None).unwrap();
+            assert!(report.header_problems.is_empty() && report.files.len() == copies.len(), "{seed}: {:?}", report.header_problems);
+            assert!(report.files.iter().all(|file| file.bytes.is_some()), "{seed}");
+            assert_eq!(report.others, OtherReads::default(), "{seed}");
+        }
     }
 
     /// Reads of two pools in one tube that both began with the first primer
