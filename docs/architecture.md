@@ -1094,15 +1094,15 @@ molecule. `nucle_synth::decay` models this with the Arrhenius law
 | `silica` (silica particles, 50% humidity) | 155 kJ/mol | 2.9 × 10⁻⁸ breaks/nt/s at 70 °C | Grass et al., Angew. Chem. 2015; Heckel et al., Sci. Rep. 2019 |
 
 A molecule of `L` nucleotides survives `t` years with probability
-`exp(−k·L·t)`. A sequence is lost when every one of its physical copies has
-broken, and a file is lost when more sequences are gone than its Reed-Solomon
-parity can rebuild, a binomial tail. `ShelfLifeQuery::shelf_life_years`
-bisects for the age at which whole-file recovery falls below a target
-probability. In the noise engine, `SimulationConfig::with_storage` sets the
-previously unused `simulate_decay`/`decay_rate`/`storage_time` fields, and
-each coverage copy is dropped before sequencing with the broken-molecule
-probability; non-decay simulations draw no extra random numbers, so their
-results are unchanged.
+`exp(−k·L·t)`. A sequence is lost when the sample held no copy of it or every
+one has broken. `--copies` is the average, and strands get more or fewer, as in
+a pool from Twist ([channel.md](channel.md)): at 10 copies 0.9% of them have
+none on the first day. A file is lost when more sequences are gone than its
+Reed-Solomon parity can rebuild, a binomial tail.
+`ShelfLifeQuery::shelf_life_years` bisects for the age at which whole-file
+recovery falls below a target probability. In the noise engine,
+`SimulationConfig::with_storage` breaks molecules before they are amplified, at
+the same rates, and damages bases of those that are left.
 
 All three are extrapolations: Coudy measured at 100–140 °C, Allentoft's
 activation energy comes from in vitro depurination between 45 and 80 °C, and

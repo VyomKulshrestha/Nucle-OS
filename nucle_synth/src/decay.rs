@@ -11,8 +11,8 @@
 //! only while intact (PCR needs both primer sites on one molecule), so a
 //! strand of `L` nucleotides survives `t` years with probability
 //! `exp(−k · L · t)`. A sequence is lost once every physical copy of it
-//! has broken; a file is lost once more sequences are gone than its
-//! Reed-Solomon parity can rebuild.
+//! has broken, if the sample held one at all; a file is lost once more
+//! sequences are gone than its Reed-Solomon parity can rebuild.
 //!
 //! The built-in media carry published kinetics, not fitted guesses:
 //!
@@ -43,6 +43,7 @@
 //! at, as their authors state; [`StorageMedium::Custom`] takes any other
 //! measured kinetics.
 
+use crate::profiles::HardwareProfile;
 use serde::{Deserialize, Serialize};
 
 const GAS_CONSTANT_J_PER_MOL_K: f64 = 8.314_462_618;
@@ -164,19 +165,22 @@ pub struct ShelfLifeQuery {
     pub data_strands: usize,
     /// Parity strands; up to this many lost sequences can be rebuilt.
     pub parity_strands: usize,
-    /// Physical molecules of each sequence in the stored sample. A sequence
-    /// is lost only when every copy has broken.
+    /// Physical molecules of each sequence in the stored sample, on average.
+    /// A synthesis makes some sequences in smaller amounts than others, and
+    /// a sample holds more or fewer by chance. A sequence is lost when it had
+    /// none or every one has broken.
     pub copies_per_strand: u32,
     /// Required probability that the whole file is recoverable, e.g. 0.999.
     pub target_recovery: f64,
 }
 
 impl ShelfLifeQuery {
-    /// Probability that one sequence has no intact copy left after `years`.
+    /// Probability that one sequence has no intact copy after `years`, in a
+    /// pool as uneven as Twist's ([`crate::molecules::Yield`]).
     pub fn sequence_loss_probability(&self, years: f64) -> f64 {
         let rate = self.medium.break_rate_per_nt_year(self.celsius);
-        let broken = 1.0 - strand_survival(rate, self.strand_len, years);
-        broken.powi(self.copies_per_strand.max(1) as i32)
+        let intact = f64::from(self.copies_per_strand.max(1)) * strand_survival(rate, self.strand_len, years);
+        HardwareProfile::TwistBioscience.synthesis().amounts.chance_of_none(intact)
     }
 
     /// Probability the file is still recoverable after `years`: no more
@@ -339,6 +343,26 @@ mod tests {
         assert!(life.is_finite() && life > 0.0);
         assert!(q.recovery_probability(life * 0.999) >= 0.999);
         assert!(q.recovery_probability(life * 1.001) < 0.999);
+    }
+
+    /// Ten copies on average are none of some strands: the simulated channel
+    /// loses as many as the formula says, before and after storage.
+    #[test]
+    fn sequences_are_lost_as_the_simulated_channel_loses_them() {
+        use crate::molecules::{sequence, Run};
+        use nucle_codec::base::{DnaStrand, Nucleotide};
+        let q = query(StorageMedium::Bone, 13.1);
+        let strands = vec![DnaStrand::new(vec![Nucleotide::A; q.strand_len]); 20_000];
+        let (twist, clean) = (HardwareProfile::TwistBioscience.synthesis(), HardwareProfile::Pristine.instrument());
+        for years in [0.0, strand_half_life_years(5.5e-6, q.strand_len)] {
+            let breaks_per_nt = q.medium.break_rate_per_nt_year(q.celsius) * years;
+            let out = sequence(&strands, &twist, &clean, Run { seed: 6, reads: 40.0, copies: 10.0, breaks_per_nt });
+            let read: std::collections::HashSet<usize> = out.reads.iter().map(|r| r.source).collect();
+            let (lost, expected) = (1.0 - read.len() as f64 / 20_000.0, q.sequence_loss_probability(years));
+            assert!(expected > 0.005, "{expected}");
+            // Reads thinner than this miss a few more.
+            assert!((lost - expected).abs() < 0.006, "{years} years: {lost}, expected {expected}");
+        }
     }
 
     #[test]
