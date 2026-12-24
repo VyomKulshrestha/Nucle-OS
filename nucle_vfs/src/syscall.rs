@@ -202,6 +202,11 @@ pub(crate) fn under_lock<T>(pool_dir: &std::path::Path, held: bool, f: impl FnOn
 pub(crate) const MIN_PRIMER_CAPACITY: usize = 10;
 pub(crate) const PRIMER_LENGTH: usize = 20;
 pub(crate) const PRIMER_SEED: u64 = 42;
+/// Pairs of files that are gone again which opening a pool makes all the same.
+const GIVEN_OUT_AND_NOT_IN_USE: usize = 64;
+/// Primer pairs a pool can give out. Generating this many takes minutes, and
+/// the time grows with their square. No pool or header has more.
+pub const MOST_PRIMER_PAIRS: usize = 1 << 16;
 
 /// Reads and parses `pool_dir/state.json`, or the copy from the save before
 /// it when that file is missing or damaged, or `None` if there is neither (a
@@ -579,7 +584,12 @@ impl NucleOS {
             os.lock_held = lock_held;
             return Ok(os);
         };
-        let recovery_notice = loaded.problem.as_ref().map(|problem| recovery_message(pool_dir, problem, &loaded.value));
+        let wrong_numbers = match &loaded.value.wrong_numbers {
+            wrong if wrong.is_empty() => None,
+            wrong => Some(format!("the pool's state has numbers that cannot be right: {}. The files concerned may not be readable; the others are not affected", wrong.join(", "))),
+        };
+        let recovered = loaded.problem.as_ref().map(|problem| recovery_message(pool_dir, problem, &loaded.value));
+        let recovery_notice = [recovered, wrong_numbers].into_iter().flatten().reduce(|a, b| format!("{a} And {b}"));
         let mut persisted = loaded.value;
         let events = crate::audit::read_events(pool_dir).unwrap_or_default();
         if loaded.problem.is_some() {
@@ -589,16 +599,16 @@ impl NucleOS {
 
         // A caller may reopen an older pool with a smaller max_files value.
         // Generate enough of the deterministic sequence to resolve every
-        // primer that the persisted catalog can already reference, and the
-        // next one: most commands that open a pool store one file.
-        let primer_capacity = max_files.max(persisted.primers_used + 1).max(MIN_PRIMER_CAPACITY);
+        // primer that the persisted catalog references, and the next one:
+        // most commands that open a pool store one file. Where many more have
+        // been given out than files have, or the state only says so, a store
+        // makes them ([`Self::ensure_primer_capacity`]) and a read need not.
+        let in_use = persisted.catalog.pairs_in_use().min(MOST_PRIMER_PAIRS);
+        let next = persisted.primers_used.min(in_use + GIVEN_OUT_AND_NOT_IN_USE);
+        let primer_capacity = max_files.max(in_use).max(next + 1).max(MIN_PRIMER_CAPACITY);
         let primers = PrimerLibrary::generate(primer_capacity, PRIMER_LENGTH, PRIMER_SEED);
-        if primers.len() < persisted.primers_used {
-            return Err(format!(
-                "could not regenerate {} persisted primer addresses (generated {})",
-                persisted.primers_used,
-                primers.len()
-            ));
+        if primers.len() < in_use {
+            return Err(format!("could not regenerate {in_use} persisted primer addresses (generated {})", primers.len()));
         }
         let mut search = SearchEngine::new(primers.clone());
         for file in persisted.catalog.list() {
@@ -608,7 +618,7 @@ impl NucleOS {
                 size: file.size,
                 content_hash: file.content_hash.clone(),
                 primer_id: file.primer_id.clone(),
-                strand_count: file.data_strand_count + file.parity_strand_count,
+                strand_count: file.total_strands(),
             });
         }
 
@@ -777,7 +787,7 @@ impl NucleOS {
     fn save_state(&self, pool_dir: &std::path::Path, write_dek: Option<&crate::crypto::Dek>, previous: Previous) -> Result<(u64, Result<(), String>), String> {
         let existing = read_state_with(pool_dir, self.dek.as_ref(), crate::state::read_version)?;
         let mut current = nucle_durable::Current::Good;
-        let mut new_version = self.loaded_version + 1;
+        let mut new_version = self.loaded_version.saturating_add(1);
         match &existing {
             Some(existing) => {
                 if existing.value != self.loaded_version {
@@ -814,7 +824,10 @@ impl NucleOS {
         };
 
         // Before the state, so that no pair in use is ever left uncounted.
-        crate::primers_given::raise(pool_dir, self.primers_used)?;
+        // A count that cannot be right stays out of that file.
+        if self.primers_used <= MOST_PRIMER_PAIRS {
+            crate::primers_given::raise(pool_dir, self.primers_used)?;
+        }
         let state_path = pool_dir.join(STATE_FILE_NAME);
         let failed = |e: std::io::Error| format!("failed to write pool state to '{}': {}", state_path.display(), e);
         nucle_durable::save(&state_path, &bytes, current).map_err(failed)?;
@@ -1004,7 +1017,7 @@ impl NucleOS {
             &data,
             current.rs_parity_per_stripe,
             CodecKind::Fountain,
-            Some((config, current.data_strand_count + additional_droplets)),
+            Some((config, current.data_strand_count.saturating_add(additional_droplets))),
         );
         if result.is_ok() {
             self.dna_tag(filename, current.tags)?;
@@ -1054,7 +1067,9 @@ impl NucleOS {
         // reach it. This file's own version number is one past whatever
         // was current (1 if this filename has never been written).
         let previous = self.catalog.get_by_name(filename).map(|f| (f.version, f.file_id.clone()));
-        let next_version = previous.as_ref().map(|(v, _)| v + 1).unwrap_or(1);
+        let next_version = previous.as_ref().map_or(Some(1), |(v, _)| v.checked_add(1)).ok_or_else(|| {
+            format!("the pool's entry for '{filename}' cannot be right: it says version {}, and there is no number after that", u32::MAX)
+        })?;
 
         // Assign a primer pair. The constructor's max_files value is an
         // initial capacity hint, not a lifetime write limit: versioned writes
@@ -1313,13 +1328,19 @@ impl NucleOS {
         if self.primers_used < self.primers.len() {
             return Ok(());
         }
+        if self.primers_used >= MOST_PRIMER_PAIRS {
+            return Err(format!(
+                "the pool says it has given out {} primer pairs, and there are {MOST_PRIMER_PAIRS} for one, so a new file cannot have a pair of its own. Those that are stored can be read",
+                self.primers_used
+            ));
+        }
 
         let target = self
             .primers
             .len()
             .saturating_mul(2)
             .max(self.primers_used.saturating_add(1))
-            .max(MIN_PRIMER_CAPACITY);
+            .clamp(MIN_PRIMER_CAPACITY, MOST_PRIMER_PAIRS);
         self.primers.grow(target);
         if self.primers.len() <= self.primers_used {
             return Err(format!(
@@ -1424,9 +1445,9 @@ impl NucleOS {
             file_id: current.file_id.clone(),
             filename: new_name.to_string(),
             size: current.size,
+            strand_count: current.total_strands(),
             content_hash: current.content_hash,
             primer_id: current.primer_id,
-            strand_count: current.data_strand_count + current.parity_strand_count,
         });
 
         Ok(RenameResult {
@@ -1461,6 +1482,12 @@ impl NucleOS {
     /// `dna_read_version_impl` (any version), since both need the exact
     /// same pipeline against different catalog entries.
     fn decode_dna_file(&mut self, filename: &str, dna_file: &DnaFile) -> Result<Vec<u8>, String> {
+        let pool_entries = self.pool.get_file_strands(&dna_file.file_id);
+        let longest = pool_entries.iter().map(|entry| entry.strand.len()).max().unwrap_or(0);
+        if let Some(why) = dna_file.impossible(pool_entries.len(), longest) {
+            return Err(why);
+        }
+
         // ── Layer 4: Index ── CRISPR selective retrieval
         let primer_pair = self.primers.get(&dna_file.primer_id)
             .ok_or(format!("primer '{}' not found", dna_file.primer_id))?;
@@ -1477,7 +1504,6 @@ impl NucleOS {
         // which logical strand each retrieved copy is a coverage-read of
         // (see `simulate_with_provenance` in `dna_write`). With no coverage
         // simulation this is just one read per group, same as before.
-        let pool_entries = self.pool.get_file_strands(&dna_file.file_id);
 
         // Dense: a strand no read of which arrived has an empty group.
         let mut data_groups: Vec<Vec<DnaStrand>> = vec![Vec::new(); dna_file.data_strand_count];

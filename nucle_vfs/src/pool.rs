@@ -62,20 +62,23 @@ impl DnaPool {
     }
 
     /// A pool of these strands, each with its ID, and the ID of the next one.
-    pub(crate) fn from_entries(mut entries: Vec<(u64, PoolEntry)>, next_id: u64) -> Result<Self, String> {
-        entries.sort_unstable_by_key(|(id, _)| *id);
-        let mut pool = Self { next_id, ..Self::new() };
+    /// Only the pool knows the IDs, so if they cannot be right, two of them
+    /// being the same or one past any pool's, the strands get new ones in the
+    /// same order.
+    pub(crate) fn from_entries(mut entries: Vec<(u64, PoolEntry)>, next_id: u64) -> Self {
+        const MOST: u64 = 1 << 53;
+        entries.sort_by_key(|(id, _)| *id);
+        if entries.windows(2).any(|two| two[0].0 == two[1].0) || entries.last().is_some_and(|(id, _)| *id >= MOST) {
+            (0..).zip(&mut entries).for_each(|(new, (id, _))| *id = new);
+        }
+        let free = entries.last().map_or(0, |(id, _)| id + 1);
+        let mut pool = Self { next_id: if next_id > MOST { free } else { next_id.max(free) }, ..Self::new() };
         for (id, entry) in entries {
-            if id >= next_id {
-                return Err(format!("strand {id} is numbered past the next one, {next_id}"));
-            }
             // A file's strands are listed in the order they were added.
             pool.file_index.entry(entry.file_id.clone()).or_default().push(id);
-            if pool.strands.insert(id, entry).is_some() {
-                return Err(format!("two strands are numbered {id}"));
-            }
+            pool.strands.insert(id, entry);
         }
-        Ok(pool)
+        pool
     }
 
     /// Every strand with its ID, in no order.

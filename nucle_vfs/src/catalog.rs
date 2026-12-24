@@ -97,6 +97,11 @@ impl Catalog {
         self.files.values_mut().chain(self.version_history.values_mut().flatten())
     }
 
+    /// One more than the highest number of a primer pair that a file has.
+    pub(crate) fn pairs_in_use(&self) -> usize {
+        self.files.values().chain(self.version_history.values().flatten()).filter_map(DnaFile::primer_number).max().map_or(0, |last| last as usize + 1)
+    }
+
     /// The IDs of each file's versions, oldest first: what tells whether a
     /// name still stands for what it did.
     pub(crate) fn ids(&self) -> std::collections::BTreeMap<String, Vec<String>> {

@@ -416,7 +416,7 @@ impl DnaCodec for YinYangCodec {
 
     /// Every strand is full but the last, which carries what is left.
     fn strand_length(&self, data_len: usize, number: usize) -> Option<usize> {
-        let left = (4 * (4 + data_len)).checked_sub(number * self.payload_bases())?;
+        let left = data_len.checked_add(4)?.checked_mul(4)?.checked_sub(number.checked_mul(self.payload_bases())?)?;
         Some(INDEX_BASES + left.min(self.payload_bases())).filter(|_| left > 0)
     }
 }

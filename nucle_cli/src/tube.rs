@@ -10,7 +10,7 @@ use nucle_ecc::realdata::parse_sequences;
 use nucle_index::primer::DEFAULT_PRIMER_LENGTH;
 use nucle_vfs::export::{export, ExportedFile};
 use nucle_vfs::header::{is_header_strand, read_headers, row_counts};
-use nucle_vfs::syscall::{NucleOS, STATE_FILE_NAME};
+use nucle_vfs::syscall::{NucleOS, MOST_PRIMER_PAIRS, STATE_FILE_NAME};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
@@ -118,6 +118,9 @@ fn read_pool(path: &str, passphrase: Option<&str>) -> Result<Part, String> {
         return Err(format!("'{path}' is not a pool directory: it has no {STATE_FILE_NAME}"));
     }
     let os: NucleOS = crate::open_pool(Path::new(path), passphrase);
+    if os.primers_used() > MOST_PRIMER_PAIRS {
+        return Err(format!("the pool in '{path}' says it has given out {} primer pairs, and there are {MOST_PRIMER_PAIRS} for one", os.primers_used()));
+    }
     // Whichever of its versions were made, their strands and header are kept
     // apart from.
     let unwritten = |e: String| format!("the archive header of '{path}' cannot be written: {e}");

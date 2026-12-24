@@ -114,6 +114,19 @@ impl FountainConfig {
         }
     }
 
+    /// Whether a file can be written like this. The numbers can come from a
+    /// pool's state.
+    fn check(&self) -> Result<(), DnaError> {
+        const MOST_OVERHEAD: f64 = 1_000.0;
+        if self.segment_size == 0 {
+            return Err(DnaError::EncodingError("a fountain file cannot be cut into segments of 0 bytes".into()));
+        }
+        if !(0.0..=MOST_OVERHEAD).contains(&self.overhead) {
+            return Err(DnaError::EncodingError(format!("a fountain overhead is between 0 and {MOST_OVERHEAD}, not {}", self.overhead)));
+        }
+        Ok(())
+    }
+
     /// Configuration with constraint screening disabled.
     /// Only use for internal testing or when raw throughput matters
     /// more than biological validity.
@@ -848,6 +861,7 @@ impl FountainCodec {
         if data.is_empty() {
             return Err(DnaError::EncodingError("empty input data".into()));
         }
+        self.config.check()?;
         let length = u32::try_from(data.len()).map_err(|_| {
             DnaError::EncodingError(format!(
                 "a fountain file carries its length in 32 bits, so it can be at most {} bytes; this one is {}. Split it into parts",
@@ -880,7 +894,7 @@ impl FountainCodec {
     /// Segments a file of `data_len` bytes is cut into, its 4-byte length
     /// included.
     pub fn segment_count(&self, data_len: usize) -> usize {
-        (data_len + 4).div_ceil(self.config.segment_size)
+        data_len.saturating_add(4).div_ceil(self.config.segment_size.max(1))
     }
 
     /// Droplets the configured overhead asks for, before

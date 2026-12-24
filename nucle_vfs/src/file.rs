@@ -6,6 +6,7 @@
 
 use nucle_ecc::pipeline::RecoveryManifest;
 use nucle_codec::fountain::FountainConfig;
+use nucle_ecc::reed_solomon::MAX_PARITY;
 use serde::{Serialize, Deserialize};
 use std::fmt;
 
@@ -111,7 +112,32 @@ impl DnaFile {
 
     /// Total strands (data + parity).
     pub fn total_strands(&self) -> usize {
-        self.data_strand_count + self.parity_strand_count
+        self.data_strand_count.saturating_add(self.parity_strand_count)
+    }
+
+    /// Why no file could have these numbers, when the pool holds `there`
+    /// strands of it, the longest of `longest` bases. They are what a saved
+    /// state says, so nothing may be allocated or counted up to on their word
+    /// before this has passed. A number that is wrong and could be right passes:
+    /// what comes of it is held against the file's hash.
+    pub(crate) fn impossible(&self, there: usize, longest: usize) -> Option<String> {
+        /// Counts up to this are no trouble whatever is there. Past it a file
+        /// that lost all but a sixteenth of its strands is beyond any codec.
+        const ANY: usize = 1 << 16;
+        const LEFT: usize = 16;
+        /// No codec has more than two bits in a base.
+        const BASES_PER_BYTE: usize = 4;
+        let why = if self.total_strands() > there.saturating_mul(LEFT).max(ANY) {
+            format!("it says {} data and {} parity strands, and {there} are there", self.data_strand_count, self.parity_strand_count)
+        } else if there > 0 && self.size > self.data_strand_count.saturating_mul(longest / BASES_PER_BYTE) {
+            format!("it says {} bytes, and its {} data strands of up to {longest} bases hold less", self.size, self.data_strand_count)
+        } else if self.parity_strand_count > 0 && self.rs_parity_per_stripe > self.parity_strand_count.max(MAX_PARITY) {
+            format!("it says {} parity strands for each stripe, and {} in all", self.rs_parity_per_stripe, self.parity_strand_count)
+        } else {
+            let config = self.manifest.as_ref()?.fountain_config.as_ref().filter(|config| there > 0 && !(1..=longest / BASES_PER_BYTE).contains(&config.segment_size))?;
+            format!("it says {} bytes for each droplet, and its longest strand has {longest} bases", config.segment_size)
+        };
+        Some(format!("the pool's entry for version {} of '{}' cannot be right: {why}", self.version, self.filename))
     }
 
     /// Whether this file has error correction parity.

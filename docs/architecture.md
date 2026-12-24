@@ -2262,6 +2262,17 @@ checksum is what was saved, so if it does not read, that is an error, for a
 block-device image too. The file and its copy stay as they are. The same goes
 for a state without a checksum that is whole JSON and lacks a field.
 
+A state whose numbers cannot be right costs the file they are about and not the
+pool. Counts used to be allocated for on the state's word: one of 4,000,000,000
+strands asked for 96 GB and ended the program. `DnaFile::impossible` holds each
+file's counts and sizes against the strands that are there before it is read,
+and the error names the file and the number. A negative number, or one its field
+has no room for, is said when the pool is opened. The IDs of strands are the
+pool's own, so if they cannot be right the strands get new ones. A pool can give
+out 65,536 primer pairs. One that says it has given out more can be read, and
+nothing can be stored in it. `nucle_vfs/tests/wrong_numbers.rs` sets the numbers
+of a state wrong one after the other.
+
 So an older release can share a pool with this one only while the pool is in
 format 1. What follows about older releases is for such pools.
 

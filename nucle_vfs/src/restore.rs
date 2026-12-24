@@ -25,7 +25,7 @@
 //!   those it has its spare droplets.
 
 use crate::header::{evenly, merged, read_headers};
-use crate::syscall::{PRIMER_LENGTH, PRIMER_SEED};
+use crate::syscall::{MOST_PRIMER_PAIRS, PRIMER_LENGTH, PRIMER_SEED};
 use nucle_codec::base::{DnaCodec, DnaStrand, Nucleotide, StrandCollection};
 use nucle_codec::bootstrap::{codec_name, ArchiveHeader, FileEntry, CODEC_FOUNTAIN, CODEC_HEDGES, CODEC_TERNARY, CODEC_YINYANG};
 use nucle_codec::fountain::FountainCodec;
@@ -146,7 +146,7 @@ pub fn restore_from_reads(reads: &[DnaStrand], flanks: Option<&PrimerPair>) -> R
             bytes: None,
             problem: match entry.impossible() {
                 Some(why) => Some(format!("the header's counts for it cannot be right: {why}")),
-                None if entry.primer.is_some_and(|pair| pair >= MOST_PAIRS_NAMED) => {
+                None if entry.primer.is_some_and(|pair| pair as usize >= MOST_PRIMER_PAIRS) => {
                     Some(format!("the header gives it primer pair {}, more than any pool has used", entry.primer.unwrap_or_default()))
                 }
                 None if entry.data_strands_needed().is_none() => Some(format!("the header gives it codec {}, which this version of NucleOS does not know", entry.codec)),
@@ -221,10 +221,6 @@ pub fn restore_from_reads(reads: &[DnaStrand], flanks: Option<&PrimerPair>) -> R
 
     Ok(RestoreReport { reads: reads.len(), reads_inside_flanks, header, header_problems, files })
 }
-
-/// Generating this many pairs takes minutes, and the time grows with their
-/// square. No header is worth more.
-const MOST_PAIRS_NAMED: u32 = 65_536;
 
 fn library(pairs: usize) -> PrimerLibrary {
     PrimerLibrary::generate(pairs, PRIMER_LENGTH, PRIMER_SEED)
@@ -1171,7 +1167,7 @@ mod tests {
         };
         assert!(problem(&os, &header).contains("do not decode"), "{}", problem(&os, &header));
         let mut far = header.clone();
-        far.files[0].primer = Some(MOST_PAIRS_NAMED);
+        far.files[0].primer = Some(MOST_PRIMER_PAIRS as u32);
         assert!(problem(&os, &far).contains("primer pair 65536"));
         far.files[0].primer = Some(7);
         assert!(problem(&os, &far).contains("no read has its primers"));

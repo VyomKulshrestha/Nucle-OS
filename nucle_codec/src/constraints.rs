@@ -345,6 +345,9 @@ impl ConstraintValidator {
         }
         // The middle of a longer palindrome is a palindrome too, so the
         // shortest length screened for finds them all.
+        if config.max_palindrome > len {
+            return true;
+        }
         let shortest = config.max_palindrome.max(2).next_multiple_of(2);
         !bases.windows(shortest).any(|w| self.is_palindrome(w))
     }

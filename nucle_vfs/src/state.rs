@@ -21,10 +21,12 @@
 //! would lose what they do not know. A test pins the fields of format 2.
 
 use crate::catalog::Catalog;
+use crate::file::DnaFile;
 use crate::pool::{DnaPool, PoolEntry};
 use nucle_codec::base::DnaStrand;
 use nucle_durable::Unusable;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// The format [`write`] writes.
@@ -57,6 +59,9 @@ pub(crate) struct PersistedState {
     pub primers_used: usize,
     #[serde(default)]
     pub max_nucleotides: Option<usize>,
+    /// Numbers in it that were not of their type, and whose.
+    #[serde(skip)]
+    pub wrong_numbers: Vec<String>,
 }
 
 /// A [`PersistedState`] to write, without a copy of the pool.
@@ -74,7 +79,41 @@ pub(crate) struct StateToSave<'a> {
 struct StrandToSave<'a>(u64, usize, usize, u8, Bases<'a>);
 
 #[derive(Deserialize)]
-struct SavedStrand(u64, usize, usize, u8, #[serde(deserialize_with = "bases")] DnaStrand);
+struct SavedStrand(Count, Count, Count, Count, #[serde(deserialize_with = "bases")] DnaStrand);
+
+/// A number that is not negative. One that is, or is no whole number of 64
+/// bits, is read as the largest: no count or index can be that, so it costs
+/// what it stands for and not the pool.
+#[derive(Clone, Copy, PartialEq)]
+struct Count(u64);
+
+impl Count {
+    fn size(self) -> usize {
+        usize::try_from(self.0).unwrap_or(usize::MAX)
+    }
+}
+
+impl<'de> Deserialize<'de> for Count {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Any;
+        impl serde::de::Visitor<'_> for Any {
+            type Value = Count;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a number")
+            }
+            fn visit_u64<E>(self, count: u64) -> Result<Count, E> {
+                Ok(Count(count))
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Count, E> {
+                Ok(Count(u64::MAX))
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Count, E> {
+                Ok(Count(u64::MAX))
+            }
+        }
+        deserializer.deserialize_any(Any)
+    }
+}
 
 /// Straight into a strand: a pool has as many of them as it is large.
 fn bases<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<DnaStrand, D::Error> {
@@ -115,13 +154,19 @@ struct Format2ToSave<'a> {
 }
 
 #[derive(Deserialize)]
-struct Format2 {
-    saves: u64,
-    primers_used: usize,
-    max_nucleotides: Option<usize>,
-    next_strand: u64,
+struct Format2<C> {
+    saves: Count,
+    primers_used: Count,
+    max_nucleotides: Option<Count>,
+    next_strand: Count,
     strands: BTreeMap<String, Vec<SavedStrand>>,
-    catalog: Catalog,
+    catalog: C,
+}
+
+/// The number of a save. No pool was saved as often as this: then it is wrong,
+/// and the count starts again.
+fn save_number(saves: Count) -> u64 {
+    if saves.0 < 1 << 53 { saves.0 } else { 0 }
 }
 
 /// The state as the bytes of a sealed JSON document.
@@ -154,7 +199,7 @@ struct Header {
     format: u32,
     /// Format 2's count of saves; format 1 has it under `version`.
     #[serde(default)]
-    saves: Option<u64>,
+    saves: Option<Count>,
 }
 
 fn first_format() -> u32 {
@@ -179,7 +224,7 @@ fn does_not_parse(json: &[u8], e: serde_json::Error) -> Unusable {
 pub(crate) fn read_version(json: &[u8]) -> Result<u64, Unusable> {
     let header: Header = serde_json::from_slice(json).map_err(|e| does_not_parse(json, e))?;
     match (header.format, header.saves) {
-        (FORMAT, Some(saves)) if nucle_durable::is_sealed(json) => Ok(saves),
+        (FORMAT, Some(saves)) if nucle_durable::is_sealed(json) => Ok(save_number(saves)),
         _ => read(json).map(|state| state.version),
     }
 }
@@ -189,33 +234,96 @@ pub(crate) fn read(json: &[u8]) -> Result<PersistedState, Unusable> {
     let parse = |e| does_not_parse(json, e);
     match serde_json::from_slice::<Header>(json).map_err(parse)?.format {
         1 => Ok(serde_json::from_slice(json).map_err(parse)?),
-        FORMAT => Ok(from_format_2(serde_json::from_slice(json).map_err(parse)?)?),
+        FORMAT => match serde_json::from_slice::<Format2<Catalog>>(json) {
+            Ok(state) => Ok(from_format_2(state, Vec::new())),
+            Err(e) => with_wrong_numbers(json).ok_or_else(|| parse(e)),
+        },
         0 => Err("it says that it is in format 0".to_string().into()),
         later => Err(Unusable::Foreign(format!("it is in format {later}, from a later release than this one, which reads up to format {FORMAT}; update nucle to open it"))),
     }
 }
 
-fn from_format_2(state: Format2) -> Result<PersistedState, String> {
+fn from_format_2(state: Format2<Catalog>, wrong_numbers: Vec<String>) -> PersistedState {
     let mut entries = Vec::new();
     for (file_id, strands) in state.strands {
         for SavedStrand(id, strand_index, source_index, parity, strand) in strands {
-            entries.push((id, PoolEntry { strand, file_id: file_id.clone(), strand_index, source_index, is_parity: parity != 0 }));
+            let (strand_index, source_index) = (strand_index.size(), source_index.size());
+            entries.push((id.0, PoolEntry { strand, file_id: file_id.clone(), strand_index, source_index, is_parity: parity != Count(0) }));
         }
     }
-    Ok(PersistedState {
-        version: state.saves,
-        pool: DnaPool::from_entries(entries, state.next_strand)?,
+    PersistedState {
+        version: save_number(state.saves),
+        pool: DnaPool::from_entries(entries, state.next_strand.0),
         catalog: state.catalog,
-        primers_used: state.primers_used,
-        max_nucleotides: state.max_nucleotides,
-    })
+        primers_used: state.primers_used.size(),
+        max_nucleotides: state.max_nucleotides.map(Count::size),
+        wrong_numbers,
+    }
+}
+
+/// A state that would parse if some numbers of its files were of their types.
+/// Each is set to the largest its type has, which no count can be, so that it
+/// costs its own file ([`DnaFile::impossible`]) and not the pool.
+fn with_wrong_numbers(json: &[u8]) -> Option<PersistedState> {
+    let Format2 { saves, primers_used, max_nucleotides, next_strand, strands, mut catalog } = serde_json::from_slice::<Format2<Value>>(json).ok()?;
+    let mut wrong = Vec::new();
+    if let Some(files) = catalog.get_mut("files").and_then(Value::as_object_mut) {
+        files.values_mut().for_each(|file| mend(file, &mut wrong));
+    }
+    if let Some(older) = catalog.get_mut("version_history").and_then(Value::as_object_mut) {
+        older.values_mut().filter_map(Value::as_array_mut).flatten().for_each(|file| mend(file, &mut wrong));
+    }
+    let catalog = Catalog::deserialize(catalog).ok()?;
+    Some(from_format_2(Format2 { saves, primers_used, max_nucleotides, next_strand, strands, catalog }, wrong))
+}
+
+fn mend(file: &mut Value, wrong: &mut Vec<String>) {
+    let parses = |file: &Value| DnaFile::deserialize(file).is_ok();
+    if parses(file) {
+        return;
+    }
+    // Zero is of every type of number, so among zeros each number is tried
+    // alone.
+    let mut places = Vec::new();
+    number_places(file, String::new(), &mut places);
+    let mut zeros = file.clone();
+    places.iter().for_each(|place| *zeros.pointer_mut(place).expect("it was found there") = 0.into());
+    if !parses(&zeros) {
+        return;
+    }
+    let name = file["filename"].as_str().unwrap_or_default().to_string();
+    for place in &places {
+        let number = file.pointer(place).cloned().unwrap_or_default();
+        let mut alone = |number: &Value| {
+            *zeros.pointer_mut(place).expect("it has the same places") = number.clone();
+            parses(&zeros)
+        };
+        if !alone(&number) {
+            wrong.push(format!("`{}` of '{name}' cannot be {number}", place[1..].replace('/', ".")));
+            let largest = [u64::MAX, i64::MAX as u64, u32::MAX.into(), u8::MAX.into()].map(Value::from);
+            if let Some(largest) = largest.into_iter().find(|largest| alone(largest)) {
+                *file.pointer_mut(place).expect("it was found there") = largest;
+            }
+        }
+        *zeros.pointer_mut(place).expect("it has the same places") = 0.into();
+    }
+}
+
+/// JSON pointers to the numbers in a file's entry, whose keys need no escapes.
+fn number_places(value: &Value, at: String, places: &mut Vec<String>) {
+    match value {
+        Value::Number(_) => places.push(at),
+        Value::Object(object) => object.iter().for_each(|(key, value)| number_places(value, format!("{at}/{key}"), places)),
+        Value::Array(list) => list.iter().enumerate().for_each(|(i, value)| number_places(value, format!("{at}/{i}"), places)),
+        _ => {}
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::syscall::{CodecKind, NucleOS};
-    use serde_json::Value;
+    use serde_json::json;
     use std::collections::BTreeSet;
 
     fn pool() -> NucleOS {
@@ -236,7 +344,7 @@ mod tests {
         write(StateToSave { version: 7, pool: &os.pool, catalog: &os.catalog, primers_used: 5, max_nucleotides: Some(1 << 40) }).unwrap()
     }
 
-    fn json(value: &impl Serialize) -> Value {
+    fn value_of(value: &impl Serialize) -> Value {
         serde_json::to_value(value).unwrap()
     }
 
@@ -257,8 +365,8 @@ mod tests {
         nucle_durable::check_seal(&bytes).unwrap();
         let back = read(&bytes).unwrap();
         assert_eq!((back.version, back.primers_used, back.max_nucleotides), (7, 5, Some(1 << 40)));
-        assert!(same(&json(&back.catalog), &json(&os.catalog)));
-        assert!(json(&back.pool) == json(&os.pool));
+        assert!(same(&value_of(&back.catalog), &value_of(&os.catalog)));
+        assert!(value_of(&back.pool) == value_of(&os.pool));
         // The next strand gets an ID nobody had.
         assert_eq!(back.pool.next_id(), os.pool.next_id());
     }
@@ -363,12 +471,19 @@ mod tests {
             assert!(damaged != text, "{what}");
             assert!(matches!(read(damaged.as_bytes()), Err(Unusable::Damaged(_))), "{what}");
         }
-        // Two strands with one ID, or one numbered past the next.
-        for same_id in [true, false] {
+        // Two strands with one ID, or one numbered past the next, used to cost
+        // the pool. The IDs are the pool's own, and are put right.
+        for id in [json!(1), json!(1_000), json!(u64::MAX), json!(-1)] {
             let mut json: Value = serde_json::from_str(&text).unwrap();
             let file = json["strands"].as_object_mut().unwrap().values_mut().next().unwrap();
-            file[1][0] = if same_id { file[0][0].clone() } else { 1_000.into() };
-            assert!(matches!(read(json.to_string().as_bytes()), Err(Unusable::Damaged(why)) if why.contains("numbered")));
+            let strands = file.as_array().unwrap().len();
+            file[1][0] = if id == 1 { file[0][0].clone() } else { id };
+            let file_id = json["strands"].as_object().unwrap().keys().next().unwrap().clone();
+            let mut pool = read(json.to_string().as_bytes()).unwrap().pool;
+            assert_eq!(pool.get_file_strand_ids(&file_id).len(), strands);
+            let (count, entry) = (pool.total_strands(), pool.get_file_strands(&file_id)[0].clone());
+            pool.add_strand(entry);
+            assert_eq!(pool.total_strands(), count + 1, "the next strand took the place of another");
         }
     }
 }
