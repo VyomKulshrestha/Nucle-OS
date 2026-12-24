@@ -866,7 +866,12 @@ impl<'p> Planner<'p> {
         self.calls.push(call);
         let last = self.block(body, &mut inside);
         self.calls.pop();
-        if matches!(returns, TypeExpr::Result(..)) { self.as_result(last, name) } else { last }
+        match returns {
+            TypeExpr::Result(..) => self.as_result(last, name),
+            // Whatever the body ends on is lost.
+            TypeExpr::Void => Held::Other,
+            _ => last,
+        }
     }
 
     /// A function that returns a `Result` wraps what it ends on. Whether the

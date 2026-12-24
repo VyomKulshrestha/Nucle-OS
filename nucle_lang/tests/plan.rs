@@ -307,3 +307,15 @@ fn an_import_in_an_if_does_not_hide_a_function() {
         }
     }
 }
+
+/// What a `Void` function ends on is lost, and the plan took it for what the
+/// call gives.
+#[test]
+fn a_void_function_gives_nothing_back() {
+    let quiet = "fn quiet() returns Void { }\nfn takes(quiet: Void) returns Void { let t: Void = quiet() }\n";
+    let ends = "let k: Fn() -> Void = fn() -> Void { delete \"a.txt\" from hot confirm physical_key }";
+    for f in [format!("fn f() returns Void {{ {ends} }}\n"), format!("let f: Fn() -> Void = fn() -> Void {{ {ends} }}\n")] {
+        let plan = compile_for_simulation(&format!("{POOLS}{quiet}{f}let v: Void = f()\nlet x: Void = takes(v)\n")).unwrap();
+        assert!(!plan.steps.iter().any(|step| matches!(step.operation(), SimulationStep::Delete { .. })), "{:?}", plan.steps);
+    }
+}
