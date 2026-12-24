@@ -44,7 +44,9 @@ fn start_server(pool_dir: &PathBuf, port: u16) -> ServerGuard {
 /// test here needs and pulling in a real HTTP client for that would be
 /// more dependency than the job requires.
 fn http_get(port: u16, path: &str, method: &str) -> (u32, String) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // The program can take long to start on a machine that is busy with other
+    // tests. Only a server that never comes up waits this out.
+    let deadline = Instant::now() + Duration::from_secs(60);
     let stream = loop {
         match TcpStream::connect(("127.0.0.1", port)) {
             Ok(s) => break s,
