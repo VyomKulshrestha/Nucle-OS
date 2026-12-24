@@ -104,22 +104,23 @@ on 1,000 strands of `cnr` for the same reason.
 
 #### Do they reproduce their published figures?
 
-On all reads of `cnr`, against ACOR's Table S1:
+With all reads, against ACOR's Table S1:
 
-- ACOR gives 94.33% every time, the published figure to the last digit.
-- CPL gives 94.95% and 94.88% in two runs, against 95.01%; it makes random
-  choices.
-- BBS gives 95.96% against 94.77%. The difference is the program: the table
-  was made with BBS's first version, written in C++, as the command line in
-  its supplement shows, and BBS has been rewritten in Rust since. Version
-  0.2.0, the first in Rust, gives 95.84% here at its own defaults, and
-  another paper (CCP-DP, arXiv 2610.36559) reports 95.82% for BBS. The
-  settings that changed since move little: 0.3.0 gives 95.86% with the old
-  alpha of 1, 95.96% with the old upper limit on k, and 95.92% searching in
-  one direction. The authors' notes for 0.2.0 name better handling of the
-  two ends of a read. We have not run the C++ version, whose build
-  downloads two other libraries, so that this is the reason rests on those
-  notes.
+- ACOR gives 94.33% on `cnr` and 98.75% on `dnaformer`'s nanopore reads, the
+  published figures to the last digit.
+- CPL gives 94.95% and 94.88% in two runs on `cnr`, against 95.01%, and
+  98.43% on `dnaformer`, against 98.44%; it makes random choices.
+- BBS gives 95.96% on `cnr` against 94.77%, and 98.90% on `dnaformer` against
+  98.75%. The difference is the program: the table was made with BBS's first
+  version, written in C++, as the command line in its supplement shows, and BBS
+  has been rewritten in Rust since. Version 0.2.0, the first in Rust, gives
+  95.84% on `cnr` at its own defaults, and another paper (CCP-DP, arXiv
+  2610.36559) reports 95.82% for BBS. The settings that changed since move
+  little: 0.3.0 gives 95.86% with the old alpha of 1, 95.96% with the old upper
+  limit on k, and 95.92% searching in one direction. The authors' notes for
+  0.2.0 name better handling of the two ends of a read. We have not run the C++
+  version, whose build downloads two other libraries, so that this is the
+  reason rests on those notes.
 - Trellis BMA gives 70.6% on strands 2,001 to 3,000, where BBS's paper
   reports 69.6% for it on all of them. With ten reads per strand it leaves
   7.4 wrong bases per strand on strands 2,001 to 2,100, where its authors'
@@ -226,19 +227,23 @@ reads harder to assign: one that fits two strands equally well is left out.
 
 ## Results
 
-**Where NucleOS loses.** On noisy nanopore reads. BBS is ahead on every
-MinION pool with R9.4.1 or fast base calls, by 1.5 to 2.2 points on `cnr`,
-0.6 to 0.7 on `dnaformer` and 3.6 to 5.0 on the fast calls of `lcrc`, all
-reads used, and by up to 10 points at three reads per strand. On `cnr` CPL
-is ahead of it as well. BBS is also ahead on the high-fidelity `erp173549`
-runs with few copies, by 0.04 to 0.4 points.
+**Where NucleOS loses.** On noisy nanopore reads. With all reads BBS is ahead
+by 1.5 to 2.2 points on `cnr`, 0.6 to 0.7 on `dnaformer`, 0.9 to 1.6 on the
+fast calls of `mgcplus` and 3.6 to 5.0 on those of `lcrc`, and at three reads
+per strand by up to 10. ACOR and CPL are ahead there as well, by less, except
+ACOR on `cnr` and CPL on `lcrc`, where the difference may be chance; at five
+reads and fewer CPL falls behind. BBS is also ahead on the high-fidelity
+`erp173549` runs with few copies, by 0.04 to 0.4 points.
 
 **Where it is ahead.** On Illumina reads of strands that were made with many
 deletions. In the ageing series it recovers more than BBS on every pool from
 GenScript, by 0.3 to 1.2 points with all reads and 4.5 to 10 points at three
 reads per strand, and by less on most from Twist. The low-fidelity
 `erp173549` runs go the same way at three and five reads. On R10.4.1 reads
-with super-accurate calls the two are within 0.3 points of each other.
+with super-accurate calls the two are within 0.3 points of each other. ACOR
+loses 2 to 5 points on `erp173549` to short repeats: it follows 9-mers, and
+of the 560 strands it gets wrong in the high-fidelity run with 1,000 copies,
+at ten reads each, 459 are among the 1,025 the Goldman codec wrote.
 
 **What no decoder can mend.** Of the low-fidelity `erp173549` strands diluted
 to 5 nominal copies, 1,457 of 11,293 have no read, and of the rest the best
