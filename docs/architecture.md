@@ -578,10 +578,14 @@ holds. Scopes and callees go by the interpreter's own rules (`names.rs`), so
 a step is listed where the run does it, with the file and the pool the run
 would use, and an operation written as an argument is listed like any other.
 What only a run knows, such as whether a store worked, leaves every arm of a
-`match` on it in the plan. A loop over a pool's files goes over those the plan
+`match` on it in the plan, each with what it hangs on (``if `store a.txt into
+hot` fails: store b.txt into cold``). What the arms give is kept for both sides
+(`Held::Either`), so a step further on that goes by it is listed for each. A loop over a pool's files goes over those the plan
 has stored there, or is shown once if they hang on such a `match`. The monitor
 (`nucle_lang/tests/soundness.rs`) compares each generated program's plan with
-what it did.
+what it did: every operation is in the plan, in order, and not under a condition
+that was not met, and where everything worked the steps that hang on nothing
+else are exactly what ran.
 
 This is also why no cycle-guard machinery was needed for *mutual*
 recursion between closures: capture only ever sees bindings from *before*

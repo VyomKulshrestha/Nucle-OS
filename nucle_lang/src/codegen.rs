@@ -72,6 +72,10 @@ impl std::fmt::Display for ExecutionReport {
 pub struct RunTrace {
     /// Every store and delete that reached the VFS, in order.
     pub effects: Vec<ObservedEffect>,
+    /// Every store and delete the program came to, those that did not get as
+    /// far as the VFS too, and whether it worked: `store hot/a.txt`. A plan
+    /// names the same ones (`sim_backend`).
+    pub attempts: Vec<(String, bool)>,
     /// Every point where the interpreter met a value the type checker
     /// should have ruled out: a `?` on something that is not a `Result`, a
     /// `match` with no arm for its value, a value of the wrong shape bound
@@ -690,10 +694,23 @@ struct StoreSettings {
     expect: Option<f64>,
 }
 
+/// Keeps for the trace that a store or delete was tried, by the name its file
+/// would have in `pool`.
+fn tried(what: &str, source: &Source, pool: &str, worked: bool) {
+    let path = source.path_in(names::first_name(pool));
+    RUN_TRACE.with(|t| t.borrow_mut().attempts.push((format!("{what} {path}"), worked)));
+}
+
 /// Every store a program runs ends here: a statement's, an expression's and
 /// a pipeline's. Gives back where the file went and what was in it, or why
 /// it failed, which is logged either way.
 fn store_file(source: &Source, pool: &str, settings: &StoreSettings, os: &mut NucleOS, base_dir: &Path, steps: &mut Vec<String>) -> Result<(String, Vec<u8>), String> {
+    let stored = store_file_here(source, pool, settings, os, base_dir, steps);
+    tried("store", source, pool, stored.is_ok());
+    stored
+}
+
+fn store_file_here(source: &Source, pool: &str, settings: &StoreSettings, os: &mut NucleOS, base_dir: &Path, steps: &mut Vec<String>) -> Result<(String, Vec<u8>), String> {
     let failed = |steps: &mut Vec<String>, msg: String| {
         steps.push(format!("✗ store into {pool}: {msg}"));
         Err(msg)
@@ -748,11 +765,13 @@ fn store_file(source: &Source, pool: &str, settings: &StoreSettings, os: &mut Nu
 
 /// `store <file> into <pool> { ... }`, as a statement or an expression.
 fn exec_store(op: &StoreOp, env: &Names<Value>, pools: &HashMap<String, PoolDecl>, os: &mut NucleOS, base_dir: &Path, steps: &mut Vec<String>) -> Result<Value, String> {
+    let source = Source::resolve(&op.file, env);
     let pool = resolve_pool(&op.pool, env).ok_or_else(|| holds_no_files(&op.pool)).and_then(|name| declared_pool(name, pools));
     let pool = match pool {
         Ok(pool) => pool,
         Err(msg) => {
             steps.push(format!("✗ store into {}: {}", op.pool, msg));
+            tried("store", &source, resolve_pool(&op.pool, env).unwrap_or(&op.pool), false);
             return Err(msg);
         }
     };
@@ -761,6 +780,7 @@ fn exec_store(op: &StoreOp, env: &Names<Value>, pools: &HashMap<String, PoolDecl
     if let (Some(years), None) = (op.options.retain_years, pool.storage) {
         let msg = format!("retain: {years}y was asked for, but pool '{}' declares no storage conditions; add e.g. `storage: encapsulated at 4C`", pool.name);
         steps.push(format!("✗ store into {}: {}", pool.name, msg));
+        tried("store", &source, &pool.name, false);
         return Err(msg);
     }
     let redundancy = op.options.redundancy.unwrap_or(pool.redundancy);
@@ -774,7 +794,7 @@ fn exec_store(op: &StoreOp, env: &Names<Value>, pools: &HashMap<String, PoolDecl
         tags: op.options.tags.clone(),
         expect: op.options.expect_recovery_gt,
     };
-    let (filename, _) = store_file(&Source::resolve(&op.file, env), &pool.name, &settings, os, base_dir, steps)?;
+    let (filename, _) = store_file(&source, &pool.name, &settings, os, base_dir, steps)?;
     Ok(Value::DnaFile { filename, pool: pool.name.clone(), simulated: op.simulate })
 }
 
@@ -802,6 +822,7 @@ fn exec_delete(op: &DeleteOp, env: &Names<Value>, os: &mut NucleOS, steps: &mut 
         })
     });
     let pool = pool.unwrap_or(&op.pool);
+    tried("delete", &source, pool, deleted.is_ok());
     match deleted {
         Ok((result, really_held)) => {
             NAMES_USED.with(|n| n.borrow_mut().insert(result.filename.clone()));
@@ -825,7 +846,10 @@ fn exec_delete(op: &DeleteOp, env: &Names<Value>, os: &mut NucleOS, steps: &mut 
 fn exec_pipeline(pipeline: &PipelineDecl, env: &Names<Value>, pools: &HashMap<String, PoolDecl>, os: &mut NucleOS, base_dir: &Path, steps: &mut Vec<String>) -> Result<(), String> {
     for step in &pipeline.steps {
         if let PipelineStep::Store { pool } = step {
-            declared_pool(resolve_pool(pool, env).ok_or_else(|| holds_no_files(pool))?, pools)?;
+            if let Err(msg) = resolve_pool(pool, env).ok_or_else(|| holds_no_files(pool)).and_then(|name| declared_pool(name, pools)) {
+                RUN_TRACE.with(|t| t.borrow_mut().attempts.push((format!("pipeline {}", pipeline.name), false)));
+                return Err(msg);
+            }
         }
     }
     let ops = lower_pipeline(pipeline, |name| resolve_pool(name, env).and_then(|name| pools.get(name)).cloned());

@@ -46,6 +46,43 @@ pub enum SimulationStep {
         pool: String,
         hardware_free: bool,
     },
+    /// A step that only one side of a `match` takes, on something that only the
+    /// run knows.
+    When {
+        when: When,
+        then: Box<SimulationStep>,
+    },
+}
+
+/// What a step hangs on.
+#[derive(Debug, Clone, PartialEq)]
+pub enum When {
+    /// Whether the store or delete at `step` of the plan works.
+    Operation { step: usize, operation: String, succeeds: bool },
+    /// Whether a call gives back an `Ok`.
+    Call { name: String, succeeds: bool },
+    /// That a value is of this variant.
+    Variant { name: String },
+}
+
+impl SimulationStep {
+    /// The step itself, without what it hangs on.
+    pub fn operation(&self) -> &SimulationStep {
+        match self {
+            SimulationStep::When { then, .. } => then.operation(),
+            step => step,
+        }
+    }
+
+    /// Everything it hangs on, outermost first.
+    pub fn conditions(&self) -> Vec<&When> {
+        let (mut conditions, mut step) = (Vec::new(), self);
+        while let SimulationStep::When { when, then } = step {
+            conditions.push(when);
+            step = then;
+        }
+        conditions
+    }
 }
 
 /// What a run of `program` does, in the order it does it, without a file
@@ -64,19 +101,21 @@ pub fn compile_simulation(program: Program, type_report: TypeReport) -> Simulati
         followed: 0,
         depth: 0,
         unsure: false,
+        within: Vec::new(),
+        attempts: 0,
         files: Some(BTreeMap::new()),
     };
     let mut scope = Names::new();
     for declaration in &program.declarations {
         if let Declaration::Pool(pool) = declaration {
-            planner.steps.push(SimulationStep::Pool { name: pool.name.clone(), profile: pool.profile.to_string(), redundancy: pool.redundancy });
+            planner.step(SimulationStep::Pool { name: pool.name.clone(), profile: pool.profile.to_string(), redundancy: pool.redundancy });
         }
         planner.declaration(declaration, &mut scope);
         let Declaration::Let(binding) = declaration else { continue };
         if let Some(MirOp::ProbabilisticBind { name, state, error_rate_percent, effect }) =
             simulated.next_if(|op| matches!(op, MirOp::ProbabilisticBind { name, .. } if *name == binding.name))
         {
-            planner.steps.push(SimulationStep::ProbabilisticBinding { name, state: state.to_string(), error_rate_percent, effect: effect.to_string() });
+            planner.step(SimulationStep::ProbabilisticBinding { name, state: state.to_string(), error_rate_percent, effect: effect.to_string() });
         }
     }
 
@@ -100,9 +139,10 @@ const MAX_DEPTH_FOLLOWED: usize = 400;
 ///
 /// It keeps what every name holds as far as that is known without a file
 /// system: files, pools, closures and enum values are, and whether a store or
-/// a delete worked is not. A `match` on something unknown shows every arm, so
-/// a plan has all that can run, in the order it would; where nothing is
-/// unknown it is exactly what runs, if every store and delete works.
+/// a delete worked is not. A `match` on something unknown shows every arm, with
+/// what it hangs on, and what the arms give is kept for both sides. So a plan
+/// has all that can run, in the order it would, and if every store and delete
+/// works, the steps that hang on nothing else are exactly what runs.
 /// Scopes and what a call reaches are the interpreter's own rules (`names`).
 struct Planner<'p> {
     functions: &'p FunctionTable,
@@ -117,6 +157,10 @@ struct Planner<'p> {
     depth: usize,
     /// Inside an arm that may not be the one that runs.
     unsure: bool,
+    /// What the steps at hand hang on, outermost first.
+    within: Vec<Side>,
+    /// The calls of functions that can fail so far, to tell them apart.
+    attempts: usize,
     /// The files stored so far, as `(pool, name)`, for loops over them. `None`
     /// once that hangs on something unknown.
     files: Option<BTreeMap<(String, String), InPool>>,
@@ -130,6 +174,33 @@ struct InPool {
     simulated: bool,
 }
 
+/// Something that works or fails: the store or delete at a step of the plan, or
+/// the call with this number of a function that returns a `Result`.
+#[derive(Clone, PartialEq)]
+enum Cause {
+    Step(usize),
+    Call(usize, String),
+}
+
+/// One side of what only the run knows.
+#[derive(Clone, PartialEq)]
+enum Side {
+    Of(Cause, bool),
+    Variant(String),
+}
+
+/// A value that is one thing if something worked, and another if not.
+struct Choice<'p> {
+    cause: Cause,
+    worked: Held<'p>,
+    failed: Held<'p>,
+    size: usize,
+}
+
+/// How many values a choice can be between, choices in it included. What one
+/// between more comes to is not kept.
+const MAX_CHOICES: usize = 64;
+
 /// What a name holds.
 #[derive(Clone)]
 enum Held<'p> {
@@ -142,11 +213,45 @@ enum Held<'p> {
     Closure(Rc<Literal<'p>>),
     Variant(&'p str, Option<Rc<Held<'p>>>),
     /// The `Result` of an operation: this if it works.
-    Attempt(Rc<Held<'p>>),
+    Attempt(Cause, Rc<Held<'p>>),
+    Either(Rc<Choice<'p>>),
     Unknown,
 }
 
-impl Held<'_> {
+impl<'p> Held<'p> {
+    fn either(cause: Cause, worked: Held<'p>, failed: Held<'p>) -> Held<'p> {
+        let size = worked.size() + failed.size();
+        if size > MAX_CHOICES {
+            return Held::Unknown;
+        }
+        if worked.key() == failed.key() {
+            return worked;
+        }
+        Held::Either(Rc::new(Choice { cause, worked, failed, size }))
+    }
+
+    /// How many values it can be.
+    fn size(&self) -> usize {
+        match self {
+            Held::Either(choice) => choice.size,
+            Held::Variant(_, Some(held)) | Held::Attempt(_, held) => held.size(),
+            _ => 1,
+        }
+    }
+
+    /// What a `?` leaves of it: nothing of an `Err`, which ends the function.
+    fn unwrapped(&self) -> Option<Held<'p>> {
+        match self {
+            Held::Attempt(_, held) | Held::Variant("Ok", Some(held)) => Some((**held).clone()),
+            Held::Variant("Err", _) => None,
+            Held::Either(choice) => match (choice.worked.unwrapped(), choice.failed.unwrapped()) {
+                (Some(worked), Some(failed)) => Some(Held::either(choice.cause.clone(), worked, failed)),
+                (worked, failed) => worked.or(failed),
+            },
+            _ => Some(Held::Unknown),
+        }
+    }
+
     /// What is known of it, to tell whether two calls are the same.
     fn key(&self) -> String {
         match self {
@@ -156,7 +261,8 @@ impl Held<'_> {
             Held::Closure(closure) => format!("{:p}", closure.body),
             Held::Variant(variant, None) => variant.to_string(),
             Held::Variant(variant, Some(payload)) => format!("{variant}({})", payload.key()),
-            Held::Attempt(held) => format!("{}?", held.key()),
+            Held::Attempt(_, held) => format!("{}?", held.key()),
+            Held::Either(choice) => format!("({} or {})", choice.worked.key(), choice.failed.key()),
             Held::Unknown => "?".to_string(),
         }
     }
@@ -196,31 +302,28 @@ impl<'p> Planner<'p> {
             Declaration::Operation(Operation::Store(op)) => {
                 self.store(op, scope);
             }
-            Declaration::Operation(Operation::Delete(op)) => self.delete(op, scope),
+            Declaration::Operation(Operation::Delete(op)) => {
+                self.delete(op, scope);
+            }
             Declaration::Operation(Operation::Retrieve(op)) => self.retrieve(op, scope),
             Declaration::Pipeline(pipeline) => {
-                let ops = lower_pipeline(pipeline, |name| self.pool(name, scope).cloned());
-                for op in ops {
-                    // Reading back what it just stored is no step of its own.
-                    if let MirOp::Store { file, pool, redundancy, coverage, profile, .. } = op {
-                        self.stored(&Held::Text(file), &pool, profile, redundancy, coverage, false);
+                let pools: Vec<&str> = pipeline.steps.iter().filter_map(|step| if let PipelineStep::Store { pool } = step { Some(pool.as_str()) } else { None }).collect();
+                self.sides_of(&pools, scope, &mut |planner, scope| {
+                    let ops = lower_pipeline(pipeline, |name| planner.pool(name, scope).cloned());
+                    for op in ops {
+                        // Reading back what it just stored is no step of its own.
+                        if let MirOp::Store { file, pool, redundancy, coverage, profile, .. } = op {
+                            planner.stored(&Held::Text(file), &pool, profile, redundancy, coverage, false);
+                        }
                     }
-                }
+                    Held::Unknown
+                });
             }
             Declaration::For(for_decl) => {
-                let pool = self.pool(for_decl.files_of.as_deref().unwrap_or_default(), scope).map(|pool| pool.name.clone());
-                if let (Some(pool), Some(files)) = (&pool, &self.files) {
-                    let names: Vec<String> = files.keys().filter(|(of, _)| of == pool).map(|(_, name)| name.clone()).collect();
-                    for name in names {
-                        self.block(&for_decl.body, &mut names::in_pass(scope, &for_decl.binding, Held::Stored(name, false)));
-                    }
-                } else {
-                    // Once, for files that only the run knows.
-                    let around = std::mem::replace(&mut self.unsure, true);
-                    let each = Held::Stored(format!("(each file in {})", pool.unwrap_or_else(|| "the pool".to_string())), false);
-                    self.block(&for_decl.body, &mut names::in_pass(scope, &for_decl.binding, each));
-                    self.unsure = around;
-                }
+                self.sides_of(&[for_decl.files_of.as_deref().unwrap_or_default()], scope, &mut |planner, scope| {
+                    planner.files_loop(for_decl, scope);
+                    Held::Unknown
+                });
             }
             // An `if` is down to the branch it takes. The rest declare
             // something, or are worked out by the checker.
@@ -237,6 +340,101 @@ impl<'p> Planner<'p> {
         None
     }
 
+    /// `for f in files of pool`.
+    fn files_loop(&mut self, for_decl: &'p ForDecl, scope: &Names<Held<'p>>) {
+        let pool = self.pool(for_decl.files_of.as_deref().unwrap_or_default(), scope).map(|pool| pool.name.clone());
+        if let (Some(pool), Some(files)) = (&pool, &self.files) {
+            let names: Vec<String> = files.keys().filter(|(of, _)| of == pool).map(|(_, name)| name.clone()).collect();
+            for name in names {
+                self.block(&for_decl.body, &mut names::in_pass(scope, &for_decl.binding, Held::Stored(name, false)));
+            }
+        } else {
+            // Once, for files that only the run knows.
+            let around = std::mem::replace(&mut self.unsure, true);
+            let each = Held::Stored(format!("(each file in {})", pool.unwrap_or_else(|| "the pool".to_string())), false);
+            self.block(&for_decl.body, &mut names::in_pass(scope, &for_decl.binding, each));
+            self.unsure = around;
+        }
+    }
+
+    /// Notes a step, with what it hangs on, and gives back its number.
+    fn step(&mut self, step: SimulationStep) -> usize {
+        let step = self.within.iter().rev().fold(step, |then, side| SimulationStep::When { when: self.when(side), then: Box::new(then) });
+        self.steps.push(step);
+        self.steps.len() - 1
+    }
+
+    fn when(&self, side: &Side) -> When {
+        match side {
+            Side::Of(Cause::Step(step), succeeds) => {
+                let operation = match self.steps[*step].operation() {
+                    SimulationStep::Store { file, pool, .. } => format!("store {file} into {pool}"),
+                    SimulationStep::Delete { file, pool, .. } => format!("delete {file} from {pool}"),
+                    other => other.to_string(),
+                };
+                When::Operation { step: *step, operation, succeeds: *succeeds }
+            }
+            Side::Of(Cause::Call(_, name), succeeds) => When::Call { name: first_name(name).to_string(), succeeds: *succeeds },
+            Side::Variant(name) => When::Variant { name: name.clone() },
+        }
+    }
+
+    /// Goes on with `then` on one side of something unknown.
+    fn on<T>(&mut self, side: Side, then: impl FnOnce(&mut Self) -> T) -> T {
+        let around = std::mem::replace(&mut self.unsure, true);
+        self.within.push(side);
+        let given = then(self);
+        self.within.pop();
+        self.unsure = around;
+        given
+    }
+
+    /// `held` as it is on the sides that the steps at hand are on.
+    fn settled(&self, held: &Held<'p>) -> Held<'p> {
+        let side = |cause: &Cause| {
+            self.within.iter().find_map(|side| match side {
+                Side::Of(of, succeeds) if of == cause => Some(*succeeds),
+                _ => None,
+            })
+        };
+        let mut held = held.clone();
+        loop {
+            held = match &held {
+                Held::Either(choice) => match side(&choice.cause) {
+                    Some(true) => choice.worked.clone(),
+                    Some(false) => choice.failed.clone(),
+                    None => return held,
+                },
+                Held::Attempt(cause, inner) => match side(cause) {
+                    Some(true) => Held::Variant("Ok", Some(inner.clone())),
+                    Some(false) => Held::Variant("Err", Some(Rc::new(Held::Unknown))),
+                    None => return held,
+                },
+                _ => return held,
+            };
+        }
+    }
+
+    /// Runs `then` with every one of `names` standing for one thing: once, or
+    /// for each side of what they hang on.
+    fn sides_of(&mut self, names: &[&str], scope: &Names<Held<'p>>, then: &mut dyn FnMut(&mut Self, &Names<Held<'p>>) -> Held<'p>) -> Held<'p> {
+        let mut scope = scope.clone();
+        for name in names {
+            let Some(held) = scope.get(name).map(|held| self.settled(held)) else { continue };
+            if let Held::Either(choice) = &held {
+                let mut of = |planner: &mut Self, succeeds: bool, held: &Held<'p>| {
+                    let mut scope = scope.clone();
+                    scope.insert(name, held.clone());
+                    planner.on(Side::Of(choice.cause.clone(), succeeds), |planner| planner.sides_of(names, &scope, then))
+                };
+                let (worked, failed) = (of(self, true, &choice.worked), of(self, false, &choice.failed));
+                return Held::either(choice.cause.clone(), worked, failed);
+            }
+            scope.insert(name, held);
+        }
+        then(self, &scope)
+    }
+
     fn expr(&mut self, expr: &'p Expr, scope: &Names<Held<'p>>) -> Held<'p> {
         self.depth += 1;
         let held = self.expr_here(expr, scope);
@@ -251,19 +449,16 @@ impl<'p> Planner<'p> {
                 Some(held) => held.clone(),
                 None => self.pools.get(name.as_str()).map_or(Held::Unknown, |pool| Held::Pool(pool)),
             },
-            Expr::StoreExpr(op) => Held::Attempt(Rc::new(self.store(op, scope))),
-            Expr::DeleteExpr(op) => {
-                self.delete(op, scope);
-                Held::Attempt(Rc::new(Held::Unknown))
-            }
+            Expr::StoreExpr(op) => self.store(op, scope),
+            Expr::DeleteExpr(op) => self.delete(op, scope),
             Expr::RetrieveExpr(op) => {
                 self.retrieve(op, scope);
                 Held::Unknown
             }
-            Expr::Try(inner) => match self.expr(inner, scope) {
-                Held::Attempt(held) | Held::Variant("Ok", Some(held)) => (*held).clone(),
-                _ => Held::Unknown,
-            },
+            Expr::Try(inner) => {
+                let held = self.expr(inner, scope);
+                self.settled(&held).unwrapped().unwrap_or(Held::Unknown)
+            }
             Expr::Ok(inner) => Held::Variant("Ok", Some(Rc::new(self.expr(inner, scope)))),
             Expr::Err(inner) => Held::Variant("Err", Some(Rc::new(self.expr(inner, scope)))),
             Expr::EnumConstruct { variant, payload, .. } => {
@@ -299,31 +494,45 @@ impl<'p> Planner<'p> {
         }
     }
 
-    /// The arm for a variant that is known, and otherwise every one, with
-    /// what an operation gives if it works in the `Ok` one.
+    /// The arm for a variant that is known, and otherwise every one, each with
+    /// what it hangs on.
     fn arms(&mut self, looked_at: &Held<'p>, arms: &'p [MatchArm], scope: &Names<Held<'p>>) -> Held<'p> {
-        if let Held::Variant(variant, payload) = looked_at {
-            let arm = arms.iter().find(|arm| arm.variant.as_deref() == Some(variant)).or_else(|| arms.iter().find(|arm| arm.variant.is_none()));
-            let Some(arm) = arm else { return Held::Unknown };
-            let payload = payload.as_ref().map(|held| (**held).clone());
-            return self.expr(&arm.body, &names::in_arm(scope, arm, payload));
-        }
-        let around = std::mem::replace(&mut self.unsure, true);
-        let mut worked = Held::Unknown;
-        for arm in arms {
-            let ok = arm.variant.as_deref() == Some("Ok");
-            let payload = match looked_at {
-                Held::Attempt(held) if ok => (**held).clone(),
-                _ => Held::Unknown,
-            };
-            let held = self.expr(&arm.body, &names::in_arm(scope, arm, Some(payload)));
-            if ok {
-                worked = held;
+        let find = |variant: &str| arms.iter().find(|arm| arm.variant.as_deref() == Some(variant)).or_else(|| arms.iter().find(|arm| arm.variant.is_none()));
+        match self.settled(looked_at) {
+            Held::Variant(variant, payload) => {
+                let Some(arm) = find(variant) else { return Held::Unknown };
+                let payload = payload.as_ref().map(|held| (**held).clone());
+                self.expr(&arm.body, &names::in_arm(scope, arm, payload))
+            }
+            Held::Attempt(cause, held) => {
+                let (Some(ok), Some(err)) = (find("Ok"), find("Err")) else { return Held::Unknown };
+                if std::ptr::eq(ok, err) {
+                    return self.expr(&ok.body, &names::in_arm(scope, ok, Some(Held::Unknown)));
+                }
+                let (mut worked, mut failed) = (Held::Unknown, Held::Unknown);
+                // In the order they are written.
+                for arm in arms {
+                    if std::ptr::eq(arm, ok) {
+                        worked = self.on(Side::Of(cause.clone(), true), |planner| planner.expr(&arm.body, &names::in_arm(scope, arm, Some((*held).clone()))));
+                    } else if std::ptr::eq(arm, err) {
+                        failed = self.on(Side::Of(cause.clone(), false), |planner| planner.expr(&arm.body, &names::in_arm(scope, arm, Some(Held::Unknown))));
+                    }
+                }
+                Held::either(cause, worked, failed)
+            }
+            Held::Either(choice) => {
+                let worked = self.on(Side::Of(choice.cause.clone(), true), |planner| planner.arms(&choice.worked, arms, scope));
+                let failed = self.on(Side::Of(choice.cause.clone(), false), |planner| planner.arms(&choice.failed, arms, scope));
+                Held::either(choice.cause.clone(), worked, failed)
+            }
+            _ => {
+                for arm in arms {
+                    let side = Side::Variant(arm.variant.clone().unwrap_or_else(|| "_".to_string()));
+                    self.on(side, |planner| planner.expr(&arm.body, &names::in_arm(scope, arm, Some(Held::Unknown))));
+                }
+                Held::Unknown
             }
         }
-        self.unsure = around;
-        // What comes after goes by the arm for an operation that worked.
-        if matches!(looked_at, Held::Attempt(_)) { worked } else { Held::Unknown }
     }
 
     fn call(&mut self, name: &'p str, passed: Vec<Held<'p>>, scope: &Names<Held<'p>>) -> Held<'p> {
@@ -331,6 +540,10 @@ impl<'p> Planner<'p> {
         if name == "protect" {
             return passed.into_iter().next().unwrap_or(Held::Unknown);
         }
+        self.sides_of(&[name], scope, &mut |planner, scope| planner.call_here(name, &passed, scope))
+    }
+
+    fn call_here(&mut self, name: &'p str, passed: &[Held<'p>], scope: &Names<Held<'p>>) -> Held<'p> {
         let held = match scope.get(name) {
             Some(Held::Closure(closure)) => names::Held::Closure(closure),
             _ => names::Held::NoClosure,
@@ -347,10 +560,11 @@ impl<'p> Planner<'p> {
         // that may not run could do so for ever, and has been shown. One that
         // is sure to ends where a run does.
         let call = (name, passed.iter().map(Held::key).collect());
-        if (self.unsure && self.calls.contains(&call)) || self.calls.len() >= MAX_CALL_DEPTH {
-            return Held::Unknown;
-        }
-        let limit = if self.followed >= MAX_CALLS_FOLLOWED {
+        let limit = if self.unsure && self.calls.contains(&call) {
+            Some(format!("the plan shows a call of '{}' that can repeat itself only once", first_name(name)))
+        } else if self.calls.len() >= MAX_CALL_DEPTH {
+            Some(format!("the plan stops at {MAX_CALL_DEPTH} calls in one another, as a run does"))
+        } else if self.followed >= MAX_CALLS_FOLLOWED {
             Some(format!("the plan leaves out what comes after {MAX_CALLS_FOLLOWED} calls"))
         } else if self.depth > MAX_DEPTH_FOLLOWED {
             Some(format!("the plan leaves out calls from more than {MAX_DEPTH_FOLLOWED} expressions deep"))
@@ -367,11 +581,22 @@ impl<'p> Planner<'p> {
         self.calls.push(call);
         let last = self.block(body, &mut inside);
         self.calls.pop();
-        // A function that returns a `Result` wraps what it ends on.
-        match (returns, last) {
-            (TypeExpr::Result(..), last @ (Held::Attempt(_) | Held::Variant("Ok" | "Err", _))) => last,
-            (TypeExpr::Result(..), last) => Held::Attempt(Rc::new(last)),
-            (_, last) => last,
+        if matches!(returns, TypeExpr::Result(..)) { self.as_result(last, name) } else { last }
+    }
+
+    /// A function that returns a `Result` wraps what it ends on. Whether the
+    /// call gives that hangs on every `?` in it.
+    fn as_result(&mut self, last: Held<'p>, name: &str) -> Held<'p> {
+        match last {
+            Held::Attempt(..) | Held::Variant("Ok" | "Err", _) => last,
+            Held::Either(choice) if [&choice.worked, &choice.failed].iter().any(|side| matches!(side, Held::Attempt(..) | Held::Variant("Ok" | "Err", _) | Held::Either(_))) => {
+                let (worked, failed) = (self.as_result(choice.worked.clone(), name), self.as_result(choice.failed.clone(), name));
+                Held::either(choice.cause.clone(), worked, failed)
+            }
+            last => {
+                self.attempts += 1;
+                Held::Attempt(Cause::Call(self.attempts, name.to_string()), Rc::new(last))
+            }
         }
     }
 
@@ -395,13 +620,17 @@ impl<'p> Planner<'p> {
         }
     }
 
-    fn store(&mut self, op: &StoreOp, scope: &Names<Held<'p>>) -> Held<'p> {
+    fn store(&mut self, op: &'p StoreOp, scope: &Names<Held<'p>>) -> Held<'p> {
+        self.sides_of(&operands(&op.file, &op.pool), scope, &mut |planner, scope| planner.store_here(op, scope))
+    }
+
+    fn store_here(&mut self, op: &'p StoreOp, scope: &Names<Held<'p>>) -> Held<'p> {
         let file = self.file(&op.file, scope);
         let Some(pool) = self.pool(&op.pool, scope) else {
             // One the plan cannot tell goes by the name it has there.
             let asked = op.options.redundancy.unwrap_or(1);
             self.files = None;
-            self.steps.push(SimulationStep::Store {
+            let step = self.step(SimulationStep::Store {
                 file: file_name(&file),
                 pool: first_name(&op.pool).to_string(),
                 redundancy: asked,
@@ -409,7 +638,7 @@ impl<'p> Planner<'p> {
                 profile: "unknown".to_string(),
                 hardware_free: op.simulate,
             });
-            return Held::Unknown;
+            return Held::Attempt(Cause::Step(step), Rc::new(Held::Unknown));
         };
         let asked = op.options.redundancy.unwrap_or(pool.redundancy);
         self.stored(&file, &pool.name, pool.profile, asked, op.options.coverage.unwrap_or(asked), op.simulate)
@@ -423,7 +652,7 @@ impl<'p> Planner<'p> {
                 self.notes.push(note);
             }
         }
-        self.steps.push(SimulationStep::Store { file: file_name(file), pool: pool.to_string(), redundancy, coverage, profile: profile.to_string(), hardware_free: simulate });
+        let step = self.step(SimulationStep::Store { file: file_name(file), pool: pool.to_string(), redundancy, coverage, profile: profile.to_string(), hardware_free: simulate });
         let name = kept_as(file);
         if self.unsure {
             self.files = None;
@@ -435,19 +664,26 @@ impl<'p> Planner<'p> {
                 *file = InPool { real: true, simulated: false };
             }
         }
-        Held::Stored(name, simulate)
+        Held::Attempt(Cause::Step(step), Rc::new(Held::Stored(name, simulate)))
     }
 
-    fn delete(&mut self, op: &DeleteOp, scope: &Names<Held<'p>>) {
+    fn delete(&mut self, op: &'p DeleteOp, scope: &Names<Held<'p>>) -> Held<'p> {
+        self.sides_of(&operands(&op.file, &op.pool), scope, &mut |planner, scope| {
+            let step = planner.delete_here(op, scope);
+            Held::Attempt(Cause::Step(step), Rc::new(Held::Unknown))
+        })
+    }
+
+    fn delete_here(&mut self, op: &'p DeleteOp, scope: &Names<Held<'p>>) -> usize {
         let file = self.file(&op.file, scope);
         let pool = self.pool(&op.pool, scope).map_or_else(|| first_name(&op.pool).to_string(), |pool| pool.name.clone());
-        self.steps.push(SimulationStep::Delete { file: file_name(&file), pool: pool.clone(), hardware_free: true });
+        let step = self.step(SimulationStep::Delete { file: file_name(&file), pool: pool.clone(), hardware_free: true });
         // One it does not find may be the end of a longer name, or fail.
         let key = (pool, kept_as(&file));
         let found = self.files.as_mut().and_then(|files| files.remove(&key));
         let Some(found) = found.filter(|_| !self.unsure) else {
             self.files = None;
-            return;
+            return step;
         };
         // The file a simulated store gave leaves a real one where it is.
         if matches!(file, Held::Stored(_, true)) && found.simulated && found.real {
@@ -455,11 +691,23 @@ impl<'p> Planner<'p> {
                 files.insert(key, InPool { real: true, simulated: false });
             }
         }
+        step
     }
 
-    fn retrieve(&mut self, op: &RetrieveOp, scope: &Names<Held<'p>>) {
-        let pool = self.pool(&op.pool, scope).map_or_else(|| first_name(&op.pool).to_string(), |pool| pool.name.clone());
-        self.steps.push(SimulationStep::Retrieve { pool, query: query_to_mir_search(&op.query) });
+    fn retrieve(&mut self, op: &'p RetrieveOp, scope: &Names<Held<'p>>) {
+        self.sides_of(&[&op.pool], scope, &mut |planner, scope| {
+            let pool = planner.pool(&op.pool, scope).map_or_else(|| first_name(&op.pool).to_string(), |pool| pool.name.clone());
+            planner.step(SimulationStep::Retrieve { pool, query: query_to_mir_search(&op.query) });
+            Held::Unknown
+        });
+    }
+}
+
+/// The names a store or a delete goes by.
+fn operands<'p>(file: &'p FileArg, pool: &'p str) -> Vec<&'p str> {
+    match file {
+        FileArg::Name(name) => vec![name, pool],
+        FileArg::Quoted(_) => vec![pool],
     }
 }
 
@@ -504,6 +752,18 @@ impl std::fmt::Display for SimulationPlan {
     }
 }
 
+impl std::fmt::Display for When {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let so = |succeeds: &bool| if *succeeds { "succeeds" } else { "fails" };
+        match self {
+            Self::Operation { operation, succeeds, .. } => write!(f, "if `{operation}` {}", so(succeeds)),
+            Self::Call { name, succeeds } => write!(f, "if the call of `{name}` {}", so(succeeds)),
+            Self::Variant { name } if name == "_" => write!(f, "in any other case"),
+            Self::Variant { name } => write!(f, "in the case `{name}`"),
+        }
+    }
+}
+
 impl std::fmt::Display for SimulationStep {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -540,6 +800,7 @@ impl std::fmt::Display for SimulationStep {
                 pool,
                 hardware_free,
             } => write!(f, "delete {} from {} hardware_free={}", file, pool, hardware_free),
+            Self::When { when, then } => write!(f, "{when}: {then}"),
         }
     }
 }

@@ -317,7 +317,7 @@ fn plan_narration_reaches_into_a_let_bound_closures_own_body() {
     );
     let plan = compile_for_simulation(&src).expect("must compile cleanly");
     assert!(
-        plan.steps.iter().any(|s| matches!(s, SimulationStep::Store { file, .. } if file == "b.txt")),
+        plan.steps.iter().any(|s| matches!(s.operation(), SimulationStep::Store { file, .. } if file == "b.txt")),
         "expected the let-bound closure's own fallback store to be narrated, got: {:?}",
         plan.steps
     );
@@ -356,7 +356,7 @@ let second: Result<DnaFile, Str> = archive_named()
     let plan = compile_for_simulation(&src).expect("must compile cleanly");
     for expected in ["a.txt", "b.txt"] {
         assert!(
-            plan.steps.iter().any(|s| matches!(s, SimulationStep::Store { file, .. } if file == expected)),
+            plan.steps.iter().any(|s| matches!(s.operation(), SimulationStep::Store { file, .. } if file == expected)),
             "expected the store of {expected} reached through the parameter to be narrated, got: {:?}",
             plan.steps
         );

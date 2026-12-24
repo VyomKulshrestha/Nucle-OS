@@ -110,7 +110,7 @@ fn a_chain_can_have_thousands_of_terms() {
             serde_json::to_string(&program).unwrap();
             let formatted = format_source(&source).unwrap();
             assert_eq!(parse(&formatted).unwrap().declarations.len(), program.declarations.len());
-            let stores = |plan: nucle_lang::SimulationPlan| plan.steps.iter().filter(|step| matches!(step, nucle_lang::SimulationStep::Store { .. })).count();
+            let stores = |plan: nucle_lang::SimulationPlan| plan.steps.iter().filter(|step| matches!(step.operation(), nucle_lang::SimulationStep::Store { .. })).count();
             assert_eq!(stores(compile_for_simulation(&source).unwrap()), usize::from(holds));
             execute_program(&mut NucleOS::new(1), &mut compile(&source).unwrap(), std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
             assert_eq!(nucle_lang::take_run_trace().effects.len(), usize::from(holds));

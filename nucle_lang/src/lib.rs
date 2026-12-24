@@ -53,7 +53,7 @@ pub use playground::{analyze_source, PlaygroundDiagnostic, PlaygroundReport};
 pub use stored_name::pool_path;
 #[cfg(feature = "runtime")]
 pub use simulated::take_simulated_files;
-pub use sim_backend::{compile_simulation, SimulationPlan, SimulationStep};
+pub use sim_backend::{compile_simulation, SimulationPlan, SimulationStep, When};
 #[cfg(feature = "runtime")]
 pub use test_runner::{run_tests, TestFailure, TestResult, TestRunReport};
 pub use typeck::{Diagnostic, DiagnosticLevel, SymbolTable, TypeReport};

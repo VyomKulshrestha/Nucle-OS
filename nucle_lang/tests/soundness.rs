@@ -29,9 +29,10 @@ use nucle_codec::stable_rng::StableRng;
 use nucle_lang::effects::effect_summary;
 use nucle_lang::{
     compile, compile_for_simulation, execute_program, execute_test, pool_path, take_run_trace, CompileError, Declaration, Effect, Lexer, Parser, RunTrace,
-    SimulationStep,
+    SimulationStep, When,
 };
 use nucle_vfs::syscall::NucleOS;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 fn rank(effect: Effect) -> u8 {
@@ -50,7 +51,7 @@ struct Outcome {
     /// Top-level declarations whose static effect was above what ran.
     over_approximated: usize,
     declarations_that_ran: usize,
-    /// Whether the plan lists the stores and deletes that ran, and no other.
+    /// Whether everything worked, so that the plan had to be exactly what ran.
     planned_exactly: bool,
 }
 
@@ -69,10 +70,9 @@ fn run_monitored(source: &str, base_dir: &Path, spare: &NucleOS) -> Option<Outco
     os.primers = spare.primers.clone();
     // A run may stop early (a delete of a file an earlier delete already
     // removed); what it did up to there must still keep every promise.
-    let _ = execute_program(&mut os, &mut plan, base_dir);
+    let finished = execute_program(&mut os, &mut plan, base_dir).is_ok();
     let mut trace = take_run_trace();
-    let planned = planned(source);
-    let ran: Vec<String> = trace.effects.iter().map(|seen| format!("{} {}", if seen.effect == Effect::Destructive { "delete" } else { "store" }, seen.target)).collect();
+    let (planned_exactly, unplanned) = compare_with_plan(source, &trace, finished);
     for at in 0..plan.program.declarations.len() {
         if matches!(plan.program.declarations[at], Declaration::Test(_)) {
             let mut os = NucleOS::new(1);
@@ -87,17 +87,7 @@ fn run_monitored(source: &str, base_dir: &Path, spare: &NucleOS) -> Option<Outco
     }
 
     let mut violations = Vec::new();
-    // `nucle plan` lists what runs, in order, and may list more: the arms of a
-    // `match` on something only the run knows.
-    // A loop over files that only the run knows is one step for all of them,
-    // and a call that may repeat itself for ever is shown twice at most.
-    let for_each = |op: &str| planned.iter().any(|step| step.split_once("(each file in").is_some_and(|(before, _)| op.starts_with(before)));
-    let abridged = ran.len() > planned.len() || planned.iter().any(|step| step.contains("(each file in"));
-    let mut listed = planned.iter();
-    let mut is_listed = |op: &String| if abridged { planned.contains(op) || for_each(op) } else { listed.any(|step| step == op) };
-    if let Some(missing) = ran.iter().find(|&op| !is_listed(op)) {
-        violations.push(format!("`{missing}` ran and is not in the plan, or not there in order:\n    ran {ran:?}\n    planned {planned:?}"));
-    }
+    violations.extend(unplanned);
     let mut worst = vec![None::<Effect>; promised.declarations.len()];
     for seen in &trace.effects {
         if seen.effect == Effect::Destructive && !seen.confirmed {
@@ -133,20 +123,65 @@ fn run_monitored(source: &str, base_dir: &Path, spare: &NucleOS) -> Option<Outco
         .zip(&promised.declarations)
         .filter(|(w, d)| w.is_some_and(|w| rank(d.effect) > rank(w)))
         .count();
-    Some(Outcome { trace, violations, over_approximated, declarations_that_ran, planned_exactly: planned == ran })
+    Some(Outcome { trace, violations, over_approximated, declarations_that_ran, planned_exactly })
 }
 
-/// The stores and deletes of a program's plan, as `store pool/file`.
-fn planned(source: &str) -> Vec<String> {
-    let steps = compile_for_simulation(source).expect("it compiled before").steps;
-    steps
-        .into_iter()
-        .filter_map(|step| match step {
-            SimulationStep::Store { file, pool, .. } => Some(format!("store {}", pool_path(&pool, &file))),
-            SimulationStep::Delete { file, pool, .. } => Some(format!("delete {}", pool_path(&pool, &file))),
+/// Holds a program's plan against what its run did. Everything the run did is
+/// in the plan, in order, and never in a step whose condition was not met. If
+/// all of it worked, the steps whose conditions were met are exactly what ran.
+/// Gives back whether that last comparison was made, and what is wrong.
+fn compare_with_plan(source: &str, trace: &RunTrace, finished: bool) -> (bool, Option<String>) {
+    let plan = compile_for_simulation(source).expect("it compiled before");
+    // By number in the plan, which is what a condition goes by.
+    let steps: Vec<(usize, String, Vec<&When>)> = plan
+        .steps
+        .iter()
+        .enumerate()
+        .filter_map(|(number, step)| match step.operation() {
+            SimulationStep::Store { file, pool, .. } => Some((number, format!("store {}", pool_path(pool, file)), step.conditions())),
+            SimulationStep::Delete { file, pool, .. } => Some((number, format!("delete {}", pool_path(pool, file)), step.conditions())),
             _ => None,
         })
-        .collect()
+        .collect();
+    let shown = || plan.steps.iter().map(|step| format!("\n      {step}")).collect::<String>();
+    let ran: Vec<String> = trace.effects.iter().map(|seen| format!("{} {}", if seen.effect == Effect::Destructive { "delete" } else { "store" }, seen.target)).collect();
+    // A loop over files that only the run knows is one step for all of them,
+    // and a call that may repeat itself for ever is shown twice at most.
+    let for_each = |op: &str| steps.iter().any(|(_, step, _)| step.split_once("(each file in").is_some_and(|(before, _)| op.starts_with(before)));
+    let loops = steps.iter().any(|(_, step, _)| step.contains("(each file in"));
+    let abridged = loops || plan.optimiser_notes.iter().any(|note| ["only once", "leaves out", "calls in one another"].iter().any(|part| note.contains(part)));
+
+    let mut worked: HashMap<usize, bool> = HashMap::new();
+    let mut all_worked = true;
+    let mut next = 0;
+    for (op, this_worked) in &trace.attempts {
+        let met = |when: &&When| match when {
+            When::Operation { step, succeeds, .. } => worked.get(step).is_none_or(|worked| worked == succeeds),
+            // Something else in the call can have failed.
+            When::Call { succeeds, .. } => *succeeds || !all_worked,
+            When::Variant { .. } => true,
+        };
+        match steps[next..].iter().position(|(_, step, conditions)| step == op && conditions.iter().all(met)) {
+            Some(at) => {
+                worked.insert(steps[next + at].0, *this_worked);
+                next += at + 1;
+            }
+            // What did not get as far as the pool can be told otherwise there.
+            None if !this_worked && !ran.contains(op) => {}
+            None if abridged && (steps.iter().any(|(_, step, _)| step == op) || for_each(op)) => {}
+            None => return (false, Some(format!("`{op}` ran and is not in the plan, not there in order, or under a condition that was not met:\n    ran {:?}\n    plan:{}", trace.attempts, shown()))),
+        }
+        all_worked &= this_worked;
+    }
+    let unknown = steps.iter().any(|(_, _, conditions)| conditions.iter().any(|when| matches!(when, When::Variant { .. })));
+    if !finished || !all_worked || abridged || unknown {
+        return (false, None);
+    }
+    let holds = |when: &&When| matches!(when, When::Operation { succeeds: true, .. } | When::Call { succeeds: true, .. });
+    let expected: Vec<&String> = steps.iter().filter(|(_, _, conditions)| conditions.iter().all(holds)).map(|(_, step, _)| step).collect();
+    let did: Vec<&String> = trace.attempts.iter().map(|(op, _)| op).collect();
+    let differs = (expected != did).then(|| format!("everything worked, and the plan is another than what ran:\n    ran {did:?}\n    plan:{}", shown()));
+    (true, differs)
 }
 
 #[test]
@@ -1233,10 +1268,10 @@ fn generated_programs_keep_their_promises() {
     eprintln!(
         "{accepted} of {programs} programs accepted; {stores} stores and {deletes} deletes ran; \
          {over} of {ran} top-level declarations that ran were given a stronger effect than they used; \
-         {exact} plans list exactly what ran"
+         {exact} plans were exactly what ran, everything having worked"
     );
     assert!(violations.is_empty(), "{} programs broke a promise:\n{}", violations.len(), violations.iter().take(5).cloned().collect::<Vec<_>>().join("\n\n"));
-    assert!(exact >= accepted / 4, "only {exact} of {accepted} plans list what ran and nothing else");
+    assert!(exact >= accepted / 4, "only {exact} of {accepted} plans could be held to be exactly what ran");
     assert!(accepted >= programs / 3, "only {accepted} of {programs} generated programs were accepted");
     assert!(deletes as u64 >= programs / 3 && stores as u64 >= programs * 3, "too few operations ran: {deletes} deletes, {stores} stores");
 }

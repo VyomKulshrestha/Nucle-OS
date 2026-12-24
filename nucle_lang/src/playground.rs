@@ -96,7 +96,7 @@ pub fn analyze_source(source: &str) -> PlaygroundReport {
         .steps
         .iter()
         .filter(|step| matches!(
-            step,
+            step.operation(),
             sim_backend::SimulationStep::Store { .. }
                 | sim_backend::SimulationStep::Retrieve { .. }
                 | sim_backend::SimulationStep::Delete { .. }

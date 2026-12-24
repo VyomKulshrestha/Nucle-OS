@@ -1,6 +1,6 @@
 //! `nucle plan` lists what `nucle run` does, in the order it does it.
 
-use nucle_lang::{compile_for_simulation, SimulationStep};
+use nucle_lang::{compile_for_simulation, SimulationStep, When};
 
 const POOLS: &str = "pool hot: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }
 pool cold: DnaPool { codec: Ternary, redundancy: 4x, profile: Twist }
@@ -11,13 +11,23 @@ fn plan(source: &str) -> Vec<String> {
     let source = format!("{POOLS}{source}");
     let plan = compile_for_simulation(&source).unwrap_or_else(|e| panic!("{e}\n{source}"));
     plan.steps
-        .into_iter()
-        .filter_map(|step| match step {
-            SimulationStep::Store { file, pool, hardware_free, .. } => Some(format!("{}store {file} into {pool}", if hardware_free { "simulate " } else { "" })),
-            SimulationStep::Delete { file, pool, .. } => Some(format!("delete {file} from {pool}")),
-            SimulationStep::Retrieve { pool, .. } => Some(format!("retrieve from {pool}")),
-            SimulationStep::ProbabilisticBinding { name, .. } => Some(format!("bind {name}")),
-            SimulationStep::Pool { .. } => None,
+        .iter()
+        .filter_map(|step| {
+            let does = match step.operation() {
+                SimulationStep::Store { file, pool, hardware_free, .. } => format!("{}store {file} into {pool}", if *hardware_free { "simulate " } else { "" }),
+                SimulationStep::Delete { file, pool, .. } => format!("delete {file} from {pool}"),
+                SimulationStep::Retrieve { pool, .. } => format!("retrieve from {pool}"),
+                SimulationStep::ProbabilisticBinding { name, .. } => format!("bind {name}"),
+                SimulationStep::Pool { .. } | SimulationStep::When { .. } => return None,
+            };
+            let conditions: String = step.conditions().iter().map(|when| format!("{when}: ")).collect();
+            for when in step.conditions() {
+                // The number of the step a condition goes by is that of its text.
+                if let When::Operation { step, operation, .. } = when {
+                    assert!(plan.steps[*step].operation().to_string().starts_with(operation.as_str()), "{operation}: {}", plan.steps[*step]);
+                }
+            }
+            Some(format!("{conditions}{does}"))
         })
         .collect()
 }
@@ -58,12 +68,54 @@ fn a_parameter_is_listed_as_what_it_stands_for() {
 fn the_arm_of_a_known_variant_is_the_only_one_listed() {
     let act = "enum Plan { Keep(File), Drop }\nfn act(p: Plan) returns Void {\n    let x: Result<DnaFile, Str> = match p {\n        Keep(f) => store f into hot,\n        Drop => store \"drop.txt\" into hot,\n    }\n}\n";
     lists(&format!("{act}let x: Void = act(Plan::Keep(\"a.txt\"))\n"), &["store a.txt into hot"]);
-    // Whether a store works is not known, so both arms are, in order, and what
-    // comes after goes on as if it had.
+    // Whether a store works is not known, so both arms are, each with what it
+    // hangs on, and so is what comes after and goes by what they give.
     lists(
         "let r: Result<DnaFile, Str> = store \"a.txt\" into hot\nlet s: DnaFile = kept(r)\nfn kept(r: Result<DnaFile, Str>) returns DnaFile {\n    let f: DnaFile = match r {\n        Ok(f) => twice(f),\n        Err(why) => other(store \"b.txt\" into cold),\n    }\n    store f into cold\n}\nfn twice(f: DnaFile) returns DnaFile {\n    let g: DnaFile = f\n}\nfn other(r: Result<DnaFile, Str>) returns DnaFile {\n    let g: DnaFile = match r {\n        Ok(f) => f,\n        Err(why) => other(store \"c.txt\" into cold),\n    }\n}\n",
-        &["store a.txt into hot", "store b.txt into cold", "store c.txt into cold", "store c.txt into cold", "store a.txt into cold"],
+        &[
+            "store a.txt into hot",
+            "if `store a.txt into hot` fails: store b.txt into cold",
+            "if `store a.txt into hot` fails: if `store b.txt into cold` fails: store c.txt into cold",
+            "if `store a.txt into hot` fails: if `store b.txt into cold` fails: if `store c.txt into cold` fails: store c.txt into cold",
+            "if `store a.txt into hot` succeeds: store a.txt into cold",
+            "if `store a.txt into hot` fails: if `store b.txt into cold` succeeds: store b.txt into cold",
+            "if `store a.txt into hot` fails: if `store b.txt into cold` fails: if `store c.txt into cold` succeeds: store c.txt into cold",
+            "if `store a.txt into hot` fails: if `store b.txt into cold` fails: if `store c.txt into cold` fails: store f into cold",
+        ],
     );
+}
+
+/// Both arms were listed as if both ran, where the `match` was on the result
+/// itself, and only the `Ok` one where a function had made something else of it.
+#[test]
+fn both_sides_of_a_store_are_listed_as_alternatives() {
+    let (worked, failed) = ("if `store a.txt into hot` succeeds: ", "if `store a.txt into hot` fails: ");
+    let onward = "fn keep(f: File, p: Pool<Illumina>) returns Result<DnaFile, Str> {\n    let r: Result<DnaFile, Str> = store f into p\n}\nfn moves(d: DnaFile) returns Void {\n    store d into cold\n    delete d from hot confirm physical_key\n}\nfn again(f: File) returns Void {\n    store f into cold\n}\nfn both(f: File) returns Void {\n    let a: Result<DnaFile, Str> = keep(f, hot)\n    let b: Void = match a {\n        Ok(d) => moves(d),\n        Err(e) => again(f),\n    }\n}\nlet t: Void = both(\"a.txt\")\n";
+    lists(onward, &["store a.txt into hot", &format!("{worked}store a.txt into cold"), &format!("{worked}delete a.txt from hot"), &format!("{failed}store a.txt into cold")]);
+
+    // Through an enum, an enum that carries a closure, and a pool.
+    let job = "enum Job { Do(Fn() -> Void), Skip }\nfn pick(r: Result<DnaFile, Str>) returns Job {\n    let j: Job = match r {\n        Ok(f) => Job::Do(fn() -> Void { delete \"a.txt\" from hot confirm physical_key }),\n        Err(e) => Job::Skip,\n    }\n}\nfn go(j: Job) returns Void {\n    let t: Void = match j { Do(g) => g(), Skip => keep() }\n}\nfn keep() returns Void {\n    store \"b.txt\" into cold\n}\nlet t: Void = go(pick(store \"a.txt\" into hot))\n";
+    lists(job, &["store a.txt into hot", &format!("{worked}delete a.txt from hot"), &format!("{failed}store b.txt into cold")]);
+    let into = "pool spare: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }\nfn other(r: Result<DnaFile, Str>) returns Void {\n    let p: Pool<Illumina> = match r { Ok(f) => first(), Err(why) => second() }\n    store \"b.txt\" into p\n    pipeline q { encode \"c.txt\" using Ternary, protect with redundancy 4x, store into p }\n    retrieve from p\n}\nfn first() returns Pool<Illumina> {\n    let p: Pool<Illumina> = hot\n}\nfn second() returns Pool<Illumina> {\n    let p: Pool<Illumina> = spare\n}\nlet t: Void = other(store \"a.txt\" into hot)\n";
+    lists(
+        into,
+        &[
+            "store a.txt into hot",
+            &format!("{worked}store b.txt into hot"),
+            &format!("{failed}store b.txt into spare"),
+            &format!("{worked}store c.txt into hot"),
+            &format!("{failed}store c.txt into spare"),
+            &format!("{worked}retrieve from hot"),
+            &format!("{failed}retrieve from spare"),
+        ],
+    );
+    // On one side of it, it is known; and what is the same on both hangs on
+    // nothing.
+    let twice = "fn act(r: Result<DnaFile, Str>) returns Void {\n    let a: Void = match r {\n        Ok(f) => again(r),\n        Err(why) => quiet(),\n    }\n    let file: Str = match r { Ok(f) => \"b.txt\", Err(why) => \"b.txt\" }\n    let c: Void = put(file)\n}\nfn again(r: Result<DnaFile, Str>) returns Void {\n    let a: Void = match r {\n        Ok(f) => note(\"kept\"),\n        Err(why) => put(\"never.txt\"),\n    }\n}\nfn quiet() returns Void { }\nfn put(f: File) returns Void {\n    store f into cold\n}\nlet t: Void = act(store \"a.txt\" into hot)\n";
+    lists(twice, &["store a.txt into hot", "store b.txt into cold"]);
+    // A call that can fail by any of its `?`, and the case nobody named.
+    let call = "fn two() returns Result<DnaFile, Str> {\n    let a: DnaFile = (store \"a.txt\" into hot)?\n    let b: DnaFile = (store \"b.txt\" into hot)?\n}\nfn act(r: Result<DnaFile, Str>) returns Void {\n    let a: Void = match r {\n        Ok(f) => onto(f),\n        _ => put(\"c.txt\"),\n    }\n}\nfn onto(f: DnaFile) returns Void {\n    store f into cold\n}\nfn put(f: File) returns Void {\n    store f into cold\n}\nlet t: Void = act(two())\n";
+    lists(call, &["store a.txt into hot", "store b.txt into hot", "if the call of `two` succeeds: store b.txt into cold", "if the call of `two` fails: store c.txt into cold"]);
 }
 
 #[test]
@@ -75,7 +127,7 @@ fn a_loop_over_files_lists_those_the_pool_will_have() {
     // Once they hang on whether something worked, the loop is shown once.
     lists(
         "let r: Result<DnaFile, Str> = store \"a.txt\" into hot\nlet s: Result<DnaFile, Str> = match r {\n    Ok(f) => Ok(f),\n    Err(why) => store \"b.txt\" into hot,\n}\nfor f in files of hot {\n    delete f from hot confirm physical_key\n}\n",
-        &["store a.txt into hot", "store b.txt into hot", "delete (each file in hot) from hot"],
+        &["store a.txt into hot", "if `store a.txt into hot` fails: store b.txt into hot", "delete (each file in hot) from hot"],
     );
 }
 
@@ -87,10 +139,11 @@ fn a_plan_ends() {
     let again = "fn again() returns Void {\n    store \"a.txt\" into hot\n    let x: Void = again()\n}\nlet x: Void = again()\n";
     assert_eq!(plan(again).len(), 64);
     let maybe = "fn maybe(r: Result<DnaFile, Str>) returns Result<DnaFile, Str> {\n    let s: Result<DnaFile, Str> = match r {\n        Ok(f) => Ok(f),\n        Err(why) => maybe(store \"b.txt\" into hot),\n    }\n}\nlet r: Result<DnaFile, Str> = maybe(store \"a.txt\" into hot)\n";
-    lists(maybe, &["store a.txt into hot", "store b.txt into hot", "store b.txt into hot"]);
+    lists(maybe, &["store a.txt into hot", "if `store a.txt into hot` fails: store b.txt into hot", "if `store a.txt into hot` fails: if `store b.txt into hot` fails: store b.txt into hot"]);
     // One that goes on with another variant each time ends by itself.
     let down = "enum N { Two, One, Zero }\nfn down(n: N) returns Result<DnaFile, Str> {\n    let r: Result<DnaFile, Str> = match (store \"a.txt\" into hot) {\n        Ok(f) => Ok(f),\n        Err(why) => match n {\n            Two => down(N::One),\n            One => down(N::Zero),\n            Zero => store \"last.txt\" into cold,\n        },\n    }\n}\nlet r: Result<DnaFile, Str> = down(N::Two)\n";
-    lists(down, &["store a.txt into hot", "store a.txt into hot", "store a.txt into hot", "store last.txt into cold"]);
+    let fails = "if `store a.txt into hot` fails: ";
+    lists(down, &["store a.txt into hot", &format!("{fails}store a.txt into hot"), &format!("{fails}{fails}store a.txt into hot"), &format!("{fails}{fails}{fails}store last.txt into cold")]);
     // Every function calls every other from both arms.
     let web: String = (0..14)
         .map(|i| {
