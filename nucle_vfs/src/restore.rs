@@ -192,6 +192,25 @@ pub fn restore_and_say(reads: &[DnaStrand], flanks: Option<&PrimerPair>, say: &d
                     Err(looked_at) => files[i].problem = Some(not_rebuilt(group.strands.len(), looked_at, &header.files[i])),
                 }
             }
+            // Two pools in one tube that both began with the first pair.
+            if of_pair.len() > 1 && of_pair.iter().any(|&i| files[i].bytes.is_none()) && !group.strands.is_empty() {
+                let mixed = Mixed::new(group, tried.strands);
+                for &i in of_pair.iter().filter(|&&i| files[i].bytes.is_none()).collect::<Vec<_>>() {
+                    files[i].bytes = mixed.rebuild(&header.files[i], header.rs_parity as usize);
+                    if files[i].bytes.is_some() {
+                        files[i].problem = None;
+                    }
+                }
+                for &i in of_pair {
+                    let others: Vec<String> = of_pair.iter().filter(|&&other| other != i).map(|&other| format!("'{}'", files[other].name)).collect();
+                    if let Some(problem) = &mut files[i].problem {
+                        problem.push_str(&format!(
+                            ". It has the same primers as {}, so its reads and those are mixed. An order for a tube that already holds a pool takes `--in-tube`, which gives its files other primers",
+                            others.join(" and ")
+                        ));
+                    }
+                }
+            }
         }
     }
 
@@ -433,6 +452,113 @@ fn reads_by_pair<'a>(reads: &[DnaStrand], pairs: impl IntoIterator<Item = &'a Pr
         groups[found.pair].strands.push(found.strand);
     }
     groups
+}
+
+/// The reads of several files with the same primers. There are strands of each
+/// for every number.
+struct Mixed {
+    reads: FileReads,
+    tried: Tried,
+    /// Those of the strands with many reads, and of those with few, if there
+    /// is a gap between the two.
+    by_depth: Vec<FileReads>,
+}
+
+impl Mixed {
+    fn new(reads: &FileReads, most_strands: usize) -> Self {
+        /// Reads sorted by likeness, which compares many with many others.
+        const MOST_READS: usize = 16_384;
+        /// How much more reads the last strand of many has than the first of
+        /// few, in percent.
+        const GAP: usize = 130;
+        let reads = reads.some(reads.strands.len().min(MOST_READS), &[]);
+        let tried = Tried::new(2 * most_strands);
+        let mut clusters: Vec<&Vec<usize>> = tried.all.clusters(&reads).iter().filter(|cluster| cluster.len() > 1).collect();
+        clusters.sort_by_key(|cluster| std::cmp::Reverse(cluster.len()));
+        let gap = |&at: &usize| 100 * clusters[at - 1].len() / clusters[at].len();
+        let widest = (1..clusters.len()).max_by_key(gap).filter(|at| gap(at) >= GAP);
+        let part = |clusters: &[&Vec<usize>]| {
+            let mut members: Vec<usize> = clusters.iter().flat_map(|cluster| cluster.iter().copied()).collect();
+            // The certain ones stay in front.
+            members.sort_unstable();
+            FileReads { certain: members.partition_point(|&i| i < reads.certain), strands: members.into_iter().map(|i| reads.strands[i].clone()).collect() }
+        };
+        let by_depth = widest.map_or_else(Vec::new, |at| vec![part(&clusters[..at]), part(&clusters[at..])]);
+        Self { reads, tried, by_depth }
+    }
+
+    /// One of the files, if the depth of its strands or the hash tells them
+    /// from the others'.
+    fn rebuild(&self, entry: &FileEntry, header_parity: usize) -> Option<Vec<u8>> {
+        let of_part = |part: &FileReads| rebuild(part, &Tried::new(strand_count(entry)), entry, header_parity, RETRY_WORK).ok();
+        self.by_depth.iter().find_map(of_part).or_else(|| self.by_choice(entry, header_parity))
+    }
+
+    /// A small file from the strands there are of each number, with every
+    /// choice of one for each.
+    fn by_choice(&self, entry: &FileEntry, header_parity: usize) -> Option<Vec<u8>> {
+        const MOST_CHOICES: usize = 1 << 14;
+        /// Strands of one number, those with the most reads: in Yin-Yang a
+        /// parity strand can start like one of data, in both files.
+        const OF_ONE_NUMBER: usize = 4;
+        let data = entry.data_strands_needed()?;
+        let mut strands: Vec<HashMap<DnaStrand, usize>> = vec![HashMap::new(); data];
+        let sorted = &self.tried.all;
+        let hedges = hedges_codec_for(data, hedges_parity(entry, data));
+        let ternary = TernaryCodec::new(TernaryConfig::no_overlap());
+        let yin_yang = YinYangCodec::new(YinYangConfig::default());
+        let codec: &dyn DnaCodec = match entry.codec {
+            CODEC_HEDGES => &hedges,
+            CODEC_TERNARY => &ternary,
+            CODEC_YINYANG => &yin_yang,
+            _ => return None,
+        };
+        if entry.codec == CODEC_HEDGES {
+            let wide = usize::from(hedges.index_bytes() > 2);
+            let (named, _) = sorted.hedges_named[wide].get_or_init(|| hedges_named(&self.reads, &hedges, self.tried.strands));
+            for Named { strand, members } in named {
+                if let Some((index, payload)) = strand.as_ref().filter(|(index, _)| (*index as usize) < data) {
+                    *strands[*index as usize].entry(hedges.strand_for(*index, payload)).or_default() += members.len();
+                }
+            }
+        } else {
+            let lengths: Vec<usize> = (0..data).map(|i| codec.strand_length(entry.size as usize, i)).collect::<Option<_>>()?;
+            let number = |i| if entry.codec == CODEC_TERNARY { ternary.number_bases(i).ok() } else { yin_yang.number_bases(i).ok() };
+            let numbers: Vec<Vec<Nucleotide>> = (0..data).map(number).collect::<Option<_>>()?;
+            let slots = Slots::new(&numbers, &lengths, *parity_per_stripe(entry, data, header_parity).first()?);
+            let slots = if entry.codec == CODEC_TERNARY { slots.of_ternary() } else { slots };
+            let mut kinds = lengths.clone();
+            kinds.sort_unstable();
+            kinds.dedup();
+            for cluster in sorted.clusters(&self.reads).iter().filter(|cluster| cluster.len() > 1) {
+                let group = self.reads.voters(cluster);
+                for &len in &kinds {
+                    let Some(voted) = build_consensus_with_length(&group[..group.len().min(NAMING_READS)], len) else { continue };
+                    for slot in slots.starting_as(&voted.sequence).unwrap_or_default().into_iter().filter(|&slot| slot < data && lengths[slot] == len) {
+                        *strands[slot].entry(voted.sequence.clone()).or_default() += cluster.len();
+                    }
+                }
+            }
+        }
+        let choices: Vec<Vec<DnaStrand>> = strands
+            .into_iter()
+            .map(|strands| {
+                let mut strands: Vec<(DnaStrand, usize)> = strands.into_iter().filter(|&(_, reads)| reads > 1).collect();
+                strands.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_string().cmp(&b.0.to_string())));
+                strands.truncate(OF_ONE_NUMBER);
+                strands.into_iter().map(|(strand, _)| strand).collect()
+            })
+            .collect();
+        let count = choices.iter().try_fold(1usize, |count, strands| count.checked_mul(strands.len())).filter(|count| (1..=MOST_CHOICES).contains(count))?;
+        (0..count).find_map(|mut choice| {
+            let chosen = choices.iter().map(|strands| {
+                let strand = strands[choice % strands.len()].clone();
+                choice /= strands.len();
+                strand
+            });
+            decode_right(codec, chosen.collect(), true, entry)
+        })
+    }
 }
 
 /// How a file's strands start, which depends on their numbers alone.
@@ -1602,6 +1728,47 @@ mod tests {
         let reads = [others, crate::header::header_strands(&os.archive_header()).unwrap()].concat();
         let problem = restore_from_reads(&reads, None).unwrap().files[0].problem.clone().unwrap();
         assert!(problem.contains("do not decode") && problem.contains(&format!("({LEAST_READS} looked at)")), "{problem}");
+    }
+
+    /// Reads of two pools in one tube that both began with the first primer
+    /// pair, `copies` of each strand.
+    fn of_two_pools(codec: CodecKind, sizes: [u32; 2], copies: [u32; 2]) -> (Vec<Vec<u8>>, RestoreReport) {
+        let mut reads = Vec::new();
+        let mut files = Vec::new();
+        for (i, (size, copies)) in sizes.into_iter().zip(copies).enumerate() {
+            let mut os = NucleOS::new(4);
+            let bytes = data(size, 40 + i as u32);
+            // The names make headers of two sizes.
+            os.dna_write_with_codec(["a", "the other pool's file, by name"][i], &bytes, 4, codec).unwrap();
+            reads.extend(reads_of(&os.strands_with_header().unwrap(), HardwareProfile::Illumina, copies, 60 + i as u64));
+            files.push(bytes);
+        }
+        (files, restore_from_reads(&reads, None).unwrap())
+    }
+
+    /// Two files under one primer pair have two strands of each number.
+    #[test]
+    fn two_files_with_the_same_primers_are_told_apart() {
+        for codec in [CodecKind::Hedges, CodecKind::Ternary, CodecKind::YinYang] {
+            // By how often each was read, and by the hash.
+            for (sizes, copies) in [([700, 650], [60, 12]), ([700, 650], [12, 60]), ([110, 120], [12, 12])] {
+                let (files, report) = of_two_pools(codec, sizes, copies);
+                for (restored, bytes) in report.files.iter().zip(&files) {
+                    assert!(restored.bytes.as_ref() == Some(bytes), "{codec:?}, {sizes:?} bytes at {copies:?}: {} {:?}", restored.name, restored.problem);
+                }
+            }
+        }
+    }
+
+    /// Where they cannot be, the error says which two and what to do.
+    #[test]
+    fn files_with_the_same_primers_that_fail_are_named() {
+        let (_, report) = of_two_pools(CodecKind::Hedges, [3_000, 3_100], [12, 12]);
+        let problems: Vec<&String> = report.files.iter().filter_map(|file| file.problem.as_ref()).collect();
+        assert!(!problems.is_empty());
+        for problem in problems {
+            assert!(problem.contains("the same primers as ") && problem.contains("`--in-tube`"), "{problem}");
+        }
     }
 
     /// The strands of a file of up to 16 bytes hold the same, parity

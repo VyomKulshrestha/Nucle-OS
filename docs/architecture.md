@@ -2720,6 +2720,15 @@ back, where 119 did. What is left is the time it takes to decode the reads,
 about 5 seconds of one core for a HEDGES file from 50 nanopore reads per
 strand. `restore` says on standard error what it is trying.
 
+Two pools in one tube that both began with the first pair have files with the
+same primers, so there are two strands of each number. If one was read at least
+1.3 times as often, the strands with many reads and those with few are tried by
+themselves. If not, a file of a few data strands is tried with every choice of
+one strand for each number, up to 16,384 choices, and the hash tells the right
+one. That is for HEDGES, ternary and Yin-Yang. A file that is not found has the
+other's name in its error, and the way to avoid it, which is `nucle hardware
+order --in-tube`.
+
 **Which strand.** That depends on the codec:
 
 - HEDGES puts a strand's number in the strand, parity included. Reads sort
