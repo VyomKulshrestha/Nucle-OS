@@ -195,3 +195,90 @@ fn an_invalid_tenant_name_is_rejected_before_touching_any_path() {
 
     let _ = std::fs::remove_dir_all(&pool_dir);
 }
+
+/// Runs `nucle` for a tenant, and gives what it said on both outputs.
+fn as_tenant(pool_dir: &std::path::Path, tenant: &str, args: &[&str]) -> (bool, String) {
+    let out = Command::new(nucle_cli_bin()).arg("--pool-dir").arg(pool_dir).args(["--tenant", tenant]).args(args).output().unwrap();
+    (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+}
+
+fn tenants_of(pool_dir: &std::path::Path) -> Vec<String> {
+    let out = Command::new(nucle_cli_bin()).arg("--pool-dir").arg(pool_dir).args(["--json", "tenants"]).output().unwrap();
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+/// Windows and macOS take `ALICE` and `alice` for one folder, so a tenant could
+/// read and delete another's files. One system's two tenants are another's one,
+/// so it is refused on all of them.
+#[test]
+fn a_tenant_does_not_open_anothers_folder_by_another_spelling() {
+    let pool_dir = scratch_dir("spelling_pool");
+    let _ = std::fs::remove_dir_all(&pool_dir);
+    std::fs::create_dir_all(&pool_dir).unwrap();
+    let file = pool_dir.join("a.txt");
+    std::fs::write(&file, b"alice's").unwrap();
+    for (tenant, spellings) in [
+        ("alice", &["ALICE", "Alice", "alice.", "alice ", "alice. ."][..]),
+        ("Zo\u{eb}", &["Zoe\u{308}", "ZO\u{cb}", "zoe\u{308}."][..]),
+        ("stra\u{df}e", &["STRASSE", "strasse"][..]),
+    ] {
+        let (ok, said) = as_tenant(&pool_dir, tenant, &["store", file.to_str().unwrap()]);
+        assert!(ok, "{said}");
+        for spelling in spellings {
+            for command in [&["delete", "a.txt", "--confirm"][..], &["list"], &["retrieve", "a.txt"], &["store", file.to_str().unwrap()]] {
+                let (ok, said) = as_tenant(&pool_dir, spelling, command);
+                assert!(!ok && said.contains(&format!("'{tenant}'")) && !said.contains("alice's"), "{spelling:?} {command:?}: {said}");
+            }
+        }
+        let (ok, said) = as_tenant(&pool_dir, tenant, &["list"]);
+        assert!(ok && said.contains("a.txt"), "{said}");
+    }
+    assert_eq!(tenants_of(&pool_dir), ["Zo\u{eb}", "alice", "stra\u{df}e"]);
+
+    let out = Command::new(nucle_cli_bin()).arg("--pool-dir").arg(&pool_dir).env("NUCLEOS_TENANT", "ALICE").arg("list").output().unwrap();
+    assert!(!out.status.success());
+    let _ = std::fs::remove_dir_all(&pool_dir);
+}
+
+/// Two tenants that a system keeps apart already go on having a folder each.
+#[test]
+fn folders_that_are_there_keep_their_spelling() {
+    let pool_dir = scratch_dir("two_folders_pool");
+    let _ = std::fs::remove_dir_all(&pool_dir);
+    let tenants = pool_dir.join("tenants");
+    std::fs::create_dir_all(tenants.join("bob")).unwrap();
+    if std::fs::create_dir(tenants.join("BOB")).is_err() {
+        // Here the two names are one folder.
+        let (ok, _) = as_tenant(&pool_dir, "bob", &["list"]);
+        assert!(ok);
+        return;
+    }
+    for name in ["bob", "BOB"] {
+        let file = pool_dir.join(format!("{name}.txt"));
+        std::fs::write(&file, name).unwrap();
+        assert!(as_tenant(&pool_dir, name, &["store", file.to_str().unwrap()]).0);
+    }
+    for (name, other) in [("bob", "BOB"), ("BOB", "bob")] {
+        let (ok, said) = as_tenant(&pool_dir, name, &["list"]);
+        assert!(ok && said.contains(&format!("{name}.txt")) && !said.contains(&format!("{other}.txt")), "{said}");
+    }
+    let (ok, said) = as_tenant(&pool_dir, "Bob", &["list"]);
+    assert!(!ok && said.contains("'bob'"), "{said}");
+    let _ = std::fs::remove_dir_all(&pool_dir);
+}
+
+/// A new tenant's name is one that its folder can have on every system.
+#[test]
+fn a_new_tenant_is_called_what_every_system_can_call_a_folder() {
+    let pool_dir = scratch_dir("portable_pool");
+    let _ = std::fs::remove_dir_all(&pool_dir);
+    for name in ["dot.", "space ", "NUL", "com1.x", "a:b", "a?b", "a\nb"] {
+        let (ok, said) = as_tenant(&pool_dir, name, &["list"]);
+        assert!(!ok && said.contains("Invalid --tenant") && said.contains("every system"), "{name:?}: {said}");
+    }
+    for name in ["dot.net", "two words", ".hidden", "nullable", "\u{4e2d}\u{6587}"] {
+        let (ok, said) = as_tenant(&pool_dir, name, &["list"]);
+        assert!(ok, "{name:?}: {said}");
+    }
+    let _ = std::fs::remove_dir_all(&pool_dir);
+}

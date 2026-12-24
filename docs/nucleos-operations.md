@@ -7,7 +7,8 @@ editor documentation lives in the other files in this directory.
 
 Commands resolve a pool in this order: `--pool-dir`, `NUCLEOS_POOL_DIR`, then
 the project-local `.nucleos/`. `--tenant` or `NUCLEOS_TENANT` adds an isolated
-`tenants/<name>/` directory. Pool state is atomically replaced under a file
+`tenants/<name>/` directory. Another spelling of an existing tenant's name, such
+as `ALICE` for `alice`, is refused. Pool state is atomically replaced under a file
 lock and guarded by an optimistic version counter, so a stale process refuses
 to overwrite a newer state.
 

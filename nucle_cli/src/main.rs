@@ -15,6 +15,7 @@ mod reads_cli;
 mod restore_cli;
 mod shelf_life_cli;
 mod strand_file;
+mod tenant;
 mod tube;
 
 use clap::{Parser, Subcommand};
@@ -772,13 +773,10 @@ fn main() {
 fn run() {
     let cli = Cli::parse();
     let tenant = resolve_tenant(cli.tenant.as_deref());
-    if let Some(t) = &tenant {
-        if let Err(e) = validate_tenant_name(t) {
-            eprintln!("Invalid --tenant/NUCLEOS_TENANT value: {}", e);
-            std::process::exit(1);
-        }
-    }
-    let pool_dir = resolve_pool_dir(cli.pool_dir.as_deref(), tenant.as_deref());
+    let pool_dir = resolve_pool_dir(cli.pool_dir.as_deref(), tenant.as_deref()).unwrap_or_else(|e| {
+        eprintln!("Invalid --tenant/NUCLEOS_TENANT value: {e}");
+        std::process::exit(1);
+    });
     let passphrase = resolve_passphrase(cli.pool_key.as_deref());
     let wait = std::time::Duration::from_secs(cli.wait);
     let pool = PoolAt { dir: &pool_dir, passphrase: passphrase.as_deref(), max_files: MAX_FILES, wait };
@@ -999,11 +997,12 @@ fn resolve_base_pool_dir(explicit: Option<&str>) -> std::path::PathBuf {
 /// `state.json`/`audit.log`/`key.json`/`config.json`) -- real isolation
 /// via separate storage, not row-level filtering over one shared pool,
 /// so there's nothing for a filtering bug to leak across tenants with.
-fn resolve_pool_dir(explicit: Option<&str>, tenant: Option<&str>) -> std::path::PathBuf {
+/// A name that is another spelling of a tenant's is an error (see [`tenant`]).
+fn resolve_pool_dir(explicit: Option<&str>, tenant: Option<&str>) -> Result<std::path::PathBuf, String> {
     let base = resolve_base_pool_dir(explicit);
     match tenant {
-        Some(t) => base.join("tenants").join(t),
-        None => base,
+        Some(name) => tenant::folder(&base, name),
+        None => Ok(base),
     }
 }
 
@@ -1012,23 +1011,6 @@ fn resolve_pool_dir(explicit: Option<&str>, tenant: Option<&str>) -> std::path::
 /// means today's single-tenant behavior.
 fn resolve_tenant(explicit: Option<&str>) -> Option<String> {
     explicit.map(|s| s.to_string()).or_else(|| std::env::var("NUCLEOS_TENANT").ok())
-}
-
-/// Rejects a tenant name that would escape `tenants/<name>` as a literal
-/// path segment (a path separator, or `.`/`..`) or that's simply empty --
-/// this becomes a real directory component, so a careless value here is
-/// a path-traversal footgun, not just a cosmetic concern.
-fn validate_tenant_name(name: &str) -> Result<(), String> {
-    if name.is_empty() {
-        return Err("tenant name cannot be empty".to_string());
-    }
-    if name == "." || name == ".." {
-        return Err(format!("'{}' is not a valid tenant name", name));
-    }
-    if name.contains('/') || name.contains('\\') {
-        return Err("tenant name cannot contain a path separator".to_string());
-    }
-    Ok(())
 }
 
 /// Resolves the passphrase for an encrypted pool, in priority order: an
@@ -1668,21 +1650,15 @@ fn metrics_response(
 /// inside one. A `tenants/` directory that doesn't exist yet just means
 /// zero tenants so far, not an error.
 fn cmd_tenants(base_pool_dir: &std::path::Path, json: bool) {
-    let tenants_dir = base_pool_dir.join("tenants");
-    let mut names: Vec<String> = match std::fs::read_dir(&tenants_dir) {
-        Ok(entries) => entries
-            .filter_map(|e| e.ok())
-            .filter(|e| e.path().is_dir())
-            .filter_map(|e| e.file_name().into_string().ok())
-            .collect(),
-        Err(_) => Vec::new(),
-    };
-    names.sort();
+    let names = tenant::names(base_pool_dir).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(1);
+    });
 
     if json {
         println!("{}", serde_json::to_string_pretty(&names).unwrap());
     } else if names.is_empty() {
-        println!("No tenants found under '{}'.", tenants_dir.display());
+        println!("No tenants found under '{}'.", base_pool_dir.join("tenants").display());
     } else {
         for name in &names {
             println!("  {}", name);

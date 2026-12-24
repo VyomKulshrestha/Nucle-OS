@@ -82,7 +82,7 @@ fn parts(name: &str) -> Option<Vec<String>> {
 }
 
 /// The nearest name to `part` that Windows can give a file.
-fn on_windows(part: &str) -> Option<String> {
+pub fn on_windows(part: &str) -> Option<String> {
     if ["", ".", ".."].contains(&part) {
         return None;
     }

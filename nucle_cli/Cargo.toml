@@ -29,6 +29,7 @@ serde = { workspace = true }
 rand = { workspace = true }
 sha2 = { workspace = true }
 tiny_http.workspace = true
+unicode-normalization = "0.1"
 
 [dev-dependencies]
 # For the stand-in for MinKNOW in nucle_hardware/tests/support.
