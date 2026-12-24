@@ -7,17 +7,18 @@
 //! server and the `nucle_wasm` in-browser build, instead of the two
 //! diverging over time.
 
-use nucle_codec::base::{DnaCodec, DnaStrand, Nucleotide, StrandCollection};
+use nucle_codec::base::{DnaCodec, DnaStrand, StrandCollection};
 use nucle_codec::benchmark::benchmark_codec;
 use nucle_codec::fountain::{FountainCodec, FountainConfig};
 use nucle_codec::ternary::{TernaryCodec, TernaryConfig};
 use nucle_codec::yinyang::{YinYangCodec, YinYangConfig};
-use nucle_ecc::pipeline::{consensus_then_rs_decode, rs_decode_voted, vote_groups_of_lengths, StrandLayout};
+use nucle_ecc::pipeline::{consensus_then_rs_decode_with_retry, pack_bases, vote_groups_of_lengths, StrandLayout};
 use nucle_ecc::reed_solomon::{ReedSolomon, RsConfig};
 use nucle_synth::noise::{NoiseEngine, SimulationConfig, SimulationResult};
 use nucle_synth::profiles::HardwareProfile;
 use nucle_synth::strand::SynthStrand;
 use serde::{Deserialize, Serialize};
+use std::borrow::Borrow;
 
 // ---------------------------------------------------------------------------
 // Feature 2: interactive codec benchmark
@@ -88,13 +89,19 @@ pub fn make_codec(name: &str) -> Result<Box<dyn DnaCodec>, String> {
     }
 }
 
-pub fn dna_to_bytes(strand: &DnaStrand) -> Vec<u8> {
-    strand.bases().iter().map(|n| n.to_bits()).collect()
+/// Reed-Solomon as `dna_write` sets it up: a symbol for every four bases, so
+/// that a parity strand is as long as a data strand.
+fn rs_config(redundancy: usize) -> RsConfig {
+    RsConfig::new(redundancy).with_bases_per_symbol(4)
 }
 
-pub fn bytes_to_dna(bytes: &[u8]) -> DnaStrand {
-    let bases: Vec<Nucleotide> = bytes.iter().filter_map(|&b| Nucleotide::from_bits(b).ok()).collect();
-    DnaStrand::new(bases)
+fn parity_strands(data: &[DnaStrand], redundancy: usize) -> Result<Vec<DnaStrand>, String> {
+    if redundancy == 0 {
+        return Ok(Vec::new());
+    }
+    let symbols: Vec<Vec<u8>> = data.iter().map(|strand| pack_bases(strand.bases(), 4)).collect();
+    let parity = ReedSolomon::new(rs_config(redundancy)).encode_block(&symbols).map_err(|e| e.to_string())?;
+    Ok(parity.iter().map(|symbols| DnaStrand::from_packed_bytes(symbols)).collect())
 }
 
 /// Real sequencing coverage assumed for the recovery estimate below --
@@ -108,9 +115,9 @@ const RECOVERY_COVERAGE_DEPTH: u32 = 10;
 /// copy-major loop order: dividing the flat `strand_id` by coverage depth
 /// recovers the original index). Returns a dense `Vec` of length
 /// `input_count`; a logical position with zero surviving reads is an empty
-/// group, which `consensus_then_rs_decode` treats as an erasure.
-fn grouped_reads(result: &SimulationResult, coverage_depth: u32, input_count: usize) -> Vec<Vec<DnaStrand>> {
-    let coverage = coverage_depth.max(1) as u64;
+/// group, which Reed-Solomon treats as an erasure.
+fn grouped_reads(result: &SimulationResult, input_count: usize) -> Vec<Vec<DnaStrand>> {
+    let coverage = u64::from(RECOVERY_COVERAGE_DEPTH);
     let mut groups: Vec<Vec<DnaStrand>> = vec![Vec::new(); input_count];
     for s in result.pool.strands.iter().filter(|s| s.is_intact && !s.is_truncated) {
         if let Some(group) = groups.get_mut((s.strand_id / coverage) as usize) {
@@ -120,14 +127,11 @@ fn grouped_reads(result: &SimulationResult, coverage_depth: u32, input_count: us
     groups
 }
 
-/// Monte-Carlo estimate of encode -> [+RS parity] -> noise -> consensus ->
-/// RS recover roundtrip success — the redundancy slider actually changes
-/// this number because higher redundancy means more RS parity strands are
-/// available to reconstruct fully-dropped data strands, and because
-/// consensus-voting across `RECOVERY_COVERAGE_DEPTH` simulated reads per
-/// strand corrects substitution errors that RS alone cannot (RS is an
-/// erasure decoder, not an error decoder — it only recovers a strand
-/// that's entirely missing, never one that survived corrupted).
+/// Monte-Carlo estimate of how often a file comes back: encoded, given
+/// Reed-Solomon parity, sent through the channel with
+/// `RECOVERY_COVERAGE_DEPTH` reads per strand, voted and
+/// corrected as `dna_read` does it. Parity rebuilds the strands nobody read
+/// and those the vote got wrong.
 pub fn estimate_recovery_probability(
     codec: &dyn DnaCodec,
     data: &[u8],
@@ -142,14 +146,8 @@ pub fn estimate_recovery_probability(
         return 0.0;
     };
 
-    let parity_strands: Vec<DnaStrand> = if redundancy > 0 {
-        let rs = ReedSolomon::new(RsConfig::new(redundancy));
-        let strand_bytes: Vec<Vec<u8>> = encoded.strands.iter().map(dna_to_bytes).collect();
-        // Parity symbols span the full 0-255 range, unlike data strand
-        // bytes (always a single to_bits() value) -- pack 4 bases/byte.
-        rs.encode_block(&strand_bytes).unwrap_or_default().iter().map(|p| DnaStrand::from_packed_bytes(p)).collect()
-    } else {
-        Vec::new()
+    let Ok(parity_strands) = parity_strands(&encoded.strands, redundancy) else {
+        return 0.0;
     };
 
     // The reader knows the codec and the file's size, so how long each
@@ -165,16 +163,13 @@ pub fn estimate_recovery_probability(
     for t in 0..trials {
         let config = SimulationConfig::realistic(profile, RECOVERY_COVERAGE_DEPTH, 9000 + t);
         let sim = NoiseEngine::new(config).simulate(&collection);
-        let groups = grouped_reads(&sim, RECOVERY_COVERAGE_DEPTH, strand_count);
+        let groups = grouped_reads(&sim, strand_count);
         let (data_groups, parity_groups) = groups.split_at(encoded.strands.len());
-        let recovered_strands = consensus_then_rs_decode(data_groups, parity_groups, StrandLayout::new(RsConfig::new(redundancy), &lengths));
-
-        let collection = StrandCollection::from_strands(recovered_strands, data.len());
-        if let Ok(decoded) = codec.decode(&collection) {
-            if decoded == data {
-                successes += 1;
-            }
-        }
+        let comes_back = |strands: Vec<DnaStrand>| {
+            codec.decode(&StrandCollection::from_strands(strands, data.len())).is_ok_and(|decoded| decoded == data)
+        };
+        let strands = consensus_then_rs_decode_with_retry(data_groups, parity_groups, StrandLayout::new(rs_config(redundancy), &lengths), |strands| comes_back(those_there(strands)));
+        successes += u64::from(comes_back(those_there(&strands)));
     }
     successes as f64 / trials as f64
 }
@@ -195,15 +190,8 @@ pub fn run_benchmark(req: BenchmarkRequest) -> Result<BenchmarkResponse, String>
 
     // Redundancy adds parity nucleotides on top of the data strands the
     // codec-only benchmark measured, so cost must account for them too.
-    let parity_nucleotides = if req.redundancy > 0 {
-        let encoded = codec.encode(data).map_err(|e| e.to_string())?;
-        let rs = ReedSolomon::new(RsConfig::new(req.redundancy));
-        let strand_bytes: Vec<Vec<u8>> = encoded.strands.iter().map(dna_to_bytes).collect();
-        let parity_bytes = rs.encode_block(&strand_bytes).map_err(|e| e.to_string())?;
-        parity_bytes.iter().map(|p| p.len() * 4).sum::<usize>()
-    } else {
-        0
-    };
+    let encoded = codec.encode(data).map_err(|e| e.to_string())?;
+    let parity_nucleotides: usize = parity_strands(&encoded.strands, req.redundancy)?.iter().map(DnaStrand::len).sum();
     let total_nucleotides = bench.total_nucleotides + parity_nucleotides;
     let estimated_cost_usd = total_nucleotides as f64 * profile_cost_per_base(profile);
 
@@ -310,14 +298,7 @@ pub fn run_pipeline_demo(req: PipelineRequest) -> Result<PipelineResponse, Strin
     // Reed-Solomon parity strands, same construction nucle_vfs::dna_write uses.
     let mut all_strands: Vec<DnaStrand> = encoded.strands.clone();
     let parity_start = all_strands.len();
-    if req.redundancy > 0 {
-        let rs = ReedSolomon::new(RsConfig::new(req.redundancy));
-        let strand_bytes: Vec<Vec<u8>> = encoded.strands.iter().map(dna_to_bytes).collect();
-        let parity_bytes = rs.encode_block(&strand_bytes).map_err(|e| e.to_string())?;
-        for parity in &parity_bytes {
-            all_strands.push(DnaStrand::from_packed_bytes(parity));
-        }
-    }
+    all_strands.extend(parity_strands(&encoded.strands, req.redundancy)?);
 
     let combined = StrandCollection::from_strands(all_strands.clone(), data.len());
 
@@ -328,7 +309,7 @@ pub fn run_pipeline_demo(req: PipelineRequest) -> Result<PipelineResponse, Strin
     let coverage = RECOVERY_COVERAGE_DEPTH;
     let config = SimulationConfig::realistic(profile, coverage, pipeline_seed(data, req.redundancy));
     let sim_result = NoiseEngine::new(config).simulate(&combined);
-    let groups = grouped_reads(&sim_result, coverage, all_strands.len());
+    let groups = grouped_reads(&sim_result, all_strands.len());
     let lengths: Vec<usize> = all_strands.iter().map(DnaStrand::len).collect();
     let (data_lengths, parity_lengths) = lengths.split_at(data_strand_count);
     let voted_data = vote_groups_of_lengths(&groups[..data_strand_count], data_lengths);
@@ -367,8 +348,7 @@ pub fn run_pipeline_demo(req: PipelineRequest) -> Result<PipelineResponse, Strin
         })
         .collect();
 
-    let recovered = rs_decode_voted(&voted_data, &voted_parity, StrandLayout::new(RsConfig::new(req.redundancy), data_lengths));
-    let recovery = attempt_final_decode(&codec, &StrandCollection::from_strands(recovered, data.len()));
+    let recovery = read_back(&codec, data, &groups, StrandLayout::new(rs_config(req.redundancy), data_lengths));
 
     Ok(PipelineResponse {
         profile: req.profile,
@@ -383,18 +363,27 @@ pub fn run_pipeline_demo(req: PipelineRequest) -> Result<PipelineResponse, Strin
     })
 }
 
-fn attempt_final_decode(codec: &TernaryCodec, collection: &StrandCollection) -> RecoveryView {
-    match codec.decode(collection) {
-        Ok(bytes) => match String::from_utf8(bytes.clone()) {
-            Ok(text) => RecoveryView { attempted: true, success: true, recovered_preview: text, is_text: true },
-            Err(_) => RecoveryView {
-                attempted: true,
-                success: true,
-                recovered_preview: bytes.iter().map(|b| format!("{:02x}", b)).collect(),
-                is_text: false,
-            },
-        },
-        Err(_) => RecoveryView { attempted: true, success: false, recovered_preview: String::new(), is_text: false },
+/// The strands that could be restored.
+fn those_there(strands: &[Option<impl Borrow<DnaStrand>>]) -> Vec<DnaStrand> {
+    strands.iter().flatten().map(|strand| strand.borrow().clone()).collect()
+}
+
+/// Reads the message back as `dna_read` does: vote, Reed-Solomon, decode, and
+/// if the bytes are not the ones that were stored, decode again with other
+/// strands taken as lost. `dna_read` compares a hash; the bytes are at hand
+/// here.
+fn read_back(codec: &TernaryCodec, stored: &[u8], groups: &[Vec<DnaStrand>], layout: StrandLayout) -> RecoveryView {
+    let decode = |strands: Vec<DnaStrand>| codec.decode(&StrandCollection::from_strands(strands, stored.len())).ok();
+    let (data_groups, parity_groups) = groups.split_at(layout.data_lengths.map_or(groups.len(), <[usize]>::len));
+    let strands = consensus_then_rs_decode_with_retry(data_groups, parity_groups, layout, |strands| decode(those_there(strands)).as_deref() == Some(stored));
+    let bytes = decode(those_there(&strands)).unwrap_or_default();
+    let success = bytes == stored;
+    match String::from_utf8(bytes) {
+        Ok(text) => RecoveryView { attempted: true, success, recovered_preview: text, is_text: true },
+        Err(e) => {
+            let hex = e.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+            RecoveryView { attempted: true, success, recovered_preview: hex, is_text: false }
+        }
     }
 }
 
@@ -595,6 +584,18 @@ mod tests {
             let reads = |r: &PipelineResponse| r.strands.iter().map(|s| s.after_noise.clone()).collect::<Vec<_>>();
             assert_eq!(reads(&result), reads(&again), "{profile}");
         }
+    }
+
+    /// Reads that decode to another message are not a recovery. The page said
+    /// "Recovered exactly" whenever anything decoded.
+    #[test]
+    fn another_message_is_not_a_recovery() {
+        let codec = TernaryCodec::new(TernaryConfig::no_overlap());
+        let other = codec.encode(b"Jello NucleOS").unwrap().strands;
+        let lengths: Vec<usize> = other.iter().map(DnaStrand::len).collect();
+        let groups: Vec<Vec<DnaStrand>> = other.into_iter().map(|strand| vec![strand; 5]).collect();
+        let view = read_back(&codec, b"Hello NucleOS", &groups, StrandLayout::new(rs_config(0), &lengths));
+        assert_eq!((view.success, view.recovered_preview.as_str()), (false, "Jello NucleOS"));
     }
 
     #[test]
