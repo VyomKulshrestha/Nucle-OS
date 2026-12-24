@@ -1180,8 +1180,11 @@ published pools kept to ([the table](hardware-providers.md#strands-a-vendor-can-
   with a keystream that depends on the way, or choice, and on the strand's
   number. A choice is good if the strand with its primers has 40 to 60% G and C
   and no base more than 4 times in a row. Of the good ones, the one with the
-  fewest runs of 4 is kept, then the fewest runs of 3. All five kinds of file
-  tried, zeros and 0xFF among them, have every strand within that.
+  fewest runs of 4 is kept, then the fewest runs of 3. All strands written this
+  way were good in the five kinds of file tried, zeros and 0xFF among them. A
+  single choice fails 38.5% of the time, and all 16 do for one strand in 10
+  million. The nearest is written then, and `nucle store`, `migrate` and the
+  order check name the strand.
 - The choice takes the first four bases, as the byte `choice ^ 0x96` at two bits
   a base. Readers only need it to undo the keystream, so a later release can
   choose in another way and write the same format.
@@ -1190,8 +1193,11 @@ published pools kept to ([the table](hardware-providers.md#strands-a-vendor-can-
   after the data) and 34 bytes. The file, after its length in 4 bytes (high
   first), fills the data strands, padded with zeros. The parity is over those 34
   bytes and not over bases, so it has no patterns of the data.
-- `ternary-screened`: the data strands of `ternary`, which are within the limits
-  as they are. A parity strand is the choice and then the 41 bytes of parity
+- `ternary-screened`: the data strands of `ternary` as they are, with no choice.
+  They have no base twice in a row, and with primers 38.6 to 60.4% G and C in
+  755,712 strands of five kinds of file, 31 of them outside 40 to 60%. That is
+  well within what both vendors take, and a choice would add 4 bases to each. A
+  parity strand is the choice and then the 41 bytes of parity
   over whole data strands at two bits a base, 168 bases. It has no number of its
   own ([how it is told](#files-from-reads-alone)).
 - The keystream's byte `i` for strand `n` and choice `c` is byte `i % 8`, low

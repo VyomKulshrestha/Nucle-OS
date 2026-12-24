@@ -23,7 +23,7 @@ use crate::state::{PersistedState, StateToSave};
 use nucle_codec::base::{DnaCodec, DnaStrand, StrandCollection};
 use nucle_codec::fountain::{FountainCodec, FountainConfig};
 use nucle_codec::ternary::{TernaryCodec, TernaryConfig};
-use nucle_codec::screened::{ScreenedTernary, ScreenedYinYang};
+use nucle_codec::screened::{outside_practice, ScreenedTernary, ScreenedYinYang};
 use nucle_codec::yinyang::{YinYangCodec, YinYangConfig};
 use nucle_ecc::hedges_strands::{hedges_codec, hedges_decode_rows, hedges_parity_strands, hedges_rebuild_data_strands, hedges_rows};
 use nucle_ecc::reed_solomon::{ReedSolomon, RsConfig};
@@ -1028,6 +1028,17 @@ impl NucleOS {
                 outcomes.wrong * 100.0
             )
         })
+    }
+
+    /// The strands of a file in a screened codec that none of the ways to write
+    /// them brought within what published pools kept to
+    /// ([`outside_practice`]), named as an order names them: `d3` is the fourth
+    /// data strand, and of a file with four `p4` is the first of parity.
+    pub fn strands_outside_practice(&self, filename: &str) -> Vec<String> {
+        let Some(file) = self.catalog.get_by_name(filename) else { return Vec::new() };
+        let Some(screened) = CodecKind::from_codec_name(&file.codec).and_then(Screened::of) else { return Vec::new() };
+        let strands = self.pool.get_file_strands(&file.file_id).into_iter().filter(|entry| screened.is_chosen(entry.is_parity) && outside_practice(entry.strand.bases()) > 0);
+        strands.map(|entry| format!("{}{}", if entry.is_parity { 'p' } else { 'd' }, entry.strand_index)).collect()
     }
 
     /// Sets the words a file can be found by, in place of the ones it has.

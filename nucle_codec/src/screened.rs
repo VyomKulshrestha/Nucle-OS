@@ -61,6 +61,16 @@ fn keyed(bytes: &[u8], strand: usize, choice: usize) -> Vec<u8> {
     bytes.chunks(8).enumerate().flat_map(|(i, bytes)| bytes.iter().zip(word(i)).map(|(byte, key)| byte ^ key).collect::<Vec<u8>>()).collect()
 }
 
+/// How many bases a strand, as it will be made, is outside what published pools
+/// kept to: too many or too few of G and C for 40 to 60%, and more than four of
+/// one base in a row. 0 is within.
+pub fn outside_practice(whole: &[Nucleotide]) -> usize {
+    let gc = whole.iter().filter(|base| base.is_gc()).count();
+    let (least, most) = ((2 * whole.len()).div_ceil(5), 3 * whole.len() / 5);
+    let longest_run = whole.chunk_by(|a, b| a == b).map(<[Nucleotide]>::len).max().unwrap_or(0);
+    least.saturating_sub(gc) + gc.saturating_sub(most) + longest_run.saturating_sub(4)
+}
+
 /// What strands stand between once they are made: a file's primers.
 #[derive(Debug, Clone, Default)]
 struct Between {
@@ -71,12 +81,16 @@ struct Between {
 impl Between {
     /// The best strand of those `write` gives for each choice. `place` says
     /// which is looked at first and so kept among equals.
+    ///
+    /// None may be within. A way fails for 38.5% of strands. By what each way
+    /// fails under each of 256 primer pairs, all 16 do for one strand in 10
+    /// million: once in 160 files of 65,536 strands. Then the nearest is kept,
+    /// and `NucleOS::strands_outside_practice` names it.
     fn best(&self, place: usize, write: impl Fn(usize) -> Vec<Nucleotide>) -> DnaStrand {
         let runs = |bases: &[Nucleotide], of: usize| bases.chunk_by(|a, b| a == b).filter(|run| run.len() >= of).count();
         let trouble = |strand: &Vec<Nucleotide>| {
             let whole = [&self.before, strand, &self.after].map(Vec::as_slice).concat();
-            let gc = 100.0 * whole.iter().filter(|base| base.is_gc()).count() as f64 / whole.len() as f64;
-            (!(40.0..=60.0).contains(&gc) || runs(&whole, 5) > 0, runs(strand, 4), runs(strand, 3))
+            (outside_practice(&whole), runs(strand, 4), runs(strand, 3))
         };
         let best = (0..CHOICES).map(|tried| write((place + tried) % CHOICES)).min_by_key(trouble);
         DnaStrand::new(best.unwrap_or_default())
@@ -337,6 +351,26 @@ mod tests {
             assert!((0.4..=0.6).contains(&whole.gc_content()), "{whole}");
             assert!(whole.bases().chunk_by(|a, b| a == b).all(|run| run.len() <= 4), "{whole}");
         }
+    }
+
+    /// With primers that no strand can make up for, the nearest is written.
+    #[test]
+    fn a_strand_that_cannot_be_within_is_the_nearest_and_reads_back() {
+        let g = DnaStrand::from_str(&"G".repeat(20)).unwrap();
+        let codec = ScreenedYinYang::between(&g, &g);
+        let file = random(5, 100);
+        let encoded = codec.encode(&file).unwrap();
+        for (number, strand) in encoded.strands.iter().enumerate() {
+            let outside = |strand: &DnaStrand| outside_practice(&[g.bases(), strand.bases(), g.bases()].concat());
+            let row = &ScreenedYinYang::rows(&file).unwrap()[number];
+            let ways = ScreenedYinYang::starts(number).map(|start| ScreenedYinYang::as_written(number, row, Some(&DnaStrand::new(start))));
+            assert!(outside(strand) >= 16 && ways.map(|way| outside(&way)).min() == Some(outside(strand)));
+        }
+        assert_eq!(codec.decode(&encoded).unwrap(), file);
+        assert_eq!(outside_practice(DnaStrand::from_str("ACGTACGTAC").unwrap().bases()), 0);
+        assert_eq!(outside_practice(DnaStrand::from_str("AATTAACGCG").unwrap().bases()), 0);
+        assert_eq!(outside_practice(DnaStrand::from_str("AATTAACATG").unwrap().bases()), 2);
+        assert_eq!(outside_practice(DnaStrand::from_str("ACGAAAAACG").unwrap().bases()), 1);
     }
 
     #[test]

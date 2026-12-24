@@ -125,6 +125,34 @@ fn ordinary_files_pass_in_the_codecs_that_whiten_or_screen() {
     }
 }
 
+/// About one strand in 10 million is outside 40 to 60% GC, or has five of one
+/// base in a row, in all 16 ways it can be written. It was written in one of
+/// them without a word. The second strand of this file is one.
+#[test]
+fn a_strand_no_way_to_write_is_good_is_named() {
+    let dir = scratch("no_way");
+    let second = [
+        71, 126, 59, 176, 61, 105, 216, 66, 26, 52, 160, 68, 189, 133, 123, 243, 137, 19, 227, 121, 128, 182, 77, 109, 255, 85, 200, 180, 121, 88, 239, 182, 109, 149,
+    ];
+    let data = [&[0; 30][..], &second].concat();
+    let out = order(&dir, "YinYang", &data, &["--vendor", "idt", "--out", "order.csv"]);
+    let said = text(&out.stderr);
+    assert!(out.status.success() && said.contains("1 of ") && said.contains("expect fewer reads of them: cold_data.bin_d1"), "{said}");
+
+    let run = |args: &[&str]| {
+        let out = nucle().args(["--pool-dir", "pool"]).args(args).current_dir(&dir).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
+        text(&out.stderr)
+    };
+    let note = "1 strand(s) of 'data.bin' are outside 40-60% GC";
+    let said = run(&["store", "data.bin", "--codec", "yin-yang-screened"]);
+    assert!(said.contains(note) && said.contains("in the nearest: d1."), "{said}");
+    run(&["retrieve", "data.bin", "--output", "back.bin"]);
+    assert_eq!(std::fs::read(dir.join("back.bin")).unwrap(), data);
+    // Under other primers and in another codec it is a strand like any other.
+    assert!(!run(&["migrate", "data.bin", "--codec", "ternary-screened"]).contains("strand(s) of"));
+}
+
 /// No vendor gives a number for hairpins, so the 20 bases looked for are our
 /// own figure: such oligos are named and ordered.
 #[test]

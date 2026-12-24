@@ -199,7 +199,7 @@ pub struct OrderCheck {
     pub difficult: Vec<Difficult>,
     /// Oligos within the vendor's limits or not that have a run of 5 or a GC
     /// content outside 40-60%, which published storage pools avoided.
-    pub beyond_practice: usize,
+    pub beyond_practice: Vec<String>,
 }
 
 /// Checks `oligos` against `vendor`'s limits: oligo lengths, plain
@@ -255,7 +255,7 @@ pub fn check(vendor: Vendor, oligos: &[Oligo]) -> OrderCheck {
             .map(|o| Difficult { oligo: o.name.clone(), reasons: vendor.difficulties(&o.sequence) })
             .filter(|d| !d.reasons.is_empty())
             .collect(),
-        beyond_practice: oligos.iter().filter(|o| beyond_storage_practice(&o.sequence)).count(),
+        beyond_practice: oligos.iter().filter(|o| beyond_storage_practice(&o.sequence)).map(|o| o.name.clone()).collect(),
     }
 }
 
@@ -500,7 +500,7 @@ mod tests {
         let report = check(Vendor::Twist, &order);
         assert!(report.problems.is_empty(), "{:?}", report.problems);
         assert_eq!(report.difficult.iter().map(|d| d.oligo.as_str()).collect::<Vec<_>>(), ["low"]);
-        assert_eq!(report.beyond_practice, 1);
+        assert_eq!(report.beyond_practice.len(), 1);
     }
 
     #[test]

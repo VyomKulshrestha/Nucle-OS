@@ -46,6 +46,12 @@ impl Screened {
         }
     }
 
+    /// Whether a strand is written in the best of several ways. The data strands
+    /// of ternary are not, and few of them are outside 40 to 60% GC.
+    pub fn is_chosen(self, is_parity: bool) -> bool {
+        self == Self::YinYang || is_parity
+    }
+
     /// Whether the strands of a file of `size` bytes can be numbered, those of
     /// its parity too, or why not.
     pub fn fits(self, size: usize, redundancy: usize) -> Result<(), String> {

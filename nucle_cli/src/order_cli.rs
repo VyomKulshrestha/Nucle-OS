@@ -181,10 +181,12 @@ pub fn review(made: &mut Made, vendor: Vendor, allow_difficult: bool, notes: &mu
             named(&report.folding)
         ));
     }
-    if report.beyond_practice > 0 {
+    if !report.beyond_practice.is_empty() {
         notes.push(format!(
-            "{} of {} oligos have 5 or more of one base in a row or a GC content outside 40-60%, which published DNA-storage pools avoided; expect fewer reads of them",
-            report.beyond_practice, report.oligos
+            "{} of {} oligos have 5 or more of one base in a row or a GC content outside 40-60%, which published DNA-storage pools avoided; expect fewer reads of them: {}",
+            report.beyond_practice.len(),
+            report.oligos,
+            named(&report.beyond_practice)
         ));
     }
     Ok(report)
@@ -322,7 +324,7 @@ impl Order {
                     "over_limits": report.difficult.iter().map(|d| serde_json::json!({ "oligo": format!("{}{OVER_LIMITS}", d.oligo), "reasons": d.reasons })).collect::<Vec<_>>(),
                     "copies": report.copies,
                     "folding": report.folding,
-                    "beyond_storage_practice": report.beyond_practice,
+                    "beyond_storage_practice": report.beyond_practice.len(),
                     "notes": notes,
                     "oligos": report.oligos,
                     "shortest": report.shortest,

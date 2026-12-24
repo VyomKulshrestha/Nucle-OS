@@ -271,8 +271,10 @@ strands are HEDGES strands.
 
 ### Which codec to order in
 
-Every strand of these three is within the limits, whatever the file holds. They
-differ in how much DNA a file takes and in how many reads it needs.
+Every strand of these three is within both vendors' limits, whatever the file
+holds. In the stricter 40 to 60% GC and runs of 4, one ternary data strand in
+25,000 is not, by a percent or two, nor is one `yin-yang-screened` strand in 10
+million, which `nucle store` names. The codecs differ in how much DNA a file takes and in how many reads it needs.
 
 | Codec | Bits per base, with primers and 16 parity strands to a full stripe | Bases to a strand, with primers |
 |---|---:|---:|

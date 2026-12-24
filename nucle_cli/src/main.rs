@@ -1171,10 +1171,11 @@ fn cmd_store(
     let plan = channel.map(|channel| channel.plan(&data, codec_kind, codec, redundancy));
     let redundancy = redundancy.or(plan.map(|plan| plan.parity)).unwrap_or(2);
 
-    let (result, status) = change_pool(pool, "Store failed", "nothing was stored", |os| {
+    let (result, status, outside) = change_pool(pool, "Store failed", "nothing was stored", |os| {
         let result = os.dna_write_with_codec(filename, &data, redundancy, codec_kind)?;
-        Ok((result, os.dna_stat()))
+        Ok((result, os.dna_stat(), os.strands_outside_practice(filename)))
     });
+    note_strands_outside_practice(filename, &outside);
     if json {
         let mut value = serde_json::to_value(&result).unwrap();
         if let Some(plan) = plan {
@@ -1338,6 +1339,18 @@ fn cmd_delete(name: &str, confirm: bool, pool: &PoolAt, json: bool) {
     }
 }
 
+/// Says so if a file that was to be in strands a vendor can make has some that
+/// could not be.
+fn note_strands_outside_practice(name: &str, strands: &[String]) {
+    if !strands.is_empty() {
+        eprintln!(
+            "Note: {} strand(s) of '{name}' are outside 40-60% GC or have a base more than 4 times in a row in every way to write them, and are in the nearest: {}. `nucle hardware order` holds each to the vendor's own limits.",
+            strands.len(),
+            strands.join(", ")
+        );
+    }
+}
+
 fn cmd_migrate(
     name: &str,
     redundancy: Option<usize>,
@@ -1346,7 +1359,7 @@ fn cmd_migrate(
     pool: &PoolAt,
     json: bool,
 ) {
-    let (manifest, plan) = change_pool(pool, "Migration failed", "nothing was migrated", |os| {
+    let (manifest, plan, outside) = change_pool(pool, "Migration failed", "nothing was migrated", |os| {
         // Plan from the file's own bytes under the codec it will be written
         // with: the new one if given, else the one it has now.
         let plan = match channel {
@@ -1361,8 +1374,10 @@ fn cmd_migrate(
             None => None,
         };
         let redundancy = redundancy.or(plan.map(|plan| plan.parity));
-        Ok((nucle_vfs::migrate::migrate_object(os, name, redundancy, codec)?, plan))
+        let manifest = nucle_vfs::migrate::migrate_object(os, name, redundancy, codec)?;
+        Ok((manifest, plan, os.strands_outside_practice(name)))
     });
+    note_strands_outside_practice(name, &outside);
     if json {
         let mut value = serde_json::to_value(&manifest).unwrap();
         if let Some(plan) = plan {
