@@ -262,6 +262,11 @@ reported effect, and no fault was recorded. It runs two sets of programs:
   - values bound from a `match`, a `?` or another name and then put to use by
     their type: an enum matched again, a `Result` unwrapped again, a closure
     called, a pool stored into or deleted from;
+  - closures that a call gives, by itself or in an `Ok`, passed on from there,
+    taken out by `?`, put into another `Ok`, an arm or an enum, with a ceiling
+    or none on the type at each end, and an `Err` where such an `Ok` could be;
+  - functions of any pool whose closures' types name its profile, one taking
+    the pool, under a ceiling or none, and one giving it back;
   - a store and a delete in the arms of a `match` whose pool is a parameter,
     called with a declared pool, a simulated one, or one declared in the body
     of a function, where only the run finds that it holds no files;

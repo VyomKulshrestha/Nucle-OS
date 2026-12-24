@@ -243,7 +243,8 @@ over the same trees with a map for the variables and a map for the pools,
 says what the source means. The two must agree on every store and delete in
 order, on whether the run fails, and on each stored file's bytes, version,
 parity and noise. The programs mix statements, functions of every return
-type, closures, `if`, the three `for`s, pipelines, simulated stores and `?`,
+type, closures, also out of an `Ok` or a call, `if`, the three `for`s,
+pipelines, simulated stores and `?`,
 and reuse names on purpose: variables, parameters and loop variables are
 called what files on disk and declared pools are called, and closures,
 parameters, patterns and loop variables what functions and other closures

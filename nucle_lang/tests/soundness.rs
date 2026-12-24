@@ -223,6 +223,8 @@ struct Gen {
     makers: Vec<String>,
     /// Functions taking a pool: generic over its profile, or `Pool<Illumina>`.
     generic_fns: Vec<String>,
+    /// Functions of any pool whose closures' types name its profile.
+    keeps: Vec<String>,
     /// Functions that call themselves until the call-depth limit stops them.
     recursive_fns: Vec<String>,
     /// Names `let`-bound in the block being written, which it cannot bind
@@ -266,6 +268,7 @@ impl Gen {
             hofs: vec![],
             makers: vec![],
             generic_fns: vec![],
+            keeps: vec![],
             recursive_fns: vec![],
             bound: vec![],
         }
@@ -620,7 +623,7 @@ impl Gen {
     fn statement(&mut self, indent: &str, in_result_fn: bool, result_vars: &mut Vec<String>) -> String {
         loop {
             let (file, pool) = (self.file(), self.pool());
-            match self.rng.gen_range(0..38) {
+            match self.rng.gen_range(0..42) {
                 0 | 1 => return format!("{indent}store {file} into {pool}\n"),
                 2 => return format!("{indent}simulate store {file} into {pool}\n"),
                 3 | 4 => {
@@ -795,6 +798,12 @@ impl Gen {
                 }
                 34 | 35 => return self.nested_loops(indent),
                 36 | 37 => return self.bound_from(indent, in_result_fn),
+                38..=40 => return self.closure_through_values(indent, in_result_fn),
+                41 if !self.keeps.is_empty() => {
+                    let f = self.pick(&self.keeps.clone()).to_string();
+                    let ((pool, profile), v) = (if self.chance(0.5) { ("p0", "Illumina") } else { ("p1", "Twist") }, self.name("kept"));
+                    return format!("{indent}let {v}: Pool<{profile}> = {f}({pool})\n");
+                }
                 33 => {
                     if let Some(statement) = self.hides_a_delete(indent) {
                         return statement;
@@ -863,7 +872,8 @@ impl Gen {
 
     fn function_text(&mut self) -> String {
         let mut result_vars = Vec::new();
-        match self.rng.gen_range(0..9) {
+        match self.rng.gen_range(0..10) {
+            9 => self.keep_text(),
             8 if !self.hofs.is_empty() => {
                 // A parameter without a ceiling, forwarded to another
                 // higher-order function, by name or inside a closure.
@@ -964,6 +974,103 @@ impl Gen {
                 format!("fn {name}({action}: Fn() -> Void{}) returns Void {{\n    let {v}: Void = {action}()\n}}\n", ceiling.suffix())
             }
         }
+    }
+
+    /// A closure that comes from a call, or goes into a `Result` or an enum,
+    /// and is called where it comes out. Each type on the way may name a
+    /// ceiling: one that fits the closure, now and then one that does not, or
+    /// another than the type before it has.
+    fn closure_through_values(&mut self, indent: &str, in_result_fn: bool) -> String {
+        let mut effects = BodyEffects::default();
+        let inner = format!("{indent}    ");
+        let literal = self.closure_literal(Ceiling::None, &inner, &mut effects);
+        let ceiling = self.closure_ceiling(&effects);
+        let through = ceiling.suffix();
+        // Mostly what it has already, so that enough of them are taken.
+        let slot = if self.chance(0.8) { ceiling } else { self.closure_ceiling(&effects) };
+        let into = slot.suffix();
+        let (make, made, v) = (self.name("gives"), self.name("made"), self.name("done"));
+        // A closure that gives it back, by itself or as an `Ok`.
+        let gives = format!("{indent}let {make}: Fn() -> Fn() -> Void{through} = fn() -> Fn() -> Void{through} {{\n{inner}let {made}: Fn() -> Void{through} = {literal}\n{indent}}}\n");
+        let may_give = format!(
+            "{indent}let {make}: Fn() -> Result<Fn() -> Void{through}, Str> = fn() -> Result<Fn() -> Void{through}, Str> {{\n{inner}let {made}: Result<Fn() -> Void{through}, Str> = Ok({literal})\n{indent}}}\n"
+        );
+        let hof = self.some_hof().unwrap_or_else(|| match slot {
+            Ceiling::None => "calls_it".to_string(),
+            Ceiling::Hardware => "calls_it_held".to_string(),
+            Ceiling::PhysicalKey => "calls_it_keyed".to_string(),
+        });
+        let opens = match slot {
+            Ceiling::None => "opens",
+            Ceiling::Hardware => "opens_held",
+            Ceiling::PhysicalKey => "opens_keyed",
+        };
+        let variant = match slot {
+            Ceiling::None => "Free",
+            Ceiling::Hardware => "Held",
+            Ceiling::PhysicalKey => "Keyed",
+        };
+        match self.rng.gen_range(0..8) {
+            // As an argument, straight from the call.
+            0 => format!("{gives}{indent}let {v}: Void = {hof}({make}())\n"),
+            1 if in_result_fn => format!("{may_give}{indent}let {v}: Void = {hof}({make}()?)\n"),
+            // Out by `?`, and called by the name it got.
+            2 | 3 if in_result_fn => {
+                let step = self.closure_name("step");
+                let call = if self.chance(0.3) { format!("{hof}({step})") } else { format!("{step}()") };
+                format!("{may_give}{indent}let {step}: Fn() -> Void{through} = {make}()?\n{indent}let {v}: Void = {call}\n")
+            }
+            // Into an `Ok`: written there, from a call, or in an arm.
+            4 => format!("{indent}let {v}: Void = {opens}(Ok({literal}))\n"),
+            5 => {
+                let (r, side) = (self.name("may"), self.name("job"));
+                let otherwise = if self.chance(0.5) { "Err(\"none\")".to_string() } else { format!("Ok({make}())") };
+                format!(
+                    "{gives}{indent}let {side}: Job = {}\n{indent}let {r}: Result<Fn() -> Void{into}, Str> = match {side} {{\n{inner}Keep => Ok({make}()),\n{inner}Wipe(why) => {otherwise},\n{indent}}}\n{indent}let {v}: Void = {opens}({r})\n",
+                    if self.chance(0.7) { "Job::Keep" } else { "Job::Wipe(\"x\")" }
+                )
+            }
+            // A `Result` without a closure in it.
+            6 => {
+                let r = self.name("none");
+                format!("{indent}let {r}: Result<Fn() -> Void{into}, Str> = Err(\"none\")\n{indent}let {v}: Void = {opens}({r})\n")
+            }
+            // Into an enum whose payload has a ceiling.
+            _ => {
+                let t = self.name("carried");
+                let step = self.hiding_name("step");
+                format!(
+                    "{gives}{indent}let {t}: Carried = Carried::{variant}({make}())\n{indent}let {v}: Void = match {t} {{\n{inner}Free({step}) => {step}(),\n{inner}Held({step}) => {step}(),\n{inner}Keyed({step}) => {step}(),\n{indent}}}\n"
+                )
+            }
+        }
+    }
+
+    /// A function of any pool that gives its own back out of a closure, with
+    /// another that works on it, under a ceiling or none. Their types name the
+    /// function's `P`.
+    fn keep_text(&mut self) -> String {
+        let (name, file) = (self.name("keep"), self.file());
+        let mut effects = BodyEffects::default();
+        let mut body = String::new();
+        if self.chance(0.7) {
+            body.push_str(&format!("        store {file} into s\n"));
+            effects.stores = true;
+        }
+        if self.chance(0.4) {
+            let confirm = self.delete_confirm();
+            body.push_str(&format!("        delete {file} from s{confirm}\n"));
+            effects.deletes = true;
+        }
+        let ceiling = self.closure_ceiling(&effects).suffix();
+        self.keeps.push(name.clone());
+        format!(
+            "fn {name}<P>(q: Pool<P>) returns Pool<P> {{\n\
+             \x20   let act: Fn(Pool<P>) -> Void{ceiling} = fn(s: Pool<P>) -> Void {{\n{body}    }}\n\
+             \x20   let did: Void = act(q)\n\
+             \x20   let back: Fn() -> Pool<P> = fn() -> Pool<P> {{ let r: Pool<P> = q }}\n\
+             \x20   let out: Pool<P> = back()\n}}\n"
+        )
     }
 
     /// A `let` whose value comes out of a `match`, a `?` or another name, and
@@ -1145,6 +1252,7 @@ impl Gen {
             "import { archive_with_guarantee, medical_archive, illumina_recovery } from \"nuclescript/presets\"\n\
              enum Job {\n    Keep,\n    Wipe(Str),\n}\n\
              enum Task {\n    Run(Fn() -> Void),\n}\n\
+             enum Carried {\n    Free(Fn() -> Void),\n    Held(Fn() -> Void confirm hardware),\n    Keyed(Fn() -> Void confirm physical_key),\n}\n\
              pool p0: DnaPool { codec: Ternary, redundancy: 2x, profile: Illumina }\npool p1: DnaPool { codec: Ternary, redundancy: 2x, profile: Twist }\n\
              pool p2: DnaPool { codec: Ternary, redundancy: 3x, profile: Twist, storage: encapsulated at 4C }\n\
              let noisy: Pool<Illumina, 0.35%> = simulate p0 under Illumina\n\
@@ -1163,6 +1271,13 @@ impl Gen {
              fn hands_a_delete(g: Fn(Fn() -> Void) -> Void) returns Void {\n    let wipe: Fn() -> Void = fn() -> Void {\n        delete \"f0.txt\" from p0 confirm physical_key\n    }\n    let done: Void = g(wipe)\n}\n\
              fn hands_a_delete_held(g: Fn(Fn() -> Void) -> Void confirm hardware) returns Void {\n    let wipe: Fn() -> Void = fn() -> Void {\n        delete \"f0.txt\" from p0 confirm physical_key\n    }\n    let done: Void = g(wipe)\n}\n",
         );
+        for (name, ceiling) in [("", Ceiling::None), ("_held", Ceiling::Hardware), ("_keyed", Ceiling::PhysicalKey)] {
+            let ceiling = ceiling.suffix();
+            out.push_str(&format!(
+                "fn calls_it{name}(action: Fn() -> Void{ceiling}) returns Void {{\n    let done: Void = action()\n}}\n\
+                 fn opens{name}(r: Result<Fn() -> Void{ceiling}, Str>) returns Void {{\n    let done: Void = match r {{\n        Ok(step) => step(),\n        Err(why) => quiet(),\n    }}\n}}\n"
+            ));
+        }
         for pool in ["p0", "p1"] {
             for file in 0..4 {
                 out.push_str(&format!("store \"f{file}.txt\" into {pool}\n"));

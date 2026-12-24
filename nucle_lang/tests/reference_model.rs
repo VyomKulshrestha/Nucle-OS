@@ -17,8 +17,10 @@
 //! files on disk and with declared pools. Closures, parameters, patterns and
 //! loop variables also take the names of functions and of one another, with
 //! calls through them before and after; closures are returned from closures,
+//! by themselves or in an `Ok` that a `?` or a `match` takes them out of,
 //! carried by an enum, looped over, and written inside a call that is itself
-//! an argument; and functions are declared where nothing can call them. All
+//! an argument, or that gives the closure to pass on; and functions are
+//! declared where nothing can call them. All
 //! of the programs are valid, so the checker must accept every one.
 //!
 //! `NSL_MODEL_PROGRAMS` runs more of them than CI's 150.
@@ -116,11 +118,12 @@ enum Stmt {
     ForPools { var: String, pools: Vec<String>, body: Vec<Stmt> },
     ForFilesOf { var: String, pool: String, body: Vec<Stmt> },
     Call { to: String, args: Vec<Arg>, returns: Ret, how: As },
-    /// `note(note(apply(fn() -> Void { ... })))`: runs the closure once.
-    CallNoted(String, Vec<Stmt>),
+    /// `note(note(apply(fn() -> Void { ... })))`: runs the closure once,
+    /// however it gets there.
+    CallNoted(String, Passed, Vec<Stmt>),
     /// A closure that returns another, and what it returned under a name:
     /// the two names, then the body.
-    LetReturned(String, String, Vec<Stmt>),
+    LetReturned(String, String, Returned, Vec<Stmt>),
     /// A loop over closures.
     ForClosures { var: String, items: Vec<String>, body: Vec<Stmt> },
     /// A `match` on an enum carrying something or nothing, whose pattern has
@@ -128,6 +131,26 @@ enum Stmt {
     TakeOut { task: String, carries: Carried, pattern: String, call: String },
     /// A function declared in a block, where nothing can call it.
     Uncallable { name: String, looped: bool },
+}
+
+/// How a closure is handed to the function that runs it.
+#[derive(Clone, Copy, Debug)]
+enum Passed {
+    Written,
+    /// `apply(given(...))`, where `given` returns what it is passed.
+    ByACall,
+    /// `opens(Ok(...))`.
+    InAnOk,
+}
+
+/// How a closure returns another.
+#[derive(Clone, Copy, Debug)]
+enum Returned {
+    ByItself,
+    /// In an `Ok`, which a `?` takes it out of.
+    Tried,
+    /// In an `Ok`, which a `match` does.
+    Matched,
 }
 
 /// What an enum value holds.
@@ -254,11 +277,25 @@ fn render(stmt: &Stmt, indent: usize, out: &mut String) {
                 _ => unreachable!("a call is always a let"),
             }
         }
-        Stmt::CallNoted(name, body) => format!("let {name}: Void = note(note(apply(fn() -> Void {})))", block(body, indent)),
-        Stmt::LetReturned(maker, name, body) => format!(
-            "let {maker}: Fn() -> Fn() -> Void = fn() -> Fn() -> Void {{\n{pad}    let {maker}_{name}: Fn() -> Void = fn() -> Void {}\n{pad}}}\n{pad}let {name}: Fn() -> Void = {maker}()",
-            block(body, indent + 1)
-        ),
+        Stmt::CallNoted(name, passed, body) => {
+            let (before, after) = match passed {
+                Passed::Written => ("apply(", ")"),
+                Passed::ByACall => ("apply(given(", "))"),
+                Passed::InAnOk => ("opens(Ok(", "))"),
+            };
+            format!("let {name}: Void = note(note({before}fn() -> Void {}{after}))", block(body, indent))
+        }
+        Stmt::LetReturned(maker, name, returned, body) => {
+            let (ty, before, after, taken) = match returned {
+                Returned::ByItself => ("Fn() -> Void", "", "", format!("{maker}()")),
+                Returned::Tried => ("Result<Fn() -> Void, Str>", "Ok(", ")", format!("{maker}()?")),
+                Returned::Matched => ("Result<Fn() -> Void, Str>", "Ok(", ")", format!("match {maker}() {{ Ok(held) => held, Err(why) => idle() }}")),
+            };
+            format!(
+                "let {maker}: Fn() -> {ty} = fn() -> {ty} {{\n{pad}    let {maker}_{name}: {ty} = {before}fn() -> Void {}{after}\n{pad}}}\n{pad}let {name}: Fn() -> Void = {taken}",
+                block(body, indent + 1)
+            )
+        }
         Stmt::ForClosures { var, items, body } => format!("for {var} in [{}] {}", items.join(", "), block(body, indent)),
         Stmt::TakeOut { task, carries, pattern, call } => {
             let (value, arm) = match carries {
@@ -294,6 +331,8 @@ impl Program {
         out.push_str("let noisy: Pool<Illumina, 0.35%> = simulate hot under Illumina\n");
         out.push_str("enum Task {\n    Run(Fn() -> Void),\n    Take(Str),\n    Idle,\n}\n");
         out.push_str("fn quiet() returns Void { }\nfn note(r: Void) returns Void { }\nfn apply(k: Fn() -> Void) returns Void {\n    let done: Void = k()\n}\n");
+        out.push_str("fn given(k: Fn() -> Void) returns Fn() -> Void {\n    let same: Fn() -> Void = k\n}\nfn idle() returns Fn() -> Void {\n    let nothing: Fn() -> Void = fn() -> Void { }\n}\n");
+        out.push_str("fn opens(r: Result<Fn() -> Void, Str>) returns Void {\n    let done: Void = match r { Ok(k) => k(), Err(why) => quiet() }\n}\n");
         for f in &self.functions {
             let returns = match f.returns {
                 Ret::Void => "Void",
@@ -544,12 +583,12 @@ impl<'a> Model<'a> {
                         self.run(body, &mut inner)?;
                     }
                 }
-                Stmt::CallNoted(name, body) => {
+                Stmt::CallNoted(name, _, body) => {
                     self.run(body, &mut env.clone())?;
                     last = Val::Nothing;
                     set(env, name, Val::Nothing);
                 }
-                Stmt::LetReturned(maker, name, body) => {
+                Stmt::LetReturned(maker, name, _, body) => {
                     let captured = env.clone();
                     set(env, maker, Val::Nothing);
                     set(env, name, Val::Closure(Rc::new((Vec::new(), body.clone(), captured))));
@@ -919,6 +958,10 @@ impl Gen {
         scope.lets.push(name.to_string());
     }
 
+    fn passed(&mut self) -> Passed {
+        self.pick(&[Passed::Written, Passed::ByACall, Passed::InAnOk])
+    }
+
     /// Loops over lists inside one another, each variable often called what
     /// an item of a loop around it is, and at the bottom a closure that uses
     /// them. An item means what it means where its list is.
@@ -926,7 +969,7 @@ impl Gen {
         if levels == 0 {
             let mut inner = scope.closure(None);
             let body = (0..2).map(|_| self.statement(&mut inner, 3)).collect();
-            return Stmt::CallNoted(self.name("done"), body);
+            return Stmt::CallNoted(self.name("done"), self.passed(), body);
         }
         let ready: Vec<String> = scope.closures.iter().filter(|(_, p)| p.is_empty()).map(|(n, _)| n.clone()).collect();
         let mut inner = Scope { lets: Vec::new(), ..scope.block() };
@@ -1050,7 +1093,7 @@ impl Gen {
                     return Stmt::ForFilesOf { var, pool, body: self.block(&mut inner, depth + 1) };
                 }
                 26 | 27 if depth < 3 => {
-                    return Stmt::CallNoted(self.name("done"), self.block(&mut scope.closure(None), depth + 1));
+                    return Stmt::CallNoted(self.name("done"), self.passed(), self.block(&mut scope.closure(None), depth + 1));
                 }
                 28 | 29 if depth < 3 => {
                     let maker = self.closure_name("maker", scope);
@@ -1061,7 +1104,12 @@ impl Gen {
                     scope.lets.push(maker.clone());
                     let name = self.closure_name("step", scope);
                     Self::bind_closure(scope, &name, Vec::new());
-                    return Stmt::LetReturned(maker, name, body);
+                    let returned = match self.rng.gen_range(0..3) {
+                        0 => Returned::ByItself,
+                        1 if scope.in_result => Returned::Tried,
+                        _ => Returned::Matched,
+                    };
+                    return Stmt::LetReturned(maker, name, returned, body);
                 }
                 30 | 31 if depth < 3 => {
                     let ready: Vec<String> = scope.closures.iter().filter(|(_, p)| p.is_empty()).map(|(n, _)| n.clone()).collect();
@@ -1322,9 +1370,9 @@ fn smaller_bodies(body: &[Stmt]) -> Vec<Vec<Stmt>> {
                     put(vec![Stmt::If { condition, holds: *holds, then: then.clone(), otherwise }]);
                 }
             }
-            Stmt::CallNoted(name, inner) => smaller_bodies(inner).into_iter().for_each(|b| put(vec![Stmt::CallNoted(name.clone(), b)])),
-            Stmt::LetReturned(maker, name, inner) => {
-                smaller_bodies(inner).into_iter().for_each(|b| put(vec![Stmt::LetReturned(maker.clone(), name.clone(), b)]));
+            Stmt::CallNoted(name, passed, inner) => smaller_bodies(inner).into_iter().for_each(|b| put(vec![Stmt::CallNoted(name.clone(), *passed, b)])),
+            Stmt::LetReturned(maker, name, returned, inner) => {
+                smaller_bodies(inner).into_iter().for_each(|b| put(vec![Stmt::LetReturned(maker.clone(), name.clone(), *returned, b)]));
             }
             Stmt::ForClosures { var, items, body } => {
                 smaller_bodies(body).into_iter().for_each(|body| put(vec![Stmt::ForClosures { var: var.clone(), items: items.clone(), body }]));
