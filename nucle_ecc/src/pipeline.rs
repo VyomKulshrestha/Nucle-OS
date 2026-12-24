@@ -48,6 +48,8 @@ impl Default for PipelineConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(from = "SavedManifest")]
 pub struct RecoveryManifest {
+    /// Errors per base of the reads, counted against the strands they were
+    /// corrected to.
     pub observed_error_rate: f64,
     pub consensus_method: String,
     pub sequencing_profile: String,

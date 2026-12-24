@@ -35,6 +35,31 @@ fn a_parity_strand_does_not_share_the_luck_of_a_data_strand() {
     assert_ne!(of_data, of_parity);
 }
 
+/// The error rate a read reports is counted from the reads. It used to be
+/// the sequencer's nominal rate: 7% for Nanopore whatever came out, and 0
+/// here, where the errors come from the synthesis.
+#[test]
+fn the_observed_error_rate_is_what_the_reads_have() {
+    let observed = |config: SimulationConfig| {
+        let data = random_bytes(600, 3);
+        let mut os = NucleOS::new(10).with_noise(config);
+        os.dna_write_with_codec("f", &data, 12, CodecKind::Ternary).unwrap();
+        assert_eq!(os.dna_read("f").unwrap(), data);
+        let file = os.catalog.get_by_name("f").unwrap();
+        file.manifest.as_ref().unwrap().recovery_manifest.as_ref().unwrap().observed_error_rate
+    };
+    let made_badly = SimulationConfig {
+        synthesis_profile: HardwareProfile::ColumnSynthesis,
+        sequencing_profile: HardwareProfile::Pristine,
+        ..SimulationConfig::realistic(HardwareProfile::ColumnSynthesis, 12, 5)
+    };
+    let from_synthesis = observed(made_badly);
+    assert!((0.006..0.012).contains(&from_synthesis), "{from_synthesis}");
+    let nanopore = observed(SimulationConfig::realistic(HardwareProfile::OxfordNanopore, 12, 5));
+    assert!((0.05..0.065).contains(&nanopore), "{nanopore}");
+    assert_eq!(observed(SimulationConfig::pristine().with_coverage(3)), 0.0);
+}
+
 /// A file written through the channel says which one it was, and a manifest
 /// from before there were two says the older one.
 #[test]

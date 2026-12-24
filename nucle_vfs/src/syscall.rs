@@ -28,6 +28,7 @@ use nucle_codec::yinyang::{YinYangCodec, YinYangConfig};
 use nucle_ecc::hedges_strands::{hedges_codec, hedges_decode_rows, hedges_parity_strands, hedges_rebuild_data_strands, hedges_rows};
 use nucle_ecc::reed_solomon::{ReedSolomon, RsConfig};
 use nucle_ecc::parallel::parallel_map;
+use nucle_ecc::realdata::edit_distance;
 use nucle_ecc::pipeline::{
     pack_bases, retry_decode_within, Place, vote_groups_of_lengths, ObservedErrors, Recovered, RecoveryManifest, RetryLimit, Slot, StrandLayout, RETRY_WORK,
 };
@@ -190,6 +191,22 @@ fn simulate_with_provenance(
         .filter(|s| s.is_intact && !s.is_truncated)
         .map(|s| (s.sequence, s.source))
         .unzip()
+}
+
+/// Reads a [`observed_error_rate`] compares, at most.
+const READS_COMPARED: usize = 2_000;
+
+/// Errors per base of a file's reads: the substitutions, insertions and
+/// deletions between each read and the strand its group was corrected to,
+/// over the bases of those strands. Of a file with many reads, evenly spaced
+/// ones are compared.
+fn observed_error_rate(reads: &[Vec<DnaStrand>], corrected: &[Option<&DnaStrand>]) -> f64 {
+    let pairs: Vec<(&DnaStrand, &DnaStrand)> =
+        reads.iter().zip(corrected).filter_map(|(group, strand)| Some((group, (*strand)?))).flat_map(|(group, strand)| group.iter().map(move |read| (read, strand))).collect();
+    let compared: Vec<(&DnaStrand, &DnaStrand)> = pairs.iter().step_by(pairs.len().div_ceil(READS_COMPARED).max(1)).copied().collect();
+    let edits: usize = parallel_map(&compared, |(read, strand)| edit_distance(read.bases(), strand.bases())).iter().sum();
+    let bases: usize = compared.iter().map(|(_, strand)| strand.len()).sum();
+    if bases == 0 { 0.0 } else { edits as f64 / bases as f64 }
 }
 
 /// Bases of a data strand per Reed-Solomon symbol in files written now
@@ -1751,6 +1768,7 @@ impl NucleOS {
         // derived from the strands themselves rather than a profile estimate:
         // one arbitrary raw read of each against what came of it.
         let observed_errors = ObservedErrors::between(data_groups.iter().map(|group| group.first()), recovered.strands.iter().map(Option::as_deref));
+        let observed_error = observed_error_rate(&data_groups, &recovered.strands.iter().map(Option::as_deref).collect::<Vec<_>>());
 
         let recovered_strands_count = recovered.strands.iter().flatten().count();
         if recovered_strands_count == 0 {
@@ -1768,12 +1786,6 @@ impl NucleOS {
         let recovered_hash = Sha256::digest(&decoded)[..8].to_vec();
 
         let ecc_success = recovered_hash == dna_file.content_hash;
-        let observed_error = if self.simulate_noise {
-            let rates = self.noise_config.sequencing_profile.error_rates();
-            rates.substitution + rates.insertion + rates.deletion
-        } else {
-            0.0
-        };
         let seq_profile = if self.simulate_noise {
             self.noise_config.sequencing_profile.name().to_string()
         } else {
