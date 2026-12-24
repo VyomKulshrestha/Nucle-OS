@@ -136,6 +136,28 @@ fn a_pool_of_v0_1_98_opens_and_is_saved_in_less_space() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A pool in format 2 as the first release that wrote it saved it:
+/// `notes.txt` in two versions, one with Yin-Yang, a Fountain file and one
+/// with HEDGES. Every later release has to open it.
+#[test]
+fn a_pool_in_format_2_opens() {
+    let dir = scratch("format_2");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(STATE_FILE_NAME), include_bytes!("fixtures/state_format_2.json")).unwrap();
+    let mut os = open(&dir);
+    assert!(os.recovery_notice().is_none() && os.primers_used() == 4);
+    let files = [
+        ("notes.txt", 1, &b"the first version"[..]),
+        ("notes.txt", 2, b"the second version, a longer one"),
+        ("run.csv", 1, b"id,yield\n1,42\n2,43\n"),
+        ("data.bin", 1, b"sixteen bytes and a few more"),
+    ];
+    for (name, version, content) in files {
+        assert_eq!(os.dna_read_version(name, version).unwrap(), content, "{name}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A release after this one can change the format again. Its pool is an
 /// error, not a reason to open the older copy beside it.
 #[test]
@@ -155,6 +177,41 @@ fn a_pool_of_a_later_release_is_refused() {
     let err = NucleOS::open(&dir, 10).err().expect("a later format was opened");
     assert!(err.contains("format 3") && err.contains("update nucle"), "{err}");
     assert_eq!(fs::read_to_string(&state).unwrap(), later);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A state of another build that lacks a field this one needs. It is whole, so
+/// the older copy is no answer: it would hide the last save, and the next one
+/// would replace it.
+#[test]
+fn a_state_that_lacks_a_field_is_refused_and_left_as_it_is() {
+    let dir = scratch("field");
+    for name in ["a.txt", "b.txt"] {
+        let mut os = open(&dir);
+        os.dna_write(name, b"content", 2).unwrap();
+        os.persist(&dir).unwrap();
+    }
+    let state = dir.join(STATE_FILE_NAME);
+    let previous = fs::read(nucle_durable::previous_path(&state)).unwrap();
+    let good: serde_json::Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    let id = good["catalog"]["files"].as_object().unwrap().keys().next().unwrap().clone();
+    for (field, of) in [("catalog", ""), ("next_strand", ""), ("primer_index", "/catalog"), ("data_strand_count", &format!("/catalog/files/{id}")), ("codec", &format!("/catalog/files/{id}/manifest"))] {
+        let mut json = good.clone();
+        json.as_object_mut().unwrap().remove("sha256");
+        assert!(json.pointer_mut(of).unwrap().as_object_mut().unwrap().remove(field).is_some(), "{field}");
+        let json = json.to_string();
+        let sealed = nucle_durable::seal_with(json.len(), |out| out.write_all(json.as_bytes())).unwrap();
+        for (what, bytes) in [("sealed", sealed), ("with no checksum", json.into_bytes())] {
+            fs::write(&state, &bytes).unwrap();
+            let err = NucleOS::open(&dir, 10).err().unwrap_or_else(|| panic!("{field}, {what}: opened"));
+            assert!(err.contains(&format!("missing field `{field}`")) && err.contains("state.json.previous"), "{field}, {what}: {err}");
+            assert!(fs::read(&state).unwrap() == bytes && fs::read(nucle_durable::previous_path(&state)).unwrap() == previous, "{field}, {what}");
+        }
+    }
+    // Torn, it is damaged, whatever is missing in what is left.
+    let text = fs::read(&state).unwrap();
+    fs::write(&state, &text[..text.len() - 1]).unwrap();
+    assert!(NucleOS::open(&dir, 10).unwrap().recovery_notice().is_some());
     let _ = fs::remove_dir_all(&dir);
 }
 

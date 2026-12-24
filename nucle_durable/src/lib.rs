@@ -245,9 +245,23 @@ pub fn check_seal(bytes: &[u8]) -> Result<(), String> {
 pub enum Unusable {
     /// It is not what was written, so an older copy is better.
     Damaged(String),
-    /// It is whole, and not for this program: a later release wrote it. An
-    /// older copy would hide what that release saved.
-    Newer(String),
+    /// It is whole, and not for this program: a later release wrote it, or
+    /// another build. An older copy would hide what that one saved, and the
+    /// next save would replace it.
+    Foreign(String),
+}
+
+impl Unusable {
+    /// The same about a file that is known to be whole. Whatever is wrong with
+    /// it is then no damage.
+    pub fn in_a_whole_file(self) -> Self {
+        match self {
+            Self::Damaged(why) => Self::Foreign(format!(
+                "it matches its checksum, so it is what was saved, but not by a release like this one: {why}. Open it with the release that saved it, or a later one"
+            )),
+            foreign => foreign,
+        }
+    }
 }
 
 impl From<String> for Unusable {
@@ -282,11 +296,12 @@ impl<T> Loaded<T> {
 }
 
 /// Reads `path` with `parse`, or the previous copy when the current one is
-/// missing, fails its checksum or does not parse. `None` when there is
-/// neither. A file that fails its checksum and still parses is better than
-/// no file, so it is used when there is no good previous copy. An error
-/// reading a file that is there, such as a missing permission, and a file
-/// from a later release are errors and not a reason to use older data.
+/// missing, fails its checksum or, having none, does not parse. `None` when
+/// there is neither. A file that fails its checksum and still parses is better
+/// than no file, so it is used when there is no good previous copy. An error
+/// reading a file that is there, such as a missing permission, a file from a
+/// later release, and one that matches its checksum and does not parse are
+/// errors and not a reason to use older data.
 pub fn load<T>(path: &Path, parse: impl Fn(&[u8]) -> Result<T, Unusable>) -> Result<Option<Loaded<T>>, String> {
     let read = |path: &Path| -> Result<Option<Vec<u8>>, String> {
         match fs::read(path) {
@@ -295,22 +310,28 @@ pub fn load<T>(path: &Path, parse: impl Fn(&[u8]) -> Result<T, Unusable>) -> Res
             Err(e) => Err(format!("failed to read '{}': {e}", path.display())),
         }
     };
-    let whole = |bytes: &[u8]| check_seal(bytes).map_err(Unusable::Damaged).and_then(|()| parse(bytes));
-    let newer = |why: String| format!("'{}' cannot be used: {why}", path.display());
+    let whole = |bytes: &[u8]| {
+        check_seal(bytes).map_err(Unusable::Damaged)?;
+        parse(bytes).map_err(|why| if is_sealed(bytes) { why.in_a_whole_file() } else { why })
+    };
+    let previous = previous_path(path);
+    let foreign = |why: String| {
+        let kept = if previous.exists() { format!(". It stays as it is, and so does the copy of the save before, '{}'", previous.display()) } else { String::new() };
+        format!("'{}' cannot be used: {why}{kept}", path.display())
+    };
     let current = read(path)?;
     let why = match &current {
         Some(bytes) => match whole(bytes) {
             Ok(value) => return Ok(Some(Loaded { value, problem: None })),
-            Err(Unusable::Newer(why)) => return Err(newer(why)),
+            Err(Unusable::Foreign(why)) => return Err(foreign(why)),
             Err(Unusable::Damaged(why)) => format!("'{}' is damaged: {why}", path.display()),
         },
         None => format!("'{}' is missing", path.display()),
     };
-    let previous = previous_path(path);
     let older = match read(&previous)? {
         Some(bytes) => match whole(&bytes) {
             Ok(value) => return Ok(Some(Loaded { value, problem: Some(Problem::Previous(why)) })),
-            Err(Unusable::Damaged(older) | Unusable::Newer(older)) => {
+            Err(Unusable::Damaged(older) | Unusable::Foreign(older)) => {
                 format!("the previous copy '{}' cannot be used either: {older}", previous.display())
             }
         },
@@ -319,7 +340,7 @@ pub fn load<T>(path: &Path, parse: impl Fn(&[u8]) -> Result<T, Unusable>) -> Res
     match current.map(|bytes| parse(&bytes)) {
         None if !previous.exists() => Ok(None),
         Some(Ok(value)) => Ok(Some(Loaded { value, problem: Some(Problem::Unverified(why)) })),
-        Some(Err(Unusable::Newer(why))) => Err(newer(why)),
+        Some(Err(Unusable::Foreign(why))) => Err(foreign(why)),
         _ => Err(format!("{why}, and {older}")),
     }
 }
@@ -372,7 +393,7 @@ mod tests {
     fn text(bytes: &[u8]) -> Result<String, Unusable> {
         let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
         if text.contains("later") {
-            return Err(Unusable::Newer("a later release wrote it".into()));
+            return Err(Unusable::Foreign("a later release wrote it".into()));
         }
         if text.ends_with('}') { Ok(text.to_string()) } else { Err("cut short".to_string().into()) }
     }
@@ -464,6 +485,20 @@ mod tests {
             assert_eq!(loaded.current(), Current::Damaged);
         }
         fs::write(previous_path(&path), seal(ONE)).unwrap();
+        assert!(load(&path, text).unwrap().unwrap().value.contains("\"n\": 1"));
+    }
+
+    /// Its checksum says that it is what was written, so what is wrong with it
+    /// is not damage, and the older copy would hide a save.
+    #[test]
+    fn a_whole_file_that_does_not_read_is_not_a_reason_to_go_back() {
+        let path = scratch("whole").join("state.json");
+        save(&path, &seal(ONE), Current::Good).unwrap();
+        save(&path, &seal("{\n  \"n\": [2"), Current::Good).unwrap();
+        let err = load(&path, text).unwrap_err();
+        assert!(err.contains("matches its checksum") && err.contains("cut short") && err.contains("state.json.previous"), "{err}");
+        // One without a checksum can have been cut short.
+        fs::write(&path, "{\n  \"n\": [2").unwrap();
         assert!(load(&path, text).unwrap().unwrap().value.contains("\"n\": 1"));
     }
 

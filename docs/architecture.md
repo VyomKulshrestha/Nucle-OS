@@ -2253,6 +2253,15 @@ To go back to such a release, rename `state.json.previous`, which is in the old
 format until the second save. A format later than 2 is an error in this release
 and not damage: the older copy beside it is not opened.
 
+The number stands for the fields. Two builds that both wrote format 2 had one
+field that differed. Each took the other's pool for damaged, opened the save
+before, and its next save replaced the newer one. So a change of any field needs
+a new number: `the_fields_of_format_2_do_not_change` in `state.rs` compares the
+names and types in a saved state with a list. And a state that matches its
+checksum is what was saved, so if it does not read, that is an error, for a
+block-device image too. The file and its copy stay as they are. The same goes
+for a state without a checksum that is whole JSON and lacks a field.
+
 So an older release can share a pool with this one only while the pool is in
 format 1. What follows about older releases is for such pools.
 

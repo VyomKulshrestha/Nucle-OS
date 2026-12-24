@@ -230,8 +230,11 @@ fn read_state_with<T>(
     read: impl Fn(&[u8]) -> Result<T, nucle_durable::Unusable>,
 ) -> Result<Option<nucle_durable::Loaded<T>>, String> {
     nucle_durable::load(&pool_dir.join(STATE_FILE_NAME), |raw| {
-        let opened = dek.and_then(|dek| crate::crypto::decrypt_bytes(dek, raw).ok());
-        read(opened.as_deref().unwrap_or(raw))
+        match dek.and_then(|dek| crate::crypto::decrypt_bytes(dek, raw).ok()) {
+            // What decrypts is what was encrypted.
+            Some(opened) => read(&opened).map_err(nucle_durable::Unusable::in_a_whole_file),
+            None => read(raw),
+        }
     })
     .map_err(|e| format!("failed to read the pool's state: {e}"))
 }

@@ -58,7 +58,7 @@ pub(crate) fn check_version(bytes: &[u8]) -> Result<(), Unusable> {
     match format_version {
         TERNARY_BLOCKS | HEDGES_BLOCKS => Ok(()),
         0 => Err("unsupported image version 0".to_string().into()),
-        later => Err(Unusable::Newer(format!("it is a version {later} image, from a later release than this one, which reads up to version {HEDGES_BLOCKS}"))),
+        later => Err(Unusable::Foreign(format!("it is a version {later} image, from a later release than this one, which reads up to version {HEDGES_BLOCKS}"))),
     }
 }
 

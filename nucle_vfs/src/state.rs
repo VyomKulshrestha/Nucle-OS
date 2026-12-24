@@ -14,7 +14,11 @@
 //! for no format. But the first field they know is `version`, a number, and
 //! format 2 has a sentence there: they stop at it and print it. From now on
 //! [`read`] looks at `format` first, and a later one is an error
-//! ([`Unusable::Newer`]), not damage to go back from to an older copy.
+//! ([`Unusable::Foreign`]), not damage to go back from to an older copy.
+//!
+//! So the number stands for the fields. A release that adds one, drops one or
+//! gives one another type has to raise it, or releases with the same number
+//! would lose what they do not know. A test pins the fields of format 2.
 
 use crate::catalog::Catalog;
 use crate::pool::{DnaPool, PoolEntry};
@@ -157,14 +161,23 @@ fn first_format() -> u32 {
     1
 }
 
-fn does_not_parse(e: serde_json::Error) -> Unusable {
-    format!("it does not parse as pool state: {e}").into()
+/// Why a document is no state. A checksum says whether it is damaged
+/// ([`nucle_durable::load`]). Without one, a whole JSON document in which a
+/// field is missing is no damaged state either: a wrong byte or a lost end does
+/// not leave that.
+fn does_not_parse(json: &[u8], e: serde_json::Error) -> Unusable {
+    let why = format!("it does not parse as pool state: {e}");
+    let lacks_a_field = e.is_data() && e.to_string().starts_with("missing field");
+    if lacks_a_field && !nucle_durable::is_sealed(json) && serde_json::from_slice::<serde::de::IgnoredAny>(json).is_ok() {
+        return Unusable::Foreign(format!("{why}. Every pool has that field, so something other than a release of nucle saved this one"));
+    }
+    Unusable::Damaged(why)
 }
 
 /// Which save a state is, without its strands if that can be told: a document
 /// that matches its seal is what was written.
 pub(crate) fn read_version(json: &[u8]) -> Result<u64, Unusable> {
-    let header: Header = serde_json::from_slice(json).map_err(does_not_parse)?;
+    let header: Header = serde_json::from_slice(json).map_err(|e| does_not_parse(json, e))?;
     match (header.format, header.saves) {
         (FORMAT, Some(saves)) if nucle_durable::is_sealed(json) => Ok(saves),
         _ => read(json).map(|state| state.version),
@@ -173,12 +186,12 @@ pub(crate) fn read_version(json: &[u8]) -> Result<u64, Unusable> {
 
 /// Reads a state in any format there has been.
 pub(crate) fn read(json: &[u8]) -> Result<PersistedState, Unusable> {
-    let parse = does_not_parse;
+    let parse = |e| does_not_parse(json, e);
     match serde_json::from_slice::<Header>(json).map_err(parse)?.format {
         1 => Ok(serde_json::from_slice(json).map_err(parse)?),
         FORMAT => Ok(from_format_2(serde_json::from_slice(json).map_err(parse)?)?),
         0 => Err("it says that it is in format 0".to_string().into()),
-        later => Err(Unusable::Newer(format!("it is in format {later}, from a later release than this one, which reads up to format {FORMAT}; update nucle to open it"))),
+        later => Err(Unusable::Foreign(format!("it is in format {later}, from a later release than this one, which reads up to format {FORMAT}; update nucle to open it"))),
     }
 }
 
@@ -203,6 +216,7 @@ mod tests {
     use super::*;
     use crate::syscall::{CodecKind, NucleOS};
     use serde_json::Value;
+    use std::collections::BTreeSet;
 
     fn pool() -> NucleOS {
         let mut os = NucleOS::new(10);
@@ -249,6 +263,63 @@ mod tests {
         assert_eq!(back.pool.next_id(), os.pool.next_id());
     }
 
+    /// Every field of a document with its type, `*` for the keys of a map and
+    /// `[]` for the places of a list.
+    fn fields(value: &Value, at: &str, found: &mut BTreeMap<String, BTreeSet<&'static str>>) {
+        const MAPS: [&str; 5] = ["strands", "catalog.files", "catalog.name_index", "catalog.primer_index", "catalog.version_history"];
+        let kind = match value {
+            Value::Null => "null",
+            Value::Bool(_) => "bool",
+            Value::Number(n) if n.is_f64() => "fraction",
+            Value::Number(_) => "number",
+            Value::String(_) => "text",
+            Value::Array(list) => {
+                // A strand is a list whose places differ.
+                let places = |i: usize| if at == "strands.*[]" { format!("{at}[{i}]") } else { format!("{at}[]") };
+                list.iter().enumerate().for_each(|(i, value)| fields(value, &places(i), found));
+                "list"
+            }
+            Value::Object(object) => {
+                let within = |key: &str| if MAPS.contains(&at) { format!("{at}.*") } else { format!("{at}.{key}").trim_start_matches('.').to_string() };
+                object.iter().for_each(|(key, value)| fields(value, &within(key), found));
+                "object"
+            }
+        };
+        // A file and its manifest are the same wherever they are.
+        let mut name = at.to_string();
+        for (place, short) in [("catalog.files.*", "file"), ("catalog.version_history.*[]", "file"), ("manifest_history[]", "manifest")] {
+            name = name.replace(place, short);
+        }
+        found.entry(name).or_default().insert(kind);
+    }
+
+    /// The number stands for these fields. Two builds of format 2 with other
+    /// fields once took each other's pools for damaged, went back to the save
+    /// before, and saved over the last.
+    #[test]
+    fn the_fields_of_format_2_do_not_change() {
+        let mut os = pool().with_noise(nucle_synth::noise::SimulationConfig::default());
+        os.dna_write_with_codec("dir/noisy", b"with assumptions", 2, CodecKind::Fountain).unwrap();
+        for file in os.catalog.versions_mut() {
+            file.tags = vec!["tag".into()];
+            let manifest = file.manifest.clone().unwrap();
+            file.manifest_history.push(manifest);
+        }
+        let mut found = BTreeMap::new();
+        for max_nucleotides in [None, Some(1 << 40)] {
+            let state = StateToSave { version: 7, pool: &os.pool, catalog: &os.catalog, primers_used: 5, max_nucleotides };
+            fields(&serde_json::from_slice(&write(state).unwrap()).unwrap(), "", &mut found);
+        }
+        let found: String = found.iter().map(|(field, kinds)| format!("{field}: {}\n", kinds.iter().copied().collect::<Vec<_>>().join(" or "))).collect();
+        let pinned = include_str!("../tests/fixtures/state_format_2_fields.txt");
+        let changed: Vec<&str> = found.lines().filter(|line| !pinned.lines().any(|p| p == *line)).chain(pinned.lines().filter(|line| !found.lines().any(|f| f == *line))).collect();
+        assert!(
+            FORMAT == 2 && changed.is_empty(),
+            "the fields of the saved state are not those of format 2: raise the format number, keep a reader for format 2, and pin the new fields under the new number. Differing:\n{}",
+            changed.join("\n")
+        );
+    }
+
     /// Three files of 200 bytes took 160 KB.
     #[test]
     fn a_state_takes_about_a_byte_for_a_base() {
@@ -280,7 +351,7 @@ mod tests {
     fn later_formats_are_refused_and_damage_is_damage() {
         let text = String::from_utf8(save(&pool())).unwrap();
         let later = text.replacen("\"format\":2", "\"format\":3", 1);
-        assert!(matches!(read(later.as_bytes()), Err(Unusable::Newer(why)) if why.contains("format 3") && why.contains("update nucle")));
+        assert!(matches!(read(later.as_bytes()), Err(Unusable::Foreign(why)) if why.contains("format 3") && why.contains("update nucle")));
         let mut no_base = text.clone();
         let base = text.find(",0,\"").unwrap() + 4;
         no_base.replace_range(base..base + 1, "X");
