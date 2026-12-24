@@ -1595,7 +1595,9 @@ lost as many strands as one stripe has parity.
 The search ends at `RETRY_WORK`, counted in symbols added to syndromes plus
 what decoding and hashing the file takes, and not in time, so that what can be
 read does not depend on the machine. It is about a minute on one core, enough
-for dozens of failed stripes; `MIN_RETRIES` are made whatever they cost. The
+for dozens of failed stripes; `MIN_RETRIES` are made whatever they cost. A
+large Fountain file that nothing can read uses all of it: with 30 to 40% of its
+droplets wrong, one of 20 KB took 77 seconds to refuse and one of 60 KB 114. The
 error says how many stripes failed and how many retries were made of how many.
 
 ### Parity planning
