@@ -140,3 +140,15 @@ fn the_benchmark_gives_a_row_at_ten_copies_too() {
     assert_eq!((simulated["channel"].as_str(), simulated["copies"].as_f64()), (Some("molecules-1"), Some(20.0)));
     assert!(simulated["strands_read"].as_u64().unwrap() <= simulated["input_strands"].as_u64().unwrap());
 }
+
+/// What a Nanopore figure is worth is said where it is printed.
+#[test]
+fn a_profile_says_what_its_figures_leave_out() {
+    let dir = scratch("caveat");
+    let file = dir.join("payload.bin");
+    std::fs::write(&file, b"a few bytes").unwrap();
+    let said = |profile: &str| String::from_utf8_lossy(&nucle().args(["simulate", "-p", profile]).arg(&file).output().unwrap().stderr).into_owned();
+    assert!(said("nanopore").contains("fitted to one MinION pool"), "{}", said("nanopore"));
+    assert!(said("idt").contains("not fitted to any pool"), "{}", said("idt"));
+    assert!(!said("illumina").contains("Note:"), "{}", said("illumina"));
+}

@@ -249,10 +249,19 @@ GenScript made DNA-MGC+'s, and LCRC does not name the maker of its low-cost one.
 The intervals hold chance alone. What else is between a real pool and its
 simulation:
 
-- **Pools differ.** One set of amounts stands for all of Twist's pools, and one
-  set of errors for all fast base calls. LCRC's fast calls have 6.4% errors and
-  the pool the errors were fitted to 5.8%; from LCRC's the simulation gets 8 to 14
-  points too many strands right.
+- **Nanopore's fast calls differ by pool, and `nanopore` is the kind end.** It was
+  fitted to a cleaner run, with 5.8% errors, than LCRC's with 6.4%, and gets 6 to
+  14 points too many of LCRC's strands right. That is not the error rate alone.
+  Simulated at LCRC's own rates (`channel_check --rates 30.6,12.7,21.0`) it still
+  gets 74% (72-75) right from 30 reads where the real pool gives 71% (70-73), and
+  50% (48-51) against 44% (42-46) from 5. In the real reads a substitution is in
+  another read of its strand 4.4% of the time, in those simulated 2.4%. We did not
+  add that to the profile, because no one number for it fits both pools: at
+  rates a little below DNA-MGC+'s own (`--rates 30.8,13.0,23.5`; its reads have
+  31.4, 14.1 and 24.5) the simulation is already too harsh, 88% (87-89) right from
+  30 reads against 93% (92-94). A profile fitted to LCRC would move the difference
+  and not remove it.
+- **Pools differ.** One set of amounts stands for all of Twist's pools.
 - **The datasets were filtered.** DNAformer, LCRC and DNA-MGC+ keep reads of
   about the ordered length, so reads that lack a stretch are missing from them
   and not from the simulation. In all of them a read was given to the strand it
@@ -275,7 +284,9 @@ simulation:
 At 10 reads per strand about 1 strand in 110 of a Twist pool has no read, at 5
 reads 1 in 35, and a file without parity needs them all. Files of 1 KB, written
 with the ternary codec, that came back of 100, with 95% intervals (50 files for
-the planned Nanopore row; `cargo run --release -p nucle_vfs --example recovery`):
+the planned Nanopore row; `cargo run --release -p nucle_vfs --example recovery`).
+The Nanopore rows are for a pool as clean as the one the profile was fitted to;
+LCRC's would give fewer files back:
 
 | Reads | Reads per strand | Parity | 1,000 copies | 10 copies |
 |---|---:|---:|---:|---:|

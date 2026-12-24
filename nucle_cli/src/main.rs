@@ -2042,9 +2042,10 @@ fn at_least_some(copies: f64) -> f64 {
     copies
 }
 
-/// Parse a hardware profile name shared across bench/simulate/pipeline commands.
+/// The profile a command was given, with a note on standard error where its
+/// figures need one. Shared across bench/simulate/pipeline commands.
 fn parse_hw_profile(profile: &str) -> HardwareProfile {
-    match profile.to_lowercase().as_str() {
+    let parsed = match profile.to_lowercase().as_str() {
         "illumina" => HardwareProfile::Illumina,
         "nanopore" => HardwareProfile::OxfordNanopore,
         "nanopore-sup" => HardwareProfile::OxfordNanoporeSup,
@@ -2057,7 +2058,11 @@ fn parse_hw_profile(profile: &str) -> HardwareProfile {
         _ => {
             fail!("Unknown profile: {}. Use: illumina, nanopore, nanopore-sup, twist, idt, column-synthesis, pristine, array-hifi, array-lofi", profile);
         }
+    };
+    if let Some(caveat) = parsed.caveat() {
+        eprintln!("Note: the profile '{profile}' is {caveat}.");
     }
+    parsed
 }
 
 /// Estimated synthesis cost per nucleotide (USD) for a hardware profile.
