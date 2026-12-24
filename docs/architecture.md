@@ -2796,8 +2796,9 @@ nucle agent "delete todo.txt" --confirm
   and the files of a pool stay in any case.
 - **Delete** removes every version, so it needs `--confirm`, as `nucle delete`
   does. A migration keeps the version from before and does not.
-- **Search** ranks all files by the look of name, type and size, as `nucle
-  search` does.
+- **Search** gives the files of a kind ("text files", "images"), which it knows by
+  their extensions, or those with the words in their names. If there are none it
+  says so, and ranks all files by the look of name, type and size.
 - **`--json`** gives one JSON value for every sentence: `ok`, `command`, `plan`,
   `steps` and `error`.
 

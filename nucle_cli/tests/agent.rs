@@ -284,6 +284,28 @@ fn a_question_changes_nothing() {
 }
 
 #[test]
+fn a_search_is_for_what_the_sentence_names() {
+    let dir = scratch("search");
+    for file in ["readme.txt", "photo.jpg", "docs/plan.md", "my notes.txt"] {
+        done(&dir, &["store", file]);
+    }
+    let found = |sentence: &str| {
+        let says = done(&dir, &["agent", sentence]);
+        (["readme.txt", "photo.jpg", "docs/plan.md", "my notes.txt"].into_iter().filter(|name| says.contains(name)).collect::<Vec<_>>(), says)
+    };
+    for sentence in ["search for text files", "find all text files"] {
+        assert_eq!(found(sentence).0, ["readme.txt", "docs/plan.md", "my notes.txt"], "{}", found(sentence).1);
+    }
+    assert_eq!(found("find pictures").0, ["photo.jpg"]);
+    assert_eq!(found("search for readme files").0, ["readme.txt"]);
+    assert_eq!(found("find type:jpg").0, ["photo.jpg"]);
+    // Nothing has that name, and what comes instead is no match.
+    let (_, says) = found("find invoices");
+    assert!(says.contains("No file has 'invoices' in its name") && !says.contains("matching"), "{says}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn json_is_json_whatever_becomes_of_the_sentence() {
     let dir = scratch("json");
     let json = |args: &[&str]| -> Value {

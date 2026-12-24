@@ -6,7 +6,7 @@
 //! Tools:
 //! - `store_file` — encode and store a file, or a text, in DNA
 //! - `retrieve_file` — read data back from DNA
-//! - `search_files` — metadata-similarity file search
+//! - `search_files` — file search by kind, by name, and by resemblance
 //! - `pool_status` — get storage pool statistics
 //! - `delete_file` — remove a file from storage
 //! - `list_files` — list all stored files
@@ -87,7 +87,7 @@ impl ToolName {
             ToolName::RetrieveFile =>
                 "Retrieve a file from DNA storage, to show it if it is text or to write it to a file. Uses CRISPR to select strands, applies ECC recovery, and decodes.",
             ToolName::SearchFiles =>
-                "Search for files by name, type, size, or a metadata-similarity query (ranked by structural resemblance, not meaning). Returns ranked results.",
+                "Search for files by kind (text files, images), by name, type or size. If no name has the words of the query, ranks all files by structural resemblance, not meaning, and says so.",
             ToolName::PoolStatus =>
                 "Get DNA storage pool statistics: file count, strand count, nucleotides, redundancy.",
             ToolName::DeleteFile =>

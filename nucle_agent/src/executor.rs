@@ -242,21 +242,50 @@ impl Executor {
             Err(e) => return ToolResult::err(&e),
         };
 
-        let results = os.dna_search(query, top_k);
-
-        if results.is_empty() {
-            return ToolResult::ok("No matching files found");
+        let (found, says) = Self::matching(os, query);
+        if found.is_empty() {
+            return ToolResult::ok(&says);
         }
+        let shown = if found.len() > top_k { format!("the first {top_k} of {}", found.len()) } else { found.len().to_string() };
+        let output: String = found.iter().take(top_k).enumerate().map(|(i, (_, shown))| format!("  {}. {shown}\n", i + 1)).collect();
+        ToolResult::ok_with_data(&format!("{says}: {shown}"), &output)
+    }
 
-        let mut output = format!("Found {} results:\n", results.len());
-        for (i, r) in results.iter().enumerate() {
-            output.push_str(&format!("  {}. {}\n", i + 1, r));
+    /// The files that `query` is for, each with its name and how to show it, and
+    /// in which way they are: those of a kind, those with its words in their
+    /// names, and if there are none all of them, ranked by a resemblance that is
+    /// not of meaning.
+    fn matching(os: &NucleOS, query: &str) -> (Vec<(String, String)>, String) {
+        let results = os.dna_search(query, usize::MAX);
+        let ranked: Vec<(String, String)> = results.iter().map(|found| (found.meta.as_ref().map_or(String::new(), |meta| meta.filename.to_lowercase()), found.to_string())).collect();
+        if ranked.is_empty() && os.dna_list("").is_empty() {
+            return (ranked, "No files stored".to_string());
         }
-
-        ToolResult::ok_with_data(
-            &format!("Found {} matching files", results.len()),
-            &output,
-        )
+        if query.split_whitespace().any(|word| ["name:", "type:", "size:"].iter().any(|filter| word.starts_with(filter))) {
+            let says = if ranked.is_empty() { "No matching files found".to_string() } else { format!("Files that fit '{query}'") };
+            return (ranked, says);
+        }
+        let lower = query.to_lowercase();
+        let words: Vec<&str> = lower.split_whitespace().map(|word| word.trim_matches('"')).collect();
+        let files = words.iter().any(|word| ["file", "files"].contains(word));
+        let terms: Vec<&str> = words.iter().copied().filter(|word| !["file", "files", "all", "any", "the", "a", "my", "named", "called"].contains(word)).collect();
+        if let [term] = terms[..] {
+            if let Some((_, kind, extensions)) = KINDS.iter().find(|(words, ..)| words.contains(&term) && (files || term.ends_with('s'))) {
+                let found: Vec<_> = ranked.into_iter().filter(|(name, _)| name.rsplit_once('.').is_some_and(|(_, extension)| extensions.contains(&extension))).collect();
+                let which = extensions.iter().map(|extension| format!(".{extension}")).collect::<Vec<_>>().join(", ");
+                let says = if found.is_empty() { format!("No file is of the kind {kind} by its name ({which})") } else { format!("Files that by their names are {kind}s ({which})") };
+                return (found, says);
+            }
+        }
+        if terms.is_empty() {
+            return (ranked, "All files".to_string());
+        }
+        let said = terms.join(" ");
+        let (with, without): (Vec<_>, Vec<_>) = ranked.into_iter().partition(|(name, _)| terms.iter().all(|term| name.contains(term)));
+        if !with.is_empty() {
+            return (with, format!("Files with '{said}' in their names"));
+        }
+        (without, format!("No file has '{said}' in its name. The nearest by the look of name, type and size, which says nothing of what is in them"))
     }
 
     /// Execute pool_status tool.
@@ -355,6 +384,12 @@ impl Executor {
         Ok(Self::execute_with(os, &plan, files))
     }
 }
+
+/// The words for a kind of file, what to call it, and the extensions of it.
+const KINDS: [(&[&str], &str, &[&str]); 2] = [
+    (&["text"], "text file", &["txt", "md", "log", "csv"]),
+    (&["image", "images", "picture", "pictures", "photo", "photos"], "image", &["jpg", "jpeg", "png", "gif", "bmp"]),
+];
 
 /// A number among the arguments of a call. One that is none is an error, and
 /// not what the tool does without it.
