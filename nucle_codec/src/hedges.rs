@@ -79,15 +79,22 @@ impl Default for EditCosts {
 
 /// What a state of the search has room for.
 const MOST_CONTEXT_BITS: u32 = 30;
+/// Half the bases a state can count, so that a read with as many extra ones
+/// as its strand has still fits.
+const MOST_PAYLOAD_BYTES: usize = u16::MAX as usize / 16 - 3;
+/// Each expansion adds at most five states, and a state's number has 30 bits.
+const MOST_EXPANSIONS: usize = 200_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HedgesConfig {
-    /// Data bytes per strand (strand length is `(payload_bytes + 3) * 8`).
+    /// Data bytes per strand, at most 4,092 (strand length is
+    /// `(payload_bytes + 3) * 8`).
     pub payload_bytes: usize,
     /// How many previous bits feed the hash, at most 30.
     pub context_bits: u32,
     pub salt: u64,
-    /// Search states expanded per read before giving up on it.
+    /// Search states expanded per read before giving up on it, with
+    /// 200 million as the most.
     pub max_expansions: usize,
     /// Complete decodes tried per read before giving up when each fails
     /// its CRC.
@@ -117,7 +124,13 @@ impl HedgesCodec {
     /// Strands the 2-byte index can tell apart.
     pub const MAX_STRANDS: usize = 1 << 16;
 
+    /// # Panics
+    ///
+    /// If `config` has more than 30 context bits or more than 4,092 bytes in
+    /// a strand: such strands could be written, but not read back.
     pub fn new(config: HedgesConfig) -> Self {
+        assert!(config.context_bits <= MOST_CONTEXT_BITS, "HEDGES reads back at most {MOST_CONTEXT_BITS} context bits, not {}", config.context_bits);
+        assert!(config.payload_bytes <= MOST_PAYLOAD_BYTES, "HEDGES reads back at most {MOST_PAYLOAD_BYTES} bytes in a strand, not {}", config.payload_bytes);
         Self { config }
     }
 
@@ -255,7 +268,7 @@ impl HedgesCodec {
                 continue;
             }
             expansions += 1;
-            if expansions > self.config.max_expansions {
+            if expansions > self.config.max_expansions.min(MOST_EXPANSIONS) {
                 return None;
             }
             let history = node.state >> 2 & self.mask();

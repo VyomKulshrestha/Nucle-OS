@@ -41,3 +41,17 @@ fn noisy_reads_decode_to_what_they_always_did() {
     }
     assert_eq!((decoded, wrong, format!("{digest:016x}")), (72, 0, "2f67478f29ff5533".to_string()));
 }
+
+#[test]
+fn a_codec_that_could_not_read_its_strands_back_is_refused() {
+    let new = |context_bits, payload_bytes| {
+        std::panic::catch_unwind(|| HedgesCodec::new(HedgesConfig { context_bits, payload_bytes, ..HedgesConfig::default() }))
+    };
+    assert!(new(31, 16).is_err());
+    assert!(new(12, 4_093).is_err());
+    for (context_bits, payload_bytes) in [(30, 16), (12, 4_092)] {
+        let codec = new(context_bits, payload_bytes).expect("within the limits");
+        let payload: Vec<u8> = (0..payload_bytes).map(|i| (i * 7) as u8).collect();
+        assert_eq!(codec.decode_read(&codec.strand_for(3, &payload)), Some((3, payload)));
+    }
+}
