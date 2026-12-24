@@ -4,11 +4,45 @@
 use crate::output_file::OutputFile;
 use nucle_codec::bootstrap::codec_name;
 use nucle_ecc::realdata::parse_sequences;
-use nucle_vfs::export::export;
+use nucle_hardware::order_sheet::Vendor;
+use nucle_vfs::export::{export, ExportedFile};
 use nucle_vfs::header::{merged, read_headers};
 use nucle_vfs::restore::inside_flanks;
+use nucle_vfs::syscall::{CodecKind, NucleOS};
+use std::path::Path;
 
-pub fn cmd_export(out: &str, force: bool, all_versions: bool, pool_dir: &std::path::Path, passphrase: Option<&str>, json: bool) {
+/// A stored file with strands a vendor would have trouble making.
+struct HardToMake<'a> {
+    name: &'a str,
+    strands: usize,
+    /// The command that writes it again in strands that are not.
+    command: String,
+}
+
+/// `text` as one argument on a command line.
+pub fn argument(text: &str) -> String {
+    let plain = text.chars().all(|c| c.is_alphanumeric() || "._-/:".contains(c));
+    if plain { text.to_string() } else { format!("\"{text}\"") }
+}
+
+/// Which files that can be written again have strands past the limits of Twist
+/// or of IDT.
+fn hard_to_make<'a>(os: &NucleOS, pool_dir: &Path, files: &'a [ExportedFile]) -> Vec<HardToMake<'a>> {
+    let of_pool = if pool_dir == Path::new(crate::DEFAULT_POOL_DIR) { String::new() } else { format!("--pool-dir {} ", argument(&pool_dir.display().to_string())) };
+    let past = |strand: &nucle_codec::base::DnaStrand| {
+        let sequence = strand.to_string();
+        [Vendor::Twist, Vendor::Idt].iter().any(|vendor| !vendor.difficulties(&sequence).is_empty())
+    };
+    let found = files.iter().filter(|file| file.current).filter_map(|file| {
+        let strands = file.strands().filter(|strand| past(strand)).count();
+        let stored_in = os.catalog.get_by_name(&file.name).and_then(|stored| CodecKind::from_codec_name(&stored.codec));
+        let codec = if stored_in == Some(CodecKind::Ternary) { "ternary-screened" } else { "yin-yang-screened" };
+        (strands > 0).then(|| HardToMake { name: &file.name, strands, command: format!("nucle {of_pool}migrate {} --codec {codec}", argument(&file.name)) })
+    });
+    found.collect()
+}
+
+pub fn cmd_export(out: &str, force: bool, all_versions: bool, pool_dir: &Path, passphrase: Option<&str>, json: bool) {
     let to = OutputFile::new(out, force);
     let failed = |why: String| -> ! {
         eprintln!("Export failed: {why}");
@@ -36,6 +70,19 @@ pub fn cmd_export(out: &str, force: bool, all_versions: bool, pool_dir: &std::pa
     if !left_out.is_empty() {
         eprintln!("Note: {} older version(s) are not in the export: {}. --all-versions puts them in, and in its header.", left_out.len(), left_out.join(", "));
     }
+    let hard = hard_to_make(&os, pool_dir, &export.files);
+    if !hard.is_empty() {
+        const NAMED: usize = 10;
+        let mut lines: Vec<String> = hard.iter().take(NAMED).map(|file| format!("  {} strands: {}", file.strands, file.command)).collect();
+        if hard.len() > NAMED {
+            lines.push(format!("  and {} more files", hard.len() - NAMED));
+        }
+        eprintln!(
+            "Note: {} file(s) have strands past what Twist or IDT say they make well. To have them made, write the files again in strands that are not, and export after that:\n{}",
+            hard.len(),
+            lines.join("\n")
+        );
+    }
     let (header_strands, total) = (export.header_strands.len(), names.len());
     if json {
         let files: Vec<serde_json::Value> = export
@@ -44,7 +91,8 @@ pub fn cmd_export(out: &str, force: bool, all_versions: bool, pool_dir: &std::pa
             .map(|f| serde_json::json!({ "name": f.name, "version": f.version, "current": f.current, "strands": f.strands().count(), "primer": f.primer_id }))
             .collect();
         let left_out: Vec<serde_json::Value> = export.left_out.iter().map(|(name, version)| serde_json::json!({ "name": name, "version": version })).collect();
-        println!("{}", serde_json::json!({ "out": out, "header_strands": header_strands, "total_strands": total, "files": files, "older_versions_left_out": left_out }));
+        let hard_to_make: Vec<serde_json::Value> = hard.iter().map(|file| serde_json::json!({ "name": file.name, "strands": file.strands, "command": file.command })).collect();
+        println!("{}", serde_json::json!({ "out": out, "header_strands": header_strands, "total_strands": total, "files": files, "older_versions_left_out": left_out, "hard_to_make": hard_to_make }));
     } else {
         println!("Wrote {total} strands to {out} ({header_strands} header + {} data).", total - header_strands);
         for f in &export.files {

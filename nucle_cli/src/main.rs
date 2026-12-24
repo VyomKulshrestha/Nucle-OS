@@ -964,6 +964,8 @@ fn cmd_decode(file: &str, output: Option<OutputFile>, size: usize) {
     }
 }
 
+const DEFAULT_POOL_DIR: &str = ".nucleos";
+
 /// Resolves the *base* pool directory, in priority order: an explicit
 /// `--pool-dir` flag, then `NUCLEOS_POOL_DIR`, then a project-local
 /// `.nucleos/` directory next to wherever the command runs (created on
@@ -977,7 +979,7 @@ fn resolve_base_pool_dir(explicit: Option<&str>) -> std::path::PathBuf {
     if let Ok(path) = std::env::var("NUCLEOS_POOL_DIR") {
         return std::path::PathBuf::from(path);
     }
-    std::path::PathBuf::from(".nucleos")
+    std::path::PathBuf::from(DEFAULT_POOL_DIR)
 }
 
 /// Resolves the pool directory a command actually operates against:

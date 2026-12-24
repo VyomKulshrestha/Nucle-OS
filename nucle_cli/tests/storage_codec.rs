@@ -286,3 +286,33 @@ fn hedges_store_round_trips_across_processes_and_shows_in_the_header() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Zeros in Yin-Yang are strands no vendor makes. An export says which file
+/// has them and the command that writes it again, and after that says nothing.
+#[test]
+fn an_export_names_the_command_that_makes_a_file_ready_to_order() {
+    let root = scratch_dir("hard_to_make");
+    std::fs::create_dir_all(&root).unwrap();
+    let zeros = [0u8; 400];
+    std::fs::write(root.join("all zeros.bin"), zeros).unwrap();
+    std::fs::write(root.join("notes.txt"), "a few words").unwrap();
+    let nucle = |args: &[&str]| {
+        let out = Command::new(nucle_cli_bin()).args(["--pool-dir", "pool"]).args(args).current_dir(&root).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    nucle(&["store", "all zeros.bin", "--codec", "yin-yang"]);
+    nucle(&["store", "notes.txt", "--codec", "hedges"]);
+    let command = "nucle --pool-dir pool migrate \"all zeros.bin\" --codec yin-yang-screened";
+    let (_, note) = nucle(&["bootstrap", "export", "e.fasta"]);
+    assert!(note.contains("past what Twist or IDT say") && note.contains(command) && !note.contains("notes.txt"), "{note}");
+    let exported: serde_json::Value = serde_json::from_str(&nucle(&["--json", "bootstrap", "export", "e.fasta", "--force"]).0).unwrap();
+    assert_eq!(exported["hard_to_make"][0]["command"], command);
+
+    nucle(&["migrate", "all zeros.bin", "--codec", "yin-yang-screened"]);
+    let (_, note) = nucle(&["bootstrap", "export", "e.fasta", "--force"]);
+    assert!(!note.contains("past what"), "{note}");
+    nucle(&["restore", "e.fasta", "--out", "back"]);
+    assert_eq!(std::fs::read(root.join("back/all zeros.bin")).unwrap(), zeros);
+    let _ = std::fs::remove_dir_all(&root);
+}
