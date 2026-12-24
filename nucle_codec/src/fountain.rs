@@ -34,7 +34,7 @@
 
 use crate::base::{DnaCodec, DnaError, DnaStrand, Nucleotide, StrandCollection};
 use crate::constraints::{ConstraintConfig, ConstraintValidator};
-use crate::droplet_rank::{surely_survive_two_losses, DropletSet, Equation};
+use crate::droplet_rank::{surely_survive_two_losses, wrong_droplets, DropletSet, Equation};
 use crate::parallel::parallel_map;
 use crate::stable_rng::StableRng;
 use serde::{Serialize, Deserialize};
@@ -498,6 +498,10 @@ impl FountainCodec {
     /// cheaper of the two and goes first.
     const EQUATION_FIRST_SEGMENTS: usize = 512;
 
+    /// Droplets that are checked against each other when a file is read. The
+    /// checks of more would take longer than reading the file does.
+    const CHECKED_DROPLETS: usize = 4_096;
+
     /// Files of more segments than this are first asked whether they have the
     /// droplets they need ([`surely_survive_two_losses`]).
     const ACCOUNT_SEGMENTS: usize = 2_048;
@@ -734,20 +738,49 @@ impl FountainCodec {
         Ok(segments.into_iter().flatten().collect())
     }
 
+    fn all_agree(droplets: &[Droplet], segments: &[Vec<u8>]) -> bool {
+        droplets.iter().all(|droplet| {
+            let mut left = droplet.data.clone();
+            droplet.segments.for_each(|segment| xor_into(&mut left, &segments[segment]));
+            left.iter().all(|&byte| byte == 0)
+        })
+    }
+
+    /// The file from its droplets. More of them than it needs show which are
+    /// wrong ([`wrong_droplets`]), and with `tell_wrong_ones` those are used
+    /// last.
     fn decode_droplets(
         &self,
         strands: &StrandCollection,
         num_segments: usize,
         segment_size: usize,
         legacy_raw: bool,
+        tell_wrong_ones: bool,
     ) -> Result<Vec<u8>, DnaError> {
         let droplet = |strand: &DnaStrand| Self::strand_to_droplet(strand, num_segments, segment_size, legacy_raw);
         // A small file is decoded in less time than it takes to start threads.
-        let droplets = match strands.strand_count() {
+        let mut droplets = match strands.strand_count() {
             0..4_096 => strands.strands.iter().map(droplet).collect::<Result<Vec<_>, _>>()?,
             _ => parallel_map(&strands.strands, droplet).into_iter().collect::<Result<_, _>>()?,
         };
-        let segments = Self::solve(&droplets, num_segments, segment_size)?;
+        let mut segments = Self::solve(&droplets, num_segments, segment_size)?;
+        if tell_wrong_ones && droplets.len() <= Self::CHECKED_DROPLETS {
+            // Those that look wrong go to the end, and are used only if the
+            // others are not enough.
+            let mut trusted = droplets.len();
+            while !Self::all_agree(&droplets[..trusted], &segments) {
+                let wrong = wrong_droplets(&droplets[..trusted].iter().map(|d| (&d.segments, &d.data[..])).collect::<Vec<_>>(), num_segments);
+                if wrong.is_empty() {
+                    break;
+                }
+                trusted -= wrong.len();
+                for i in wrong.into_iter().rev() {
+                    let droplet = droplets.remove(i);
+                    droplets.push(droplet);
+                }
+                segments = Self::solve(&droplets[..trusted], num_segments, segment_size).or_else(|_| Self::solve(&droplets, num_segments, segment_size))?;
+            }
+        }
         let all_data: Vec<u8> = segments.into_iter().flatten().collect();
         if all_data.len() < 4 {
             return Err(DnaError::DecodingError("decoded data has no length header".into()));
@@ -776,10 +809,7 @@ impl FountainCodec {
         let Ok(source) = self.source(data) else { return false };
         strands.strands.iter().all(|strand| {
             Self::strand_to_droplet(strand, source.segments.len(), segment_size, legacy_raw)
-                .is_ok_and(|mut d| {
-                    d.segments.for_each(|segment| xor_into(&mut d.data, &source.segments[segment]));
-                    d.data.iter().all(|&byte| byte == 0)
-                })
+                .is_ok_and(|droplet| Self::all_agree(&[droplet], &source.segments))
         })
     }
 
@@ -1041,9 +1071,9 @@ impl DnaCodec for FountainCodec {
                     strands.strand_count()
                 )));
             }
-            let whitened = self.decode_droplets(strands, num_segments, segment_size, false);
+            let whitened = self.decode_droplets(strands, num_segments, segment_size, false, true);
             return whitened.and_then(|data| Self::of_size(data, strands.original_size)).or_else(|e| {
-                self.decode_droplets(strands, num_segments, segment_size, true)
+                self.decode_droplets(strands, num_segments, segment_size, true, true)
                     .and_then(|data| Self::of_size(data, strands.original_size))
                     .map_err(|_| e)
             });
@@ -1051,7 +1081,7 @@ impl DnaCodec for FountainCodec {
 
         for num_segments in 1..=strands.strand_count() {
             for legacy_raw in [false, true] {
-                let Ok(data) = self.decode_droplets(strands, num_segments, segment_size, legacy_raw) else { continue };
+                let Ok(data) = self.decode_droplets(strands, num_segments, segment_size, legacy_raw, false) else { continue };
                 if self.segment_count(data.len()) == num_segments
                     && self.agrees_with_every_droplet(&data, strands, segment_size, legacy_raw)
                 {
@@ -1264,6 +1294,39 @@ mod tests {
             assert_eq!(first.next_seed, expected[count - 1].1);
             let more = codec.encode_batch(&data, first.next_seed, 3).unwrap();
             assert!(more.strands.strands.iter().eq(expected[count..].iter().map(|(strand, _)| strand)));
+        }
+    }
+
+    /// Wrong droplets cost a file hardly more than lost ones, without any
+    /// parity and without a hash to go by.
+    #[test]
+    fn a_file_is_read_although_some_droplets_are_wrong() {
+        let codec = FountainCodec::new(FountainConfig::default());
+        let mut rng = StableRng::seed_from_u64(31);
+        for (size, most_wrong) in [(300, 5), (1_000, 12), (5_000, 40), (20_000, 120)] {
+            let data = random_bytes(size, 6);
+            let encoded = codec.encode_accepted(&data, 0, 2, |_| true).unwrap();
+            let (mut without, mut read) = (0, 0);
+            for case in 0..40 {
+                let mut wrong: Vec<usize> = (0..rng.gen_range(1..most_wrong)).map(|_| rng.gen_range(0..encoded.strand_count())).collect();
+                wrong.sort_unstable();
+                wrong.dedup();
+                let (mut lost, mut damaged) = (encoded.clone(), encoded.clone());
+                for &i in wrong.iter().rev() {
+                    lost.strands.remove(i);
+                    // Its seed, a few bases of its payload, or all of it.
+                    let few = rng.gen_range(32..90);
+                    let places = [0..32, few..few + 6, 32..96][(case + i) % 3].clone();
+                    let mut bases = damaged.strands[i].bases().to_vec();
+                    bases[places].iter_mut().for_each(|base| *base = Nucleotide::ALL[rng.gen_range(0..4)]);
+                    damaged.strands[i] = DnaStrand::new(bases);
+                }
+                let right = |strands: &StrandCollection| codec.decode(strands).is_ok_and(|read| read == data);
+                without += usize::from(right(&lost));
+                read += usize::from(right(&damaged));
+            }
+            println!("{size} bytes: {read} read of the {without} that decode without the wrong droplets");
+            assert!(without > 20 && read * 10 >= without * 8, "{size} bytes: {read} of {without}");
         }
     }
 

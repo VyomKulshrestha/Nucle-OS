@@ -253,6 +253,39 @@ fn a_fountain_file_is_read_without_its_short_droplets() {
         assert!(retried.valid, "{retried}");
     };
     read_all(&|strand, _| DnaStrand::new(strand.bases()[..strand.len() - 2].to_vec()));
-    // As long as they should be, they have to be found by trying.
+    // As long as they should be, the others show them.
     read_all(&|strand, rng| random_strand(rng, strand.len()));
+}
+
+/// Nine wrong droplets in one stripe of a file of 50 KB, where parity 8
+/// corrects seven: it has 4,689, more than the decoder checks against each
+/// other, and enough without the stripe. At parity 2 the stripe can come out
+/// as another codeword, and nothing shows which it is. In smaller files the
+/// decoder tells the wrong ones itself.
+#[test]
+fn a_fountain_file_is_read_without_a_stripe_past_correction() {
+    let codec = FountainCodec::new(FountainConfig::default());
+    let mut rng = StableRng::seed_from_u64(20);
+    for (size, parity_count, wrong) in [(50_000, 8, 9), (50_000, 2, 5), (20_000, 8, 9), (5_000, 2, 4)] {
+        let data: Vec<u8> = (0..size).map(|_| rng.gen_u8()).collect();
+        let strands = codec.encode_accepted(&data, 0, 2, |_| true).unwrap().strands;
+        let lengths: Vec<usize> = strands.iter().map(DnaStrand::len).collect();
+        let config = RsConfig::new(parity_count).with_bases_per_symbol(4);
+        let rows: Vec<Vec<u8>> = strands.iter().map(|s| pack_bases(s.bases(), 4)).collect();
+        let parity = ReedSolomon::new(config).encode_block(&rows).unwrap();
+        let parity: Vec<Vec<DnaStrand>> = parity.iter().map(|p| vec![DnaStrand::from_packed_bytes(p)]).collect();
+        let mut read: Vec<Vec<DnaStrand>> = strands.iter().map(|s| vec![s.clone()]).collect();
+        for i in 0..wrong {
+            read[7 + 23 * i] = vec![random_strand(&mut rng, lengths[0])];
+        }
+        let mut checks = 0;
+        let limit = RetryLimit { work: RETRY_WORK, per_check: 0, spare: strands.len() - codec.strands_needed(size, strands.len()) };
+        let retried = retry_decode_within(&read, &parity, StrandLayout::new(config, &lengths), limit, |slots| {
+            checks += 1;
+            let strands: Vec<DnaStrand> = slots.iter().flatten().map(|strand| strand.as_ref().clone()).collect();
+            codec.decode(&StrandCollection::from_strands(strands, size)).is_ok_and(|read| read == data)
+        });
+        assert!(retried.valid, "{size} bytes: {retried}");
+        assert!(checks <= if size > 20_000 { 2 + strands.len().div_ceil(248) } else { 2 }, "{size} bytes: {checks} checks");
+    }
 }

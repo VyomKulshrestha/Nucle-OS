@@ -231,6 +231,89 @@ fn ones(bits: &[u64]) -> impl Iterator<Item = usize> + '_ {
     })
 }
 
+/// The droplets that are wrong, as far as the others show it: `droplets` are
+/// each the sum of some segments, and which.
+///
+/// More droplets than a file needs can be checked against each other. A set of
+/// them in which every segment cancels has to sum to zero: that is a check, and
+/// there are as many as droplets to spare. A wrong droplet adds its error to
+/// every check it is in, the same bytes in each. So take the checks as rows and
+/// the bits of their sums as columns: every column is the sum of the lists of
+/// checks that some of the wrong droplets are in, and with more bits than wrong
+/// droplets each of those lists is a sum of columns. The list of a right
+/// droplet is one only by chance, one in 2 for each check that is not needed to
+/// tell the wrong ones apart.
+///
+/// None are named if there are too few checks for that. If the errors of some
+/// make up that of another, only some can be, and the rest then show without
+/// them. Where a segment is held by two droplets and no more, one that is wrong
+/// makes the other look wrong as well.
+pub(crate) fn wrong_droplets(droplets: &[(&Equation, &[u8])], segment_count: usize) -> Vec<usize> {
+    const CHECKS_TO_SPARE: usize = 8;
+    /// The droplets summed, the segments left and the sum of the bytes.
+    type Sum = (Vec<u64>, Vec<u64>, Vec<u8>);
+    fn add<T: Copy + std::ops::BitXorAssign>(a: &mut [T], b: &[T]) {
+        a.iter_mut().zip(b).for_each(|(a, b)| *a ^= *b);
+    }
+    fn first(bits: &[u64]) -> Option<usize> {
+        ones(bits).next()
+    }
+
+    let mut leading: Vec<Option<Sum>> = vec![None; segment_count];
+    let mut checks: Vec<(Vec<u64>, Vec<u8>)> = Vec::new();
+    for (i, (equation, data)) in droplets.iter().enumerate() {
+        let mut segments = vec![0; segment_count.div_ceil(64)];
+        equation.for_each(|segment| segments[segment / 64] ^= 1 << (segment % 64));
+        let mut made_of = vec![0; droplets.len().div_ceil(64)];
+        made_of[i / 64] = 1 << (i % 64);
+        let mut bytes = data.to_vec();
+        loop {
+            let Some(first) = first(&segments) else {
+                checks.push((made_of, bytes));
+                break;
+            };
+            let Some((other_made_of, other_segments, other_bytes)) = &leading[first] else {
+                leading[first] = Some((made_of, segments, bytes));
+                break;
+            };
+            add(&mut made_of, other_made_of);
+            add(&mut segments, other_segments);
+            add(&mut bytes, other_bytes);
+        }
+    }
+
+    // What the columns span, each with its first check.
+    let list = |is_in: &dyn Fn(usize) -> bool| {
+        let mut list = vec![0; checks.len().div_ceil(64)];
+        (0..checks.len()).filter(|&check| is_in(check)).for_each(|check| list[check / 64] |= 1 << (check % 64));
+        list
+    };
+    let mut span: Vec<Option<Vec<u64>>> = vec![None; checks.len()];
+    let reduce = |span: &[Option<Vec<u64>>], mut list: Vec<u64>| -> Option<(usize, Vec<u64>)> {
+        while let Some(first) = first(&list) {
+            let Some(other) = &span[first] else { return Some((first, list)) };
+            add(&mut list, other);
+        }
+        None
+    };
+    let mut wrong = 0;
+    for bit in 0..checks.first().map_or(0, |(_, bytes)| 8 * bytes.len()) {
+        let column = list(&|check| checks[check].1[bit / 8] >> (bit % 8) & 1 == 1);
+        if let Some((first, column)) = reduce(&span, column) {
+            span[first] = Some(column);
+            wrong += 1;
+        }
+    }
+    if wrong == 0 || wrong + CHECKS_TO_SPARE > checks.len() {
+        return Vec::new();
+    }
+    let checks_of = |droplet: usize| list(&|check| checks[check].0[droplet / 64] >> (droplet % 64) & 1 == 1);
+    (0..droplets.len()).filter(|&i| {
+        let checks = checks_of(i);
+        first(&checks).is_some() && reduce(&span, checks).is_none()
+    }).collect()
+}
+
 /// Whether these droplets give the file with any two of them missing. Yes is
 /// certain. No means that this did not find out.
 ///
@@ -412,6 +495,44 @@ mod tests {
             }
         }
     }
+    /// 90 droplets of 50 segments, some of them wrong in a few bytes or all.
+    #[test]
+    fn wrong_droplets_are_told_by_the_others() {
+        let mut rng = StableRng::seed_from_u64(9);
+        let (segment_count, count) = (50, 90);
+        let (mut named, mut too_many) = (0, 0);
+        for case in 0..200 {
+            let segments: Vec<[u8; 16]> = (0..segment_count).map(|_| std::array::from_fn(|_| rng.gen_u8())).collect();
+            let mut droplets: Vec<(Equation, [u8; 16])> = (0..count)
+                .map(|_| {
+                    let holds = random_droplet(&mut rng, segment_count);
+                    (Equation::new(&holds, segment_count), std::array::from_fn(|byte| holds.iter().fold(0, |sum, &s| sum ^ segments[s][byte])))
+                })
+                .collect();
+            let mut wrong: Vec<usize> = (0..case % 18).map(|_| rng.gen_range(0..count)).collect();
+            wrong.sort_unstable();
+            wrong.dedup();
+            for &i in &wrong {
+                let bytes = if case % 2 == 0 { 0..16 } else { 3..10 };
+                let before = droplets[i].1;
+                while droplets[i].1 == before {
+                    droplets[i].1[bytes.clone()].iter_mut().for_each(|byte| *byte = rng.gen_u8());
+                }
+            }
+            let borrowed: Vec<(&Equation, &[u8])> = droplets.iter().map(|(equation, bytes)| (equation, &bytes[..])).collect();
+            let found = wrong_droplets(&borrowed, segment_count);
+            if found.is_empty() {
+                too_many += usize::from(!wrong.is_empty());
+                continue;
+            }
+            // One that is in no check cannot be told.
+            let told = wrong.iter().filter(|i| found.contains(i)).count();
+            assert!(told + 3 >= wrong.len() && found.len() <= told + 10, "{wrong:?}: {found:?}");
+            named += 1;
+        }
+        assert!(named > 150 && too_many < 20, "{named} named, {too_many} with too many wrong");
+    }
+
     /// Yes from the quick check is always right, and it finds nearly every set
     /// that survives.
     #[test]

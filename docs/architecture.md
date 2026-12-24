@@ -1560,19 +1560,24 @@ and correcting them can make another file of them. A strand that needed no
 correction but has the length of another strand is taken for that one and not
 cut to the length its place has.
 
-A Fountain file needs only enough of its droplets. So where a stripe stays past
-correction, the codec is also given the droplets as they were read, without the
-ones left out and without any that are too short (`DnaCodec::strands_needed`).
-Without any parity it is tried without one droplet and then without the least
-certain and one more, which are the two every file can spare. A small file has
-more to spare: one of 498 bytes has 49 droplets for 32 segments. So if that
-fails, up to a thousand sets of the droplets are drawn, as many as three
-seconds allow, and one without the wrong droplets gives the file. Of 3,000
-Fountain pools with a file of 100 to 1,000 bytes at parity 2 to 4, with up to
-one strand lost more than the parity and up to two more made wrong, v0.1.98
-reads 1,571 and this reads those and 1,290 more.
-`nucle_ecc/tests/retry_reference.rs` keeps the search of that release to
-compare with, for all codecs.
+A Fountain file needs only enough of its droplets, and those it has beyond
+that are checks on the others. A set of droplets in which every segment cancels
+has to sum to zero. A wrong droplet makes every check it is in wrong by the same
+bytes, and that tells which it is, as long as there are a few checks more than
+wrong droplets (`wrong_droplets` in `nucle_codec::droplet_rank`). The decoder
+puts those aside. It needs neither parity nor the file's hash for it: files of
+5 and 20 KB, with 157 and 626 droplets to spare, came back in 40 of 40 trials
+each with up to 39 and 119 droplets wrong. It does so for up to 4,096 droplets,
+43 KB. A larger file is tried without the stripes that stay past correction, or
+without each stripe in turn if none shows that it is wrong. And where there are
+64 droplets or fewer to spare, `retry_decode_within` also leaves out one, and
+then the least certain and one more, which are the two every file can spare.
+
+Of 3,000 Fountain pools with a file of 100 to 1,000 bytes at parity 2 to 4, with
+up to one strand lost more than the parity and up to two more made wrong,
+v0.1.98 reads 1,529 and this reads those and 1,344 more.
+`nucle_ecc/tests/retry_reference.rs` keeps the search of that release to compare
+with, for all codecs.
 
 The retries used to go through the strands of the whole file and decode all of
 it each time. At 200 KB, parity 8 and one failed stripe that was 66,092
