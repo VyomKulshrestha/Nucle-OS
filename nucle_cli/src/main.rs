@@ -49,7 +49,8 @@ struct Cli {
 
     /// Directory the DNA storage pool persists to. Defaults to
     /// NUCLEOS_POOL_DIR if set, else a project-local .nucleos/ directory
-    /// (created on first use, like .git/).
+    /// (created on first use, like .git/). `run` keeps its pools only if this
+    /// is given: neither default counts for it.
     #[arg(long, global = true)]
     pool_dir: Option<String>,
 
@@ -521,6 +522,7 @@ enum Commands {
 
     /// Run a NucleScript source file (.nsl). Its pools are in memory and gone
     /// when it ends, unless --pool-dir says where to keep them
+    /// (NUCLEOS_POOL_DIR does not)
     Run {
         /// NucleScript source file to compile and execute
         source: String,
@@ -2499,8 +2501,9 @@ fn cmd_run(source: &str, pool: Option<&PoolAt>, json: bool) {
         println!("{report}");
         if !os.catalog.is_empty() {
             println!(
-                "The pools of this run were in memory only, and the {} file(s) in them are gone. `nucle --pool-dir DIR run {source}` keeps them.",
-                os.catalog.len()
+                "The pools of this run were in memory only, and the {} file(s) in them are gone. `nucle --pool-dir DIR run {source}` keeps them{}.",
+                os.catalog.len(),
+                if std::env::var_os("NUCLEOS_POOL_DIR").is_some() { "; NUCLEOS_POOL_DIR is set, and does not count for `run`" } else { "" }
             );
         }
         return;

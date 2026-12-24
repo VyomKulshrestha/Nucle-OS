@@ -382,7 +382,7 @@ impl Parser {
         while !self.check(TokenKind::RBracket) {
             values.push(parse_item(self)?);
             if !self.consume_comma() && !self.check(TokenKind::RBracket) {
-                return Err(self.error_here("expected ',' or ']' in item list"));
+                return Err(self.missing_at(self.index, "expected ',' or ']' in item list"));
             }
         }
         self.expect(TokenKind::RBracket, "']' after item list")?;
@@ -407,7 +407,7 @@ impl Parser {
             while !self.check(TokenKind::Gt) {
                 names.push(self.expect_ident_any("type parameter name")?);
                 if !self.consume_comma() && !self.check(TokenKind::Gt) {
-                    return Err(self.error_here("expected ',' or '>' in type parameter list"));
+                    return Err(self.missing_at(self.index, "expected ',' or '>' in type parameter list"));
                 }
             }
             self.expect(TokenKind::Gt, "'>' after type parameter list")?;
@@ -445,7 +445,7 @@ impl Parser {
             let ty = self.parse_type_expr()?;
             params.push(FnParam { name: param_name, ty });
             if !self.consume_comma() && !self.check(TokenKind::RParen) {
-                return Err(self.error_here("expected ',' or ')' in parameter list"));
+                return Err(self.missing_at(self.index, "expected ',' or ')' in parameter list"));
             }
         }
         self.expect(TokenKind::RParen, "')' after parameter list")?;
@@ -501,7 +501,7 @@ impl Parser {
             };
             items.push(ImportItem { name, alias });
             if !self.consume_comma() && !self.check(TokenKind::RBrace) {
-                return Err(self.error_here("expected ',' or '}' in import list"));
+                return Err(self.missing_at(self.index, "expected ',' or '}' in import list"));
             }
         }
         self.expect(TokenKind::RBrace, "'}' after import list")?;
@@ -554,12 +554,13 @@ impl Parser {
             self.consume_comma();
         }
         self.expect(TokenKind::RBrace, "'}' after pool schema")?;
+        let missing = |what: &str| ParseError { line: start.0, column: start.1, message: format!("pool missing {what}") };
 
         Ok(PoolDecl {
             name,
-            codec: codec.ok_or_else(|| self.error_here("pool missing codec"))?,
+            codec: codec.ok_or_else(|| missing("codec"))?,
             redundancy: redundancy.unwrap_or(1),
-            profile: profile.ok_or_else(|| self.error_here("pool missing profile"))?,
+            profile: profile.ok_or_else(|| missing("profile"))?,
             storage,
             given_twice: given.twice(),
             span: self.span_since(start),
@@ -603,7 +604,7 @@ impl Parser {
             };
             variants.push(EnumVariant { name: variant_name, payload, span: self.span_since(variant_start) });
             if !self.consume_comma() && !self.check(TokenKind::RBrace) {
-                return Err(self.error_here("expected ',' or '}' in enum variant list"));
+                return Err(self.missing_at(self.index, "expected ',' or '}' in enum variant list"));
             }
         }
         self.expect(TokenKind::RBrace, "'}' to close enum body")?;
@@ -632,12 +633,15 @@ impl Parser {
             if self.check_ident("Sequence") {
                 self.advance();
                 self.expect(TokenKind::Eq, "'=' before binding expression")?;
-                self.expect_ident_text("seq")?;
+                if !self.check_ident("seq") {
+                    return Err(self.missing_at(self.index, "a `let` of type Sequence takes only a literal, `seq \"ACGT...\"`; pass any other sequence to a function"));
+                }
+                self.advance();
                 let sequence = self.expect_string("sequence literal")?;
                 return Ok(Declaration::Sequence(SequenceDecl { name, sequence, span: self.span_since(start), doc }));
             }
             if doc.is_some() {
-                return Err(self.error_here("doc comments can only precede pool/strand/seq/fn/pipeline declarations, not 'let'"));
+                return Err(self.error_here("doc comments can only precede pool/strand/seq/fn/enum/pipeline declarations, not 'let'"));
             }
             let annotation = self.parse_type_expr()?;
             self.expect(TokenKind::Eq, "'=' before binding expression")?;
@@ -773,12 +777,12 @@ impl Parser {
             while !self.check(TokenKind::RParen) {
                 params.push(self.parse_type_expr()?);
                 if !self.consume_comma() && !self.check(TokenKind::RParen) {
-                    return Err(self.error_here("expected ',' or ')' in Fn's parameter type list"));
+                    return Err(self.missing_at(self.index, "expected ',' or ')' in Fn's parameter type list"));
                 }
             }
             self.expect(TokenKind::RParen, "')' after Fn's parameter type list")?;
             if !self.check(TokenKind::Arrow) && !self.check_ident("returns") {
-                return Err(self.error_here("expected '->' or 'returns' after Fn's parameter type list"));
+                return Err(self.missing_at(self.index, "expected '->' or 'returns' after Fn's parameter type list"));
             }
             self.advance();
             let return_type = self.parse_type_expr()?;
@@ -792,7 +796,7 @@ impl Parser {
                         self.advance();
                         Some(ceiling)
                     }
-                    None => return Err(self.error_here("expected 'hardware', 'synthesis', 'sequencing' or 'physical_key' after 'confirm' in Fn's effect annotation")),
+                    None => return Err(self.missing_at(self.index, "expected 'hardware', 'synthesis', 'sequencing' or 'physical_key' after 'confirm' in Fn's effect annotation")),
                 }
             } else {
                 None
@@ -811,7 +815,7 @@ impl Parser {
             self.advance();
             Ok(TypeExpr::Enum(name))
         } else {
-            Err(self.error_here("expected type annotation: Pool<...>, Strand, Sequence, File, DnaFile, Recovery, Result<...>, Str, Fn(...), Void, or a declared enum name"))
+            Err(self.missing_at(self.index, "expected type annotation: Pool<...>, Strand, Sequence, File, DnaFile, Recovery, Result<...>, Str, Fn(...), Void, or a declared enum name"))
         }
     }
 
@@ -995,7 +999,7 @@ impl Parser {
     fn parse_pool_expr(&mut self) -> Result<Expr, ParseError> {
         if self.check_ident("simulate") {
             self.advance();
-            let pool = self.expect_ident_any("pool name")?;
+            let pool = self.expect_pool_name()?;
             self.expect_ident_text("under")?;
             let profile_name = self.expect_ident_any("profile")?;
             let profile = Profile::parse(&profile_name)
@@ -1084,7 +1088,7 @@ impl Parser {
         while !self.check(TokenKind::RParen) {
             args.push(self.parse_expr()?);
             if !self.consume_comma() && !self.check(TokenKind::RParen) {
-                return Err(self.error_here("expected ',' or ')' in argument list"));
+                return Err(self.missing_at(self.index, "expected ',' or ')' in argument list"));
             }
         }
         self.expect(TokenKind::RParen, "')' after function arguments")?;
@@ -1127,7 +1131,7 @@ impl Parser {
             let value = raw.parse::<f64>().map_err(|_| self.error_previous(format!("invalid number literal '{}'", raw)))?;
             Ok(Expr::Number(value))
         } else {
-            Err(self.error_here("expected expression"))
+            Err(self.missing_at(self.index, "expected expression"))
         }
     }
 
@@ -1146,7 +1150,7 @@ impl Parser {
         while !self.check(TokenKind::RBrace) {
             arms.push(self.parse_match_arm()?);
             if !self.consume_comma() && !self.check(TokenKind::RBrace) {
-                return Err(self.error_here("expected ',' or '}' between match arms"));
+                return Err(self.missing_at(self.index, "expected ',' or '}' between match arms"));
             }
         }
         self.expect(TokenKind::RBrace, "'}' to close match arms")?;
@@ -1206,7 +1210,7 @@ impl Parser {
             while !self.check(TokenKind::Gt) {
                 names.push(self.expect_ident_any("type parameter name")?);
                 if !self.consume_comma() && !self.check(TokenKind::Gt) {
-                    return Err(self.error_here("expected ',' or '>' in type parameter list"));
+                    return Err(self.missing_at(self.index, "expected ',' or '>' in type parameter list"));
                 }
             }
             self.expect(TokenKind::Gt, "'>' after type parameter list")?;
@@ -1234,12 +1238,12 @@ impl Parser {
             let ty = self.parse_type_expr()?;
             params.push(FnParam { name: param_name, ty });
             if !self.consume_comma() && !self.check(TokenKind::RParen) {
-                return Err(self.error_here("expected ',' or ')' in closure parameter list"));
+                return Err(self.missing_at(self.index, "expected ',' or ')' in closure parameter list"));
             }
         }
         self.expect(TokenKind::RParen, "')' after closure parameter list")?;
         if !self.check(TokenKind::Arrow) && !self.check_ident("returns") {
-            return Err(self.error_here("expected '->' or 'returns' followed by a return type after a closure's parameters"));
+            return Err(self.missing_at(self.index, "expected '->' or 'returns' followed by a return type after a closure's parameters"));
         }
         self.advance();
         let return_type = self.parse_type_expr()?;
@@ -1294,7 +1298,7 @@ impl Parser {
         };
         let file = self.parse_file_arg()?;
         self.expect_ident_text("into")?;
-        let pool = self.expect_ident_any("pool name")?;
+        let pool = self.expect_pool_name()?;
         let options = if self.check(TokenKind::LBrace) {
             self.parse_store_options()?
         } else {
@@ -1416,7 +1420,7 @@ impl Parser {
         let start = self.start_span();
         self.expect_ident_text("retrieve")?;
         self.expect_ident_text("from")?;
-        let pool = self.expect_ident_any("pool name")?;
+        let pool = self.expect_pool_name()?;
         let mut query = Vec::new();
         if self.check_ident("where") {
             self.advance();
@@ -1436,7 +1440,7 @@ impl Parser {
         self.expect_ident_text("delete")?;
         let file = self.parse_file_arg()?;
         self.expect_ident_text("from")?;
-        let pool = self.expect_ident_any("pool name")?;
+        let pool = self.expect_pool_name()?;
         let confirmed = self.consume_confirmation("physical_key")?;
         Ok(DeleteOp { file, pool, confirmed, span: self.span_since(start) })
     }
@@ -1456,7 +1460,7 @@ impl Parser {
             self.advance();
             QueryOp::Eq
         } else {
-            return Err(self.error_here("expected query operator: contains, >, <, or ="));
+            return Err(self.missing_at(self.index, "expected query operator: contains, >, <, or ="));
         };
         let value = self.parse_query_value()?;
         Ok(QueryPredicate { field, op, value })
@@ -1509,7 +1513,7 @@ impl Parser {
             } else if self.check_ident("store") {
                 self.advance();
                 self.expect_ident_text("into")?;
-                let pool = self.expect_ident_any("pool name")?;
+                let pool = self.expect_pool_name()?;
                 steps.push(PipelineStep::Store { pool });
             } else if self.check_ident("verify") {
                 self.advance();
@@ -1533,7 +1537,7 @@ impl Parser {
         while !self.check(TokenKind::RBracket) {
             values.push(self.expect_string("string list item")?);
             if !self.consume_comma() && !self.check(TokenKind::RBracket) {
-                return Err(self.error_here("expected ',' or ']' in string list"));
+                return Err(self.missing_at(self.index, "expected ',' or ']' in string list"));
             }
         }
         self.expect(TokenKind::RBracket, "']' after string list")?;
@@ -1566,40 +1570,51 @@ impl Parser {
     fn expect_percent(&mut self, what: &str) -> Result<f64, ParseError> {
         let raw = self.expect_number(what)?;
         let trimmed = raw.trim_end_matches('%');
-        trimmed.parse::<f64>().map_err(|_| self.error_previous(format!("invalid {} '{}'", what, raw)))
+        trimmed.parse::<f64>().ok().filter(|percent| percent.is_finite()).ok_or_else(|| self.error_previous(format!("invalid {} '{}'", what, raw)))
     }
 
     fn expect_number(&mut self, what: &str) -> Result<String, ParseError> {
         match self.advance().kind.clone() {
             TokenKind::Number(value) => Ok(value),
-            _ => Err(self.error_previous(format!("expected {}", what))),
+            _ => Err(self.missing_at(self.index - 1, format!("expected {}", what))),
         }
     }
 
     fn expect_string(&mut self, what: &str) -> Result<String, ParseError> {
         match self.advance().kind.clone() {
             TokenKind::String(value) => Ok(value),
-            _ => Err(self.error_previous(format!("expected {} string", what))),
+            _ => Err(self.missing_at(self.index - 1, format!("expected {} string", what))),
         }
     }
 
     fn expect_ident_text(&mut self, expected: &str) -> Result<(), ParseError> {
-        let token = self.advance().clone();
-        match &token.kind {
+        match &self.advance().kind {
             TokenKind::Ident(actual) if actual.eq_ignore_ascii_case(expected) => Ok(()),
-            _ => Err(ParseError {
-                line: token.line,
-                column: token.column,
-                message: format!("expected '{}'", expected),
-            }),
+            _ => Err(self.missing_at(self.index - 1, format!("expected '{}'", expected))),
         }
     }
 
     fn expect_ident_any(&mut self, what: &str) -> Result<String, ParseError> {
         match self.advance().kind.clone() {
             TokenKind::Ident(value) => Ok(value),
-            _ => Err(self.error_previous(format!("expected {}", what))),
+            _ => Err(self.missing_at(self.index - 1, format!("expected {}", what))),
         }
+    }
+
+    /// The name of a pool, after `into` or `from`. Any word can be one, but not
+    /// what starts the next statement: `store "a" into`, and on the line below
+    /// `store "b" into hot`.
+    fn expect_pool_name(&mut self) -> Result<String, ParseError> {
+        let word = |at: usize| self.tokens.get(at).and_then(|token| if let TokenKind::Ident(word) = &token.kind { Some(word.as_str()) } else { None });
+        let at = self.index;
+        let starts = word(at).is_some_and(|name| STARTS.contains(&name)) && self.tokens[at - 1].line < self.tokens[at].line;
+        // What comes after the name of a pool, if that is what it is.
+        let after = word(at + 1).is_some_and(|next| STARTS.contains(&next) || matches!(next, "where" | "confirm"));
+        let of_a_statement = matches!(self.tokens.get(at + 1).map(|token| &token.kind), Some(TokenKind::Ident(_) | TokenKind::String(_) | TokenKind::Number(_)));
+        if starts && of_a_statement && !after {
+            return Err(self.missing_at(at, "expected pool name"));
+        }
+        self.expect_ident_any("pool name")
     }
 
     fn expect(&mut self, kind: TokenKind, what: &str) -> Result<(), ParseError> {
@@ -1607,7 +1622,7 @@ impl Parser {
             self.advance();
             Ok(())
         } else {
-            Err(self.error_here(format!("expected {}", what)))
+            Err(self.missing_at(self.index, format!("expected {}", what)))
         }
     }
 
@@ -1670,6 +1685,16 @@ impl Parser {
 
     fn error_here(&self, message: impl Into<String>) -> ParseError {
         ParseError { line: self.peek().line, column: self.peek().column, message: message.into() }
+    }
+
+    /// The error that something else is wanted where the token `at` is, in the
+    /// middle of something. If that is the first on its line, what is wanted is
+    /// missing at the end of the line before.
+    fn missing_at(&self, at: usize, message: impl Into<String>) -> ParseError {
+        let token = &self.tokens[at];
+        let before = at.checked_sub(1).map(|before| &self.tokens[before]).filter(|before| before.line < token.line);
+        let place = before.unwrap_or(token);
+        ParseError { line: place.line, column: place.column, message: message.into() }
     }
 
     fn error_previous(&self, message: impl Into<String>) -> ParseError {

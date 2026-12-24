@@ -67,6 +67,9 @@ fn a_run_without_one_says_that_nothing_is_kept() {
     let said = String::from_utf8_lossy(&ran.stdout).trim_end().to_string();
     let last = said.lines().last().unwrap();
     assert!(last.contains("in memory only") && last.contains("2 file(s)") && last.contains("--pool-dir"), "{said}");
+    assert!(last.ends_with("; NUCLEOS_POOL_DIR is set, and does not count for `run`."), "{said}");
+    let unset = text(&nucle(&dir, &["run", &store]));
+    assert!(unset.contains("in memory only") && !unset.contains("NUCLEOS_POOL_DIR"), "{unset}");
     assert!(!dir.join("other").exists() && !dir.join(".nucleos").exists());
     let nothing = program(&dir, "nothing.nsl", "retrieve from hot");
     let ran = nucle(&dir, &["run", &nothing]);

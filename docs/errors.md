@@ -32,7 +32,7 @@ Codes are grouped by which declaration/operation they check, matching
 | `E-POOL-LOW-REDUNDANCY` | warning | A pool declares `redundancy: 1x`. Critical files should use at least `2x` so Reed-Solomon has parity to recover from. |
 | `E-POOL-UNDECLARED` | error | A `simulate`/`synthesize`/`sequence` expression references a pool name that isn't declared (via `pool` or a prior probabilistic `let` binding). Includes a "did you mean X?" suggestion when a same-scope name is within edit distance 2, or the line of the pool if it is declared further down: a pool can only be used below its declaration. The same holds of the other `-POOL-UNDECLARED` codes. |
 
-**Fix:** rename the duplicate pool, raise redundancy, or declare the referenced pool before using it. The grammar's three codec literals (`Ternary`, `Fountain`, and `YinYang`) all execute through the VFS backend.
+**Fix:** rename the duplicate pool, raise redundancy, or declare the referenced pool before using it. The grammar's four codec literals (`Ternary`, `Fountain`, `YinYang` and `Hedges`) all execute through the VFS backend.
 
 ## Enums (`enum` declarations)
 

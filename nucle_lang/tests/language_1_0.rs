@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 /// SHA-256 of the EBNF block in docs/grammar.md, line endings normalized.
-const GRAMMAR_1_0_DIGEST: &str = "f662572f5ca9ebfd62a672756983f0d3bfc589816b2a1416d21457007f3f5f16";
+const GRAMMAR_1_0_DIGEST: &str = "0583154796e7da5adafe8f3e6eaa0dfa032f736b99004096e71773a80d0214af";
 
 fn corpus() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("conformance").join("1.0")

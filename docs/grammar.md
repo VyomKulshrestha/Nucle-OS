@@ -50,7 +50,7 @@ EnumVariant         ::= Identifier ( '(' TypeExpr ')' )?
 StrandDecl          ::= 'strand' Identifier ':' 'Strand' '=' StringLiteral
 SequenceDecl        ::= 'seq' Identifier ':' 'Sequence' '=' StringLiteral
 
-LetDecl             ::= 'let' Identifier ':' TypeExpr '=' Expr
+LetDecl             ::= 'let' Identifier ':' TypeExpr '=' Expr       // any type but 'Sequence'
                       | 'let' Identifier ':' 'Sequence' '=' 'seq' StringLiteral
                       | 'let' Identifier '=' 'seq' StringLiteral
 
@@ -1301,10 +1301,10 @@ fn archive(data: File, target: Pool<Illumina>, guarantee: Recovery) returns DnaF
 }
 ```
 
-A `///` line immediately preceding a `pool`/`strand`/`seq`/`fn`/`pipeline`
+A `///` line immediately preceding a `pool`/`strand`/`seq`/`fn`/`enum`/`pipeline`
 declaration attaches as that declaration's documentation (consecutive
 `///` lines join into one `\n`-separated string); `nucle doc` renders
-every declaration of those five kinds to Markdown, with or without a
+every declaration of those six kinds to Markdown, with or without a
 `///` comment -- undocumented ones just get a signature and effect, no
 description paragraph. A `///` comment immediately before anything else
 (a `let`, an operation, an `if`/`for`/`test`) is a parse error naming the

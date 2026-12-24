@@ -37,8 +37,8 @@ fn every_statement_that_does_not_parse_is_reported() {
         ("test \"t\" {\n    if 1 < 2 {\n        stor \"a\" into a\n    } else {\n        for f in [\"x\", \"y\"] {\n            let c: Fn() -> Void = fn() -> Void {\n                stor \"b\" into a\n            }\n            stor \"c\" into a\n        }\n    }\n}\nstor \"d\" into a\n", vec![3, 7, 9, 13]),
         // One that goes on over several lines is one mistake.
         ("pool a: DnaPool {\n    codec: Ternery,\n    redundancy: 4x,\n    profile: Ilumina\n}\nlet r: Result<DnaFile, Str> =\n    stroe \"a\"\n        into a\nlet s: Str = match r {\n    Ok(f) -> \"a\",\n    Err(why) => \"b\",\n}\nstore \"b\" into a\n", vec![2, 7, 10]),
-        // What is missing at the end of a line shows at the start of the next.
-        ("let x: Str\nstore \"a\" into a\nlet y: = \"b\"\n", vec![2, 3]),
+        // What is missing at the end of a line shows there.
+        ("let x: Str\nstore \"a\" into a\nlet y: = \"b\"\n", vec![1, 3]),
         // A bracket that is not closed ends with the statement, or the file.
         ("pool a: DnaPool { codec: Ternary, redundancy: 4x\npool b: DnaPool { codec: Ternary, redundancy: 4x, profile: Ilumina }\nstore \"a\" into a\n", vec![2, 2]),
         ("fn f() returns Void {\n    store \"a\" into a\nfn g() returns Void {\n    stroe \"b\" into a\n}\n", vec![4, 6]),
@@ -202,4 +202,34 @@ fn a_let_without_a_type_is_told_which() {
     let text = nucle_lang::check_source("let x = \"a.txt\"\n");
     assert!(text.diagnostics[0].message.contains("write `let x: Str = ...`, or `let x: File = ...` for a path"), "{:?}", text.diagnostics);
     assert!(nucle_lang::check_source("let x = seq\"ACCTGATTGCAG\"\n").ok);
+}
+
+/// Something missing at the end of a line was looked for at the start of the
+/// next, and the next statement went down with it.
+#[test]
+fn what_is_missing_at_the_end_of_a_line_is_missing_there() {
+    let pool = "pool hot: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }\n";
+    for (source, expected) in [
+        (format!("{pool}store \"a.txt\" into\nstore \"b.txt\" into nowhere\n"), vec![(2, "expected pool name")]),
+        (format!("{pool}retrieve from\nlet x: Str = \"a\"\n"), vec![(2, "expected pool name")]),
+        (format!("{pool}delete \"a.txt\"\nstore \"b.txt\" into hot\n"), vec![(2, "expected 'from'")]),
+        (format!("{pool}store into hot\nlet y: Str =\n"), vec![(2, "expected 'into'"), (3, "expected expression")]),
+        (format!("{pool}let x:\n"), vec![(2, "expected type")]),
+        ("pool a: DnaPool { codec: Ternary, redundancy: 4x }\npool b: DnaPool { profile: Illumina }\nstore \"a.txt\" into a\n".to_string(), vec![(1, "pool missing profile"), (2, "pool missing codec")]),
+        (format!("{pool}store \"a.txt\" into hot {{ expect recovery > 1e999% }}\n"), vec![(2, "invalid recovery percentage '1e999%'")]),
+        ("fn f() returns Sequence { seq s: Sequence = \"ACCTGATTGCAG\" }\nlet z: Sequence = f()\n".to_string(), vec![(2, "a `let` of type Sequence takes only a literal")]),
+        ("/// Of a let.\nlet z: Str = \"a\"\n".to_string(), vec![(2, "pool/strand/seq/fn/enum/pipeline")]),
+    ] {
+        let found: Vec<(usize, String)> = nucle_lang::check_source(&source).diagnostics.into_iter().map(|d| (d.span.line, d.message)).collect();
+        assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), expected.iter().map(|(line, _)| *line).collect::<Vec<_>>(), "{found:?}\n{source}");
+        assert!(found.iter().zip(&expected).all(|((_, message), (_, part))| message.contains(part)), "{found:?}\n{source}");
+    }
+    // A pool can be called what a statement starts with, and its name can be on
+    // the next line, as in 1.0.
+    for program in [
+        "pool store: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }\nstore \"a.txt\" into\nstore\nstore \"b.txt\" into\n    store { tag: \"x\" }\nretrieve from\n    store where { tag = x }\ndelete \"a.txt\" from\n    store confirm physical_key\n",
+        "pool hot: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }\nstore \"a.txt\" into\n    hot\n",
+    ] {
+        assert!(nucle_lang::check_source(program).ok, "{:?}", nucle_lang::check_source(program).diagnostics);
+    }
 }
