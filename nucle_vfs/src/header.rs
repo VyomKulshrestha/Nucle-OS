@@ -39,6 +39,7 @@ use nucle_ecc::parallel::{one_of_few, parallel_map};
 use nucle_ecc::reed_solomon::{ReedSolomon, RsConfig};
 use nucle_index::locate::{Located, Motif, PrimerSearch, MAX_READ_BASES};
 use nucle_index::primer::PrimerPair;
+use crate::restore::Starts;
 use std::collections::{BTreeMap, HashMap};
 
 /// Table bytes in each row.
@@ -536,6 +537,16 @@ fn mixed(votes: &Votes) -> bool {
     2 * rows.values_mut().filter_map(|votes| two(votes).then_some(())).count() >= count
 }
 
+/// How the strand of every row a header can have starts, data and parity: the
+/// 16 bits of its number come first, a base for each.
+fn row_starts() -> Starts {
+    let codec = codec();
+    let data = 0..PARITY_FROM;
+    let parity = (0..PARITY_FROM.div_ceil(STRIPE_ROWS)).flat_map(|s| (0..parity_rows(STRIPE_ROWS)).map(move |j| PARITY_FROM + PARITY_PER_STRIPE * s + j));
+    let starts: Vec<Vec<Nucleotide>> = data.chain(parity).map(|number| codec.encode_bits(&std::array::from_fn::<u8, 16, _>(|i| (number >> (15 - i) & 1) as u8))).collect();
+    Starts::new(starts.iter().map(Vec::as_slice), 16)
+}
+
 /// The rows of version 3 headers that `reads` have, and how many strands
 /// with the header's primers there are among them.
 fn header_rows(reads: &[DnaStrand]) -> (Rows, usize) {
@@ -543,12 +554,19 @@ fn header_rows(reads: &[DnaStrand]) -> (Rows, usize) {
     let search = PrimerSearch::new([&primers()]).of_lengths(vec![vec![codec.strand_len()]]);
     let found: Vec<Located> = parallel_map(reads, |r| search.locate(r)).into_iter().flatten().collect();
     let with_primers = found.len();
-    // Those with both primers first, and of either a selection of all of
-    // them first: a file can have the reads of one strand after those of
-    // another.
+    // Those that start with the number of a row first, since the primers can
+    // lie around anything, then those with both primers, and of each a
+    // selection of all of them first: a file can have the reads of one strand
+    // after those of another.
+    let numbered: Vec<bool> = if found.len() > ENOUGH_READS {
+        let starts = row_starts();
+        parallel_map(&found, |strand| starts.fit(&strand.strand))
+    } else {
+        vec![true; found.len()]
+    };
     let mut reads: Vec<DnaStrand> = Vec::with_capacity(found.len());
-    for certain in [true, false] {
-        let these: Vec<&Located> = found.iter().filter(|strand| strand.certain == certain).collect();
+    for order in [(true, true), (true, false), (false, true), (false, false)] {
+        let these: Vec<&Located> = found.iter().zip(&numbered).filter(|(strand, &numbered)| (numbered, strand.certain) == order).map(|(strand, _)| strand).collect();
         reads.extend(spread(these.len()).map(|i| these[i].strand.clone()));
     }
     drop(found);
@@ -842,6 +860,26 @@ mod tests {
         assert_eq!(len(&read, 0), Some(162));
         assert_eq!(len(&read, 30), Some(170));
         assert_eq!(len(&read, 300), None);
+    }
+
+    /// Primers can lie around anything. The strands of a header are looked at
+    /// first, even if each was read once.
+    #[test]
+    fn a_header_is_found_among_other_reads_with_its_primers() {
+        let mut rng = StableRng::seed_from_u64(45);
+        let header = header(1);
+        let strands = header_strands(&header).unwrap();
+        let mut reads: Vec<DnaStrand> = (0..3_000)
+            .map(|_| primers().tag_strand(&DnaStrand::new((0..codec().strand_len()).map(|_| Nucleotide::ALL[rng.gen_range(0..4)]).collect())))
+            .collect();
+        for (i, strand) in strands.iter().enumerate() {
+            reads.insert(1 + 400 * i, strand.clone());
+        }
+        assert_eq!(read_header(&reads).unwrap(), header);
+        // The number of each row, and no other, is one they start with.
+        let starts = row_starts();
+        assert!(strands.iter().all(|strand| starts.fit(&primers().untag_strand(strand).unwrap())));
+        assert!(reads.iter().filter(|read| starts.fit(&primers().untag_strand(read).unwrap())).count() < strands.len() + 30);
     }
 
     /// Of many reads only some are looked at, and how many depends on how
