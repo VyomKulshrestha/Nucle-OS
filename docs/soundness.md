@@ -611,8 +611,10 @@ was still running when the fuel ran out.
 `interp_means` proves the answers right. A run that ended is an `Eval`, one
 that is stuck is a `Stuck`, and one still running has begun exactly as many
 statements as it had fuel, so a statement that can do nothing cannot pass
-for one that is taking its time; in each case the operations performed so
-far are a `Run`'s. `interp_more_fuel` proves that, with the choices fixed,
+for one that is taking its time. There is one delay: if a function gives back
+a value of the wrong type with the last of the fuel, the call still counts as
+running, and one more unit shows that it is stuck. In each case the operations
+performed so far are a `Run`'s. `interp_more_fuel` proves that, with the choices fixed,
 more fuel carries the same run further: what it had performed stays
 performed, and once it has ended or got stuck the answer does not change.
 So each list of choices is one run, and fuel is how far along it `interp`
@@ -774,13 +776,14 @@ that use them, found three more:
   written by hand from `effects.rs` and `typeck.rs`. The two are tied by
   testing, not by proof: the differential test checks that the Rust
   checker gives the rules' verdict on generated core programs, which
-  catches a slip only where the generator reaches. That the runs of the
-  implementation are among the core's was found by reading `codegen.rs`, not
-  proved. The core leaves out generic closures (`fn<P>(...)`), and `Strand`,
-  `Sequence` and `Recovery` values, which exist only while checking. An
-  operation in it has an effect and no file or pool. What the test lowers for
-  it, an `if`, a loop over a list, an operation written in an expression, is
-  lowered by the test and not by a proof.
+  catches a slip only where the generator reaches. It compares verdicts, not
+  runs. That the runs of the implementation are among the core's was found by
+  reading `codegen.rs`, and is not proved. The core leaves out generic
+  closures (`fn<P>(...)`), and `Strand`, `Sequence` and `Recovery` values,
+  which exist only while checking. An operation in it has an effect and no
+  file or pool. What the test lowers for it, an `if`, a loop over a list, an
+  operation written in an expression, is lowered by the test and not by a
+  proof.
 - **The core has one enum of each name.** They are declared once, for the
   whole program, so the rule above for two enums that share a name is not in
   the Lean rules. In the Rust checker it follows every value of such an enum

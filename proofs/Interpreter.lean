@@ -348,7 +348,8 @@ theorem interp_proceeds {P n ch ρ cs s} :
 
 /-- What an outcome claims about running `s` on `n` units of fuel. A run
 still going has begun exactly `n` statements, so running out of fuel cannot
-hide a failure. -/
+hide a failure for long: a call that got back what is not of its type with the
+last of the fuel is stuck with one unit more. -/
 def Outcome.Means (P : Program) (ρ : Env) (cs : List Ceiling) (s : Stmt) (n : Nat) : Outcome → Prop
   | .ended t e left _ => ∃ k, n = k + left ∧ Run P ρ cs s k t (.ended e)
   | .stuck t => Stuck P ρ s ∧ ∃ k, k < n ∧ Run P ρ cs s k t .cut
