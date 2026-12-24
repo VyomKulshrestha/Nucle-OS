@@ -10,7 +10,9 @@ checksum and downloaded by a script; none of them is in the repository.
   one rebuilt strand comes out. A strand counts as recovered only if it
   equals its reference base for base. Clustering is not part of this
   benchmark; `nucle reads --blind` measures it (see
-  [architecture.md](architecture.md#measured-on-real-nanopore-reads)).
+  [architecture.md](architecture.md#measured-on-real-nanopore-reads)). On
+  all of `cnr` it finds 10,823 clusters, 100.00% pure, and recovers 93.84% of
+  the strands, against 94.10% with the clusters given.
 - **Two denominators.** Papers divide by the strands that have at least one
   read. Whoever wants the file back has to divide by every strand designed.
   Both are given. A strand with no read is called missing.
