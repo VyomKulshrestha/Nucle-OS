@@ -241,8 +241,9 @@ impl Verdict {
 struct TypeChecker {
     pools: Names<PoolDecl>,
     pool_bindings: Names<ProbPoolType>,
-    /// The pools whose names a parameter of another type has taken: 1.0 went on
-    /// taking the name for the pool wherever one is wanted.
+    /// The pools whose names a parameter of another type has taken, and those a
+    /// `let` calls a `Void`: 1.0 went on taking the name for the pool wherever
+    /// one is wanted.
     hidden_pools: Names<HiddenPool>,
     bindings: Names<LetDecl>,
     strands: Names<Span>,
@@ -377,6 +378,9 @@ struct HiddenPool {
     pool: ProbPoolType,
     /// Whether it is one the program declares, and so without reads.
     declared: bool,
+    /// Whether the name is still that pool's, `let x: Void = simulate ...`, and
+    /// not whatever a call passes.
+    known: bool,
 }
 
 /// What the arguments of a call that have been looked at say: what each type
@@ -1492,7 +1496,7 @@ impl TypeChecker {
         match expr {
             Expr::Number(value) => Some(Operand { value: Some(*value), in_1_0: *value }),
             Expr::Variable(name) => {
-                if let Some(pool) = self.pool_bindings.get(name) {
+                if let Some(pool) = self.pool_bindings.get(name).or_else(|| self.known_pool(name)) {
                     Some(Operand { value: pool.error_rate_percent, in_1_0: pool.rate_in_1_0 })
                 } else {
                     let message = match self.why_no_rate(name) {
@@ -1785,10 +1789,20 @@ impl TypeChecker {
             Expr::FunctionCall { name, .. } => BuiltIn::named(name) == Some(BuiltIn::ConsensusVote),
             _ => false,
         };
+        // The pool it is, if it is a simulated one.
+        let mut known = None;
         let ty = if of_checking {
-            self.infer_expr(&binding.expr, binding.span).map(|pool| TypeExpr::Pool(PoolType { state: pool.state, error_rate_percent: None }))
+            known = self.infer_expr(&binding.expr, binding.span);
+            known.as_ref().map(|pool| TypeExpr::Pool(PoolType { state: pool.state.clone(), error_rate_percent: None }))
+        } else if let Some(ty) = self.argument_type(&binding.expr, binding.span) {
+            known = match (&binding.expr, &ty) {
+                (Expr::Variable(name), _) => self.pool_bindings.get(name).cloned(),
+                (_, TypeExpr::Pool(pool)) => Some(ProbPoolType::of_type(pool)),
+                _ => None,
+            };
+            Some(ty)
         } else {
-            self.argument_type(&binding.expr, binding.span).or_else(|| declared(self, &binding.expr))
+            declared(self, &binding.expr)
         };
         let Some(ty) = ty.filter(|ty| matches!(ty, TypeExpr::Pool(_) | TypeExpr::Strand | TypeExpr::Sequence)) else {
             self.report.diagnostics.truncate(complaints);
@@ -1798,6 +1812,10 @@ impl TypeChecker {
             "binding '{}' is annotated as Void, which carries nothing, but the expression produces {}; give it that type", binding.name, crate::docgen::render_type(&ty)
         ));
         self.bind_value(binding, None, &TypeExpr::Void);
+        match known {
+            Some(pool) => drop(self.hidden_pools.insert(&binding.name, HiddenPool { pool, declared: false, known: true })),
+            None => drop(self.hidden_pools.remove(&binding.name)),
+        }
         true
     }
 
@@ -3414,6 +3432,9 @@ impl TypeChecker {
         if self.pool_bindings.contains_key(name) || self.pools.contains_key(name) && !self.hidden_pools.contains_key(name) {
             return self.infer_pool_argument(arg, span);
         }
+        if let Some(pool) = self.known_pool(name).filter(|pool| can_be(&pool.state, &expected.state)) {
+            return Some(pool.clone());
+        }
         // 1.0 took it for the pool of its name, and refused any other.
         let hidden = self.hidden_pools.get(name).filter(|hidden| self.is_void(name) && can_be(&hidden.pool.state, &expected.state)).cloned();
         let Some(HiddenPool { pool, .. }) = hidden else {
@@ -3779,7 +3800,7 @@ impl TypeChecker {
     fn infer_uncalled(&mut self, expr: &Expr, span: Span) -> Option<ProbPoolType> {
         match expr {
             Expr::SimulatePool { pool, profile } => {
-                if !self.is_pool(pool) {
+                if !self.is_pool(pool) && self.known_pool(pool).is_none() {
                     self.report.error(span, "E-POOL-UNDECLARED", format!("simulate source pool {}", self.undeclared_pool(pool, span)));
                     return None;
                 }
@@ -3790,7 +3811,7 @@ impl TypeChecker {
                 ))
             }
             Expr::SynthesizePool { source, profile, .. } => {
-                if !self.is_pool(source) {
+                if !self.is_pool(source) && self.known_pool(source).is_none() {
                     self.report.error(span, "E-POOL-UNDECLARED", format!("synthesise source pool {}", self.undeclared_pool(source, span)));
                     return None;
                 }
@@ -3800,7 +3821,7 @@ impl TypeChecker {
                 ))
             }
             Expr::SequencePool { source, profile, .. } => {
-                if !self.is_pool(source) {
+                if !self.is_pool(source) && self.known_pool(source).is_none() {
                     self.report.error(span, "E-POOL-UNDECLARED", format!("sequence source pool {}", self.undeclared_pool(source, span)));
                     return None;
                 }
@@ -3990,6 +4011,7 @@ impl TypeChecker {
         };
         let of_a_void = self.hidden_pools.get(&source_name).filter(|hidden| !hidden.declared && self.is_void(&source_name)).cloned();
         let source_type = match of_a_void {
+            Some(hidden) if hidden.known => Some(hidden.pool),
             Some(hidden) => Some(self.void_as_pool(&source_name, "consensus_vote takes the reads of a".to_string(), hidden.pool, true, span)),
             None => self.pool_bindings.get(&source_name).cloned(),
         };
@@ -4580,11 +4602,11 @@ impl TypeChecker {
     /// The pool that `name` stands for, or stood for before a parameter took it.
     fn pool_called(&self, name: &str) -> Option<HiddenPool> {
         if let Some(pool) = self.pool_bindings.get(name) {
-            return Some(HiddenPool { pool: pool.clone(), declared: false });
+            return Some(HiddenPool { pool: pool.clone(), declared: false, known: false });
         }
-        self.hidden_pools.get(name).cloned().or_else(|| {
+        self.hidden_pools.get(name).map(|hidden| HiddenPool { known: false, ..hidden.clone() }).or_else(|| {
             let profile = self.pools.get(name)?.profile;
-            Some(HiddenPool { pool: ProbPoolType::new(PoolState::Profile(profile), profile_error_rate_percent(profile)), declared: true })
+            Some(HiddenPool { pool: ProbPoolType::new(PoolState::Profile(profile), profile_error_rate_percent(profile)), declared: true, known: false })
         })
     }
 
@@ -4592,7 +4614,12 @@ impl TypeChecker {
     /// simulated, or a `Void` with the name of one, which means what it was
     /// given.
     fn is_pool(&self, name: &str) -> bool {
-        self.pools.contains_key(name) || self.pool_bindings.contains_key(name) || self.is_void(name) && self.hidden_pools.contains_key(name)
+        self.pools.contains_key(name) || self.pool_bindings.contains_key(name) || self.is_void(name) && self.hidden_pools.get(name).is_some_and(|hidden| !hidden.known)
+    }
+
+    /// The simulated pool that a `let` has bound the `Void` called `name` to.
+    fn known_pool(&self, name: &str) -> Option<&ProbPoolType> {
+        self.hidden_pools.get(name).filter(|hidden| hidden.known).map(|hidden| &hidden.pool)
     }
 
     fn is_void(&self, name: &str) -> bool {

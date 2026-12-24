@@ -708,3 +708,34 @@ fn a_void_that_is_once_no_pool_of_the_kind_is_refused() {
         assert!(matches!(&errors[..], [one] if one.span.line == at + line && one.message.contains(&says)), "{errors:?}\n{source}\n{says}");
     }
 }
+
+/// `let x: Void = simulate hot under Nanopore`: to 1.0 `x` was the pool all the
+/// same, wherever it was used. What it is is known here, so it still is.
+#[test]
+fn a_void_bound_to_a_simulated_pool_is_used_as_one() {
+    let dir = scratch("bound");
+    let functions = "fn nano() returns Pool<Nanopore> { let p: Pool<Nanopore> = simulate hot under Nanopore }\nfn g(p: Pool<Nanopore>) returns Void { store \"c.txt\" into hot }\nfn i(p: Pool<Illumina>) returns Void { store \"c.txt\" into hot }\n";
+    for value in ["simulate hot under Nanopore", "noisy", "nano()", "sequence hot via Nanopore confirm hardware"] {
+        for (used, runs) in [
+            ("if x < 50.0 { store \"c.txt\" into hot }", true),
+            ("assert x < 50.0\nstore \"c.txt\" into hot", true),
+            ("let v: Pool<Recovered> = consensus_vote(x, coverage: 10x)\nstore \"c.txt\" into hot", true),
+            ("let y: Pool<Nanopore> = simulate x under Nanopore\nstore \"c.txt\" into hot", true),
+            ("let d: Void = g(x)", true),
+            ("let k: Fn() -> Void = fn() -> Void { let d: Void = g(x) }\nlet d: Void = k()", true),
+            // Not in 1.0 either.
+            ("let d: Void = i(x)", false),
+            ("let y: Pool<Nanopore> = x", false),
+        ] {
+            for source in [format!("{PRELUDE}{functions}let x: Void = {value}\n{used}\n"), format!("{PRELUDE}{functions}fn f() returns Void {{\nlet x: Void = {value}\n{used}\n}}\nlet done: Void = f()\n")] {
+                let errors: Vec<String> = check_source(&source).diagnostics.into_iter().filter(|d| d.level == DiagnosticLevel::Error).map(|d| d.message).collect();
+                assert_eq!(errors.is_empty(), runs, "{errors:?}\n{source}");
+                if runs {
+                    let ran = execute_program(&mut NucleOS::new(2), &mut compile(&source).unwrap(), &dir).unwrap_or_else(|why| panic!("{why}\n{source}"));
+                    assert_eq!((did(&ran.steps), take_run_trace().faults), (vec!["store hot/c.txt".to_string()], Vec::new()), "{source}");
+                }
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
