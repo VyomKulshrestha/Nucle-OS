@@ -163,7 +163,7 @@ NucleScript diagnostics:
 8:1: warning [E-STORE-UNSATISFIABLE-RECOVERY]: expect recovery > 99.9% cannot be met for a file of more than about 47 strands of data: at 1x coverage about 4.7% of the strands of 'field_pool' (Nanopore) get no read, and it has 8 parity strands a stripe to make up for them. Errors in the reads come on top of that, so a smaller file can fall short too. Raise `coverage`, or plan the parity with `nucle parity`
 
 ✓ simulate store into field_pool: Stored 'field_pool/sample_a.txt' (30 bytes → 2 data + 8 parity = 10 strands, 5.00× redundancy, primer=P0000, version=1)
-  simulated with 1 read per strand: 'field_pool/sample_a.txt' did not come back (codec decoding failed: decoding error: the first strands, which hold the file's length, are missing or damaged; 1 of 1 stripes had more damage than their parity can correct; decoded 52 more times with other strands taken as lost, which is every retry there is), and no real strand was written
+  simulated with 1 read per strand: 'field_pool/sample_a.txt' did not come back (codec decoding failed: decoding error: the first strands, which hold the file's length, are missing or damaged; Reed-Solomon stripe 1 of 1 (data strands 0 to 1, from 0) could not be corrected: more than 4 of the strands are wrong with 8 parity strands; 1 of 1 stripes had more damage than their parity can correct; decoded 52 more times with other strands taken as lost, which is every retry there is), and no real strand was written
 
 ╔══════════════════════════════════════╗
 ║         NucleOS Pool Status          ║

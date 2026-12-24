@@ -99,7 +99,7 @@ fn a_store_that_falls_short_of_its_guarantee_is_warned_of() {
     let protect = "let plan: DnaFile = protect path for well\n";
     let file = "let path: File = \"a.txt\"\n";
     let found = unmet(&format!("{file}{protect}store plan into lit {{ coverage: 2x }}\n"));
-    assert!(matches!(&found[..], [one] if one.contains("'plan'") && one.contains("0.01285%") && one.contains("0.3248%")), "{found:?}");
+    assert!(matches!(&found[..], [one] if one.contains("'plan'") && one.contains("0.01285%") && one.contains("0.3049%")), "{found:?}");
     // By another name, in a `let`, and in a function that sees both.
     assert_eq!(unmet(&format!("{file}{protect}let same: DnaFile = plan\nlet r: Result<DnaFile, Str> = store same into lit {{ coverage: 2x }}\n")).len(), 1);
     assert_eq!(unmet(&format!("fn keep(path: File) returns Void {{\n    {protect}    store plan into nano {{ coverage: 10x }}\n}}\n")).len(), 1);

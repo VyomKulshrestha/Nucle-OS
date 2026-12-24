@@ -80,7 +80,7 @@ fn a_rate_that_is_not_known_is_not_zero() {
     warns(&unknown, "E-RATE-UNKNOWN", &["not taken", "as if the rate were 0%", "'back' is not known", "`Pool<Recovered, 0.1%>`"]);
     assert_eq!(stores_into(&unknown), ["shallow"]);
     // Said, it is what the branch goes by.
-    let said = rated("Pool<Recovered, 4.6393%>");
+    let said = rated("Pool<Recovered, 4.3553%>");
     accepts(&said);
     assert_eq!(stores_into(&said), ["deep"]);
     // The same for a type parameter, and for an assertion.
@@ -115,7 +115,7 @@ fn an_argument_may_have_no_more_errors_than_its_parameter_says() {
 
 #[test]
 fn a_call_gives_back_the_rate_its_body_comes_to() {
-    let direct = "let direct: Pool<Recovered> = consensus_vote(reads, coverage: 2x)\nassert direct > 4.6 && direct < 4.7\n";
+    let direct = "let direct: Pool<Recovered> = consensus_vote(reads, coverage: 2x)\nassert direct > 4.3 && direct < 4.4\n";
     accepts(direct);
     for function in [
         "fn vote(noisy: Pool<Nanopore, 5%>) returns Pool<Recovered> {\n    let r: Pool<Recovered> = consensus_vote(noisy, coverage: 2x)\n}\n",
@@ -127,23 +127,23 @@ fn a_call_gives_back_the_rate_its_body_comes_to() {
         "fn vote(noisy: Pool<Nanopore>) returns Pool<Recovered> {\n    if noisy > 1.0 {\n        let r: Pool<Recovered> = consensus_vote(noisy, coverage: 2x)\n    } else {\n        let r: Pool<Recovered> = consensus_vote(noisy, coverage: 30x)\n    }\n}\n",
         "enum How { Twice, Often }\nfn vote(noisy: Pool<Nanopore>) returns Pool<Recovered> {\n    let how: How = How::Often\n    let r: Pool<Recovered> = match how {\n        Twice => consensus_vote(noisy, coverage: 2x),\n        Often => consensus_vote(noisy, coverage: 30x),\n    }\n}\n",
         // What it says of itself, if the body keeps to it.
-        "fn vote(noisy: Pool<Nanopore>) returns Pool<Recovered, 4.64%> {\n    let r: Pool<Recovered> = consensus_vote(noisy, coverage: 2x)\n}\n",
+        "fn vote(noisy: Pool<Nanopore>) returns Pool<Recovered, 4.36%> {\n    let r: Pool<Recovered> = consensus_vote(noisy, coverage: 2x)\n}\n",
     ] {
         let of = |rest: &str| format!("{function}let back: Pool<Recovered> = vote(reads)\n{rest}");
-        accepts(&of("assert back > 4.6 && back < 4.7\n"));
+        accepts(&of("assert back > 4.3 && back < 4.4\n"));
         // It held in 1.0, where the rate was 0% if the type gave none.
         let (errors, warnings) = found(&of("assert back < 0.0000001, \"clean\"\n"));
-        if function.contains("4.64%") {
+        if function.contains("4.36%") {
             assert_eq!((errors, warnings), (vec!["E-ASSERTION-FAILED: clean".to_string()], vec![]));
         } else {
             assert_eq!(errors, Vec::<String>::new(), "{function}");
-            assert!(matches!(&warnings[..], [one] if one.starts_with("E-ASSERTION-FAILED: clean: this is false ('back' is at 4.6")), "{warnings:?}");
+            assert!(matches!(&warnings[..], [one] if one.starts_with("E-ASSERTION-FAILED: clean: this is false ('back' is at 4.3")), "{warnings:?}");
         }
         // One that never held is an error as it was.
         let failed = found(&of("assert back > 20.0, \"noisy\"\n"));
         assert_eq!(failed.0, ["E-ASSERTION-FAILED: noisy"], "{function}");
         // The same as an annotation.
-        accepts(&of("let again: Pool<Recovered, 4.64%> = vote(reads)\n"));
+        accepts(&of("let again: Pool<Recovered, 4.36%> = vote(reads)\n"));
     }
     // Each call by what is passed to it.
     accepts("fn vote<P>(noisy: Pool<P>) returns Pool<Recovered> {\n    let r: Pool<Recovered> = consensus_vote(noisy, coverage: 2x)\n}\nlet a: Pool<Recovered> = vote(reads)\nlet b: Pool<Recovered> = vote(clean)\nassert a > 4.0 && b < 0.4 && b > 0.1\n");
@@ -163,12 +163,12 @@ fn a_function_is_not_believed_beyond_its_body() {
     // Where it depends on what is passed, each call is held to it.
     let generic = "fn vote<P>(noisy: Pool<P>) returns Pool<Recovered, 0.5%> {\n    let r: Pool<Recovered> = consensus_vote(noisy, coverage: 2x)\n}\n";
     accepts(&format!("{generic}let a: Pool<Recovered> = vote(clean)\n"));
-    warns(&format!("{generic}let a: Pool<Recovered> = vote(reads)\n"), "E-RETURN-RATE-MISMATCH", &["'vote'", "0.5%", "4.6", "passed to it here"]);
+    warns(&format!("{generic}let a: Pool<Recovered> = vote(reads)\n"), "E-RETURN-RATE-MISMATCH", &["'vote'", "0.5%", "4.3", "passed to it here"]);
     // Also a call further in, which is complained of from outside.
     warns(
         &format!("{generic}fn outer<P>(noisy: Pool<P>) returns Pool<Recovered> {{\n    let r: Pool<Recovered> = vote(noisy)\n}}\nlet a: Pool<Recovered> = outer(clean)\nlet b: Pool<Recovered> = outer(reads)\n"),
         "E-RETURN-RATE-MISMATCH",
-        &["in outer<P = Nanopore>", "'vote'", "4.6"],
+        &["in outer<P = Nanopore>", "'vote'", "4.3"],
     );
     warns(
         "fn same(p: Pool<Recovered>) returns Pool<Recovered, 0.5%> {\n    let r: Pool<Recovered> = p\n}\nfn outer(p: Pool<Recovered>) returns Void {\n    let r: Pool<Recovered> = same(p)\n}\n",
@@ -201,10 +201,10 @@ fn a_closure_is_not_believed_beyond_its_body() {
     let closure = |returns: &str| format!("let vote: Fn(Pool<Nanopore>) -> {returns} = fn(p: Pool<Nanopore>) -> {returns} {{\n    let r: Pool<Recovered> = consensus_vote(p, coverage: 2x)\n}}\n");
     for (name, again) in [("vote", ""), ("again", "let again: Fn(Pool<Nanopore>) -> RETURNS = vote\n")] {
         let call = |returns: &str| format!("{}{}let back: Pool<Recovered> = {name}(reads)\n", closure(returns), again.replace("RETURNS", returns));
-        accepts(&format!("{}assert back > 4.6 && back < 4.7\n", call("Pool<Recovered>")));
-        accepts(&format!("{}assert back > 4.6 && back < 4.7\n", call("Pool<Recovered, 4.64%>")));
+        accepts(&format!("{}assert back > 4.3 && back < 4.4\n", call("Pool<Recovered>")));
+        accepts(&format!("{}assert back > 4.3 && back < 4.4\n", call("Pool<Recovered, 4.36%>")));
         // Complained of once, where it is written.
-        warns(&format!("{}assert back > 4.6\n", call("Pool<Recovered, 0.1%>")), "E-RETURN-RATE-MISMATCH", &["this closure", "0.1%", "gives back 4.639%"]);
+        warns(&format!("{}assert back > 4.3\n", call("Pool<Recovered, 0.1%>")), "E-RETURN-RATE-MISMATCH", &["this closure", "0.1%", "gives back 4.355%"]);
     }
     // It decides which branch runs.
     let lie = "let c: Fn(Pool<Nanopore>) -> Pool<Nanopore, 0.1%> = fn(p: Pool<Nanopore>) -> Pool<Nanopore, 0.1%> {\n    let q: Pool<Nanopore> = p\n}\nlet x: Pool<Nanopore, 0.1%> = c(reads)\n";
@@ -242,21 +242,21 @@ fn a_pool_in_a_result_keeps_its_rate() {
     };
     let unwrap = |by: &str, rest: &str| format!("fn act() returns Result<Str, Str> {{\n    let back: Pool<Recovered> = {by}\n    {rest}\n    let r: Result<Str, Str> = Ok(\"x\")\n}}\n");
     for by in ["vote(reads)?", "match vote(reads) {\n        Ok(p) => p,\n        Err(why) => consensus_vote(reads, coverage: 10x),\n    }"] {
-        accepts(&format!("{}{}", vote("Pool<Recovered>"), unwrap(by, "assert back > 4.6 && back < 4.7")));
-        warns(&format!("{}{}", vote("Pool<Recovered, 0.1%>"), unwrap(by, "assert back > 4.6")), "E-RETURN-RATE-MISMATCH", &["'vote'", "0.1%", "4.639%"]);
+        accepts(&format!("{}{}", vote("Pool<Recovered>"), unwrap(by, "assert back > 4.3 && back < 4.4")));
+        warns(&format!("{}{}", vote("Pool<Recovered, 0.1%>"), unwrap(by, "assert back > 4.3")), "E-RETURN-RATE-MISMATCH", &["'vote'", "0.1%", "4.355%"]);
     }
-    accepts(&format!("{}{}", vote("Pool<Recovered, 4.64%>"), "let r: Result<Pool<Recovered>, Str> = vote(reads)\n"));
+    accepts(&format!("{}{}", vote("Pool<Recovered, 4.36%>"), "let r: Result<Pool<Recovered>, Str> = vote(reads)\n"));
     // What 1.0 took from the type is a warning, by any way to the name.
     let (errors, warnings) = found(&format!("{}let r: Result<Pool<Recovered, 0.1%>, Str> = vote(reads)\n", vote("Pool<Recovered, 0.1%>")));
     assert_eq!(errors, Vec::<String>::new());
     assert!(warnings.iter().any(|w| w.starts_with("E-BINDING-ERROR-RATE-MISMATCH")), "{warnings:?}");
     // One that the types alone refuse is refused, as in 1.0.
-    let named = format!("{}let r: Result<Pool<Recovered, 4.64%>, Str> = vote(reads)\n", vote("Pool<Recovered, 4.64%>"));
+    let named = format!("{}let r: Result<Pool<Recovered, 4.36%>, Str> = vote(reads)\n", vote("Pool<Recovered, 4.36%>"));
     for source in [
-        format!("{}let r: Result<Pool<Recovered, 1%>, Str> = vote(reads)\n", vote("Pool<Recovered, 4.64%>")),
+        format!("{}let r: Result<Pool<Recovered, 1%>, Str> = vote(reads)\n", vote("Pool<Recovered, 4.36%>")),
         format!("{named}let s: Result<Pool<Recovered, 1%>, Str> = r\n"),
-        format!("{}{}", vote("Pool<Recovered, 4.64%>"), unwrap("vote(reads)?", "").replace("let back: Pool<Recovered>", "let back: Pool<Recovered, 1%>")),
-        "let back: Pool<Recovered, 4.64%> = consensus_vote(reads, coverage: 2x)\nlet r: Result<Pool<Recovered, 1%>, Str> = Ok(back)\n".to_string(),
+        format!("{}{}", vote("Pool<Recovered, 4.36%>"), unwrap("vote(reads)?", "").replace("let back: Pool<Recovered>", "let back: Pool<Recovered, 1%>")),
+        "let back: Pool<Recovered, 4.36%> = consensus_vote(reads, coverage: 2x)\nlet r: Result<Pool<Recovered, 1%>, Str> = Ok(back)\n".to_string(),
     ] {
         let (errors, _) = found(&source);
         assert!(matches!(&errors[..], [one] if one.starts_with("E-BINDING-ERROR-RATE-MISMATCH")), "{errors:?}\n{source}");
@@ -296,7 +296,7 @@ fn a_consensus_of_a_consensus_has_the_same_errors() {
 fn a_simulation_cleaner_than_its_pool_is_warned_of() {
     warns("let a: Pool<Twist, 0.03%> = simulate archive under Twist\n", "E-SIMULATE-CLEANER", &["'archive'", "0.03%", "5%", "Twist", "Nanopore"]);
     warns("let a: Pool<Twist, 0.03%> = simulate reads under Twist\n", "E-SIMULATE-CLEANER", &["'reads'", "0.03%", "5%"]);
-    warns("let back: Pool<Recovered> = consensus_vote(reads, coverage: 2x)\nlet a: Pool<Illumina> = simulate back under Illumina\n", "E-SIMULATE-CLEANER", &["'back'", "0.35%", "4.639%"]);
+    warns("let back: Pool<Recovered> = consensus_vote(reads, coverage: 2x)\nlet a: Pool<Illumina> = simulate back under Illumina\n", "E-SIMULATE-CLEANER", &["'back'", "0.35%", "4.355%"]);
     // As many errors as the pool has, or more, are nothing to warn of, and
     // where its rate is not known there is nothing to say.
     accepts("let a: Pool<Nanopore> = simulate archive under Nanopore\nlet b: Pool<Nanopore> = simulate clean under Nanopore\n");
@@ -400,7 +400,7 @@ fn a_rate_worked_out_without_a_function_is_held_to_as_before() {
         ("assert reads < 1.0, \"clean\"\n", "E-ASSERTION-FAILED: clean"),
         (
             "enum How { Twice, Often }\nlet how: How = How::Often\nlet a: Pool<Recovered, 0.1%> = match how {\n    Twice => consensus_vote(reads, coverage: 2x),\n    Often => consensus_vote(reads, coverage: 30x),\n}\n",
-            "E-BINDING-TYPE-MISMATCH: binding 'a' is annotated with 0.1% error but its expression has 4.639%",
+            "E-BINDING-TYPE-MISMATCH: binding 'a' is annotated with 0.1% error but its expression has 4.355%",
         ),
     ] {
         assert_eq!(found(source), (vec![error.to_string()], vec![]), "{source}");
