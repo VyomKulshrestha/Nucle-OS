@@ -1,0 +1,257 @@
+//! A small program for every form a value can take in every place it can go: a
+//! `let`, a payload, an argument, an arm of a `match`, what a body gives back.
+//!
+//! `conformance/1.0/values.txt` names the ones NucleScript 1.0 accepted, as the
+//! v0.1.98 release checked them, and those that a later 1.x has come to accept.
+//! All of them stay accepted. To record new ones, set `NSL_FORMS_DIR` to a
+//! folder: the test writes every program there, for another checker to look at,
+//! and `accepted.txt` with those this one accepts.
+//!
+//! A line of the file is a type, a value of it, how a program comes by it and
+//! where in the program that is, and then the places it was accepted in.
+
+use nucle_lang::typeck::DiagnosticLevel;
+use nucle_lang::{check_source, compile, execute_program, take_run_trace};
+use nucle_vfs::syscall::NucleOS;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+const PRELUDE: &str = "pool hot: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }
+pool cold: DnaPool { codec: Ternary, redundancy: 4x, profile: Nanopore }
+let noisy: Pool<Illumina, 0.35%> = simulate hot under Illumina
+let reads: Pool<Nanopore, 5%> = simulate cold under Nanopore
+let good: Pool<Recovered> = consensus_vote(noisy, coverage: 10x)
+enum Side { Left, Right }
+enum Job { Named(Str), Kept(Result<DnaFile, Str>), Idle }
+enum Task { Free(Fn() -> Void), Held(Fn() -> Void confirm hardware), Wipe(Fn() -> Void confirm physical_key), None }
+fn quiet() returns Void { }
+fn dna() returns DnaFile {
+    let path: File = \"a.txt\"
+    let kept: DnaFile = protect path for good
+}
+fn kept() returns Result<DnaFile, Str> {
+    let r: Result<DnaFile, Str> = store \"a.txt\" into hot
+}
+";
+
+/// A type, and expressions that give a value of it by themselves.
+struct Type {
+    ty: String,
+    values: Vec<(&'static str, String)>,
+}
+
+/// `P` is the type parameter of the generic function some programs are in.
+fn types() -> Vec<Type> {
+    let ty = |ty: &str, values: &[(&'static str, &str)]| Type { ty: ty.to_string(), values: values.iter().map(|(name, value)| (*name, value.to_string())).collect() };
+    let mut types = vec![
+        ty("Str", &[("literal", "\"x\"")]),
+        ty("File", &[("literal", "\"a.txt\"")]),
+        ty("DnaFile", &[("made", "dna()")]),
+        ty("Void", &[("made", "quiet()"), ("retrieved", "retrieve from hot")]),
+        ty("Pool<Illumina>", &[("simulated", "simulate hot under Illumina"), ("declared", "hot"), ("sequenced", "sequence hot via Illumina confirm sequencing")]),
+        ty("Pool<Nanopore, 5%>", &[("simulated", "simulate cold under Nanopore"), ("named", "reads")]),
+        ty("Pool<Recovered>", &[("voted", "consensus_vote(noisy, coverage: 10x)")]),
+        ty("Pool<P>", &[("parameter", "q")]),
+        ty("Side", &[("variant", "Side::Left")]),
+        ty("Job", &[("bare", "Job::Idle"), ("carrying", "Job::Named(\"x\")"), ("result", "Job::Kept(kept())")]),
+        ty("Task", &[("bare", "Task::None"), ("closure", "Task::Free(fn() -> Void { store \"a.txt\" into hot })"), ("held", "Task::Held(fn() -> Void { store \"a.txt\" into hot })"), ("wipe", "Task::Wipe(fn() -> Void { delete \"a.txt\" from hot confirm physical_key })")]),
+        ty("Result<DnaFile, Str>", &[("stored", "store \"a.txt\" into hot"), ("ok", "Ok(dna())"), ("err", "Err(\"why\")")]),
+        ty("Result<Void, Str>", &[("deleted", "delete \"a.txt\" from hot confirm physical_key"), ("err", "Err(\"why\")")]),
+        ty("Result<Str, Str>", &[("ok", "Ok(\"x\")"), ("err", "Err(\"why\")")]),
+        ty("Result<Side, Str>", &[("ok", "Ok(Side::Right)"), ("err", "Err(\"why\")")]),
+        ty("Result<Pool<P>, Str>", &[("ok", "Ok(q)"), ("err", "Err(\"why\")")]),
+        ty("Result<Result<DnaFile, Str>, Str>", &[("ok", "Ok(kept())"), ("err", "Err(\"why\")")]),
+        ty("Fn() -> Pool<P>", &[("closure", "fn() -> Pool<P> { let r: Pool<P> = q }")]),
+        ty("Fn(Pool<P>) -> Pool<P>", &[("closure", "fn(s: Pool<P>) -> Pool<P> { let r: Pool<P> = s }")]),
+        ty("Fn(Str) -> Result<DnaFile, Str>", &[("closure", "fn(s: Str) -> Result<DnaFile, Str> { let r: Result<DnaFile, Str> = store \"a.txt\" into hot }")]),
+    ];
+    for (ceiling, does) in [
+        ("", ""),
+        (" confirm hardware", "store \"a.txt\" into hot"),
+        (" confirm synthesis", "store \"a.txt\" into hot"),
+        (" confirm sequencing", "let made: Pool<Illumina> = sequence hot via Illumina confirm hardware"),
+        (" confirm physical_key", "delete \"a.txt\" from hot confirm physical_key"),
+    ] {
+        let closure = format!("fn() -> Void {{ {does} }}");
+        types.push(Type { ty: format!("Fn() -> Void{ceiling}"), values: vec![("closure", closure.clone())] });
+        types.push(Type { ty: format!("Result<Fn() -> Void{ceiling}, Str>"), values: vec![("ok", format!("Ok({closure})")), ("err", "Err(\"why\")".into())] });
+        types.push(Type { ty: format!("Fn(Fn() -> Void{ceiling}) -> Void"), values: vec![("closure", format!("fn(k: Fn() -> Void{ceiling}) -> Void {{ let x: Void = k() }}"))] });
+        if !ceiling.is_empty() {
+            types.push(Type { ty: format!("Fn(Fn() -> Void) -> Void{ceiling}"), values: vec![("closure", format!("fn(k: Fn() -> Void) -> Void {{ {does} }}"))] });
+        }
+        types.push(Type { ty: format!("Fn() -> Fn() -> Void{ceiling}"), values: vec![("closure", format!("fn() -> Fn() -> Void{ceiling} {{ let c: Fn() -> Void{ceiling} = {closure} }}"))] });
+    }
+    types
+}
+
+struct Program {
+    /// The type, the value, the form, and what the program is around it.
+    row: String,
+    place: &'static str,
+    source: String,
+}
+
+/// Every way to come by a value of `ty`, given one that says it by itself: as
+/// (form, declarations it needs, statements it needs first, the expression).
+fn forms(ty: &str, value: &str) -> Vec<(&'static str, String, String, String)> {
+    // What a function or a closure of its own gives back, a value of a generic
+    // type only being there inside the function around it.
+    let generic = ty.contains("<P>");
+    let make = format!("let make: Fn() -> {ty} = fn() -> {ty} {{ let b: {ty} = {value} }}\n");
+    let maybe = format!("let maybe: Fn() -> Result<{ty}, Str> = fn() -> Result<{ty}, Str> {{\n    let b: {ty} = {value}\n    let r: Result<{ty}, Str> = Ok(b)\n}}\n");
+    let make_fn = if generic { String::new() } else { format!("fn make() returns {ty} {{ let b: {ty} = {value} }}\n") };
+    let maybe_fn = if generic { String::new() } else { format!("fn maybe() returns Result<{ty}, Str> {{\n    let b: {ty} = {value}\n    let r: Result<{ty}, Str> = Ok(b)\n}}\n") };
+    let side = "let side: Side = Side::Left\n";
+    let mut forms = vec![
+        ("itself", String::new(), String::new(), value.to_string()),
+        ("name", String::new(), format!("let b: {ty} = {value}\n"), "b".to_string()),
+        ("second_name", String::new(), format!("let a: {ty} = {value}\nlet b: {ty} = a\n"), "b".to_string()),
+        ("closure_call", String::new(), make.clone(), "make()".to_string()),
+        ("closure_try", String::new(), maybe.clone(), "maybe()?".to_string()),
+        ("closure_match", String::new(), format!("{maybe}{make}"), "match maybe() { Ok(x) => x, Err(why) => make() }".to_string()),
+        ("side_match", String::new(), format!("{make}{side}"), "match side { Left => make(), Right => make() }".to_string()),
+        ("side_match_itself", String::new(), side.to_string(), format!("match side {{ Left => {value}, Right => {value} }}")),
+    ];
+    if !generic {
+        forms.push(("call", make_fn.clone(), String::new(), "make()".to_string()));
+        forms.push(("try", maybe_fn.clone(), String::new(), "maybe()?".to_string()));
+        forms.push(("match", format!("{maybe_fn}{make_fn}"), String::new(), "match maybe() { Ok(x) => x, Err(why) => make() }".to_string()));
+    }
+    if ty.starts_with("Result<") {
+        let named = format!("let r: {ty} = {value}\n");
+        forms.push(("rewrapped", String::new(), named.clone(), "match r { Ok(x) => Ok(x), Err(why) => Err(why) }".to_string()));
+        forms.push(("no_ok", String::new(), named.clone(), "match r { Ok(x) => Err(\"no\"), Err(why) => Err(why) }".to_string()));
+        forms.push(("other_err", String::new(), named, "match r { Ok(x) => Ok(x), Err(why) => Err(\"other\") }".to_string()));
+    }
+    forms
+}
+
+/// Every place a value of `ty` can go: as (place, declarations it needs, the
+/// statement).
+fn places(ty: &str, value: &str) -> Vec<(&'static str, String, String)> {
+    let mut places = vec![
+        ("let", String::new(), format!("let v: {ty} = {value}\n")),
+        ("ok", String::new(), format!("let v: Result<{ty}, Str> = Ok({value})\n")),
+        ("closure_argument", String::new(), format!("let take: Fn({ty}) -> Void = fn(v: {ty}) -> Void {{ }}\nlet done: Void = take({value})\n")),
+        ("closure_return", String::new(), format!("let give: Fn() -> {ty} = fn() -> {ty} {{ let v: {ty} = {value} }}\n")),
+        ("closure_return_ok", String::new(), format!("let give: Fn() -> Result<{ty}, Str> = fn() -> Result<{ty}, Str> {{ let v: Result<{ty}, Str> = Ok({value}) }}\n")),
+        ("arm", String::new(), format!("let which: Side = Side::Right\nlet v: {ty} = match which {{ Left => {value}, Right => {value} }}\n")),
+    ];
+    if !ty.contains("<P>") {
+        places.push(("payload", format!("enum Full {{ With({ty}), Empty }}\n"), format!("let v: Full = Full::With({value})\n")));
+        places.push(("argument", format!("fn take(v: {ty}) returns Void {{ }}\n"), format!("let done: Void = take({value})\n")));
+    }
+    if ty.starts_with("Result<") {
+        places.push(("matched", String::new(), format!("let v: Void = match {value} {{ Ok(x) => quiet(), Err(why) => quiet() }}\n")));
+    }
+    places
+}
+
+fn programs() -> Vec<Program> {
+    let mut programs = Vec::new();
+    for Type { ty, values } in types() {
+        for (kind, value) in values {
+            for (form, form_needs, first, expr) in forms(&ty, &value) {
+                for (place, place_needs, statement) in places(&ty, &expr) {
+                    let body = format!("{first}{statement}");
+                    let inside: String = body.lines().map(|line| format!("    {line}\n")).collect();
+                    let whole = "    let whole: Result<Str, Str> = Ok(\"done\")\n";
+                    let around: Vec<(&str, String)> = if ty.contains("<P>") {
+                        let calls = "let one: Result<Str, Str> = run(noisy)\nlet other: Result<Str, Str> = run(reads)\n";
+                        vec![("generic", format!("fn run<P>(q: Pool<P>) returns Result<Str, Str> {{\n{inside}{whole}}}\n{calls}"))]
+                    } else {
+                        vec![
+                            ("top", body.clone()),
+                            ("function", format!("fn run() returns Result<Str, Str> {{\n{inside}{whole}}}\nlet ran: Result<Str, Str> = run()\n")),
+                            ("closure", format!("let run: Fn() -> Result<Str, Str> = fn() -> Result<Str, Str> {{\n{inside}{whole}}}\nlet ran: Result<Str, Str> = run()\n")),
+                            ("test", format!("test \"t\" {{\n{inside}}}\n")),
+                        ]
+                    };
+                    for (inside_of, text) in around {
+                        // Where it is makes a difference to few of them.
+                        if form == "itself" || matches!(inside_of, "function" | "generic") {
+                            let row = format!("{ty} | {kind} | {form} | {inside_of}");
+                            programs.push(Program { row, place, source: format!("{PRELUDE}{form_needs}{place_needs}{text}") });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    programs
+}
+
+fn errors(source: &str) -> Vec<String> {
+    check_source(source).diagnostics.into_iter().filter(|d| d.level == DiagnosticLevel::Error).map(|d| format!("{}: {}", d.code, d.message)).collect()
+}
+
+/// Rows and places, one after another as in the file.
+type Accepted = BTreeSet<(String, String)>;
+
+fn read(text: &str) -> Accepted {
+    let rows = text.lines().filter(|line| !line.is_empty() && !line.starts_with('#'));
+    rows.flat_map(|line| {
+        let (row, places) = line.split_once(": ").unwrap_or_else(|| panic!("{line}"));
+        places.split(' ').map(|place| (row.to_string(), place.to_string()))
+    })
+    .collect()
+}
+
+fn write(accepted: &Accepted) -> String {
+    let mut rows: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    accepted.iter().for_each(|(row, place)| rows.entry(row).or_default().push(place));
+    rows.iter().map(|(row, places)| format!("{row}: {}\n", places.join(" "))).collect()
+}
+
+#[test]
+fn every_form_of_a_value_that_was_accepted_still_is() {
+    let programs = programs();
+    let written: Accepted = programs.iter().map(|p| (p.row.clone(), p.place.to_string())).collect();
+    assert_eq!(written.len(), programs.len(), "two programs share a name");
+    let recorded = read(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/conformance/1.0/values.txt")).unwrap());
+    let dir = std::env::var_os("NSL_FORMS_DIR");
+    let mut accepted = Accepted::new();
+    let mut refused = Vec::new();
+    for (i, Program { row, place, source }) in programs.iter().enumerate() {
+        let errors = errors(source);
+        let name = (row.clone(), place.to_string());
+        if recorded.contains(&name) && !errors.is_empty() {
+            refused.push(format!("{row}: {place}: {}", errors[0]));
+        }
+        if errors.is_empty() {
+            accepted.insert(name);
+        }
+        if let Some(dir) = &dir {
+            std::fs::write(Path::new(dir).join(format!("{i:05}.nsl")), format!("// {row}: {place}\n{source}")).unwrap();
+        }
+    }
+    if let Some(dir) = &dir {
+        std::fs::write(Path::new(dir).join("accepted.txt"), write(&accepted)).unwrap();
+    }
+    eprintln!("{} programs, {} accepted, {} recorded", programs.len(), accepted.len(), recorded.len());
+    let gone: Vec<_> = recorded.difference(&written).collect();
+    assert!(gone.is_empty(), "recorded, and written no more: {gone:?}");
+    assert!(refused.is_empty(), "{} programs that were accepted are refused:\n{}", refused.len(), refused.join("\n"));
+}
+
+/// What is accepted runs without the interpreter meeting a value it did not
+/// expect.
+#[test]
+fn every_accepted_form_runs() {
+    let dir = std::env::temp_dir().join(format!("nucle_forms_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), b"alpha").unwrap();
+    let spare = NucleOS::new(4);
+    let mut ran = 0;
+    for Program { row, place, source } in programs().into_iter().step_by(3) {
+        let Ok(mut plan) = compile(&source) else { continue };
+        let mut os = NucleOS::new(1);
+        os.primers = spare.primers.clone();
+        let _ = execute_program(&mut os, &mut plan, &dir);
+        let trace = take_run_trace();
+        assert!(trace.faults.is_empty(), "{row}: {place}: {:?}\n{source}", trace.faults);
+        ran += 1;
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(ran > 100, "only {ran} programs ran");
+}

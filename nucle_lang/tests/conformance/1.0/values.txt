@@ -1,0 +1,753 @@
+# The programs of tests/forms_of_values.rs that the v0.1.98 release accepted.
+# A type, a value of it, how a program comes by it, and what the program is
+# around it; then the places the value can go.
+DnaFile | made | call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+DnaFile | made | closure_call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+DnaFile | made | closure_match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+DnaFile | made | closure_try | function: argument arm closure_argument closure_return_ok let ok payload
+DnaFile | made | itself | closure: argument arm closure_argument closure_return closure_return_ok let ok payload
+DnaFile | made | itself | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+DnaFile | made | itself | test: argument arm closure_argument closure_return closure_return_ok let ok payload
+DnaFile | made | itself | top: argument arm closure_argument closure_return closure_return_ok let ok payload
+DnaFile | made | match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+DnaFile | made | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+DnaFile | made | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+DnaFile | made | side_match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+DnaFile | made | side_match_itself | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+DnaFile | made | try | function: argument arm closure_argument closure_return_ok let ok payload
+File | literal | call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+File | literal | closure_call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+File | literal | closure_match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+File | literal | closure_try | function: argument arm closure_argument closure_return_ok let ok payload
+File | literal | itself | closure: argument closure_argument closure_return let
+File | literal | itself | function: argument closure_argument closure_return let
+File | literal | itself | test: argument closure_argument closure_return let
+File | literal | itself | top: argument closure_argument closure_return let
+File | literal | match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+File | literal | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+File | literal | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+File | literal | side_match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+File | literal | side_match_itself | function: argument closure_argument
+File | literal | try | function: argument arm closure_argument closure_return_ok let ok payload
+Fn() -> Fn() -> Void confirm hardware | closure | call | function: arm closure_return closure_return_ok let ok
+Fn() -> Fn() -> Void confirm hardware | closure | closure_call | function: arm closure_return closure_return_ok let ok
+Fn() -> Fn() -> Void confirm hardware | closure | closure_match | function: arm closure_return closure_return_ok let ok
+Fn() -> Fn() -> Void confirm hardware | closure | closure_try | function: arm closure_return_ok let ok
+Fn() -> Fn() -> Void confirm hardware | closure | itself | closure: argument closure_argument closure_return let payload
+Fn() -> Fn() -> Void confirm hardware | closure | itself | function: argument closure_argument closure_return let payload
+Fn() -> Fn() -> Void confirm hardware | closure | itself | test: argument closure_argument closure_return let payload
+Fn() -> Fn() -> Void confirm hardware | closure | itself | top: argument closure_argument closure_return let payload
+Fn() -> Fn() -> Void confirm hardware | closure | match | function: arm closure_return closure_return_ok let ok
+Fn() -> Fn() -> Void confirm hardware | closure | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn() -> Fn() -> Void confirm hardware | closure | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn() -> Fn() -> Void confirm hardware | closure | side_match | function: arm closure_return closure_return_ok let ok
+Fn() -> Fn() -> Void confirm hardware | closure | try | function: arm closure_return_ok let ok
+Fn() -> Fn() -> Void confirm physical_key | closure | call | function: arm closure_return closure_return_ok let ok
+Fn() -> Fn() -> Void confirm physical_key | closure | closure_call | function: arm closure_return closure_return_ok let ok
+Fn() -> Fn() -> Void confirm physical_key | closure | closure_match | function: arm closure_return closure_return_ok let ok
+Fn() -> Fn() -> Void confirm physical_key | closure | closure_try | function: arm closure_return_ok let ok
+Fn() -> Fn() -> Void confirm physical_key | closure | itself | closure: argument closure_argument closure_return let payload
+Fn() -> Fn() -> Void confirm physical_key | closure | itself | function: argument closure_argument closure_return let payload
+Fn() -> Fn() -> Void confirm physical_key | closure | itself | test: argument closure_argument closure_return let payload
+Fn() -> Fn() -> Void confirm physical_key | closure | itself | top: argument closure_argument closure_return let payload
+Fn() -> Fn() -> Void confirm physical_key | closure | match | function: arm closure_return closure_return_ok let ok
+Fn() -> Fn() -> Void confirm physical_key | closure | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn() -> Fn() -> Void confirm physical_key | closure | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn() -> Fn() -> Void confirm physical_key | closure | side_match | function: arm closure_return closure_return_ok let ok
+Fn() -> Fn() -> Void confirm physical_key | closure | try | function: arm closure_return_ok let ok
+Fn() -> Fn() -> Void confirm sequencing | closure | call | function: arm closure_return closure_return_ok let ok
+Fn() -> Fn() -> Void confirm sequencing | closure | closure_call | function: arm closure_return closure_return_ok let ok
+Fn() -> Fn() -> Void confirm sequencing | closure | closure_match | function: arm closure_return closure_return_ok let ok
+Fn() -> Fn() -> Void confirm sequencing | closure | closure_try | function: arm closure_return_ok let ok
+Fn() -> Fn() -> Void confirm sequencing | closure | itself | closure: argument closure_argument closure_return let payload
+Fn() -> Fn() -> Void confirm sequencing | closure | itself | function: argument closure_argument closure_return let payload
+Fn() -> Fn() -> Void confirm sequencing | closure | itself | test: argument closure_argument closure_return let payload
+Fn() -> Fn() -> Void confirm sequencing | closure | itself | top: argument closure_argument closure_return let payload
+Fn() -> Fn() -> Void confirm sequencing | closure | match | function: arm closure_return closure_return_ok let ok
+Fn() -> Fn() -> Void confirm sequencing | closure | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn() -> Fn() -> Void confirm sequencing | closure | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn() -> Fn() -> Void confirm sequencing | closure | side_match | function: arm closure_return closure_return_ok let ok
+Fn() -> Fn() -> Void confirm sequencing | closure | try | function: arm closure_return_ok let ok
+Fn() -> Fn() -> Void confirm synthesis | closure | call | function: arm closure_return closure_return_ok let ok
+Fn() -> Fn() -> Void confirm synthesis | closure | closure_call | function: arm closure_return closure_return_ok let ok
+Fn() -> Fn() -> Void confirm synthesis | closure | closure_match | function: arm closure_return closure_return_ok let ok
+Fn() -> Fn() -> Void confirm synthesis | closure | closure_try | function: arm closure_return_ok let ok
+Fn() -> Fn() -> Void confirm synthesis | closure | itself | closure: argument closure_argument closure_return let payload
+Fn() -> Fn() -> Void confirm synthesis | closure | itself | function: argument closure_argument closure_return let payload
+Fn() -> Fn() -> Void confirm synthesis | closure | itself | test: argument closure_argument closure_return let payload
+Fn() -> Fn() -> Void confirm synthesis | closure | itself | top: argument closure_argument closure_return let payload
+Fn() -> Fn() -> Void confirm synthesis | closure | match | function: arm closure_return closure_return_ok let ok
+Fn() -> Fn() -> Void confirm synthesis | closure | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn() -> Fn() -> Void confirm synthesis | closure | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn() -> Fn() -> Void confirm synthesis | closure | side_match | function: arm closure_return closure_return_ok let ok
+Fn() -> Fn() -> Void confirm synthesis | closure | try | function: arm closure_return_ok let ok
+Fn() -> Fn() -> Void | closure | call | function: arm closure_return closure_return_ok let ok
+Fn() -> Fn() -> Void | closure | closure_call | function: arm closure_return closure_return_ok let ok
+Fn() -> Fn() -> Void | closure | closure_match | function: arm closure_return closure_return_ok let ok
+Fn() -> Fn() -> Void | closure | closure_try | function: arm closure_return_ok let ok
+Fn() -> Fn() -> Void | closure | itself | closure: argument closure_argument closure_return let payload
+Fn() -> Fn() -> Void | closure | itself | function: argument closure_argument closure_return let payload
+Fn() -> Fn() -> Void | closure | itself | test: argument closure_argument closure_return let payload
+Fn() -> Fn() -> Void | closure | itself | top: argument closure_argument closure_return let payload
+Fn() -> Fn() -> Void | closure | match | function: arm closure_return closure_return_ok let ok
+Fn() -> Fn() -> Void | closure | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn() -> Fn() -> Void | closure | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn() -> Fn() -> Void | closure | side_match | function: arm closure_return closure_return_ok let ok
+Fn() -> Fn() -> Void | closure | try | function: arm closure_return_ok let ok
+Fn() -> Void confirm hardware | closure | call | function: arm closure_return closure_return_ok let ok
+Fn() -> Void confirm hardware | closure | closure_call | function: arm closure_return closure_return_ok let ok
+Fn() -> Void confirm hardware | closure | closure_match | function: arm closure_return closure_return_ok let ok
+Fn() -> Void confirm hardware | closure | closure_try | function: arm closure_return_ok let ok
+Fn() -> Void confirm hardware | closure | itself | closure: argument closure_argument closure_return let payload
+Fn() -> Void confirm hardware | closure | itself | function: argument closure_argument closure_return let payload
+Fn() -> Void confirm hardware | closure | itself | test: argument closure_argument closure_return let payload
+Fn() -> Void confirm hardware | closure | itself | top: argument closure_argument closure_return let payload
+Fn() -> Void confirm hardware | closure | match | function: arm closure_return closure_return_ok let ok
+Fn() -> Void confirm hardware | closure | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn() -> Void confirm hardware | closure | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn() -> Void confirm hardware | closure | side_match | function: arm closure_return closure_return_ok let ok
+Fn() -> Void confirm hardware | closure | try | function: arm closure_return_ok let ok
+Fn() -> Void confirm physical_key | closure | call | function: arm closure_return closure_return_ok let ok
+Fn() -> Void confirm physical_key | closure | closure_call | function: arm closure_return closure_return_ok let ok
+Fn() -> Void confirm physical_key | closure | closure_match | function: arm closure_return closure_return_ok let ok
+Fn() -> Void confirm physical_key | closure | closure_try | function: arm closure_return_ok let ok
+Fn() -> Void confirm physical_key | closure | itself | closure: argument closure_argument closure_return let payload
+Fn() -> Void confirm physical_key | closure | itself | function: argument closure_argument closure_return let payload
+Fn() -> Void confirm physical_key | closure | itself | test: argument closure_argument closure_return let payload
+Fn() -> Void confirm physical_key | closure | itself | top: argument closure_argument closure_return let payload
+Fn() -> Void confirm physical_key | closure | match | function: arm closure_return closure_return_ok let ok
+Fn() -> Void confirm physical_key | closure | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn() -> Void confirm physical_key | closure | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn() -> Void confirm physical_key | closure | side_match | function: arm closure_return closure_return_ok let ok
+Fn() -> Void confirm physical_key | closure | try | function: arm closure_return_ok let ok
+Fn() -> Void confirm sequencing | closure | call | function: arm closure_return closure_return_ok let ok
+Fn() -> Void confirm sequencing | closure | closure_call | function: arm closure_return closure_return_ok let ok
+Fn() -> Void confirm sequencing | closure | closure_match | function: arm closure_return closure_return_ok let ok
+Fn() -> Void confirm sequencing | closure | closure_try | function: arm closure_return_ok let ok
+Fn() -> Void confirm sequencing | closure | itself | closure: argument closure_argument closure_return let payload
+Fn() -> Void confirm sequencing | closure | itself | function: argument closure_argument closure_return let payload
+Fn() -> Void confirm sequencing | closure | itself | test: argument closure_argument closure_return let payload
+Fn() -> Void confirm sequencing | closure | itself | top: argument closure_argument closure_return let payload
+Fn() -> Void confirm sequencing | closure | match | function: arm closure_return closure_return_ok let ok
+Fn() -> Void confirm sequencing | closure | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn() -> Void confirm sequencing | closure | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn() -> Void confirm sequencing | closure | side_match | function: arm closure_return closure_return_ok let ok
+Fn() -> Void confirm sequencing | closure | try | function: arm closure_return_ok let ok
+Fn() -> Void confirm synthesis | closure | call | function: arm closure_return closure_return_ok let ok
+Fn() -> Void confirm synthesis | closure | closure_call | function: arm closure_return closure_return_ok let ok
+Fn() -> Void confirm synthesis | closure | closure_match | function: arm closure_return closure_return_ok let ok
+Fn() -> Void confirm synthesis | closure | closure_try | function: arm closure_return_ok let ok
+Fn() -> Void confirm synthesis | closure | itself | closure: argument closure_argument closure_return let payload
+Fn() -> Void confirm synthesis | closure | itself | function: argument closure_argument closure_return let payload
+Fn() -> Void confirm synthesis | closure | itself | test: argument closure_argument closure_return let payload
+Fn() -> Void confirm synthesis | closure | itself | top: argument closure_argument closure_return let payload
+Fn() -> Void confirm synthesis | closure | match | function: arm closure_return closure_return_ok let ok
+Fn() -> Void confirm synthesis | closure | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn() -> Void confirm synthesis | closure | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn() -> Void confirm synthesis | closure | side_match | function: arm closure_return closure_return_ok let ok
+Fn() -> Void confirm synthesis | closure | try | function: arm closure_return_ok let ok
+Fn() -> Void | closure | call | function: arm closure_return closure_return_ok let ok
+Fn() -> Void | closure | closure_call | function: arm closure_return closure_return_ok let ok
+Fn() -> Void | closure | closure_match | function: arm closure_return closure_return_ok let ok
+Fn() -> Void | closure | closure_try | function: arm closure_return_ok let ok
+Fn() -> Void | closure | itself | closure: argument closure_argument closure_return let payload
+Fn() -> Void | closure | itself | function: argument closure_argument closure_return let payload
+Fn() -> Void | closure | itself | test: argument closure_argument closure_return let payload
+Fn() -> Void | closure | itself | top: argument closure_argument closure_return let payload
+Fn() -> Void | closure | match | function: arm closure_return closure_return_ok let ok
+Fn() -> Void | closure | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn() -> Void | closure | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn() -> Void | closure | side_match | function: arm closure_return closure_return_ok let ok
+Fn() -> Void | closure | try | function: arm closure_return_ok let ok
+Fn(Fn() -> Void confirm hardware) -> Void | closure | call | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void confirm hardware) -> Void | closure | closure_call | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void confirm hardware) -> Void | closure | closure_match | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void confirm hardware) -> Void | closure | closure_try | function: arm closure_return_ok let ok
+Fn(Fn() -> Void confirm hardware) -> Void | closure | itself | closure: argument closure_argument closure_return let payload
+Fn(Fn() -> Void confirm hardware) -> Void | closure | itself | function: argument closure_argument closure_return let payload
+Fn(Fn() -> Void confirm hardware) -> Void | closure | itself | test: argument closure_argument closure_return let payload
+Fn(Fn() -> Void confirm hardware) -> Void | closure | itself | top: argument closure_argument closure_return let payload
+Fn(Fn() -> Void confirm hardware) -> Void | closure | match | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void confirm hardware) -> Void | closure | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn(Fn() -> Void confirm hardware) -> Void | closure | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn(Fn() -> Void confirm hardware) -> Void | closure | side_match | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void confirm hardware) -> Void | closure | try | function: arm closure_return_ok let ok
+Fn(Fn() -> Void confirm physical_key) -> Void | closure | call | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void confirm physical_key) -> Void | closure | closure_call | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void confirm physical_key) -> Void | closure | closure_match | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void confirm physical_key) -> Void | closure | closure_try | function: arm closure_return_ok let ok
+Fn(Fn() -> Void confirm physical_key) -> Void | closure | itself | closure: argument closure_argument closure_return let payload
+Fn(Fn() -> Void confirm physical_key) -> Void | closure | itself | function: argument closure_argument closure_return let payload
+Fn(Fn() -> Void confirm physical_key) -> Void | closure | itself | test: argument closure_argument closure_return let payload
+Fn(Fn() -> Void confirm physical_key) -> Void | closure | itself | top: argument closure_argument closure_return let payload
+Fn(Fn() -> Void confirm physical_key) -> Void | closure | match | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void confirm physical_key) -> Void | closure | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn(Fn() -> Void confirm physical_key) -> Void | closure | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn(Fn() -> Void confirm physical_key) -> Void | closure | side_match | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void confirm physical_key) -> Void | closure | try | function: arm closure_return_ok let ok
+Fn(Fn() -> Void confirm sequencing) -> Void | closure | call | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void confirm sequencing) -> Void | closure | closure_call | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void confirm sequencing) -> Void | closure | closure_match | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void confirm sequencing) -> Void | closure | closure_try | function: arm closure_return_ok let ok
+Fn(Fn() -> Void confirm sequencing) -> Void | closure | itself | closure: argument closure_argument closure_return let payload
+Fn(Fn() -> Void confirm sequencing) -> Void | closure | itself | function: argument closure_argument closure_return let payload
+Fn(Fn() -> Void confirm sequencing) -> Void | closure | itself | test: argument closure_argument closure_return let payload
+Fn(Fn() -> Void confirm sequencing) -> Void | closure | itself | top: argument closure_argument closure_return let payload
+Fn(Fn() -> Void confirm sequencing) -> Void | closure | match | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void confirm sequencing) -> Void | closure | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn(Fn() -> Void confirm sequencing) -> Void | closure | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn(Fn() -> Void confirm sequencing) -> Void | closure | side_match | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void confirm sequencing) -> Void | closure | try | function: arm closure_return_ok let ok
+Fn(Fn() -> Void confirm synthesis) -> Void | closure | call | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void confirm synthesis) -> Void | closure | closure_call | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void confirm synthesis) -> Void | closure | closure_match | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void confirm synthesis) -> Void | closure | closure_try | function: arm closure_return_ok let ok
+Fn(Fn() -> Void confirm synthesis) -> Void | closure | itself | closure: argument closure_argument closure_return let payload
+Fn(Fn() -> Void confirm synthesis) -> Void | closure | itself | function: argument closure_argument closure_return let payload
+Fn(Fn() -> Void confirm synthesis) -> Void | closure | itself | test: argument closure_argument closure_return let payload
+Fn(Fn() -> Void confirm synthesis) -> Void | closure | itself | top: argument closure_argument closure_return let payload
+Fn(Fn() -> Void confirm synthesis) -> Void | closure | match | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void confirm synthesis) -> Void | closure | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn(Fn() -> Void confirm synthesis) -> Void | closure | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn(Fn() -> Void confirm synthesis) -> Void | closure | side_match | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void confirm synthesis) -> Void | closure | try | function: arm closure_return_ok let ok
+Fn(Fn() -> Void) -> Void confirm hardware | closure | call | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void) -> Void confirm hardware | closure | closure_call | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void) -> Void confirm hardware | closure | closure_match | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void) -> Void confirm hardware | closure | closure_try | function: arm closure_return_ok let ok
+Fn(Fn() -> Void) -> Void confirm hardware | closure | itself | closure: argument closure_argument closure_return let payload
+Fn(Fn() -> Void) -> Void confirm hardware | closure | itself | function: argument closure_argument closure_return let payload
+Fn(Fn() -> Void) -> Void confirm hardware | closure | itself | test: argument closure_argument closure_return let payload
+Fn(Fn() -> Void) -> Void confirm hardware | closure | itself | top: argument closure_argument closure_return let payload
+Fn(Fn() -> Void) -> Void confirm hardware | closure | match | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void) -> Void confirm hardware | closure | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn(Fn() -> Void) -> Void confirm hardware | closure | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn(Fn() -> Void) -> Void confirm hardware | closure | side_match | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void) -> Void confirm hardware | closure | try | function: arm closure_return_ok let ok
+Fn(Fn() -> Void) -> Void confirm physical_key | closure | call | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void) -> Void confirm physical_key | closure | closure_call | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void) -> Void confirm physical_key | closure | closure_match | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void) -> Void confirm physical_key | closure | closure_try | function: arm closure_return_ok let ok
+Fn(Fn() -> Void) -> Void confirm physical_key | closure | itself | closure: argument closure_argument closure_return let payload
+Fn(Fn() -> Void) -> Void confirm physical_key | closure | itself | function: argument closure_argument closure_return let payload
+Fn(Fn() -> Void) -> Void confirm physical_key | closure | itself | test: argument closure_argument closure_return let payload
+Fn(Fn() -> Void) -> Void confirm physical_key | closure | itself | top: argument closure_argument closure_return let payload
+Fn(Fn() -> Void) -> Void confirm physical_key | closure | match | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void) -> Void confirm physical_key | closure | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn(Fn() -> Void) -> Void confirm physical_key | closure | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn(Fn() -> Void) -> Void confirm physical_key | closure | side_match | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void) -> Void confirm physical_key | closure | try | function: arm closure_return_ok let ok
+Fn(Fn() -> Void) -> Void confirm sequencing | closure | call | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void) -> Void confirm sequencing | closure | closure_call | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void) -> Void confirm sequencing | closure | closure_match | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void) -> Void confirm sequencing | closure | closure_try | function: arm closure_return_ok let ok
+Fn(Fn() -> Void) -> Void confirm sequencing | closure | itself | closure: argument closure_argument closure_return let payload
+Fn(Fn() -> Void) -> Void confirm sequencing | closure | itself | function: argument closure_argument closure_return let payload
+Fn(Fn() -> Void) -> Void confirm sequencing | closure | itself | test: argument closure_argument closure_return let payload
+Fn(Fn() -> Void) -> Void confirm sequencing | closure | itself | top: argument closure_argument closure_return let payload
+Fn(Fn() -> Void) -> Void confirm sequencing | closure | match | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void) -> Void confirm sequencing | closure | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn(Fn() -> Void) -> Void confirm sequencing | closure | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn(Fn() -> Void) -> Void confirm sequencing | closure | side_match | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void) -> Void confirm sequencing | closure | try | function: arm closure_return_ok let ok
+Fn(Fn() -> Void) -> Void confirm synthesis | closure | call | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void) -> Void confirm synthesis | closure | closure_call | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void) -> Void confirm synthesis | closure | closure_match | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void) -> Void confirm synthesis | closure | closure_try | function: arm closure_return_ok let ok
+Fn(Fn() -> Void) -> Void confirm synthesis | closure | itself | closure: argument closure_argument closure_return let payload
+Fn(Fn() -> Void) -> Void confirm synthesis | closure | itself | function: argument closure_argument closure_return let payload
+Fn(Fn() -> Void) -> Void confirm synthesis | closure | itself | test: argument closure_argument closure_return let payload
+Fn(Fn() -> Void) -> Void confirm synthesis | closure | itself | top: argument closure_argument closure_return let payload
+Fn(Fn() -> Void) -> Void confirm synthesis | closure | match | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void) -> Void confirm synthesis | closure | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn(Fn() -> Void) -> Void confirm synthesis | closure | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn(Fn() -> Void) -> Void confirm synthesis | closure | side_match | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void) -> Void confirm synthesis | closure | try | function: arm closure_return_ok let ok
+Fn(Fn() -> Void) -> Void | closure | call | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void) -> Void | closure | closure_call | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void) -> Void | closure | closure_match | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void) -> Void | closure | closure_try | function: arm closure_return_ok let ok
+Fn(Fn() -> Void) -> Void | closure | itself | closure: argument closure_argument closure_return let payload
+Fn(Fn() -> Void) -> Void | closure | itself | function: argument closure_argument closure_return let payload
+Fn(Fn() -> Void) -> Void | closure | itself | test: argument closure_argument closure_return let payload
+Fn(Fn() -> Void) -> Void | closure | itself | top: argument closure_argument closure_return let payload
+Fn(Fn() -> Void) -> Void | closure | match | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void) -> Void | closure | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn(Fn() -> Void) -> Void | closure | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn(Fn() -> Void) -> Void | closure | side_match | function: arm closure_return closure_return_ok let ok
+Fn(Fn() -> Void) -> Void | closure | try | function: arm closure_return_ok let ok
+Fn(Str) -> Result<DnaFile, Str> | closure | call | function: arm closure_return closure_return_ok let ok
+Fn(Str) -> Result<DnaFile, Str> | closure | closure_call | function: arm closure_return closure_return_ok let ok
+Fn(Str) -> Result<DnaFile, Str> | closure | closure_match | function: arm closure_return closure_return_ok let ok
+Fn(Str) -> Result<DnaFile, Str> | closure | closure_try | function: arm closure_return_ok let ok
+Fn(Str) -> Result<DnaFile, Str> | closure | itself | closure: argument closure_argument closure_return let payload
+Fn(Str) -> Result<DnaFile, Str> | closure | itself | function: argument closure_argument closure_return let payload
+Fn(Str) -> Result<DnaFile, Str> | closure | itself | test: argument closure_argument closure_return let payload
+Fn(Str) -> Result<DnaFile, Str> | closure | itself | top: argument closure_argument closure_return let payload
+Fn(Str) -> Result<DnaFile, Str> | closure | match | function: arm closure_return closure_return_ok let ok
+Fn(Str) -> Result<DnaFile, Str> | closure | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn(Str) -> Result<DnaFile, Str> | closure | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Fn(Str) -> Result<DnaFile, Str> | closure | side_match | function: arm closure_return closure_return_ok let ok
+Fn(Str) -> Result<DnaFile, Str> | closure | try | function: arm closure_return_ok let ok
+Job | bare | call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | bare | closure_call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | bare | closure_match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | bare | closure_try | function: argument arm closure_argument closure_return_ok let ok payload
+Job | bare | itself | closure: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | bare | itself | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | bare | itself | test: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | bare | itself | top: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | bare | match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | bare | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | bare | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | bare | side_match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | bare | side_match_itself | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | bare | try | function: argument arm closure_argument closure_return_ok let ok payload
+Job | carrying | call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | carrying | closure_call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | carrying | closure_match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | carrying | closure_try | function: argument arm closure_argument closure_return_ok let ok payload
+Job | carrying | itself | closure: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | carrying | itself | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | carrying | itself | test: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | carrying | itself | top: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | carrying | match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | carrying | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | carrying | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | carrying | side_match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | carrying | side_match_itself | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | carrying | try | function: argument arm closure_argument closure_return_ok let ok payload
+Job | result | call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | result | closure_call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | result | closure_match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | result | closure_try | function: argument arm closure_argument closure_return_ok let ok payload
+Job | result | itself | closure: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | result | itself | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | result | itself | test: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | result | itself | top: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | result | match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | result | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | result | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | result | side_match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | result | side_match_itself | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Job | result | try | function: argument arm closure_argument closure_return_ok let ok payload
+Pool<Illumina> | declared | itself | closure: argument closure_argument let payload
+Pool<Illumina> | declared | itself | function: argument closure_argument let payload
+Pool<Illumina> | declared | itself | test: argument closure_argument let payload
+Pool<Illumina> | declared | itself | top: argument closure_argument let payload
+Pool<Illumina> | declared | name | function: payload
+Pool<Illumina> | sequenced | call | function: argument arm closure_argument closure_return let
+Pool<Illumina> | sequenced | closure_call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Pool<Illumina> | sequenced | closure_match | function: arm closure_return_ok let ok payload
+Pool<Illumina> | sequenced | closure_try | function: arm closure_return_ok let ok payload
+Pool<Illumina> | sequenced | itself | closure: argument arm closure_argument closure_return let
+Pool<Illumina> | sequenced | itself | function: argument arm closure_argument closure_return let
+Pool<Illumina> | sequenced | itself | test: argument arm closure_argument closure_return let
+Pool<Illumina> | sequenced | itself | top: argument arm closure_argument closure_return let
+Pool<Illumina> | sequenced | match | function: arm closure_return_ok let ok payload
+Pool<Illumina> | sequenced | name | function: argument arm closure_argument closure_return_ok let ok payload
+Pool<Illumina> | sequenced | second_name | function: arm closure_return_ok let ok payload
+Pool<Illumina> | sequenced | side_match | function: arm closure_return_ok let ok payload
+Pool<Illumina> | sequenced | side_match_itself | function: arm closure_return let
+Pool<Illumina> | sequenced | try | function: arm closure_return_ok let ok payload
+Pool<Illumina> | simulated | call | function: argument arm closure_argument closure_return let
+Pool<Illumina> | simulated | closure_call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Pool<Illumina> | simulated | closure_match | function: arm closure_return_ok let ok payload
+Pool<Illumina> | simulated | closure_try | function: arm closure_return_ok let ok payload
+Pool<Illumina> | simulated | itself | closure: argument arm closure_argument closure_return let
+Pool<Illumina> | simulated | itself | function: argument arm closure_argument closure_return let
+Pool<Illumina> | simulated | itself | test: argument arm closure_argument closure_return let
+Pool<Illumina> | simulated | itself | top: argument arm closure_argument closure_return let
+Pool<Illumina> | simulated | match | function: arm closure_return_ok let ok payload
+Pool<Illumina> | simulated | name | function: argument arm closure_argument closure_return_ok let ok payload
+Pool<Illumina> | simulated | second_name | function: arm closure_return_ok let ok payload
+Pool<Illumina> | simulated | side_match | function: arm closure_return_ok let ok payload
+Pool<Illumina> | simulated | side_match_itself | function: arm closure_return let
+Pool<Illumina> | simulated | try | function: arm closure_return_ok let ok payload
+Pool<Nanopore, 5%> | named | call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Pool<Nanopore, 5%> | named | closure_call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Pool<Nanopore, 5%> | named | closure_match | function: arm closure_return closure_return_ok let ok payload
+Pool<Nanopore, 5%> | named | closure_try | function: arm closure_return_ok let ok payload
+Pool<Nanopore, 5%> | named | itself | closure: argument arm closure_argument closure_return_ok let ok payload
+Pool<Nanopore, 5%> | named | itself | function: argument arm closure_argument closure_return let payload
+Pool<Nanopore, 5%> | named | itself | test: argument arm closure_argument closure_return_ok let ok payload
+Pool<Nanopore, 5%> | named | itself | top: argument arm closure_argument closure_return_ok let ok payload
+Pool<Nanopore, 5%> | named | match | function: arm closure_return closure_return_ok let ok payload
+Pool<Nanopore, 5%> | named | name | function: argument arm closure_argument closure_return_ok let ok payload
+Pool<Nanopore, 5%> | named | second_name | function: arm closure_return_ok let ok payload
+Pool<Nanopore, 5%> | named | side_match | function: arm closure_return closure_return_ok let ok payload
+Pool<Nanopore, 5%> | named | side_match_itself | function: arm closure_return closure_return_ok let ok payload
+Pool<Nanopore, 5%> | named | try | function: arm closure_return_ok let ok payload
+Pool<Nanopore, 5%> | simulated | call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Pool<Nanopore, 5%> | simulated | closure_call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Pool<Nanopore, 5%> | simulated | closure_match | function: arm closure_return closure_return_ok let ok payload
+Pool<Nanopore, 5%> | simulated | closure_try | function: arm closure_return_ok let ok payload
+Pool<Nanopore, 5%> | simulated | itself | closure: argument arm closure_argument closure_return closure_return_ok let ok payload
+Pool<Nanopore, 5%> | simulated | itself | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Pool<Nanopore, 5%> | simulated | itself | test: argument arm closure_argument closure_return closure_return_ok let ok payload
+Pool<Nanopore, 5%> | simulated | itself | top: argument arm closure_argument closure_return closure_return_ok let ok payload
+Pool<Nanopore, 5%> | simulated | match | function: arm closure_return closure_return_ok let ok payload
+Pool<Nanopore, 5%> | simulated | name | function: argument arm closure_argument closure_return_ok let ok payload
+Pool<Nanopore, 5%> | simulated | second_name | function: arm closure_return_ok let ok payload
+Pool<Nanopore, 5%> | simulated | side_match | function: arm closure_return closure_return_ok let ok payload
+Pool<Nanopore, 5%> | simulated | side_match_itself | function: arm closure_return closure_return_ok let ok payload
+Pool<Nanopore, 5%> | simulated | try | function: arm closure_return_ok let ok payload
+Pool<P> | parameter | itself | generic: arm closure_argument let
+Pool<P> | parameter | name | generic: arm closure_argument let ok
+Pool<P> | parameter | second_name | generic: arm let ok
+Pool<P> | parameter | side_match_itself | generic: arm let
+Pool<Recovered> | voted | call | function: argument arm closure_argument closure_return let
+Pool<Recovered> | voted | closure_call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Pool<Recovered> | voted | closure_match | function: arm closure_return_ok let ok payload
+Pool<Recovered> | voted | closure_try | function: arm closure_return_ok let ok payload
+Pool<Recovered> | voted | itself | closure: argument arm closure_argument closure_return let
+Pool<Recovered> | voted | itself | function: argument arm closure_argument closure_return let
+Pool<Recovered> | voted | itself | test: argument arm closure_argument closure_return let
+Pool<Recovered> | voted | itself | top: argument arm closure_argument closure_return let
+Pool<Recovered> | voted | match | function: arm closure_return_ok let ok payload
+Pool<Recovered> | voted | name | function: argument arm closure_argument closure_return_ok let ok payload
+Pool<Recovered> | voted | second_name | function: arm closure_return_ok let ok payload
+Pool<Recovered> | voted | side_match | function: arm closure_return_ok let ok payload
+Pool<Recovered> | voted | side_match_itself | function: arm closure_return let
+Pool<Recovered> | voted | try | function: arm closure_return_ok let ok payload
+Result<DnaFile, Str> | err | call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<DnaFile, Str> | err | closure_call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<DnaFile, Str> | err | closure_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<DnaFile, Str> | err | closure_try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<DnaFile, Str> | err | itself | closure: closure_return let
+Result<DnaFile, Str> | err | itself | function: closure_return let
+Result<DnaFile, Str> | err | itself | test: closure_return let
+Result<DnaFile, Str> | err | itself | top: closure_return let
+Result<DnaFile, Str> | err | match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<DnaFile, Str> | err | name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<DnaFile, Str> | err | rewrapped | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<DnaFile, Str> | err | second_name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<DnaFile, Str> | err | side_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<DnaFile, Str> | err | try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<DnaFile, Str> | ok | call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<DnaFile, Str> | ok | closure_call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<DnaFile, Str> | ok | closure_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<DnaFile, Str> | ok | closure_try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<DnaFile, Str> | ok | itself | closure: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<DnaFile, Str> | ok | itself | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<DnaFile, Str> | ok | itself | test: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<DnaFile, Str> | ok | itself | top: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<DnaFile, Str> | ok | match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<DnaFile, Str> | ok | name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<DnaFile, Str> | ok | rewrapped | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<DnaFile, Str> | ok | second_name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<DnaFile, Str> | ok | side_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<DnaFile, Str> | ok | side_match_itself | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<DnaFile, Str> | ok | try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<DnaFile, Str> | stored | call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<DnaFile, Str> | stored | closure_call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<DnaFile, Str> | stored | closure_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<DnaFile, Str> | stored | closure_try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<DnaFile, Str> | stored | itself | closure: argument arm closure_argument closure_return closure_return_ok let ok payload
+Result<DnaFile, Str> | stored | itself | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Result<DnaFile, Str> | stored | itself | test: argument arm closure_argument closure_return closure_return_ok let ok payload
+Result<DnaFile, Str> | stored | itself | top: argument arm closure_argument closure_return closure_return_ok let ok payload
+Result<DnaFile, Str> | stored | match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<DnaFile, Str> | stored | name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<DnaFile, Str> | stored | rewrapped | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<DnaFile, Str> | stored | second_name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<DnaFile, Str> | stored | side_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<DnaFile, Str> | stored | side_match_itself | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<DnaFile, Str> | stored | try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<Fn() -> Void confirm hardware, Str> | err | call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm hardware, Str> | err | closure_call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm hardware, Str> | err | closure_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm hardware, Str> | err | closure_try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<Fn() -> Void confirm hardware, Str> | err | itself | closure: closure_return let
+Result<Fn() -> Void confirm hardware, Str> | err | itself | function: closure_return let
+Result<Fn() -> Void confirm hardware, Str> | err | itself | test: closure_return let
+Result<Fn() -> Void confirm hardware, Str> | err | itself | top: closure_return let
+Result<Fn() -> Void confirm hardware, Str> | err | match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm hardware, Str> | err | name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm hardware, Str> | err | rewrapped | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm hardware, Str> | err | second_name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm hardware, Str> | err | side_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm hardware, Str> | err | try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<Fn() -> Void confirm physical_key, Str> | err | call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm physical_key, Str> | err | closure_call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm physical_key, Str> | err | closure_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm physical_key, Str> | err | closure_try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<Fn() -> Void confirm physical_key, Str> | err | itself | closure: closure_return let
+Result<Fn() -> Void confirm physical_key, Str> | err | itself | function: closure_return let
+Result<Fn() -> Void confirm physical_key, Str> | err | itself | test: closure_return let
+Result<Fn() -> Void confirm physical_key, Str> | err | itself | top: closure_return let
+Result<Fn() -> Void confirm physical_key, Str> | err | match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm physical_key, Str> | err | name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm physical_key, Str> | err | rewrapped | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm physical_key, Str> | err | second_name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm physical_key, Str> | err | side_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm physical_key, Str> | err | try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<Fn() -> Void confirm sequencing, Str> | err | call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm sequencing, Str> | err | closure_call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm sequencing, Str> | err | closure_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm sequencing, Str> | err | closure_try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<Fn() -> Void confirm sequencing, Str> | err | itself | closure: closure_return let
+Result<Fn() -> Void confirm sequencing, Str> | err | itself | function: closure_return let
+Result<Fn() -> Void confirm sequencing, Str> | err | itself | test: closure_return let
+Result<Fn() -> Void confirm sequencing, Str> | err | itself | top: closure_return let
+Result<Fn() -> Void confirm sequencing, Str> | err | match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm sequencing, Str> | err | name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm sequencing, Str> | err | rewrapped | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm sequencing, Str> | err | second_name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm sequencing, Str> | err | side_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm sequencing, Str> | err | try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<Fn() -> Void confirm synthesis, Str> | err | call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm synthesis, Str> | err | closure_call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm synthesis, Str> | err | closure_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm synthesis, Str> | err | closure_try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<Fn() -> Void confirm synthesis, Str> | err | itself | closure: closure_return let
+Result<Fn() -> Void confirm synthesis, Str> | err | itself | function: closure_return let
+Result<Fn() -> Void confirm synthesis, Str> | err | itself | test: closure_return let
+Result<Fn() -> Void confirm synthesis, Str> | err | itself | top: closure_return let
+Result<Fn() -> Void confirm synthesis, Str> | err | match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm synthesis, Str> | err | name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm synthesis, Str> | err | rewrapped | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm synthesis, Str> | err | second_name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm synthesis, Str> | err | side_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void confirm synthesis, Str> | err | try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<Fn() -> Void, Str> | err | call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void, Str> | err | closure_call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void, Str> | err | closure_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void, Str> | err | closure_try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<Fn() -> Void, Str> | err | itself | closure: closure_return let
+Result<Fn() -> Void, Str> | err | itself | function: closure_return let
+Result<Fn() -> Void, Str> | err | itself | test: closure_return let
+Result<Fn() -> Void, Str> | err | itself | top: closure_return let
+Result<Fn() -> Void, Str> | err | match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void, Str> | err | name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void, Str> | err | rewrapped | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void, Str> | err | second_name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void, Str> | err | side_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Fn() -> Void, Str> | err | try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<Pool<P>, Str> | err | itself | generic: let
+Result<Pool<P>, Str> | err | name | generic: arm let matched ok
+Result<Pool<P>, Str> | err | rewrapped | generic: arm let matched ok
+Result<Pool<P>, Str> | err | second_name | generic: arm let matched ok
+Result<Result<DnaFile, Str>, Str> | err | call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Result<DnaFile, Str>, Str> | err | closure_call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Result<DnaFile, Str>, Str> | err | closure_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Result<DnaFile, Str>, Str> | err | closure_try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<Result<DnaFile, Str>, Str> | err | itself | closure: closure_return let
+Result<Result<DnaFile, Str>, Str> | err | itself | function: closure_return let
+Result<Result<DnaFile, Str>, Str> | err | itself | test: closure_return let
+Result<Result<DnaFile, Str>, Str> | err | itself | top: closure_return let
+Result<Result<DnaFile, Str>, Str> | err | match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Result<DnaFile, Str>, Str> | err | name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Result<DnaFile, Str>, Str> | err | rewrapped | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Result<DnaFile, Str>, Str> | err | second_name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Result<DnaFile, Str>, Str> | err | side_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Result<DnaFile, Str>, Str> | err | try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<Result<DnaFile, Str>, Str> | ok | call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Result<DnaFile, Str>, Str> | ok | closure_call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Result<DnaFile, Str>, Str> | ok | closure_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Result<DnaFile, Str>, Str> | ok | closure_try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<Result<DnaFile, Str>, Str> | ok | itself | closure: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Result<DnaFile, Str>, Str> | ok | itself | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Result<DnaFile, Str>, Str> | ok | itself | test: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Result<DnaFile, Str>, Str> | ok | itself | top: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Result<DnaFile, Str>, Str> | ok | match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Result<DnaFile, Str>, Str> | ok | name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Result<DnaFile, Str>, Str> | ok | rewrapped | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Result<DnaFile, Str>, Str> | ok | second_name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Result<DnaFile, Str>, Str> | ok | side_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Result<DnaFile, Str>, Str> | ok | side_match_itself | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Result<DnaFile, Str>, Str> | ok | try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<Side, Str> | err | call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Side, Str> | err | closure_call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Side, Str> | err | closure_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Side, Str> | err | closure_try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<Side, Str> | err | itself | closure: closure_return let
+Result<Side, Str> | err | itself | function: closure_return let
+Result<Side, Str> | err | itself | test: closure_return let
+Result<Side, Str> | err | itself | top: closure_return let
+Result<Side, Str> | err | match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Side, Str> | err | name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Side, Str> | err | rewrapped | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Side, Str> | err | second_name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Side, Str> | err | side_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Side, Str> | err | try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<Side, Str> | ok | call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Side, Str> | ok | closure_call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Side, Str> | ok | closure_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Side, Str> | ok | closure_try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<Side, Str> | ok | itself | closure: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Side, Str> | ok | itself | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Side, Str> | ok | itself | test: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Side, Str> | ok | itself | top: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Side, Str> | ok | match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Side, Str> | ok | name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Side, Str> | ok | rewrapped | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Side, Str> | ok | second_name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Side, Str> | ok | side_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Side, Str> | ok | side_match_itself | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Side, Str> | ok | try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<Str, Str> | err | call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Str, Str> | err | closure_call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Str, Str> | err | closure_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Str, Str> | err | closure_try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<Str, Str> | err | itself | closure: closure_return let
+Result<Str, Str> | err | itself | function: closure_return let
+Result<Str, Str> | err | itself | test: closure_return let
+Result<Str, Str> | err | itself | top: closure_return let
+Result<Str, Str> | err | match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Str, Str> | err | name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Str, Str> | err | rewrapped | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Str, Str> | err | second_name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Str, Str> | err | side_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Str, Str> | err | try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<Str, Str> | ok | call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Str, Str> | ok | closure_call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Str, Str> | ok | closure_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Str, Str> | ok | closure_try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<Str, Str> | ok | itself | closure: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Str, Str> | ok | itself | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Str, Str> | ok | itself | test: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Str, Str> | ok | itself | top: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Str, Str> | ok | match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Str, Str> | ok | name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Str, Str> | ok | rewrapped | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Str, Str> | ok | second_name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Str, Str> | ok | side_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Str, Str> | ok | side_match_itself | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Str, Str> | ok | try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<Void, Str> | deleted | call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Void, Str> | deleted | closure_call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Void, Str> | deleted | closure_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Void, Str> | deleted | closure_try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<Void, Str> | deleted | itself | closure: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Void, Str> | deleted | itself | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Void, Str> | deleted | itself | test: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Void, Str> | deleted | itself | top: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Void, Str> | deleted | match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Void, Str> | deleted | name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Void, Str> | deleted | rewrapped | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Void, Str> | deleted | second_name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Void, Str> | deleted | side_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Void, Str> | deleted | side_match_itself | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Void, Str> | deleted | try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<Void, Str> | err | call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Void, Str> | err | closure_call | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Void, Str> | err | closure_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Void, Str> | err | closure_try | function: argument arm closure_argument closure_return_ok let ok payload
+Result<Void, Str> | err | itself | closure: closure_return let
+Result<Void, Str> | err | itself | function: closure_return let
+Result<Void, Str> | err | itself | test: closure_return let
+Result<Void, Str> | err | itself | top: closure_return let
+Result<Void, Str> | err | match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Void, Str> | err | name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Void, Str> | err | rewrapped | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Void, Str> | err | second_name | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Void, Str> | err | side_match | function: argument arm closure_argument closure_return closure_return_ok let matched ok payload
+Result<Void, Str> | err | try | function: argument arm closure_argument closure_return_ok let ok payload
+Side | variant | call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Side | variant | closure_call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Side | variant | closure_match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Side | variant | closure_try | function: argument arm closure_argument closure_return_ok let ok payload
+Side | variant | itself | closure: argument arm closure_argument closure_return closure_return_ok let ok payload
+Side | variant | itself | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Side | variant | itself | test: argument arm closure_argument closure_return closure_return_ok let ok payload
+Side | variant | itself | top: argument arm closure_argument closure_return closure_return_ok let ok payload
+Side | variant | match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Side | variant | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Side | variant | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Side | variant | side_match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Side | variant | side_match_itself | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Side | variant | try | function: argument arm closure_argument closure_return_ok let ok payload
+Str | literal | call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Str | literal | closure_call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Str | literal | closure_match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Str | literal | closure_try | function: argument arm closure_argument closure_return_ok let ok payload
+Str | literal | itself | closure: argument arm closure_argument closure_return closure_return_ok let ok payload
+Str | literal | itself | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Str | literal | itself | test: argument arm closure_argument closure_return closure_return_ok let ok payload
+Str | literal | itself | top: argument arm closure_argument closure_return closure_return_ok let ok payload
+Str | literal | match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Str | literal | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Str | literal | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Str | literal | side_match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Str | literal | side_match_itself | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Str | literal | try | function: argument arm closure_argument closure_return_ok let ok payload
+Task | bare | call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | bare | closure_call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | bare | closure_match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | bare | closure_try | function: argument arm closure_argument closure_return_ok let ok payload
+Task | bare | itself | closure: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | bare | itself | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | bare | itself | test: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | bare | itself | top: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | bare | match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | bare | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | bare | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | bare | side_match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | bare | side_match_itself | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | bare | try | function: argument arm closure_argument closure_return_ok let ok payload
+Task | closure | call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | closure | closure_call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | closure | closure_match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | closure | closure_try | function: argument arm closure_argument closure_return_ok let ok payload
+Task | closure | itself | closure: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | closure | itself | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | closure | itself | test: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | closure | itself | top: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | closure | match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | closure | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | closure | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | closure | side_match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | closure | side_match_itself | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | closure | try | function: argument arm closure_argument closure_return_ok let ok payload
+Task | held | call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | held | closure_call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | held | closure_match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | held | closure_try | function: argument arm closure_argument closure_return_ok let ok payload
+Task | held | itself | closure: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | held | itself | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | held | itself | test: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | held | itself | top: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | held | match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | held | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | held | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | held | side_match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | held | side_match_itself | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | held | try | function: argument arm closure_argument closure_return_ok let ok payload
+Task | wipe | call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | wipe | closure_call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | wipe | closure_match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | wipe | closure_try | function: argument arm closure_argument closure_return_ok let ok payload
+Task | wipe | itself | closure: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | wipe | itself | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | wipe | itself | test: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | wipe | itself | top: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | wipe | match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | wipe | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | wipe | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | wipe | side_match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | wipe | side_match_itself | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Task | wipe | try | function: argument arm closure_argument closure_return_ok let ok payload
+Void | made | call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Void | made | closure_call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Void | made | closure_match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Void | made | closure_try | function: argument arm closure_argument closure_return_ok let ok payload
+Void | made | itself | closure: argument arm closure_argument closure_return closure_return_ok let ok payload
+Void | made | itself | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Void | made | itself | test: argument arm closure_argument closure_return closure_return_ok let ok payload
+Void | made | itself | top: argument arm closure_argument closure_return closure_return_ok let ok payload
+Void | made | match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Void | made | name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Void | made | second_name | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Void | made | side_match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Void | made | side_match_itself | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Void | made | try | function: argument arm closure_argument closure_return_ok let ok payload
+Void | retrieved | call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Void | retrieved | closure_call | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Void | retrieved | itself | closure: argument closure_argument closure_return let payload
+Void | retrieved | itself | function: argument closure_argument closure_return let payload
+Void | retrieved | itself | test: argument closure_argument closure_return let payload
+Void | retrieved | itself | top: argument closure_argument closure_return let payload
+Void | retrieved | name | function: argument closure_argument payload
+Void | retrieved | side_match | function: argument arm closure_argument closure_return closure_return_ok let ok payload
+Void | retrieved | side_match_itself | function: argument closure_argument

@@ -1350,6 +1350,26 @@ impl Walk<'_> {
         }
     }
 
+    /// What evaluating `expr` does where its value goes into a slot of type
+    /// `slot`, which says what the closures in it may do. A value that is put
+    /// together in place is held to the slot piece by piece: what an `Ok` holds
+    /// to what the slot has there, and each arm of a `match` to all of it. So a
+    /// closure is held to its ceiling where it is still known what it does, and
+    /// an `Err`, which has no closure, to nothing.
+    fn given(&self, slot: Option<&TypeExpr>, expr: &Expr, scope: &Scope, span: Span) -> Walked {
+        let holding = |inner: Walked| Walked::value(inner.does, slot.cloned()).unclear(inner.unclear);
+        match (expr, slot) {
+            (Expr::Ok(inner), Some(TypeExpr::Result(ok, _))) => holding(self.given(Some(ok), inner, scope, span)),
+            (Expr::Err(inner), Some(TypeExpr::Result(_, err))) => holding(self.given(Some(err), inner, scope, span)),
+            (Expr::Match { scrutinee, arms }, Some(_)) => self.matched(scrutinee, arms, slot, scope, span),
+            _ => {
+                let value = self.expr(expr, scope, span);
+                self.fits(slot, expr, &value, span);
+                value
+            }
+        }
+    }
+
     /// What evaluating `expr` does. `span` is where the declaration or the
     /// `match` arm it is in is, for complaints.
     fn expr(&self, expr: &Expr, scope: &Scope, span: Span) -> Walked {
@@ -1380,8 +1400,7 @@ impl Walk<'_> {
                 let Called { closure: callee, takes, returns } = self.callee(name, scope);
                 let mut does = callee.does;
                 for (i, arg) in args.iter().enumerate() {
-                    let value = self.expr(arg, scope, span);
-                    self.fits(takes.as_ref().and_then(|takes| takes.get(i)), arg, &value, span);
+                    let value = self.given(takes.as_ref().and_then(|takes| takes.get(i)), arg, scope, span);
                     does.add(value.does);
                     let runs = match &callee.takes {
                         Takes::Anything => value.closure,
@@ -1439,50 +1458,60 @@ impl Walk<'_> {
                 let mut does = Does::nothing();
                 let ty = self.meant(&TypeExpr::Enum(enum_name.clone()), scope);
                 if let (Some(inner), TypeExpr::Enum(id)) = (payload.as_deref(), &ty) {
-                    let value = self.expr(inner, scope, span);
                     // The payload the enum in sight has, whatever else is
                     // called that.
                     let slot = self.program.enums.known.borrow().get(id).and_then(|variants| variants.get(variant)).cloned().flatten();
-                    self.fits(slot.as_ref(), inner, &value, span);
-                    does = value.does;
+                    does = self.given(slot.as_ref(), inner, scope, span).does;
                 }
                 Walked::value(does, Some(ty))
             }
-            // The scrutinee and every arm, taken or not.
-            Expr::Match { scrutinee, arms } => {
-                let scrutinee = self.expr(scrutinee, scope, span);
-                if let Some(checking) = self.checking {
-                    if let Some(name) = self.program.enums.may_clash(scrutinee.ty.as_ref(), arms, |name| self.in_sight(name, scope)) {
-                        checking.warn("E-ENUM-NAME-CLASH", format!(
-                            "the value matched here may be of another enum called '{name}', with other variants or payloads; the run stops if no arm takes its variant, or if the arm uses what it carries and that is of another kind; declare '{name}' once, at the top level"
-                        ), span);
-                    }
-                }
-                let mut does = scrutinee.does;
-                let mut types = Vec::new();
-                let mut unclear = scrutinee.unclear;
-                for arm in arms {
-                    let payload = self.payload(arm, scrutinee.ty.as_ref(), scope);
-                    let inner = Scope { names: names::in_arm(&scope.names, arm, payload), ..scope.clone() };
-                    let body = self.expr(&arm.body, &inner, arm.span);
-                    does.add(body.does);
-                    unclear = unclear.or(body.unclear);
-                    // An `Err` holds a message, and never a closure.
-                    if !matches!(*arm.body, Expr::Err(_)) {
-                        types.push(body.ty);
-                    }
-                }
-                // The arms agree on their type. If a closure is involved it
-                // is only known if each of them says so, with the same
-                // ceilings.
-                let ty = types.iter().flatten().next().cloned();
-                if let Some(ty) = &ty {
-                    types.iter().for_each(|other| self.program.enums.follow(other.as_ref(), ty));
-                }
-                let alike = |ty: &TypeExpr| types.iter().all(|other| other.as_ref().is_some_and(|other| same_ceilings(ty, other)));
-                Walked::value(does, ty.filter(|ty| !holds_a_closure(ty) || alike(ty))).unclear(unclear)
+            Expr::Match { scrutinee, arms } => self.matched(scrutinee, arms, None, scope, span),
+        }
+    }
+
+    /// A `match`: the scrutinee and every arm, taken or not. With a `slot` for
+    /// its value, each arm is held to that.
+    fn matched(&self, scrutinee: &Expr, arms: &[MatchArm], slot: Option<&TypeExpr>, scope: &Scope, span: Span) -> Walked {
+        let scrutinee = self.expr(scrutinee, scope, span);
+        if let Some(checking) = self.checking {
+            if let Some(name) = self.program.enums.may_clash(scrutinee.ty.as_ref(), arms, |name| self.in_sight(name, scope)) {
+                checking.warn("E-ENUM-NAME-CLASH", format!(
+                    "the value matched here may be of another enum called '{name}', with other variants or payloads; the run stops if no arm takes its variant, or if the arm uses what it carries and that is of another kind; declare '{name}' once, at the top level"
+                ), span);
             }
         }
+        let mut does = scrutinee.does;
+        let mut types = Vec::new();
+        let mut unclear = scrutinee.unclear;
+        if let (Some(checking), Some(_), Some(name)) = (self.checking, slot, &unclear) {
+            checking.cannot_tell(self::unclear(name), span);
+        }
+        for arm in arms {
+            let payload = self.payload(arm, scrutinee.ty.as_ref(), scope);
+            let inner = Scope { names: names::in_arm(&scope.names, arm, payload), ..scope.clone() };
+            let body = match slot {
+                Some(_) => self.given(slot, &arm.body, &inner, arm.span),
+                None => self.expr(&arm.body, &inner, arm.span),
+            };
+            does.add(body.does);
+            unclear = unclear.or(body.unclear);
+            // An `Err` holds a message, and never a closure.
+            if slot.is_some() || !matches!(*arm.body, Expr::Err(_)) {
+                types.push(body.ty);
+            }
+        }
+        if let Some(slot) = slot.filter(|slot| names_a_ceiling(slot)) {
+            // Every arm has been held to it.
+            return Walked::value(does, Some(slot.clone())).unclear(unclear);
+        }
+        // The arms agree on their type. If a closure is involved it is only
+        // known if each of them says so, with the same ceilings.
+        let ty = types.iter().flatten().next().cloned();
+        if let Some(ty) = &ty {
+            types.iter().for_each(|other| self.program.enums.follow(other.as_ref(), ty));
+        }
+        let alike = |ty: &TypeExpr| types.iter().all(|other| other.as_ref().is_some_and(|other| same_ceilings(ty, other)));
+        Walked::value(does, ty.filter(|ty| !holds_a_closure(ty) || alike(ty))).unclear(unclear)
     }
 
     /// `ty`, written where `scope` holds, with the enums it means.
@@ -1708,11 +1737,12 @@ impl Walk<'_> {
                     closure.does.unfinished.remove(&id);
                     checking.finished(id, &closure.does);
                 }
-                Walked { does: Does::nothing(), ty: Some(self.meant(&closure_type(params, return_type), scope)), closure: Some(closure), certain: true, unclear: None }
+                let value = Walked { does: Does::nothing(), ty: Some(self.meant(&closure_type(params, return_type), scope)), closure: Some(closure), certain: true, unclear: None };
+                self.fits(Some(annotation), expr, &value, *span);
+                value
             }
-            expr => self.expr(expr, scope, *span),
+            expr => self.given(Some(annotation), expr, scope, *span),
         };
-        self.fits(Some(annotation), expr, &value, *span);
         if let Some(checking) = self.checking.filter(|_| !value.does.confirmed()) {
             let missing = missing_confirmations(value.does.unconfirmed);
             checking.complain("E-SYNTHESIS-UNCONFIRMED", format!("binding '{name}' has {} effect, and {missing}", value.does.effects.worst()), *span);
