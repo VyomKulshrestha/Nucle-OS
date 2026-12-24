@@ -276,6 +276,7 @@ fn run_on_this_thread(os: &mut NucleOS, program: &Program, test: Option<usize>, 
     CEILINGS.with(|c| c.borrow_mut().clear());
     REPORTED.with(|r| *r.borrow_mut() = effect_summary(program).declarations.into_iter().map(|decl| decl.effects).collect());
     NAMES_USED.with(|n| n.borrow_mut().clear());
+    CALLS.with(|c| c.set(0));
     simulated::take();
     let mut env: Names<Value> = Names::new();
     let mut in_test = Names::new();
@@ -963,21 +964,32 @@ fn render_years(y: f64) -> String {
 
 thread_local! {
     static CALL_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The calls this run has made.
+    static CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
+
+/// Calls a run makes and no more. Functions that each call the one before twice
+/// come to 2^64 calls within the depth a run allows, and would never be done.
+/// This many take it about half a minute at most.
+const MAX_CALLS: usize = 10_000_000;
 
 /// One level of call nesting, released when dropped.
 struct CallDepth;
 
 impl CallDepth {
-    fn enter() -> Option<CallDepth> {
-        CALL_DEPTH.with(|d| {
-            if d.get() >= MAX_CALL_DEPTH {
-                None
-            } else {
-                d.set(d.get() + 1);
-                Some(CallDepth)
-            }
-        })
+    /// `callee` for the message if there is one level or one call too many.
+    fn enter(callee: impl Fn() -> String) -> Result<CallDepth, Failure> {
+        let depth = CALL_DEPTH.with(|d| d.get());
+        if depth >= MAX_CALL_DEPTH {
+            return Err(Failure::Err(format!("{} exceeded the maximum call depth of {MAX_CALL_DEPTH}; it is probably recursing without a base case", callee())));
+        }
+        let calls = CALLS.with(|c| c.get());
+        if calls >= MAX_CALLS {
+            return Err(Failure::Stop(format!("{} exceeded the maximum of {MAX_CALLS} calls in one run; it is probably called by functions that call one another several times each", callee())));
+        }
+        CALLS.with(|c| c.set(calls + 1));
+        CALL_DEPTH.with(|d| d.set(depth + 1));
+        Ok(CallDepth)
     }
 }
 
@@ -999,11 +1011,9 @@ fn call_user_function(
     base_dir: &Path,
     steps: &mut Vec<String>,
 ) -> EvalOutcome {
-    let Some(_depth) = CallDepth::enter() else {
-        return EvalOutcome::Err(format!(
-            "'{}' exceeded the maximum call depth of {}; it is probably recursing without a base case",
-            func.name, MAX_CALL_DEPTH
-        ));
+    let _depth = match CallDepth::enter(|| format!("'{}'", func.name)) {
+        Ok(depth) => depth,
+        Err(failure) => return failure.into(),
     };
     let passed = match passed_to(&func.params, args, || format!("'{}'", func.name)) {
         Ok(passed) => passed,
@@ -1081,11 +1091,9 @@ fn call_closure(
     base_dir: &Path,
     steps: &mut Vec<String>,
 ) -> EvalOutcome {
-    let Some(_depth) = CallDepth::enter() else {
-        return EvalOutcome::Err(format!(
-            "closure '{}' exceeded the maximum call depth of {}; it is probably recursing without a base case",
-            name, MAX_CALL_DEPTH
-        ));
+    let _depth = match CallDepth::enter(|| format!("closure '{name}'")) {
+        Ok(depth) => depth,
+        Err(failure) => return failure.into(),
     };
     let Closure { own_name, params, return_type, body, captured_env, ceilings, in_test } = closure;
     let own = own_name.as_deref().map(|own_name| (own_name, Value::Closure(Box::new(closure.clone()))));
@@ -1398,5 +1406,21 @@ fn resolve_source_path(base_dir: &Path, file: &str) -> PathBuf {
         path.to_path_buf()
     } else {
         base_dir.join(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A program could go on from a failure, and make the rest of its 2^64
+    /// calls.
+    #[test]
+    fn a_run_makes_only_so_many_calls_and_none_after() {
+        for _ in 0..MAX_CALLS {
+            CallDepth::enter(|| unreachable!()).unwrap_or_else(|_| unreachable!());
+        }
+        let more = CallDepth::enter(|| "'f'".to_string()).err();
+        assert_eq!(more, Some(Failure::Stop("'f' exceeded the maximum of 10000000 calls in one run; it is probably called by functions that call one another several times each".to_string())));
     }
 }

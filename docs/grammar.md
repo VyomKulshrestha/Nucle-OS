@@ -1076,7 +1076,9 @@ is a warning as well. A closure bound with `let` does that job.
 Functions and closures may call themselves. Run-time nesting is capped at 64
 calls: recursion that reaches a base case stays far below it, and recursion
 that never does stops with "exceeded the maximum call depth" instead of
-overflowing the interpreter's stack.
+overflowing the interpreter's stack. A run makes 10,000,000 calls at most, and
+stops with a message after that, since functions that call one another several
+times each can come to more than any run would finish.
 
 ## Closures (`Fn(...)` / `fn(params) -> T { body }`)
 
