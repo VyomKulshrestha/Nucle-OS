@@ -31,6 +31,7 @@ from fetch import HERE, default_data_dir
 from run import CARGO, POLITE, RESULTS, selected
 
 THREADS = 4
+ATTEMPTS = 3
 # Other people's programs see no more of this machine's environment than
 # they need to start.
 ENVIRONMENT = {k: v for k, v in os.environ.items() if k.upper() in ("PATH", "SYSTEMROOT", "SYSTEMDRIVE", "TEMP", "TMP", "LANG")}
@@ -211,14 +212,23 @@ def main():
                 temporary = pathlib.Path(temporary)
                 benchmark(folder, "--caps", cap, "--export", temporary / "reads.txt")
                 for name, command in missing.items():
-                    work = temporary / name
-                    work.mkdir()
-                    start = time.monotonic()
-                    answers = DECODERS[name]["run"](command, temporary / "reads.txt", min(lengths), work)
+                    # A run of hours should not end because WSL was shut down.
+                    for attempt in range(ATTEMPTS):
+                        work = temporary / f"{name}{attempt}"
+                        work.mkdir()
+                        start = time.monotonic()
+                        try:
+                            answers = DECODERS[name]["run"](command, temporary / "reads.txt", min(lengths), work)
+                            break
+                        except subprocess.CalledProcessError as error:
+                            print(f"{dataset}/{pool}, {cap} reads, {name}: exit code {error.returncode}", flush=True)
+                            if attempt == ATTEMPTS - 1:
+                                raise
+                            time.sleep(30)
                     seconds = (time.monotonic() - start) * THREADS
                     benchmark(folder, "--caps", cap, "--answers", answers, "--decoder", name, "--version", version(name), "--seconds", f"{seconds:.1f}", "--out", result, "--fates", fates.resolve())
                     print(f"{dataset}/{pool}, {cap} reads, {name}: {seconds:.0f} thread-seconds at most", flush=True)
-        pairs.add_pairs(result, fates)
+            pairs.add_pairs(result, fates)
         if not args.keep:
             shutil.rmtree(folder)
 
