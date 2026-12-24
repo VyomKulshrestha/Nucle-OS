@@ -69,6 +69,24 @@ program, is logged below and recorded by running the test with
 
 ## Log
 
+- **24 December 2026, NucleOS v0.1.99:** run-time fixes to `restore`.
+  - A HEDGES file of up to 16 bytes, or with blocks that repeat, such as
+    zeros, comes back from nanopore reads. Its strands hold the same and were
+    taken for one strand: of 20 files of one byte 7 came back at 30 reads per
+    strand, and none of 100 zeros. A Yin-Yang file of 1,000 zeros, which was
+    not restored even from its own strands, comes back from those and from
+    Illumina reads. From nanopore reads, Yin-Yang files of zeros still fail
+    often.
+  - A ternary or Yin-Yang file that fits in one strand is restored from fewer
+    reads: 200 of 200 ternary files of 16 bytes from 6 nanopore reads per
+    strand, where 176 were.
+  - A header whose strands were each read once is found among thousands of
+    other reads with the header's primers.
+  - A large pool with a header of an earlier release, which does not say which
+    primers each file has, takes a fifth of the time: 125 files from 13,660
+    nanopore reads took 429 seconds on four cores and take 85, and all 125
+    come back where 119 did. `restore` says on standard error what it is
+    trying; standard output and `--json` are as before.
 - **24 December 2026, NucleOS v0.1.99:** larger files, faster and in less
   memory, and Fountain files that hold wrong droplets.
   - A Fountain file with wrong droplets is read as long as enough right ones
