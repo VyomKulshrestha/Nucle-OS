@@ -207,6 +207,8 @@ struct Planner<'p> {
     files: Option<BTreeMap<(String, String), InPool>>,
     /// What each name of a file or a pool stood for, if that is asked for.
     named: Option<Vec<(Use, What)>>,
+    /// The `let` whose value is being followed.
+    binding: Span,
 }
 
 /// Whether a file is really in its pool, and whether it is there as a simulated
@@ -457,22 +459,30 @@ impl<'p> Planner<'p> {
             attempts: 0,
             files: Some(BTreeMap::new()),
             named: None,
+            binding: Span::default(),
         }
     }
 
     /// Keeps what `name` stands for in the statement at `span`.
     fn name(&mut self, span: Span, name: &str, role: Role, scope: &Names<Held<'p>>) {
         let Some(named) = &mut self.named else { return };
-        let what = match (role, scope.get(name)) {
-            (Role::File, Some(Held::Text(path))) => What::Given(format!("\"{path}\"")),
-            (Role::File, Some(Held::Stored(file, _))) => What::Given(format!("'{file}'")),
-            (Role::Pool, Some(Held::Pool(pool))) => What::Given(format!("'{}'", pool.name)),
-            (_, Some(Held::Unknown | Held::Lost(_) | Held::Either(_))) => What::Unknown,
-            _ => What::Own,
-        };
-        let found = (Use { span, name: first_name(name).to_string(), role }, what);
-        if !named.contains(&found) {
-            named.push(found);
+        let mut held: Vec<Option<&Held>> = vec![scope.get(name)];
+        while let Some(held_here) = held.pop() {
+            let what = match (role, held_here) {
+                (Role::File, Some(Held::Text(path))) => What::Given(format!("\"{path}\"")),
+                (Role::File, Some(Held::Stored(file, _))) => What::Given(format!("'{file}'")),
+                (Role::Pool, Some(Held::Pool(pool))) => What::Given(format!("'{}'", pool.name)),
+                (_, Some(Held::Either(choice))) => {
+                    held.extend([Some(&choice.failed), Some(&choice.worked)]);
+                    continue;
+                }
+                (_, Some(Held::Unknown | Held::Lost(_))) => What::Unknown,
+                _ => What::Own,
+            };
+            let found = (Use { span, name: first_name(name).to_string(), role }, what);
+            if !named.contains(&found) {
+                named.push(found);
+            }
         }
     }
 
@@ -616,7 +626,12 @@ impl<'p> Planner<'p> {
                 let own = Some(binding.name.as_str());
                 let held = match &binding.expr {
                     Expr::Closure { params, return_type, body, .. } => literal(own, params, return_type, body, scope),
-                    expr => self.expr(expr, scope),
+                    expr => {
+                        let around = std::mem::replace(&mut self.binding, binding.span);
+                        let held = self.expr(expr, scope);
+                        self.binding = around;
+                        held
+                    }
                 };
                 let held = bound(&binding.annotation, held);
                 scope.insert(&binding.name, held.clone());
@@ -849,7 +864,10 @@ impl<'p> Planner<'p> {
             Expr::Closure { params, return_type, body, .. } => literal(None, params, return_type, body, scope),
             // These have others in them, and so a function of their own.
             Expr::Try(_) | Expr::Ok(_) | Expr::Err(_) | Expr::EnumConstruct { .. } | Expr::Match { .. } | Expr::FunctionCall { .. } | Expr::Chain { .. } | Expr::BinaryOp { .. } | Expr::Not(_) => Held::Unknown,
-            Expr::SimulatePool { .. } | Expr::SynthesizePool { .. } | Expr::SequencePool { .. } => Held::Simulated,
+            Expr::SimulatePool { pool, .. } | Expr::SynthesizePool { source: pool, .. } | Expr::SequencePool { source: pool, .. } => {
+                self.name(self.binding, pool, Role::Pool, scope);
+                Held::Simulated
+            }
             Expr::Number(_) => Held::Other,
         }
     }

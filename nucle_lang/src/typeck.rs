@@ -1687,7 +1687,7 @@ impl TypeChecker {
 
         self.check_type_names(&binding.annotation, binding.span);
         self.check_operations(&binding.expr);
-        self.note_voids_in(&binding.expr);
+        self.note_voids_in(&binding.expr, binding.span);
         let before = self.report.diagnostics.len();
         self.check_binding_type(binding);
         // A run binds the name to whatever there is. Where 1.0 let a value pass
@@ -3465,6 +3465,13 @@ impl TypeChecker {
     fn check_void_argument(&mut self, arg: &Expr, param_name: &str, built_in: bool, span: Span) {
         let ty = self.argument_type(arg, span).or_else(|| match arg {
             Expr::Variable(name) => self.pools.get(name).map(|pool| TypeExpr::Pool(PoolType { state: PoolState::Profile(pool.profile), error_rate_percent: None })),
+            Expr::SimulatePool { .. } | Expr::SynthesizePool { .. } | Expr::SequencePool { .. } => {
+                let before = self.report.diagnostics.len();
+                let pool = self.infer_expr(arg, span);
+                // 1.0 did not look at the pool this is of, and ran on.
+                self.report.diagnostics[before..].iter_mut().for_each(|found| found.level = DiagnosticLevel::Warning);
+                pool.map(|pool| TypeExpr::Pool(PoolType { state: pool.state, error_rate_percent: None }))
+            }
             _ => None,
         });
         if matches!(arg, Expr::Closure { .. }) || matches!(ty, Some(TypeExpr::Fn(..))) {
@@ -3871,6 +3878,10 @@ impl TypeChecker {
     /// of. The profile says how the reads come out, and a pool with errors of
     /// its own has those as well.
     fn check_simulated_rate(&mut self, name: &str, profile: Profile, span: Span) {
+        // That of a pool of this name, which a `Void` may not stand for.
+        if self.is_void(name) {
+            return;
+        }
         let (own, of) = match (self.pool_bindings.get(name), self.pools.get(name)) {
             (Some(pool), _) => (pool.error_rate_percent, pool.state.to_string()),
             (None, Some(declared)) => (Some(profile_error_rate_percent(declared.profile)), declared.profile.to_string()),
@@ -4489,10 +4500,14 @@ impl TypeChecker {
         }
     }
 
+    fn is_void(&self, name: &str) -> bool {
+        self.bindings.get(name).is_some_and(|binding| binding.annotation == TypeExpr::Void)
+    }
+
     /// Keeps that the statement at `span` takes `name` for a file or a pool, if
     /// it is a `Void`.
     fn note_void(&self, name: &str, role: Role, span: Span) {
-        if self.bindings.get(name).is_some_and(|binding| binding.annotation == TypeExpr::Void) {
+        if self.is_void(name) {
             self.void_uses.borrow_mut().push(Use { span, name: names::first_name(name).to_string(), role });
         }
     }
@@ -4504,9 +4519,9 @@ impl TypeChecker {
         self.note_void(pool, Role::Pool, span);
     }
 
-    /// The same for the operations in `expr`, under the names that the arms
-    /// around them bind.
-    fn note_voids_in(&mut self, expr: &Expr) {
+    /// The same for all that is in `expr`, which the `let` at `span` binds,
+    /// under the names that the arms around it bind.
+    fn note_voids_in(&mut self, expr: &Expr, span: Span) {
         if !has_operation(expr) {
             return;
         }
@@ -4514,31 +4529,26 @@ impl TypeChecker {
             Expr::StoreExpr(op) => self.note_voids(&op.file, &op.pool, op.span),
             Expr::DeleteExpr(op) => self.note_voids(&op.file, &op.pool, op.span),
             Expr::RetrieveExpr(op) => self.note_void(&op.pool, Role::Pool, op.span),
-            Expr::FunctionCall { args, .. } => args.iter().for_each(|arg| self.note_voids_in(arg)),
-            Expr::Chain { terms, .. } => terms.iter().for_each(|term| self.note_voids_in(term)),
+            Expr::SimulatePool { pool, .. } | Expr::SynthesizePool { source: pool, .. } | Expr::SequencePool { source: pool, .. } => self.note_void(pool, Role::Pool, span),
+            Expr::FunctionCall { args, .. } => args.iter().for_each(|arg| self.note_voids_in(arg, span)),
+            Expr::Chain { terms, .. } => terms.iter().for_each(|term| self.note_voids_in(term, span)),
             Expr::BinaryOp { left, right, .. } => {
-                self.note_voids_in(left);
-                self.note_voids_in(right);
+                self.note_voids_in(left, span);
+                self.note_voids_in(right, span);
             }
-            Expr::Not(inner) | Expr::Try(inner) | Expr::Ok(inner) | Expr::Err(inner) => self.note_voids_in(inner),
-            Expr::EnumConstruct { payload, .. } => payload.iter().for_each(|inner| self.note_voids_in(inner)),
+            Expr::Not(inner) | Expr::Try(inner) | Expr::Ok(inner) | Expr::Err(inner) => self.note_voids_in(inner, span),
+            Expr::EnumConstruct { payload, .. } => payload.iter().for_each(|inner| self.note_voids_in(inner, span)),
             Expr::Match { scrutinee, arms } => {
-                self.note_voids_in(scrutinee);
+                self.note_voids_in(scrutinee, span);
                 let variants = if arms.iter().any(|arm| arm.binding.is_some()) { self.variants_of(scrutinee, Span::default()) } else { Vec::new() };
                 for arm in arms {
                     let around = self.in_scope();
                     self.bind_arm(arm, &variants);
-                    self.note_voids_in(&arm.body);
+                    self.note_voids_in(&arm.body, span);
                     self.back_to(around);
                 }
             }
-            Expr::SimulatePool { .. }
-            | Expr::SynthesizePool { .. }
-            | Expr::SequencePool { .. }
-            | Expr::Variable(_)
-            | Expr::StringLiteral(_)
-            | Expr::Number(_)
-            | Expr::Closure { .. } => {}
+            Expr::Variable(_) | Expr::StringLiteral(_) | Expr::Number(_) | Expr::Closure { .. } => {}
         }
     }
 
@@ -4792,23 +4802,18 @@ fn write_out_file(file: &mut FileArg, vars: &[LoopVar]) {
     }
 }
 
-/// Whether an operation is written in `expr`, outside closures.
+/// Whether an operation is written in `expr`, outside closures, or anything
+/// else that is done with a pool by its name.
 fn has_operation(expr: &Expr) -> bool {
     match expr {
-        Expr::StoreExpr(_) | Expr::RetrieveExpr(_) | Expr::DeleteExpr(_) => true,
+        Expr::StoreExpr(_) | Expr::RetrieveExpr(_) | Expr::DeleteExpr(_) | Expr::SimulatePool { .. } | Expr::SynthesizePool { .. } | Expr::SequencePool { .. } => true,
         Expr::FunctionCall { args, .. } => args.iter().any(has_operation),
         Expr::BinaryOp { left, right, .. } => has_operation(left) || has_operation(right),
         Expr::Chain { terms, .. } => terms.iter().any(has_operation),
         Expr::Not(inner) | Expr::Try(inner) | Expr::Ok(inner) | Expr::Err(inner) => has_operation(inner),
         Expr::EnumConstruct { payload, .. } => payload.as_deref().is_some_and(has_operation),
         Expr::Match { scrutinee, arms } => has_operation(scrutinee) || arms.iter().any(|arm| has_operation(&arm.body)),
-        Expr::SimulatePool { .. }
-        | Expr::SynthesizePool { .. }
-        | Expr::SequencePool { .. }
-        | Expr::Variable(_)
-        | Expr::StringLiteral(_)
-        | Expr::Number(_)
-        | Expr::Closure { .. } => false,
+        Expr::Variable(_) | Expr::StringLiteral(_) | Expr::Number(_) | Expr::Closure { .. } => false,
     }
 }
 

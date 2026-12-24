@@ -24,6 +24,8 @@ called | nothing | nothing: parameter closure_parameter second_name_note let_not
 called | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 called | retrieve | retrieve cold: bound_at_top
 called | retrieve | retrieve hot: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+called | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
+called | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
 called | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 called | simulate_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 called | simulate_pool | store cold/c.txt: bound_at_top
@@ -34,6 +36,7 @@ called | store_file | store hot/cold: parameter closure_parameter passed_on to_a
 called | store_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 called | store_pool | store cold/c.txt: bound_at_top
 called | store_pool | store hot/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+called | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
 closure | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 closure | delete_file | delete hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 closure | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
@@ -49,6 +52,8 @@ closure | let_store_pool | store cold/c.txt: parameter closure_parameter passed_
 closure | nothing | nothing: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_note returned_ok_note arm_note
 closure | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 closure | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+closure | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
+closure | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
 closure | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 closure | simulate_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 closure | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
@@ -56,6 +61,7 @@ closure | store_both | store cold/cold: parameter closure_parameter passed_on to
 closure | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 closure | store_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 closure | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+closure | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
 condition | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 condition | delete_file | delete hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 condition | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
@@ -71,6 +77,8 @@ condition | let_store_pool | store cold/c.txt: parameter closure_parameter passe
 condition | nothing | nothing: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_note returned_ok_note arm_note
 condition | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 condition | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+condition | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
+condition | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
 condition | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 condition | simulate_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 condition | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
@@ -78,6 +86,7 @@ condition | store_both | store cold/cold: parameter closure_parameter passed_on 
 condition | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 condition | store_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 condition | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+condition | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
 enum | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 enum | delete_file | delete hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 enum | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
@@ -93,6 +102,8 @@ enum | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on 
 enum | nothing | nothing: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_note returned_ok_note arm_note
 enum | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 enum | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+enum | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
+enum | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
 enum | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 enum | simulate_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 enum | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
@@ -100,6 +111,7 @@ enum | store_both | store cold/cold: parameter closure_parameter passed_on to_a_
 enum | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 enum | store_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 enum | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+enum | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
 file | delete_both | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 file | delete_file | delete hot/b.txt: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_ok_note arm_note
 file | delete_file | delete hot/note: returned_note
@@ -116,6 +128,8 @@ file | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on 
 file | nothing | nothing: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_note returned_ok_note arm_note
 file | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 file | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+file | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
+file | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
 file | simulate_file | store hot/b.txt: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_ok_note arm_note
 file | simulate_file | store hot/note: returned_note
 file | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
@@ -123,6 +137,7 @@ file | store_both | store cold/b.txt: parameter closure_parameter passed_on to_a
 file | store_file | store hot/b.txt: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_ok_note arm_note
 file | store_file | store hot/note: returned_note
 file | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+file | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
 nothing | delete_both | nothing: ok_made
 nothing | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
 nothing | delete_file | delete hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
@@ -149,6 +164,8 @@ nothing | nothing | nothing: parameter closure_parameter second_name_note let_no
 nothing | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok ok_made renamed bound bound_at_top
 nothing | retrieve | nothing: ok_made
 nothing | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
+nothing | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok ok_made renamed bound bound_at_top arm_binding
+nothing | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok ok_made renamed bound bound_at_top arm_binding
 nothing | simulate_file | nothing: ok_made
 nothing | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
 nothing | simulate_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
@@ -161,6 +178,7 @@ nothing | store_file | store hot/cold: parameter closure_parameter passed_on to_
 nothing | store_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 nothing | store_pool | nothing: ok_made
 nothing | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok renamed bound bound_at_top
+nothing | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload payload_made ok ok_made renamed bound bound_at_top arm_binding
 number | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 number | delete_file | delete hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 number | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
@@ -176,6 +194,8 @@ number | let_store_pool | store cold/c.txt: parameter closure_parameter passed_o
 number | nothing | nothing: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_note returned_ok_note arm_note
 number | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 number | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+number | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
+number | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
 number | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 number | simulate_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 number | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
@@ -183,6 +203,7 @@ number | store_both | store cold/cold: parameter closure_parameter passed_on to_
 number | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 number | store_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 number | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+number | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
 ok | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 ok | delete_file | delete hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 ok | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
@@ -198,6 +219,8 @@ ok | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on to
 ok | nothing | nothing: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_note returned_ok_note arm_note
 ok | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 ok | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+ok | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
+ok | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
 ok | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 ok | simulate_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 ok | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
@@ -205,6 +228,7 @@ ok | store_both | store cold/cold: parameter closure_parameter passed_on to_a_cl
 ok | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 ok | store_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 ok | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+ok | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
 own | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 own | delete_file | delete hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 own | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
@@ -220,6 +244,8 @@ own | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on t
 own | nothing | nothing: parameter closure_parameter second_name_note let_note passed_on to_a_closure captured payload ok tried_note renamed bound bound_at_top returned_note returned_ok_note arm_note
 own | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 own | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+own | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
+own | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
 own | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 own | simulate_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 own | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
@@ -227,6 +253,7 @@ own | store_both | store cold/cold: parameter closure_parameter passed_on to_a_c
 own | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 own | store_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 own | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+own | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
 pool | delete_both | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 pool | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 pool | delete_file | delete hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
@@ -243,6 +270,8 @@ pool | let_store_pool | store hot/c.txt: parameter closure_parameter passed_on t
 pool | nothing | nothing: parameter closure_parameter second_name_note let_note passed_on to_a_closure captured payload ok tried_note renamed bound bound_at_top returned_note returned_ok_note arm_note
 pool | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 pool | retrieve | retrieve hot: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+pool | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
+pool | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
 pool | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 pool | simulate_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 pool | simulate_pool | store hot/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
@@ -250,6 +279,7 @@ pool | store_both | store hot/cold: parameter closure_parameter passed_on to_a_c
 pool | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 pool | store_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 pool | store_pool | store hot/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+pool | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
 result | delete_file | store hot/a.txt, delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 result | delete_file | store hot/a.txt, delete hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 result | delete_pool | store hot/a.txt, delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
@@ -265,6 +295,8 @@ result | let_store_pool | store hot/a.txt, store cold/c.txt: parameter closure_p
 result | nothing | store hot/a.txt: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_note returned_ok_note arm_note
 result | pipeline | store hot/a.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 result | retrieve | store hot/a.txt, retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+result | sequence | store hot/a.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
+result | simulate | store hot/a.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
 result | simulate_file | store hot/a.txt, store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 result | simulate_file | store hot/a.txt, store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 result | simulate_pool | store hot/a.txt, store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
@@ -272,6 +304,7 @@ result | store_both | store hot/a.txt, store cold/cold: parameter closure_parame
 result | store_file | store hot/a.txt, store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 result | store_file | store hot/a.txt, store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 result | store_pool | store hot/a.txt, store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+result | synthesise | store hot/a.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
 retrieved | delete_file | delete hot/cold: bound_at_top
 retrieved | delete_file | retrieve hot, delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
 retrieved | delete_file | retrieve hot, delete hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
@@ -299,6 +332,10 @@ retrieved | pipeline | nothing: bound_at_top
 retrieved | pipeline | retrieve hot: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
 retrieved | retrieve | retrieve cold: bound_at_top
 retrieved | retrieve | retrieve hot, retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+retrieved | sequence | nothing: bound_at_top
+retrieved | sequence | retrieve hot: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound arm_binding
+retrieved | simulate | nothing: bound_at_top
+retrieved | simulate | retrieve hot: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound arm_binding
 retrieved | simulate_file | retrieve hot, store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
 retrieved | simulate_file | retrieve hot, store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 retrieved | simulate_file | store hot/cold: bound_at_top
@@ -311,6 +348,8 @@ retrieved | store_file | retrieve hot, store hot/note: second_name_note let_note
 retrieved | store_file | store hot/cold: bound_at_top
 retrieved | store_pool | retrieve hot, store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
 retrieved | store_pool | store cold/c.txt: bound_at_top
+retrieved | synthesise | nothing: bound_at_top
+retrieved | synthesise | retrieve hot: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound arm_binding
 simulated | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
 simulated | delete_file | delete hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 simulated | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
@@ -326,6 +365,8 @@ simulated | let_store_pool | store cold/c.txt: parameter closure_parameter passe
 simulated | nothing | nothing: parameter closure_parameter second_name_note let_note passed_on to_a_closure captured payload ok tried_note renamed bound returned_note returned_ok_note arm_note
 simulated | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
 simulated | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+simulated | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound arm_binding
+simulated | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound arm_binding
 simulated | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
 simulated | simulate_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 simulated | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
@@ -333,6 +374,7 @@ simulated | store_both | store cold/cold: parameter closure_parameter passed_on 
 simulated | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
 simulated | store_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 simulated | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound
+simulated | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound arm_binding
 simulating | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 simulating | delete_file | delete hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 simulating | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
@@ -348,6 +390,8 @@ simulating | let_store_pool | store cold/c.txt: parameter closure_parameter pass
 simulating | nothing | nothing: parameter closure_parameter second_name_note let_note passed_on to_a_closure captured payload ok tried_note renamed bound bound_at_top returned_note returned_ok_note arm_note
 simulating | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 simulating | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+simulating | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
+simulating | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
 simulating | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 simulating | simulate_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 simulating | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
@@ -355,6 +399,7 @@ simulating | store_both | store cold/cold: parameter closure_parameter passed_on
 simulating | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 simulating | store_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 simulating | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+simulating | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
 strand | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 strand | delete_file | delete hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 strand | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
@@ -370,6 +415,8 @@ strand | let_store_pool | store cold/c.txt: parameter closure_parameter passed_o
 strand | nothing | nothing: parameter closure_parameter second_name_note let_note passed_on to_a_closure captured payload ok tried_note renamed bound bound_at_top returned_note returned_ok_note arm_note
 strand | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 strand | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+strand | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
+strand | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
 strand | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 strand | simulate_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 strand | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
@@ -377,6 +424,7 @@ strand | store_both | store cold/cold: parameter closure_parameter passed_on to_
 strand | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 strand | store_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 strand | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+strand | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
 undeclared | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 undeclared | delete_file | delete hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 undeclared | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
@@ -392,6 +440,8 @@ undeclared | let_store_pool | store cold/c.txt: parameter closure_parameter pass
 undeclared | nothing | nothing: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_note returned_ok_note arm_note
 undeclared | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 undeclared | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+undeclared | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
+undeclared | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
 undeclared | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 undeclared | simulate_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 undeclared | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
@@ -399,6 +449,7 @@ undeclared | store_both | store cold/cold: parameter closure_parameter passed_on
 undeclared | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 undeclared | store_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 undeclared | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+undeclared | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
 variant | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 variant | delete_file | delete hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 variant | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
@@ -414,6 +465,8 @@ variant | let_store_pool | store cold/c.txt: parameter closure_parameter passed_
 variant | nothing | nothing: parameter closure_parameter second_name_note passed_on to_a_closure captured payload ok tried_note renamed returned_note returned_ok_note arm_note
 variant | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 variant | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+variant | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
+variant | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
 variant | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 variant | simulate_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 variant | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
@@ -421,6 +474,7 @@ variant | store_both | store cold/cold: parameter closure_parameter passed_on to
 variant | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
 variant | store_file | store hot/note: second_name_note tried_note returned_note returned_ok_note arm_note
 variant | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed
+variant | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed arm_binding
 voted | delete_file | delete hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 voted | delete_file | delete hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 voted | delete_pool | delete cold/b.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
@@ -436,6 +490,8 @@ voted | let_store_pool | store cold/c.txt: parameter closure_parameter passed_on
 voted | nothing | nothing: parameter closure_parameter second_name_note let_note passed_on to_a_closure captured payload ok tried_note renamed bound bound_at_top returned_note returned_ok_note arm_note
 voted | pipeline | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 voted | retrieve | retrieve cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+voted | sequence | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
+voted | simulate | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding
 voted | simulate_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 voted | simulate_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 voted | simulate_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
@@ -443,3 +499,4 @@ voted | store_both | store cold/cold: parameter closure_parameter passed_on to_a
 voted | store_file | store hot/cold: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
 voted | store_file | store hot/note: second_name_note let_note tried_note returned_note returned_ok_note arm_note
 voted | store_pool | store cold/c.txt: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top
+voted | synthesise | nothing: parameter closure_parameter passed_on to_a_closure captured payload ok renamed bound bound_at_top arm_binding

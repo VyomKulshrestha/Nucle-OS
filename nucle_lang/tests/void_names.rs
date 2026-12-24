@@ -91,7 +91,7 @@ const PLACES: [(&str, &str); 19] = [
 ];
 
 /// How a program uses `cold`, and as what: a file, a pool or both.
-const USES: [(&str, &str, &str); 18] = [
+const USES: [(&str, &str, &str); 21] = [
     ("nothing", "", ""),
     ("store_file", "f", "store cold into hot"),
     ("store_pool", "p", "store \"c.txt\" into cold"),
@@ -110,6 +110,9 @@ const USES: [(&str, &str, &str); 18] = [
     ("let_delete_file", "f", "let r: Result<Void, Str> = delete cold from hot confirm physical_key"),
     ("let_delete_pool", "p", "let r: Result<Void, Str> = delete \"b.txt\" from cold confirm physical_key"),
     ("let_retrieve", "p", "let r: Void = retrieve from cold"),
+    ("synthesise", "p", "let r: Pool<Twist> = synthesise cold via Twist confirm hardware"),
+    ("sequence", "p", "let r: Pool<Illumina> = sequence cold via Illumina confirm hardware"),
+    ("simulate", "p", "let r: Pool<Illumina> = simulate cold under Illumina"),
 ];
 
 struct Program {
@@ -158,7 +161,8 @@ impl Program {
             _ => Vec::new(),
         };
         does.extend(match self.usage.trim_start_matches("let_") {
-            "nothing" => vec![],
+            // No store and no delete: `asks` has what these ask for.
+            "nothing" | "synthesise" | "sequence" | "simulate" => vec![],
             "store_file" | "simulate_file" => vec![format!("store hot/{file}")],
             "store_pool" | "simulate_pool" | "pipeline" => vec![format!("store {pool}/c.txt")],
             "store_both" => vec![format!("store {pool}/{file}")],
@@ -171,6 +175,11 @@ impl Program {
             other => unreachable!("{other}"),
         });
         Some(does)
+    }
+
+    /// The pool that an order or a sequencing is of.
+    fn asks(&self) -> Vec<&'static str> {
+        if matches!(self.usage, "synthesise" | "sequence") { vec![self.pool()] } else { Vec::new() }
     }
 
     /// Why 1.0 did something else, where a later version was right to change it.
@@ -203,7 +212,12 @@ fn programs() -> Vec<Program> {
                     // value.
                     let filled = if template.contains("ARM") {
                         let Some((ty, value)) = text.strip_prefix("let r: ").and_then(|binding| binding.split_once(" = ")) else { continue };
-                        let other = if ty == "Void" { "quiet()" } else { "Err(\"no\")" };
+                        let other = match ty {
+                            "Void" => "quiet()",
+                            "Pool<Twist>" => "simulate hot under Twist",
+                            "Pool<Illumina>" => "simulate hot under Illumina",
+                            _ => "Err(\"no\")",
+                        };
                         template.replace("ARM", &format!("let r: {ty} = match c {{ Has(cold) => {value}, Not => {other} }}"))
                     } else {
                         template.replace("USE", text)
@@ -260,7 +274,7 @@ fn a_void_names_what_it_was_given_as_in_1_0() {
     let programs = programs();
     if let Some(dir) = std::env::var_os("NSL_FORMS_DIR") {
         for (i, program) in programs.iter().enumerate() {
-            std::fs::write(Path::new(&dir).join(format!("{i:04}.nsl")), format!("// {}\n{}", program.row(), program.source)).unwrap();
+            std::fs::write(Path::new(&dir).join(format!("{i:05}.nsl")), format!("// {}\n{}", program.row(), program.source)).unwrap();
         }
     }
     let recorded = recorded();
@@ -293,12 +307,16 @@ fn a_void_names_what_it_was_given_as_in_1_0() {
         let mut os = NucleOS::new(2);
         os.primers = spare.primers.clone();
         let ran = execute_program(&mut os, &mut plan, &dir);
-        let faults = take_run_trace().faults;
+        let trace = take_run_trace();
+        let (faults, asked) = (trace.faults, trace.asked.iter().map(|asked| asked.pool.as_str()).collect::<Vec<_>>());
         let does = program.does();
         let did = ran.as_ref().ok().map(|report| did(&report.steps));
         if did != does || !faults.is_empty() {
             wrong.push(format!("{row}: does {did:?} {faults:?}, and should {does:?}: {:?}", ran.err()));
             continue;
+        }
+        if asked != program.asks() {
+            wrong.push(format!("{row}: asks for {asked:?}, and should for {:?}", program.asks()));
         }
         let Some(does) = does else { continue };
         let steps = compile_for_simulation(&program.source).unwrap().steps;
@@ -384,6 +402,16 @@ fn a_void_that_stands_for_several_things_is_named_with_all_of_them() {
             format!("fn f0(note: Void) returns Void {{ delete note from hot confirm physical_key }}\n{}let a: Void = f16(\"b.txt\")\n", (1..=16).map(|i| format!("fn f{i}(x: Void) returns Void {{ let a: Void = f{}(x) let b: Void = f{}(x) }}\n", i - 1, i - 1)).collect::<String>()),
             vec![(1, "'note' is a Void, and this means the file that is passed for it: \"b.txt\", and perhaps others, which only a run can tell;")],
         ),
+        // An order can be of either pool, and one of them is in no function's
+        // list of pools.
+        (
+            "fn f(hot: Void) returns Void { let s: Pool<Twist> = synthesise hot via Twist confirm hardware }\nlet a: Void = f(cold)\nlet b: Void = f(quiet())\n".to_string(),
+            vec![(1, "a different pool from call to call: 'cold' and the pool 'hot' that the program declares where none is passed;")],
+        ),
+        (
+            "fn f(hot: Void) returns Void { let r: Result<DnaFile, Str> = store \"c.txt\" into cold\nlet d: Void = match r { Ok(x) => g(cold), Err(e) => g(hot) } }\nfn g(hot: Void) returns Void { let s: Pool<Illumina> = sequence hot via Illumina confirm hardware }\nlet a: Void = f(hot)\n".to_string(),
+            vec![(3, "a different pool from call to call: 'cold' and 'hot';")],
+        ),
         // Any other name says nothing.
         ("fn f(note: File, p: Pool<Illumina>) returns Void { store note into p }\nlet a: Void = f(\"b.txt\", hot)\n".to_string(), vec![]),
     ] {
@@ -391,4 +419,27 @@ fn a_void_that_stands_for_several_things_is_named_with_all_of_them() {
         assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), expected.iter().map(|(line, _)| *line).collect::<Vec<_>>(), "{found:?}\n{source}");
         assert!(found.iter().zip(&expected).all(|((_, message), (_, part))| message.contains(part)), "{found:?}\n{source}");
     }
+}
+
+/// A pool that is not declared went unmentioned where a `Void` is passed, as an
+/// argument whose type nobody asks for: `f(synthesise typo ...)`.
+#[test]
+fn an_order_of_no_pool_is_warned_of_as_an_argument_for_a_void() {
+    for (expr, says) in [
+        ("synthesise typo via Twist confirm hardware", "synthesise source pool 'typo' is not declared"),
+        ("sequence typo via Illumina confirm hardware", "sequence source pool 'typo' is not declared"),
+        ("simulate typo under Illumina", "simulate source pool 'typo' is not declared"),
+    ] {
+        let source = format!("{PRELUDE}fn f(x: Void) returns Void {{ }}\nlet a: Void = f({expr})\n");
+        let found = check_source(&source).diagnostics;
+        assert!(found.iter().all(|d| d.level == DiagnosticLevel::Warning), "{found:?}");
+        assert!(found.iter().any(|d| d.code == "E-POOL-UNDECLARED" && d.message.contains(says)), "{found:?}");
+    }
+}
+
+/// `'hot' is an Illumina pool` says nothing of a `Void` called `hot`.
+#[test]
+fn the_error_rate_of_a_pool_is_not_that_of_a_void_with_its_name() {
+    let found = check_source(&format!("{PRELUDE}fn f(hot: Void) returns Void {{ let s: Pool<Twist> = simulate hot under Twist }}\nlet a: Void = f(cold)\n")).diagnostics;
+    assert!(!found.iter().any(|d| d.code == "E-SIMULATE-CLEANER"), "{found:?}");
 }
