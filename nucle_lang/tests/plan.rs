@@ -270,3 +270,11 @@ fn a_plan_stops_following_calls_after_so_many_steps() {
     assert_eq!(left_out(&source), ["the plan follows no calls after 250000 steps; what it leaves out may store"]);
     assert!(plan(&source).len() < 280_000);
 }
+
+/// A variant called `Err` was taken for a `Result` that is one, where a
+/// function gives back what a `?` left.
+#[test]
+fn a_variant_called_err_is_no_failed_result() {
+    let source = format!("{WIPES}enum E {{ Ok(Str), Err(Str) }}\nfn f(r: Result<E, Str>) returns Result<E, Str> {{ let e: E = r? }}\nlet x: Result<E, Str> = f(Ok(E::Err(\"no\")))\nlet t: Void = match x {{ Ok(e) => wipe(), Err(w) => quiet() }}\n");
+    lists(&source, &["if the call of `f` succeeds: delete a.txt from hot"]);
+}

@@ -242,7 +242,11 @@ enum Held<'p> {
     Stored(String, bool),
     Pool(&'p PoolDecl),
     Closure(Rc<Literal<'p>>),
+    /// A `Result`, `Ok` or `Err`.
     Variant(&'p str, Option<Rc<Held<'p>>>),
+    /// A value of an enum of the program's, which can call its variants `Ok`
+    /// and `Err` too.
+    Enum(&'p str, Option<Rc<Held<'p>>>),
     /// The `Result` of an operation: this if it works.
     Attempt(Cause, Rc<Held<'p>>),
     Either(Rc<Choice<'p>>),
@@ -284,11 +288,11 @@ impl<'p> Held<'p> {
                 }
                 true
             }
-            Held::Variant(_, Some(held)) | Held::Attempt(_, held) => held.closures(found, seen),
+            Held::Variant(_, Some(held)) | Held::Enum(_, Some(held)) | Held::Attempt(_, held) => held.closures(found, seen),
             Held::Either(choice) => choice.worked.closures(found, seen) && choice.failed.closures(found, seen),
             Held::Lost(closures) => closures.iter().all(|held| held.closures(found, seen)),
             Held::Unknown => false,
-            Held::Text(_) | Held::Stored(..) | Held::Pool(_) | Held::Variant(_, None) | Held::Other => true,
+            Held::Text(_) | Held::Stored(..) | Held::Pool(_) | Held::Variant(_, None) | Held::Enum(_, None) | Held::Other => true,
         }
     }
 
@@ -296,7 +300,7 @@ impl<'p> Held<'p> {
     fn size(&self) -> usize {
         match self {
             Held::Either(choice) => choice.size,
-            Held::Variant(_, Some(held)) | Held::Attempt(_, held) => held.size(),
+            Held::Variant(_, Some(held)) | Held::Enum(_, Some(held)) | Held::Attempt(_, held) => held.size(),
             _ => 1,
         }
     }
@@ -344,8 +348,8 @@ fn same(one: &Held, other: &Held) -> bool {
                             (a, b) => a.is_none() && b.is_none(),
                         })
             }
-            (Held::Variant(a, None), Held::Variant(b, None)) => a == b,
-            (Held::Variant(a, Some(with)), Held::Variant(b, Some(other))) => {
+            (Held::Variant(a, None), Held::Variant(b, None)) | (Held::Enum(a, None), Held::Enum(b, None)) => a == b,
+            (Held::Variant(a, Some(with)), Held::Variant(b, Some(other))) | (Held::Enum(a, Some(with)), Held::Enum(b, Some(other))) => {
                 left.push((with, other));
                 a == b
             }
@@ -716,7 +720,7 @@ impl<'p> Planner<'p> {
             Expr::Err(inner) => Held::Variant("Err", Some(Rc::new(self.expr(inner, scope)))),
             Expr::EnumConstruct { variant, payload, .. } => {
                 let payload = payload.as_deref().map(|inner| Rc::new(self.expr(inner, scope)));
-                Held::Variant(variant, payload)
+                Held::Enum(variant, payload)
             }
             Expr::Closure { params, return_type, body, .. } => literal(None, params, return_type, body, scope),
             Expr::Match { scrutinee, arms } => {
@@ -752,7 +756,7 @@ impl<'p> Planner<'p> {
     fn arms(&mut self, looked_at: &Held<'p>, arms: &'p [MatchArm], scope: &Names<Held<'p>>) -> Held<'p> {
         let find = |variant: &str| arms.iter().find(|arm| arm.variant.as_deref() == Some(variant)).or_else(|| arms.iter().find(|arm| arm.variant.is_none()));
         match self.settled(looked_at) {
-            Held::Variant(variant, payload) => {
+            Held::Variant(variant, payload) | Held::Enum(variant, payload) => {
                 let Some(arm) = find(variant) else { return Held::Other };
                 let payload = payload.as_ref().map(|held| (**held).clone());
                 self.expr(&arm.body, &names::in_arm(scope, arm, payload))
