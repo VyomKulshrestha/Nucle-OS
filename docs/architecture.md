@@ -1407,20 +1407,21 @@ With strands of one stripe replaced by random bases, 20 files each read back:
 
 Before, none of 20 ternary files of 1 KB at parity 4 came back with 3 wrong
 strands. Through simulated sequencing, 100 files of 4,000 bytes at each
-coverage, the same ones before and after, with the 95% interval of the share
-that 100 files leave open:
+coverage, the same ones each time, with the 95% interval of the share that 100
+files leave open. The last column is with the consensus as it is now, which
+leaves fewer strands wrong; the two before it were made with the one before:
 
-| Channel | Codec | Parity | Right before | Right now |
-|---|---|---:|---:|---:|
-| Nanopore, 6 reads per strand | ternary | 8 | 80 (71 to 87) | 92 (85 to 96) |
-| Nanopore, 6 reads per strand | Yin-Yang | 8 | 50 (40 to 60) | 68 (58 to 76) |
-| Nanopore, 6 reads per strand | ternary | 16 | 100 (96 to 100) | 100 (96 to 100) |
-| Nanopore, 6 reads per strand | Yin-Yang | 16 | 98 (93 to 99) | 100 (96 to 100) |
-| Illumina, 2 reads per strand | ternary | 8 | 57 (47 to 66) | 60 (50 to 69) |
-| Illumina, 2 reads per strand | Yin-Yang | 8 | 83 (74 to 89) | 87 (79 to 92) |
+| Channel | Codec | Parity | Right before | With this decoder | And with the consensus now |
+|---|---|---:|---:|---:|---:|
+| Nanopore, 6 reads per strand | ternary | 8 | 80 (71 to 87) | 92 (85 to 96) | 97 (92 to 99) |
+| Nanopore, 6 reads per strand | Yin-Yang | 8 | 50 (40 to 60) | 68 (58 to 76) | 100 (96 to 100) |
+| Nanopore, 6 reads per strand | ternary | 16 | 100 (96 to 100) | 100 (96 to 100) | 100 (96 to 100) |
+| Nanopore, 6 reads per strand | Yin-Yang | 16 | 98 (93 to 99) | 100 (96 to 100) | 100 (96 to 100) |
+| Illumina, 2 reads per strand | ternary | 8 | 57 (47 to 66) | 60 (50 to 69) | 58 (48 to 67) |
+| Illumina, 2 reads per strand | Yin-Yang | 8 | 83 (74 to 89) | 87 (79 to 92) | 86 (78 to 91) |
 
 An independent run of ternary at 6 Nanopore reads and parity 8 gave 79 before
-and 96 now.
+and 96 with this decoder and the consensus before.
 
 At 4 Nanopore reads and at 1 Illumina read none came back either way, and at 8
 and 3 all did. `nucle_vfs/tests/wrong_strands.rs` measures both tables again.
