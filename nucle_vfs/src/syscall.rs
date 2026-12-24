@@ -274,7 +274,7 @@ fn read_state_with<T>(
 }
 
 /// Why a state in plain text is not read in an encrypted pool.
-const NOT_THE_POOLS: &str = "it is not encrypted, and the pool is, so whoever put it there did not have the pool's key. If it is not yours, remove it: the copy of \
+const NOT_THE_POOLS: &str = "it is not encrypted, and the pool is, so it was not written with the pool's key. If you do not know where it is from, move it away: the copy of \
      the save before is opened then, if that is encrypted. If you know that `encrypt-pool` or `decrypt-pool` of a release up to v0.1.98 was cut off here, \
      `nucle encrypt-pool --finish` takes it for the pool's state";
 

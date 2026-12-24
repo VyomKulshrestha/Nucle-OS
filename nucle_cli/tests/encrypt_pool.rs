@@ -288,7 +288,7 @@ fn a_pool_an_older_release_left_half_encrypted_is_finished_on_the_owners_word() 
     let (ok, said) = with_key(&pool, &["retrieve", "a.txt"]);
     assert!(!ok && said.contains("`nucle encrypt-pool --finish`"), "{said}");
     let (ok, said) = with_key(&pool, &["encrypt-pool", "--finish"]);
-    assert!(ok && said.contains("1 files"), "{said}");
+    assert!(ok && said.contains("1 file(s)"), "{said}");
     let (ok, said) = with_key(&pool, &["retrieve", "a.txt"]);
     assert!(ok && said.contains("alpha") && !said.contains("Warning"), "{said}");
     assert!(!std::fs::read(pool.join("state.json")).unwrap().windows(5).any(|bytes| bytes == b"a.txt"));

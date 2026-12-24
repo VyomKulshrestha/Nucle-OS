@@ -1620,7 +1620,7 @@ fn cmd_encrypt_pool(pool: &PoolAt, finish: bool, json: bool) {
     if json {
         println!("{}", serde_json::json!({"status": "encrypted", "files": files}));
     } else {
-        println!("✓ Pool at '{}' is now encrypted at rest, with {files} files in it.", pool.dir.display());
+        println!("✓ Pool at '{}' is now encrypted at rest, with {files} file(s) in it.", pool.dir.display());
     }
 }
 
