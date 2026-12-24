@@ -316,8 +316,12 @@ fn recovery_message(pool_dir: &std::path::Path, problem: &nucle_durable::Problem
         .into_iter()
         .map(|e| format!("{} '{}'", e.operation, e.filename))
         .collect();
-    let lost = if lost.is_empty() {
-        "What was saved since is lost; the audit log does not say what that was.".to_string()
+    let lost = if lost.is_empty() && events.iter().any(|event| event.saved_as.is_some()) {
+        // After a delete, for one, the copy is of the same save.
+        "By the audit log no file was stored, renamed or deleted after that save, so no file is missing. A limit set since with `nucle capacity`, or what reading files had noted, can be."
+            .to_string()
+    } else if lost.is_empty() {
+        "If anything was saved since, it is lost; the audit log does not say.".to_string()
     } else {
         format!("Lost with it, by the audit log, at least: {}.", lost.join(", "))
     };

@@ -75,6 +75,33 @@ fn a_damaged_state_file_costs_the_last_save_and_not_the_pool() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// After a delete the copy is of the same save, and the message said that what
+/// was saved since was lost.
+#[test]
+fn nothing_is_said_to_be_lost_that_is_not() {
+    let dir = two_saves("nothing_lost");
+    let state = dir.join(STATE_FILE_NAME);
+    let damage = || fs::write(&state, [0; 64]).unwrap();
+    let notice = || NucleOS::open(&dir, 10).unwrap().recovery_notice().unwrap().to_string();
+    let mut os = NucleOS::open(&dir, 10).unwrap();
+    os.dna_delete("last.txt").unwrap();
+    os.persist(&dir).unwrap();
+    let after_delete = fs::read(&state).unwrap();
+    damage();
+    let said = notice();
+    assert!(said.contains("no file was stored, renamed or deleted after that save") && !said.contains("Lost with it") && !said.contains("is lost"), "{said}");
+
+    // What was, is named as before.
+    fs::write(&state, after_delete).unwrap();
+    store(&mut NucleOS::open(&dir, 10).unwrap(), &dir, "newest.txt", b"new");
+    damage();
+    assert!(notice().contains("Lost with it, by the audit log, at least: write 'newest.txt'."), "{}", notice());
+    // And without a log to go by nothing is known.
+    fs::remove_file(dir.join("audit.log")).unwrap();
+    assert!(notice().contains("the audit log does not say"), "{}", notice());
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_pool_with_neither_copy_left_is_an_error_that_names_both() {
     let dir = two_saves("neither");

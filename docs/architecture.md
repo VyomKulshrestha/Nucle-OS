@@ -2390,7 +2390,8 @@ after a delete writes the new state into both files, as turning encryption on
 does, and removes what an interrupted save had left. There are still two good
 copies. `state.json.damaged` is not removed: it can be the last that is left of
 files that a disk lost. The command names it, and the copy as well if that could
-not be written.
+not be written. If the state is damaged after that, the pool opens from its copy,
+and the warning says that by the audit log no file is missing.
 
 ##### The key and its copy
 
