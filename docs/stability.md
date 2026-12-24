@@ -69,6 +69,54 @@ program, is logged below and recorded by running the test with
 
 ## Log
 
+- **24 December 2026, NucleOS v0.1.99:** run-time fixes to `retrieve` and
+  to where a program's files go.
+  - `retrieve ... where` lists the files that meet every condition.
+    Conditions on `size`, `date` and `tag` used to list every file,
+    `name = "x"` used to match parts of names, and lists ended at ten
+    files without saying so. Files are listed by name.
+  - `nucle run --pool-dir DIR` runs the program on that pool and saves
+    it as one change, or not at all if the run fails. It used to ignore
+    the directory. Without it, the last line says that the files were in
+    memory only.
+  - New warning `E-RETRIEVE-CONDITION`: a condition that can hold for no
+    file, such as `size > "big"`.
+- **24 December 2026, NucleOS v0.1.99:** changes to pools and the CLI,
+  outside the language.
+  - The pool's `state.json` is in a new format, a tenth of the size or
+    less. Pools of every release open. After the first save, v0.1.98 and
+    earlier refuse the pool, print that nucle must be updated, and
+    change nothing; the old file stays as `state.json.previous` until
+    the second save.
+  - Commands that change one pool take turns, waiting up to 60 seconds
+    (`--wait SECONDS`). They no longer fail because another command
+    saved first. A command that waited does not change a file that was
+    changed meanwhile.
+  - `nucle retrieve` and `nucle scan` do not wait for the pool and no
+    longer fail when it is being changed.
+  - A pool whose state files are both gone is an error, not an empty
+    pool.
+  - After a pool was opened from the copy of an earlier save, the primer
+    pairs of the files that were lost are not given out again. The pool
+    directory has a new file, `primers.json`, with the number of pairs
+    given out.
+  - `nucle encode`, `doc`, `bootstrap export`, `hardware order`,
+    `restore` and `block read` do not replace an existing file without
+    `--force`. No command writes its output over a file that a pool or a
+    block-device image is kept in, `hardware export` and `decode`
+    included, which otherwise replace files as before.
+  - `nucle restore` leaves out a file whose name leaves the output
+    directory and writes the others.
+  - `nucle block read` saves the read counter of a rewritable nanopore
+    image. Images with blocks written by this release take a hundredth
+    of the space or so; v0.1.98 and earlier refuse them, as they did any
+    image with such a block.
+  - Reads: a stripe with up to one wrong strand less than its parity is
+    mostly corrected; it was half the parity. A failed read retries only
+    the stripes that failed. A Fountain file is also tried without the
+    droplets that seem wrong, and most damaged files of up to 1,000
+    bytes that failed before are read.
+  - `nucle agent` exits with 1 when it cannot plan the command.
 - **24 December 2026, NucleOS v0.1.99:** changes to `nucle hardware` and
   `nucle bootstrap`, outside the language. What the checker accepts and what
   a program does when it runs are the same.
