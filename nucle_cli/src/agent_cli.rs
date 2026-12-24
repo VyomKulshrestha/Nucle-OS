@@ -94,13 +94,15 @@ pub fn cmd_agent(words: &[String], confirm: bool, pool: &PoolAt, json: bool) {
     }
 }
 
-/// The sentence that `words` are, and whether it confirms. A shell takes the
+/// The sentence that `words` are, and whether it confirms: with the flag, or
+/// with `--confirm` as a word of its own at the end, for a sentence that is all in
+/// quotes. Glued to a name it is a part of the name. A shell takes the
 /// quotes off a name with spaces in it, which comes here as one word: it gets
 /// them back, unless it is where a sentence begins, or has quotes itself.
 fn sentence(words: &[String], confirm: bool) -> (String, bool) {
     let quoted = |(i, word): (usize, &String)| if i > 0 && word.contains(char::is_whitespace) && !word.contains('"') { format!("\"{word}\"") } else { word.clone() };
     let sentence = words.iter().enumerate().map(quoted).collect::<Vec<_>>().join(" ");
-    match sentence.trim().strip_suffix("--confirm") {
+    match sentence.trim().strip_suffix("--confirm").filter(|before| before.ends_with(char::is_whitespace)) {
         Some(before) => (before.trim().to_string(), true),
         None => (sentence.trim().to_string(), confirm),
     }

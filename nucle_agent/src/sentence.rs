@@ -44,11 +44,13 @@ fn is_number(word: &str) -> bool {
     word.contains(|c: char| c.is_ascii_digit()) && word.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | '+'))
 }
 
-/// The parts of `text`. A quote opens at the start of a word, so the one in
-/// `don't` does not, and ends at the end of one.
-fn parts(text: &str) -> Result<Vec<Part>, String> {
+/// The parts of `text`, and whether there is a question mark after one. A quote
+/// opens at the start of a word, so the one in `don't` does not, and ends at the
+/// end of one.
+fn parts(text: &str) -> Result<(Vec<Part>, bool), String> {
     let ends = |rest: &str| rest.chars().next().is_none_or(|c| c.is_whitespace() || ENDS_A_WORD.contains(&c));
     let mut parts = Vec::new();
+    let mut asks = false;
     let mut rest = text.trim_start();
     while let Some(first) = rest.chars().next() {
         if let Some(close) = closing(first) {
@@ -64,7 +66,9 @@ fn parts(text: &str) -> Result<Vec<Part>, String> {
             }
             let quoted = &inside[..end];
             parts.push(Part::Quoted(if close == '"' { quoted.replace("\\\"", "\"") } else { quoted.to_string() }));
-            rest = after.trim_start_matches(ENDS_A_WORD).trim_start();
+            rest = after.trim_start_matches(ENDS_A_WORD);
+            asks |= after[..after.len() - rest.len()].contains('?');
+            rest = rest.trim_start();
             continue;
         }
         // `data:"..."` and `data="..."` are a word and a text.
@@ -77,13 +81,14 @@ fn parts(text: &str) -> Result<Vec<Part>, String> {
             }
         }
         let word = rest[..end].trim_end_matches(ENDS_A_WORD);
+        asks |= rest[word.len()..end].contains('?');
         if !word.is_empty() {
             parts.push(Part::Word(word.trim_end_matches('=').to_string()));
         }
         rest = rest[next..].trim_start();
     }
     parts.retain(|part| *part != Part::Word(String::new()));
-    Ok(parts)
+    Ok((parts, asks))
 }
 
 /// What a sentence can have after a word.
@@ -104,11 +109,18 @@ fn closing(open: char) -> Option<char> {
 pub(crate) struct Sentence {
     parts: Vec<Part>,
     at: usize,
+    asks: bool,
 }
 
 impl Sentence {
     pub(crate) fn new(text: &str) -> Result<Self, String> {
-        Ok(Sentence { parts: parts(text)?, at: 0 })
+        let (parts, asks) = parts(text)?;
+        Ok(Sentence { parts, at: 0, asks })
+    }
+
+    /// Whether it is a question: it has a question mark, not in quotes.
+    pub(crate) fn asks(&self) -> bool {
+        self.asks
     }
 
     pub(crate) fn rest(&self) -> &[Part] {
@@ -210,7 +222,7 @@ mod tests {
 
     fn shown(text: &str) -> String {
         match parts(text) {
-            Ok(parts) => parts.iter().map(|part| match part { Part::Word(word) => word.clone(), Part::Quoted(text) => format!("<{text}>") }).collect::<Vec<_>>().join("|"),
+            Ok((parts, _)) => parts.iter().map(|part| match part { Part::Word(word) => word.clone(), Part::Quoted(text) => format!("<{text}>") }).collect::<Vec<_>>().join("|"),
             Err(why) => why,
         }
     }
@@ -230,6 +242,9 @@ mod tests {
             ("  ", ""),
         ] {
             assert_eq!(shown(text), is, "{text}");
+        }
+        for (text, asks) in [("a.txt?", true), ("a.txt ?!", true), ("\"a b\"? please", true), ("'a?' b.txt.", false), ("a?.txt", false)] {
+            assert_eq!(parts(text).unwrap().1, asks, "{text}");
         }
         for text in ["store \"readme.txt", "text \"say \"hi\" now\" x", "the 'end", "\"a\"b"] {
             assert!(shown(text).starts_with("nothing was done: the quote"), "{text}: {}", shown(text));

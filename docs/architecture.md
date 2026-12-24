@@ -2795,7 +2795,10 @@ nucle agent "delete todo.txt" --confirm
   says. A file that exists stays unless the sentence ends with "and replace it",
   and the files of a pool stay in any case.
 - **Delete** removes every version, so it needs `--confirm`, as `nucle delete`
-  does. A migration keeps the version from before and does not.
+  does, or the same word by itself at the end of the sentence. A migration keeps
+  the version from before and does not.
+- **A question** changes nothing: with a question mark, a sentence that would
+  change the pool or write a file is refused.
 - **Search** gives the files of a kind ("text files", "images"), which it knows by
   their extensions, or those with the words in their names. If there are none it
   says so, and ranks all files by the look of name, type and size.

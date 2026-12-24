@@ -137,13 +137,18 @@ impl Planner {
             format!("could not understand command: '{input}'. Begin with store, retrieve, search, delete or migrate and one file, or say pool status, list files or help")
         })?;
         said.go_on(1);
-        match wish {
+        let asks = said.asks();
+        let plan = match wish {
             Wish::Store => Self::plan_store(said),
             Wish::Retrieve => Self::plan_retrieve(said),
             Wish::Search => Self::plan_search(said),
             Wish::Delete => Self::plan_delete(said),
             Wish::Migrate => Self::plan_migrate(said),
+        }?;
+        if asks && plan.steps.iter().any(|call| call.tool.changes_pool() || call.get_arg("output").is_some()) {
+            return Err(format!("nothing was done: the sentence has a question mark, so it asks. Without it this is done: {}", plan.description));
         }
+        Ok(plan)
     }
 
     /// The plan of a sentence that names no file: every word of it is one that
@@ -686,7 +691,7 @@ mod tests {
     fn a_sentence_is_one_call_with_all_that_it_says() {
         for (sentence, call) in [
             ("store readme.txt with 3x redundancy", r#"store_file(filename="readme.txt", path="readme.txt", redundancy="3")"#),
-            ("Could you please store the file Notes/Readme.TXT in the pool?", r#"store_file(filename="Notes/Readme.TXT", path="Notes/Readme.TXT", redundancy="2")"#),
+            ("Could you please store the file Notes/Readme.TXT in the pool!", r#"store_file(filename="Notes/Readme.TXT", path="Notes/Readme.TXT", redundancy="2")"#),
             ("save 'last year's report.pdf' as 2025.pdf, using the fountain codec and 4 parity strands", r#"store_file(filename="2025.pdf", path="last year's report.pdf", redundancy="4", codec="dna-fountain")"#),
             ("store a.txt with codec yin-yang-screened and redundancy of 5, please.", r#"store_file(filename="a.txt", path="a.txt", redundancy="5", codec="yin-yang-screened")"#),
             ("store the text \"delete b.txt, not c.txt\" as a.txt in dna", r#"store_file(filename="a.txt", data="delete b.txt, not c.txt", redundancy="2")"#),
@@ -723,7 +728,7 @@ mod tests {
     fn a_plan_leaves_out_nothing_of_the_sentence() {
         const WORDS: &[&str] = &[
             "store", "save", "retrieve", "delete", "migrate", "a.txt", "a.txt", "b.txt", "\"c d\"", "the", "file", "and", "to", "as", "with", "in", "from", "3x", "redundancy", "4", "parity", "codec", "yin-yang", "hedges", "text",
-            "data", "it", "replace", "all", "its", "versions", "pool", "please", "not", "don't", "old", "but", "or", "2.5x", "*.txt", "status",
+            "data", "it", "replace", "all", "its", "versions", "pool", "please", "not", "don't", "old", "but", "or", "2.5x", "*.txt", "status", "?",
         ];
         let mut seed = 0x9e37_79b9_7f4a_7c15u64;
         let mut next = |below: usize| {
@@ -743,6 +748,7 @@ mod tests {
             let [call] = &plan.steps[..] else { panic!("{sentence}: {plan}") };
             let has = |word: &str| words.contains(&word);
             assert!(!["not", "don't", "old", "but", "or", "2.5x", "*.txt"].iter().any(|word| has(word)), "{sentence}: {call}");
+            assert!(!has("?") || !call.tool.changes_pool() && call.get_arg("output").is_none(), "{sentence}: {call}");
             let wishes = words.iter().filter(|word| wish(word).is_some()).count();
             assert!(wishes == 1 || wishes == 2 && call.tool == ToolName::RetrieveFile && has("save") && has("it") || wishes == 0 && !call.tool.changes_pool(), "{sentence}: {call}");
             assert_eq!(call.tool == ToolName::DeleteFile, has("delete"), "{sentence}: {call}");

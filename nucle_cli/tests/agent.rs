@@ -187,6 +187,12 @@ fn a_delete_is_of_the_one_file_that_is_named_and_asks_first() {
         assert!(!why.is_empty(), "{sentence}");
         assert_eq!(pool(&dir), all, "{sentence}: {why}");
     }
+    // The word confirms where it stands by itself at the end, and is a part of
+    // the name or the text that it belongs to.
+    for words in [vec!["delete one.txt--confirm"], vec!["delete", "one.txt--confirm"], vec!["delete \"one.txt --confirm\""], vec!["delete one.txt --confirm now"], vec!["delete --confirm one.txt"], vec!["delete one.txt -- confirm"]] {
+        let why = refused(&dir, &[&["agent"], words.as_slice()].concat());
+        assert_eq!(pool(&dir), all, "{words:?}: {why}");
+    }
     let says = done(&dir, &["agent", "delete one.txt", "--confirm"]);
     assert!(says.contains("2 version(s)"), "{says}");
     done(&dir, &["agent", "remove \"my notes.txt\" and all its versions --confirm"]);
@@ -250,6 +256,30 @@ fn a_sentence_is_not_half_done() {
         }
         assert_eq!(pool(&dir), all, "{sentence}");
     }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A question is answered if it can be, and nothing is done for it.
+#[test]
+fn a_question_does_nothing() {
+    let dir = scratch("asks");
+    done(&dir, &["store", "readme.txt"]);
+    let all = pool(&dir);
+    for sentence in [
+        "delete readme.txt?", "delete readme.txt ?", "delete \"readme.txt\"?", "delete readme.txt?!", "delete readme.txt? please", "can you delete readme.txt?", "store one.txt?",
+        "store the text 'x' as x.txt?", "migrate readme.txt to yin-yang?", "retrieve readme.txt to out.txt?",
+    ] {
+        let why = refused(&dir, &["agent", sentence, "--confirm"]);
+        assert!(why.contains("question mark"), "{sentence}: {why}");
+        assert_eq!(pool(&dir), all, "{sentence}");
+        assert!(!dir.join("out.txt").exists(), "{sentence}");
+    }
+    for sentence in ["pool status?", "what files are in the pool?", "find readme?", "can you read readme.txt?"] {
+        done(&dir, &["agent", sentence]);
+    }
+    // In quotes it belongs to a name or a text.
+    done(&dir, &["agent", "store the text 'why?' as x.txt"]);
+    assert_eq!(pool(&dir)["x.txt"].0, b"why?");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
