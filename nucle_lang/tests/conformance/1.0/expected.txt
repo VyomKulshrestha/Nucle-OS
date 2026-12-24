@@ -251,6 +251,7 @@ sequence primer_p2: Pure
 
 === simulate_store.nsl
 accepted
+Warning E-STORE-UNSATISFIABLE-RECOVERY
 pool archive: Pure
 store sample_a.txt: Pure
 
@@ -437,6 +438,7 @@ test nanopore reads are noisier than illumina reads: Pure
 === wet_lab_run.nsl
 accepted
 Warning E-STORE-SYNTHESIS-WITHOUT-SIMULATE
+Warning E-STORE-UNSATISFIABLE-RECOVERY
 sequence forward_primer: Pure
 sequence reverse_primer: Pure
 enum Platform: Pure

@@ -1,31 +1,34 @@
-//! # Hardware Profiles for DNA Synthesizers and Sequencers
+//! # Ways of making and reading a pool
 //!
-//! Pre-configured error profiles that mimic real-world hardware:
+//! For the channel in [`crate::molecules`], a profile gives the molecules a
+//! synthesis makes ([`HardwareProfile::synthesis`]) and how an instrument
+//! reads them ([`HardwareProfile::instrument`]). Errors per base, outside
+//! runs of one base:
 //!
-//! | Platform | Dominant Error | Per-base Rate |
-//! |----------|---------------|---------------|
-//! | Illumina | Substitutions | ~0.1% |
-//! | Oxford Nanopore | Indels (homopolymers) | ~3-5% |
-//! | Twist Bioscience | Deletions | ~0.03% |
-//! | Array pool, high fidelity (measured) | Substitutions (G>T) | ~0.11% |
-//! | Array pool, low fidelity (measured) | Transitions | ~1.5% |
-//! | Custom | User-defined | Variable |
+//! | Profile | In the molecule | In each read | Fitted on |
+//! |---|---:|---:|---|
+//! | Twist | 0.07% | | DNAformer, Illumina reads (Bar-Lev et al. 2025) |
+//! | Illumina | | 0.05% | the same |
+//! | Nanopore: MinION, fast or early base calls | | 5.0% | Clustered Nanopore Reads (Srinivasavaradhan et al. 2021) |
+//! | Nanopore, super-accurate calls | | 1.2% | DNA-MGC+, PromethION R10.4.1 (Khabbaz et al. 2026) |
+//! | Array pool, high fidelity | 0.07% | 0.04% | ERP173549 (Gimpel et al. 2026) |
+//! | Array pool, low fidelity | 1.1% | 0.4% | ERP173549 |
+//! | IDT oPools, column synthesis | 0.08%, 0.8% | | assumed: no public reads to fit |
 //!
-//! Each profile is a pre-configured `StandardErrorModel` with rates
-//! calibrated from published error characterization studies.
+//! A sequencer's pool is taken to be made by Twist, and a synthesizer's to
+//! be read by Illumina. The two array pools were measured from synthesis to
+//! reads: runs ERR15127739 (high fidelity, 692,992 read pairs) and
+//! ERR15127744 (low fidelity, 1,041,806 pairs), read 1, the 10,833
+//! non-repetitive 129 nt references. Which of their substitutions sit in
+//! the molecule comes from the diluted runs of the same pools, where two
+//! reads of a strand are often of one molecule and then share them.
 //!
-//! The two array-pool profiles are measured end to end (synthesis, PCR and
-//! Illumina iSeq 100 sequencing together) on study ERP173549 / PRJEB90546
-//! (Gimpel et al. 2026, dt4dds benchmark pool): runs ERR15127739 (high
-//! fidelity, 692,992 read pairs) and ERR15127744 (low fidelity, 1,041,806
-//! pairs), read 1, the 10,833 non-repetitive 129 nt references. Besides
-//! their per-base rates they carry the measured substitution spectrum,
-//! position ramps, first-base spike, homopolymer indel factors and
-//! log-normal coverage spread ([`HardwareProfile::coverage_log_sigma`]).
-//! The same runs put Illumina's sequencing-attributed indels at
-//! 2.8e-6 to 1.9e-5 per base, which is what the Illumina profile uses.
+//! [`HardwareProfile::error_rates`] and [`HardwareProfile::to_error_model`]
+//! give the numbers of the older channel, in which every read is a molecule
+//! of its own ([`crate::noise::Channel::IndependentCopies`]).
 
 use crate::errors::{ErrorRates, MeasuredFeatures, StandardErrorModel};
+use crate::molecules::{Errors, Instrument, Synthesis, Yield};
 use serde::{Serialize, Deserialize};
 
 /// Enumeration of known hardware platforms.
@@ -35,9 +38,12 @@ pub enum HardwareProfile {
     /// Low error rate, substitution-dominant, quality degrades at 3' end.
     Illumina,
 
-    /// Oxford Nanopore long-read sequencing (R10.4 + SUP basecalling).
-    /// Higher error rate, indel-dominant, especially in homopolymers.
+    /// Oxford Nanopore MinION with fast or early base calls: about 5.5%
+    /// errors per base, more in homopolymers.
     OxfordNanopore,
+
+    /// Oxford Nanopore R10.4.1 with super-accurate base calls: about 1.3%.
+    OxfordNanoporeSup,
 
     /// Twist Bioscience silicon-chip oligo synthesis.
     /// Very low error rate, deletion-dominant.
@@ -65,7 +71,8 @@ pub enum HardwareProfile {
 }
 
 impl HardwareProfile {
-    /// Get the error rates for this hardware profile.
+    /// The error rates of the older channel, where strands are lost at a
+    /// rate ([`crate::noise::Channel::IndependentCopies`]).
     pub fn error_rates(&self) -> ErrorRates {
         match self {
             HardwareProfile::Illumina => ErrorRates {
@@ -81,6 +88,14 @@ impl HardwareProfile {
                 insertion: 0.02,        // ~2%
                 deletion: 0.02,         // ~2%
                 strand_dropout: 0.03,   // ~3%
+                truncation: 0.0,
+            },
+
+            HardwareProfile::OxfordNanoporeSup => ErrorRates {
+                substitution: 0.0044,
+                insertion: 0.0019,
+                deletion: 0.0059,
+                strand_dropout: 0.0,
                 truncation: 0.0,
             },
 
@@ -130,9 +145,9 @@ impl HardwareProfile {
         }
     }
 
-    /// Standard deviation of ln(reads per strand / mean) this platform
-    /// produces; 0 means every strand gets the same coverage. Measured
-    /// 0.77 and 1.14 for the two array pools.
+    /// For the older channel: standard deviation of ln(reads per strand /
+    /// mean); 0 gives every strand the same coverage. Measured 0.77 and 1.14
+    /// for the two array pools.
     pub fn coverage_log_sigma(&self) -> f64 {
         match self {
             HardwareProfile::ArrayHighFidelity => 0.77,
@@ -183,6 +198,109 @@ impl HardwareProfile {
         }
     }
 
+    /// The molecules of a pool made this way. A sequencer's pool is taken
+    /// to be made by Twist.
+    pub fn synthesis(&self) -> Synthesis {
+        match self {
+            HardwareProfile::Pristine => Synthesis { amounts: Yield::EVEN, errors: Errors::none(), gaps: 0.0 },
+            HardwareProfile::ArrayHighFidelity | HardwareProfile::ArrayLowFidelity => {
+                let (amounts, gaps) = match self {
+                    HardwareProfile::ArrayHighFidelity => (Yield { spread: 0.25, weak: 0.5 }, 0.0025),
+                    _ => (Yield { spread: 0.60, weak: 1.0 }, 0.009),
+                };
+                let rates = self.error_rates();
+                let features = self.measured_features().unwrap_or_else(|| Errors::none().features);
+                Synthesis {
+                    amounts,
+                    errors: Errors {
+                        insertion: rates.insertion,
+                        deletion: rates.deletion,
+                        features: features.with_substitutions_times(self.substitutions_in_molecule()),
+                        repeats: 0.99,
+                        hot_spots: 0.0,
+                    },
+                    gaps,
+                }
+            }
+            // Assumed: IDT's and column synthesis' rates, and the amounts of
+            // electrochemical synthesis at 50% GC (Gimpel et al. 2023).
+            HardwareProfile::Idt => Synthesis { amounts: UNMEASURED_YIELD, errors: Errors::uniform(0.0002, 0.0001, 0.0005), gaps: 0.005 },
+            HardwareProfile::ColumnSynthesis => Synthesis { amounts: UNMEASURED_YIELD, errors: Errors::uniform(0.002, 0.001, 0.005), gaps: 0.005 },
+            HardwareProfile::TwistBioscience | HardwareProfile::Illumina | HardwareProfile::OxfordNanopore | HardwareProfile::OxfordNanoporeSup => Synthesis {
+                amounts: Yield { spread: 0.25, weak: 0.08 },
+                errors: Errors { insertion: 5.0e-5, deletion: 2.1e-4, features: twist_read_by_illumina(0.45), repeats: 0.99, hot_spots: 0.0 },
+                gaps: 0.005,
+            },
+        }
+    }
+
+    /// How a pool is read. A synthesizer's is taken to be read by Illumina.
+    pub fn instrument(&self) -> Instrument {
+        // Most reads have no error of the sequencer's and a few have many.
+        // The low-fidelity pool's reads also carry the errors of its error-prone
+        // polymerase, which fall on all of them alike.
+        let illumina = |features: MeasuredFeatures| Instrument {
+            errors: Errors { insertion: 1.0e-5, deletion: 1.0e-5, features, repeats: 0.99, hot_spots: HOT_SPOTS },
+            unevenness: if *self == HardwareProfile::ArrayLowFidelity { 1.0 } else { 30.0 },
+        };
+        match self {
+            HardwareProfile::Pristine => Instrument { errors: Errors::none(), unevenness: 0.0 },
+            HardwareProfile::OxfordNanopore => Instrument {
+                errors: Errors {
+                    insertion: 0.0182,
+                    deletion: 0.0147,
+                    features: MeasuredFeatures {
+                        substitution: [
+                            [0.0, 3.0e-3, 1.15e-2, 3.0e-3],
+                            [3.0e-3, 0.0, 3.0e-3, 1.48e-2],
+                            [1.21e-2, 3.4e-3, 0.0, 2.3e-3],
+                            [3.2e-3, 1.54e-2, 2.4e-3, 0.0],
+                        ],
+                        homopolymer_del: [1.0, 1.27, 2.04, 3.4, 5.6, 10.0],
+                        homopolymer_ins: [1.0, 1.0, 1.2, 1.4, 1.3, 1.3],
+                        ..Errors::none().features
+                    },
+                    repeats: 0.4,
+                    hot_spots: HOT_SPOTS,
+                },
+                unevenness: 0.22,
+            },
+            HardwareProfile::OxfordNanoporeSup => Instrument {
+                errors: Errors {
+                    insertion: 0.0019,
+                    deletion: 0.0056,
+                    features: MeasuredFeatures {
+                        substitution: [
+                            [0.0, 7.0e-4, 1.5e-3, 1.1e-3],
+                            [8.0e-4, 0.0, 1.1e-3, 1.8e-3],
+                            [4.2e-3, 1.4e-3, 0.0, 1.5e-3],
+                            [1.0e-3, 1.9e-3, 1.2e-3, 0.0],
+                        ],
+                        homopolymer_del: [1.0, 1.0, 1.2, 1.6, 2.4, 6.5],
+                        homopolymer_ins: [1.0, 1.05, 1.2, 1.3, 1.3, 1.5],
+                        ..Errors::none().features
+                    },
+                    repeats: 0.4,
+                    hot_spots: HOT_SPOTS,
+                },
+                unevenness: 1.5,
+            },
+            HardwareProfile::ArrayHighFidelity | HardwareProfile::ArrayLowFidelity => {
+                let features = self.measured_features().unwrap_or_else(|| Errors::none().features);
+                illumina(features.with_substitutions_times(1.0 - self.substitutions_in_molecule()))
+            }
+            HardwareProfile::Illumina | HardwareProfile::TwistBioscience | HardwareProfile::Idt | HardwareProfile::ColumnSynthesis => illumina(twist_read_by_illumina(0.55)),
+        }
+    }
+
+    /// Of an array pool's substitutions, the share that sits in the
+    /// molecules taken from the tube. In the runs of 5 to 50 copies, two
+    /// reads share substitutions 0.33 to 0.55 times as often as insertions
+    /// in the high-fidelity pool and 0.55 to 0.61 times in the other.
+    fn substitutions_in_molecule(&self) -> f64 {
+        if *self == HardwareProfile::ArrayLowFidelity { 0.60 } else { 0.45 }
+    }
+
     /// Create a StandardErrorModel configured for this hardware.
     pub fn to_error_model(&self) -> StandardErrorModel {
         let model = StandardErrorModel::new(self.name(), self.error_rates());
@@ -202,6 +320,7 @@ impl HardwareProfile {
         match self {
             HardwareProfile::Illumina => "Illumina",
             HardwareProfile::OxfordNanopore => "Oxford Nanopore",
+            HardwareProfile::OxfordNanoporeSup => "Oxford Nanopore, super-accurate calls",
             HardwareProfile::TwistBioscience => "Twist Bioscience",
             HardwareProfile::Idt => "IDT oPools",
             HardwareProfile::ColumnSynthesis => "Column Synthesis",
@@ -216,6 +335,7 @@ impl HardwareProfile {
         vec![
             HardwareProfile::Illumina,
             HardwareProfile::OxfordNanopore,
+            HardwareProfile::OxfordNanoporeSup,
             HardwareProfile::TwistBioscience,
             HardwareProfile::Idt,
             HardwareProfile::ColumnSynthesis,
@@ -224,6 +344,32 @@ impl HardwareProfile {
             HardwareProfile::ArrayLowFidelity,
         ]
     }
+}
+
+/// For syntheses no public reads show.
+const UNMEASURED_YIELD: Yield = Yield { spread: 0.58, weak: 0.05 };
+
+/// How much places in a strand differ in the errors of their reads, the
+/// same for every instrument here ([`Errors::hot_spots`]).
+const HOT_SPOTS: f64 = 1.1;
+
+/// `part` of the substitutions in DNAformer's Illumina reads of Twist's
+/// strands. They cannot be told apart in that pool; the parts are those of
+/// the high-fidelity array pool, also Twist's.
+fn twist_read_by_illumina(part: f64) -> MeasuredFeatures {
+    MeasuredFeatures {
+        substitution: [
+            [0.0, 2.6e-4, 2.7e-4, 9.0e-5],
+            [1.7e-4, 0.0, 7.0e-5, 1.9e-4],
+            [3.9e-4, 1.09e-3, 0.0, 1.1e-4],
+            [2.6e-4, 5.2e-4, 1.2e-4, 0.0],
+        ],
+        sub_ramp: (0.7, 1.3),
+        homopolymer_del: [1.0, 1.1, 1.14, 1.3, 1.5, 3.7],
+        homopolymer_ins: [1.0, 1.0, 1.0, 1.0, 1.0, 3.0],
+        ..Errors::none().features
+    }
+    .with_substitutions_times(part)
 }
 
 /// Builder for custom hardware profiles with user-defined error rates.

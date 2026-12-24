@@ -125,12 +125,15 @@ enum Commands {
         #[arg(short, long, default_value = "ternary")]
         codec: String,
         /// Plan parity for reads through this channel: illumina, nanopore,
-        /// twist, idt, column-synthesis, pristine, array-hifi, array-lofi
+        /// nanopore-sup, twist, idt, column-synthesis, pristine, array-hifi, array-lofi
         #[arg(long)]
         channel: Option<String>,
         /// Sequencing reads per strand on --channel
         #[arg(long, default_value = "10", requires = "channel")]
         coverage: u32,
+        /// Molecules of each strand taken from the tube on --channel, on average
+        #[arg(long, default_value = "1000", requires = "channel")]
+        copies: f64,
         /// Highest acceptable chance of losing the file on --channel
         #[arg(long, default_value = "0.001", requires = "channel")]
         max_failure: f64,
@@ -186,12 +189,15 @@ enum Commands {
         #[arg(short, long)]
         codec: Option<String>,
         /// Plan parity for reads through this channel: illumina, nanopore,
-        /// twist, idt, column-synthesis, pristine, array-hifi, array-lofi
+        /// nanopore-sup, twist, idt, column-synthesis, pristine, array-hifi, array-lofi
         #[arg(long)]
         channel: Option<String>,
         /// Sequencing reads per strand on --channel
         #[arg(long, default_value = "10", requires = "channel")]
         coverage: u32,
+        /// Molecules of each strand taken from the tube on --channel, on average
+        #[arg(long, default_value = "1000", requires = "channel")]
+        copies: f64,
         /// Highest acceptable chance of losing the file on --channel
         #[arg(long, default_value = "0.001", requires = "channel")]
         max_failure: f64,
@@ -320,13 +326,16 @@ enum Commands {
     Simulate {
         /// Input file to simulate
         file: String,
-        /// Hardware profile: illumina, nanopore, twist, idt, column-synthesis,
-        /// pristine, array-hifi, array-lofi (array-* are measured on real reads)
+        /// Hardware profile: illumina, nanopore, nanopore-sup, twist, idt,
+        /// column-synthesis, pristine, array-hifi, array-lofi
         #[arg(short, long, default_value = "illumina")]
         profile: String,
-        /// Coverage depth
+        /// Reads sequenced, divided by the strands
         #[arg(short, long, default_value = "1")]
         coverage: usize,
+        /// Molecules of each strand taken from the tube, on average
+        #[arg(long, default_value = "1000")]
+        copies: f64,
         /// Age the pool this many years in storage before sequencing
         #[arg(long)]
         years: Option<f64>,
@@ -380,13 +389,16 @@ enum Commands {
         /// yin-yang-screened or ternary-screened
         #[arg(short, long, default_value = "ternary")]
         codec: String,
-        /// Channel profile: illumina, nanopore, twist, idt, column-synthesis,
-        /// pristine, array-hifi, array-lofi
+        /// Channel profile: illumina, nanopore, nanopore-sup, twist, idt,
+        /// column-synthesis, pristine, array-hifi, array-lofi
         #[arg(short, long, default_value = "illumina")]
         profile: String,
         /// Sequencing reads per strand
         #[arg(long, default_value = "10")]
         coverage: u32,
+        /// Molecules of each strand taken from the tube, on average
+        #[arg(long, default_value = "1000")]
+        copies: f64,
         /// Highest acceptable chance of losing the file
         #[arg(long, default_value = "0.001")]
         max_failure: f64,
@@ -471,6 +483,10 @@ enum Commands {
         /// Number of RS parity strands for ECC
         #[arg(short, long, default_value = "4")]
         redundancy: usize,
+        /// Molecules of each strand taken from the tube, on average; several
+        /// give a row for each
+        #[arg(long, value_delimiter = ',', default_value = "1000,10")]
+        copies: Vec<f64>,
     },
 
     /// Stress test all codecs against diverse data distributions
@@ -494,6 +510,9 @@ enum Commands {
         /// Sequencing coverage depth
         #[arg(short, long, default_value = "10")]
         coverage: usize,
+        /// Molecules of each strand taken from the tube, on average
+        #[arg(long, default_value = "1000")]
+        copies: f64,
         /// RS parity strands per file
         #[arg(short, long, default_value = "4")]
         redundancy: usize,
@@ -808,8 +827,8 @@ fn run() {
             // The documented round trip ends on the file it started from.
             cmd_decode(&file, output.as_deref().map(|path| OutputFile::new(path, true)), size, cli.json)
         }
-        Commands::Store { file, redundancy, codec, channel, coverage, max_failure } => {
-            let channel = channel.map(|profile| parity_cli::Channel { profile, coverage, max_failure });
+        Commands::Store { file, redundancy, codec, channel, coverage, copies, max_failure } => {
+            let channel = channel.map(|profile| parity_cli::Channel { profile, coverage, copies, max_failure });
             cmd_store(&file, redundancy, &codec, channel.as_ref(), &pool, cli.json)
         }
         Commands::Retrieve { name, version, output, force } => {
@@ -821,8 +840,8 @@ fn run() {
             cmd_rename(&old_name, &new_name, &pool, cli.json)
         }
         Commands::Delete { name, confirm } => cmd_delete(&name, confirm, &pool, cli.json),
-        Commands::Migrate { name, redundancy, codec, channel, coverage, max_failure } => {
-            let channel = channel.map(|profile| parity_cli::Channel { profile, coverage, max_failure });
+        Commands::Migrate { name, redundancy, codec, channel, coverage, copies, max_failure } => {
+            let channel = channel.map(|profile| parity_cli::Channel { profile, coverage, copies, max_failure });
             cmd_migrate(&name, redundancy, codec.as_deref(), channel.as_ref(), &pool, cli.json)
         }
         Commands::ExtendFountain { name, droplets } => cmd_extend_fountain(&name, droplets, &pool, cli.json),
@@ -859,8 +878,8 @@ fn run() {
             BootstrapAction::Export { out, force, all_versions } => bootstrap_cli::cmd_export(&out, force, all_versions, &pool_dir, passphrase.as_deref(), cli.json),
             BootstrapAction::Inspect { file, flank } => bootstrap_cli::cmd_inspect(&file, flank.as_deref(), cli.json),
         },
-        Commands::Simulate { file, profile, coverage, years, celsius, medium } => {
-            cmd_simulate(&file, &profile, coverage, years.map(|y| (y, celsius, medium)), cli.json)
+        Commands::Simulate { file, profile, coverage, copies, years, celsius, medium } => {
+            cmd_simulate(&file, &profile, coverage, copies, years.map(|y| (y, celsius, medium)), cli.json)
         }
         Commands::Cost {
             file,
@@ -888,8 +907,8 @@ fn run() {
             },
             cli.json,
         ),
-        Commands::Parity { file, codec, profile, coverage, max_failure } => parity_cli::cmd_parity(
-            parity_cli::ParityArgs { file, codec, profile, coverage, max_failure },
+        Commands::Parity { file, codec, profile, coverage, copies, max_failure } => parity_cli::cmd_parity(
+            parity_cli::ParityArgs { file, codec, profile, coverage, copies, max_failure },
             cli.json,
         ),
         Commands::Reads { centers, clusters, limit, blind } => reads_cli::cmd_reads(&centers, &clusters, limit, blind, cli.json),
@@ -901,10 +920,10 @@ fn run() {
             cli.json,
         ),
         Commands::Bench { file, profile } => cmd_bench(file.as_deref(), &profile, cli.json),
-        Commands::Benchmark { file, profile, redundancy } => cmd_benchmark(file.as_deref(), &profile, redundancy, cli.json),
+        Commands::Benchmark { file, profile, redundancy, copies } => cmd_benchmark(file.as_deref(), &profile, redundancy, &copies, cli.json),
         Commands::Stress { size } => cmd_stress(size, cli.json),
-        Commands::Pipeline { files, size, profile, coverage, redundancy } => {
-            cmd_pipeline(files, size, &profile, coverage, redundancy, cli.json)
+        Commands::Pipeline { files, size, profile, coverage, copies, redundancy } => {
+            cmd_pipeline(files, size, &profile, coverage, copies, redundancy, cli.json)
         }
         Commands::Check { source, json } => cmd_check(&source, cli.json || json),
         Commands::Explain { source } => cmd_explain(&source, cli.json),
@@ -1890,6 +1909,7 @@ fn cmd_block(action: BlockAction, json: bool) {
                     "capacity_bytes": block_size as u128 * capacity_blocks as u128,
                     "written_blocks": written_blocks,
                     "rewritable": rewritable,
+                    "channel": nucle_blockdev::CHANNEL.name(),
                 })).unwrap());
             } else {
                 println!("Image:          {}", image);
@@ -1898,6 +1918,7 @@ fn cmd_block(action: BlockAction, json: bool) {
                 println!("Capacity:       {} blocks", capacity_blocks);
                 println!("Written blocks: {}", written_blocks);
                 println!("Rewritable:     {}", if rewritable { "yes" } else { "no" });
+                println!("Channel:        {}, the older one: blocks come back more often than from real pools", nucle_blockdev::CHANNEL.name());
             }
         }
         BlockAction::Write { image, lba, file } => {
@@ -1943,24 +1964,7 @@ fn cmd_block(action: BlockAction, json: bool) {
     }
 }
 
-/// Pairs a `--profile` selection with a realistic synthesis profile,
-/// rather than using the same profile for both synthesis and sequencing.
-/// `Illumina`/`OxfordNanopore` are sequencing-only technologies in this
-/// project's profile catalog -- there's no such thing as synthesizing
-/// DNA on an Illumina or Nanopore sequencer, and pairing one of them
-/// with itself for the synthesis stage too silently *doubles* its error
-/// rate (`NoiseEngine::simulate` correctly applies both stages in
-/// sequence, so it faithfully doubles whatever it's handed). This
-/// mirrors `SimulationConfig::twist_illumina`/`twist_nanopore`, which
-/// already exist for exactly this pairing but weren't being used here.
-/// `Twist`/`Pristine` are left paired with themselves: Twist's own error
-/// rate is low enough that doubling it is immaterial, and Pristine
-/// doubled is still zero.
-fn realistic_synth_seq_pair(profile: HardwareProfile) -> (HardwareProfile, HardwareProfile) {
-    nucle_synth::noise::realistic_stage_pair(profile)
-}
-
-fn cmd_simulate(file: &str, profile: &str, coverage: usize, storage: Option<(f64, f64, String)>, json: bool) {
+fn cmd_simulate(file: &str, profile: &str, coverage: usize, copies: f64, storage: Option<(f64, f64, String)>, json: bool) {
     let data = match nucle_vfs::input::read(file) {
         Ok(d) => d,
         Err(e) => {
@@ -1978,7 +1982,7 @@ fn cmd_simulate(file: &str, profile: &str, coverage: usize, storage: Option<(f64
 
     let hw_profile = parse_hw_profile(profile);
 
-    let mut config = SimulationConfig::realistic(hw_profile, coverage as u32, 42);
+    let mut config = SimulationConfig::realistic(hw_profile, coverage as u32, 42).with_copies(at_least_some(copies));
     if let Some((years, celsius, medium_name)) = &storage {
         let Some(medium) = nucle_synth::decay::StorageMedium::parse(medium_name) else {
             fail!("Unknown storage medium '{}'. Use: encapsulated, bone, silica", medium_name);
@@ -1992,8 +1996,11 @@ fn cmd_simulate(file: &str, profile: &str, coverage: usize, storage: Option<(f64
     if json {
         let mut json_val = serde_json::json!({
             "profile": profile,
+            "channel": result.config.channel.name(),
             "coverage": coverage,
+            "copies": copies,
             "input_strands": encoded.strand_count(),
+            "strands_read": result.strands_read,
             "output_strands": result.output_strand_count,
             "error_rate": result.avg_error_rate(),
             "survival_rate": result.survival_rate()
@@ -2010,10 +2017,11 @@ fn cmd_simulate(file: &str, profile: &str, coverage: usize, storage: Option<(f64
         println!("╠══════════════════════════════════════╣");
         println!("║ Profile:    {:>24} ║", profile);
         println!("║ Coverage:   {:>24}×║", coverage);
+        println!("║ Copies:     {:>13} per strand ║", copies);
         println!("║ Input:      {:>20} strands ║", encoded.strand_count());
-        println!("║ Output:     {:>20} strands ║", result.output_strand_count);
+        println!("║ Output:     {:>22} reads ║", result.output_strand_count);
         println!("║ Error rate: {:>23.4}% ║", result.avg_error_rate() * 100.0);
-        println!("║ Surviving:  {:>22.1}%  ║", result.survival_rate() * 100.0);
+        println!("║ Read:       {:>14.1}% of strands ║", result.survival_rate() * 100.0);
         if let Some((years, celsius, medium)) = &storage {
             println!("║ Stored:     {:>13} y @ {:>5.1}°C ║", years, celsius);
             println!("║ Medium:     {:>24} ║", medium);
@@ -2023,11 +2031,20 @@ fn cmd_simulate(file: &str, profile: &str, coverage: usize, storage: Option<(f64
     }
 }
 
+/// `--copies` as given; exits if it is not a positive number.
+fn at_least_some(copies: f64) -> f64 {
+    if !(copies > 0.0 && copies.is_finite()) {
+        fail!("--copies must be more than 0");
+    }
+    copies
+}
+
 /// Parse a hardware profile name shared across bench/simulate/pipeline commands.
 fn parse_hw_profile(profile: &str) -> HardwareProfile {
     match profile.to_lowercase().as_str() {
         "illumina" => HardwareProfile::Illumina,
         "nanopore" => HardwareProfile::OxfordNanopore,
+        "nanopore-sup" => HardwareProfile::OxfordNanoporeSup,
         "twist" => HardwareProfile::TwistBioscience,
         "idt" => HardwareProfile::Idt,
         "column-synthesis" => HardwareProfile::ColumnSynthesis,
@@ -2035,7 +2052,7 @@ fn parse_hw_profile(profile: &str) -> HardwareProfile {
         "array-hifi" => HardwareProfile::ArrayHighFidelity,
         "array-lofi" => HardwareProfile::ArrayLowFidelity,
         _ => {
-            fail!("Unknown profile: {}. Use: illumina, nanopore, twist, idt, column-synthesis, pristine, array-hifi, array-lofi", profile);
+            fail!("Unknown profile: {}. Use: illumina, nanopore, nanopore-sup, twist, idt, column-synthesis, pristine, array-hifi, array-lofi", profile);
         }
     }
 }
@@ -2047,7 +2064,7 @@ fn profile_cost_per_base(profile: HardwareProfile) -> f64 {
     match profile {
         HardwareProfile::TwistBioscience => 0.00015,
         HardwareProfile::Illumina => 0.0001,
-        HardwareProfile::OxfordNanopore => 0.00005,
+        HardwareProfile::OxfordNanopore | HardwareProfile::OxfordNanoporeSup => 0.00005,
         HardwareProfile::Idt => 0.00012,
         HardwareProfile::ColumnSynthesis => 0.00008,
         HardwareProfile::Pristine => 0.00001,
@@ -2056,36 +2073,31 @@ fn profile_cost_per_base(profile: HardwareProfile) -> f64 {
     }
 }
 
-/// Monte-Carlo estimate of encode→noise→decode roundtrip success under a
-/// hardware profile. Real signal (not a placeholder): each trial actually
-/// runs the noise engine and the codec's decoder.
-fn estimate_recovery_probability(codec: &dyn DnaCodec, data: &[u8], profile: HardwareProfile, trials: u64) -> f64 {
+/// Reads per strand in [`estimate_recovery_probability`].
+const BENCH_READS: u32 = 10;
+
+/// How often a codec's strands bring a file back without parity, from
+/// [`BENCH_READS`] reads per strand, voted, of `copies` molecules of each:
+/// each trial runs the channel, the vote and the codec's decoder.
+fn estimate_recovery_probability(codec: &dyn DnaCodec, data: &[u8], profile: HardwareProfile, copies: f64, trials: u64) -> f64 {
     if profile == HardwareProfile::Pristine {
         return 1.0;
     }
     let Ok(encoded) = codec.encode(data) else {
         return 0.0;
     };
-    let (synthesis_profile, sequencing_profile) = realistic_synth_seq_pair(profile);
+    let lengths: Vec<usize> = encoded.strands.iter().map(nucle_codec::base::DnaStrand::len).collect();
     let mut successes = 0u64;
     for t in 0..trials {
-        let config = SimulationConfig {
-            seed: 9000 + t,
-            coverage_depth: 1,
-            synthesis_profile,
-            sequencing_profile,
-            simulate_decay: false,
-            decay_rate: 0.0,
-            storage_time: 0.0,
-            coverage_log_sigma: 0.0,
-        };
-        let engine = NoiseEngine::new(config);
-        let sim_result = engine.simulate(&encoded);
-        let noisy = sim_result.pool.to_strand_collection(data.len());
-        if let Ok(decoded) = codec.decode(&noisy) {
-            if decoded == data {
-                successes += 1;
-            }
+        let sim_result = NoiseEngine::new(SimulationConfig::realistic(profile, BENCH_READS, 9000 + t).with_copies(copies)).simulate(&encoded);
+        let mut groups = vec![Vec::new(); encoded.strands.len()];
+        for read in sim_result.pool.strands {
+            groups[read.source].push(read.sequence);
+        }
+        let voted = nucle_ecc::pipeline::vote_groups_of_lengths(&groups, &lengths);
+        let strands = voted.into_iter().flatten().map(|v| v.sequence).collect();
+        if codec.decode(&nucle_codec::base::StrandCollection::from_strands(strands, data.len())).is_ok_and(|back| back == data) {
+            successes += 1;
         }
     }
     successes as f64 / trials as f64
@@ -2096,7 +2108,8 @@ fn estimate_recovery_probability(codec: &dyn DnaCodec, data: &[u8], profile: Har
 /// (it can't depend on `nucle_synth`). This is the one place with access
 /// to codec + synth + ecc together, so it does the real computation.
 fn enrich_benchmark_result(result: &mut BenchmarkResult, codec: &dyn DnaCodec, data: &[u8], profile: HardwareProfile) {
-    result.recovery_probability = Some(estimate_recovery_probability(codec, data, profile, 20));
+    result.recovery_probability = Some(estimate_recovery_probability(codec, data, profile, nucle_synth::molecules::DEFAULT_COPIES, 20));
+    result.recovery_probability_at_10_copies = Some(estimate_recovery_probability(codec, data, profile, 10.0, 20));
     result.estimated_cost_usd = Some(result.total_nucleotides as f64 * profile_cost_per_base(profile));
 }
 
@@ -2139,7 +2152,8 @@ fn cmd_bench(file: Option<&str>, profile: &str, json: bool) {
     if json {
         println!("{}", serde_json::to_string_pretty(&report).unwrap());
     } else {
-        println!("Benchmarking codecs on {} bytes of data (profile: {})...\n", data.len(), profile);
+        println!("Benchmarking codecs on {} bytes of data (profile: {})...", data.len(), profile);
+        println!("Recovery is without parity, from {BENCH_READS} reads per strand of {} copies of each.\n", nucle_synth::molecules::DEFAULT_COPIES);
         println!("{}", report);
     }
 }
@@ -2154,7 +2168,7 @@ const BENCHMARK_FILES: [(&str, &[u8]); 4] = [
     ("image.png", include_bytes!("../../docs/examples/fixtures/image.png")),
 ];
 
-fn cmd_benchmark(file: Option<&str>, profile: &str, redundancy: usize, json: bool) {
+fn cmd_benchmark(file: Option<&str>, profile: &str, redundancy: usize, copies: &[f64], json: bool) {
     let hw_profile = parse_hw_profile(profile);
 
     let files_to_bench: Vec<(String, Vec<u8>)> = if let Some(f) = file {
@@ -2168,20 +2182,15 @@ fn cmd_benchmark(file: Option<&str>, profile: &str, redundancy: usize, json: boo
         BENCHMARK_FILES.iter().map(|(name, data)| (name.to_string(), data.to_vec())).collect()
     };
 
+    /// Reads per strand.
+    const COVERAGE: u32 = 10;
     let mut results = Vec::new();
-    let (synthesis_profile, sequencing_profile) = realistic_synth_seq_pair(hw_profile);
+    // A pristine channel has no molecules to count.
+    let copies: Vec<f64> = if hw_profile == HardwareProfile::Pristine { copies[..1].to_vec() } else { copies.iter().map(|&c| at_least_some(c)).collect() };
+    let runs = files_to_bench.iter().flat_map(|(name, data)| copies.iter().map(move |&copies| (name, data, copies)));
 
-    for (name, data) in &files_to_bench {
-        let noise_cfg = SimulationConfig {
-            seed: 42,
-            coverage_depth: 10,
-            synthesis_profile,
-            sequencing_profile,
-            simulate_decay: false,
-            decay_rate: 0.0,
-            storage_time: 0.0,
-            coverage_log_sigma: 0.0,
-        };
+    for (name, data, copies) in runs {
+        let noise_cfg = SimulationConfig::realistic(hw_profile, COVERAGE, 42).with_copies(copies);
 
         let mut os = NucleOS::new(10);
         if hw_profile != HardwareProfile::Pristine {
@@ -2225,6 +2234,8 @@ fn cmd_benchmark(file: Option<&str>, profile: &str, redundancy: usize, json: boo
             "file": filename,
             "size_bytes": data.len(),
             "strands": write_result.total_strand_count,
+            "coverage": COVERAGE,
+            "copies": copies,
             "observed_error_rate": observed_error_rate,
             "recovery_ok": recovery_ok,
             "estimated_cost_usd": estimated_cost,
@@ -2238,17 +2249,19 @@ fn cmd_benchmark(file: Option<&str>, profile: &str, redundancy: usize, json: boo
     if json {
         println!("{}", serde_json::to_string_pretty(&results).unwrap());
     } else {
-        println!("╔══════════════════════════════════════════════════════════════════════════════════════════════════╗");
-        println!("║                              NucleOS Full-Pipeline Benchmark                                      ║");
-        println!("╠══════════════════════════════════════════════════════════════════════════════════════════════════╣");
-        println!("║ {:<18} │ {:>7} │ {:>7} │ {:>10} │ {:>7} │ {:>9} │ {:>6} │ {:>6} ║",
-            "File", "Size(B)", "Strands", "Error Rate", "Recover", "Cost(USD)", "GC%", "HpolV");
-        println!("╟────────────────────┼─────────┼─────────┼────────────┼─────────┼───────────┼────────┼────────╢");
+        println!("Reads per strand: {COVERAGE}. Copies: molecules of each strand taken from the tube, on average.");
+        println!("╔════════════════════════════════════════════════════════════════════════════════════════════════════════════╗");
+        println!("║                                   NucleOS Full-Pipeline Benchmark                                           ║");
+        println!("╠════════════════════════════════════════════════════════════════════════════════════════════════════════════╣");
+        println!("║ {:<18} │ {:>7} │ {:>7} │ {:>7} │ {:>10} │ {:>7} │ {:>9} │ {:>6} │ {:>6} ║",
+            "File", "Size(B)", "Strands", "Copies", "Error Rate", "Recover", "Cost(USD)", "GC%", "HpolV");
+        println!("╟────────────────────┼─────────┼─────────┼─────────┼────────────┼─────────┼───────────┼────────┼────────╢");
         for r in &results {
-            println!("║ {:<18} │ {:>7} │ {:>7} │ {:>9.2}% │ {:>7} │ ${:>8.4} │ {:>5.1}% │ {:>6} ║",
+            println!("║ {:<18} │ {:>7} │ {:>7} │ {:>7} │ {:>9.2}% │ {:>7} │ ${:>8.4} │ {:>5.1}% │ {:>6} ║",
                 r["file"].as_str().unwrap(),
                 r["size_bytes"].as_u64().unwrap(),
                 r["strands"].as_u64().unwrap(),
+                r["copies"].as_f64().unwrap(),
                 r["observed_error_rate"].as_f64().unwrap() * 100.0,
                 if r["recovery_ok"].as_bool().unwrap() { "PASS" } else { "FAIL" },
                 r["estimated_cost_usd"].as_f64().unwrap(),
@@ -2256,7 +2269,7 @@ fn cmd_benchmark(file: Option<&str>, profile: &str, redundancy: usize, json: boo
                 r["homopolymer_violation_count"].as_u64().unwrap_or(0),
             );
         }
-        println!("╚══════════════════════════════════════════════════════════════════════════════════════════════════╝");
+        println!("╚════════════════════════════════════════════════════════════════════════════════════════════════════════════╝");
     }
 }
 
@@ -4073,7 +4086,8 @@ fn cmd_stress(size: usize, json: bool) {
     }
 }
 
-fn cmd_pipeline(files: usize, size: usize, profile: &str, coverage: usize, redundancy: usize, json: bool) {
+fn cmd_pipeline(files: usize, size: usize, profile: &str, coverage: usize, copies: f64, redundancy: usize, json: bool) {
+    let copies = at_least_some(copies);
     let hw_profile = parse_hw_profile(profile);
 
     if !json {
@@ -4082,12 +4096,12 @@ fn cmd_pipeline(files: usize, size: usize, profile: &str, coverage: usize, redun
         println!("╠══════════════════════════════════════════════════════════════╣");
         println!("║ Files:      {:>6}   Size: {:>6} B   Profile: {:>12} ║", files, size, profile);
         println!("║ Coverage:   {:>5}×   ECC parity: {:>2} strands               ║", coverage, redundancy);
+        println!("║ Copies:     {:>6} per strand                              ║", copies);
         println!("╚══════════════════════════════════════════════════════════════╝");
         println!();
     }
 
     let mut rng = StdRng::seed_from_u64(42);
-    let (synthesis_profile, sequencing_profile) = realistic_synth_seq_pair(hw_profile);
 
     let mut recovered = 0usize;
     let mut failed = 0usize;
@@ -4106,16 +4120,7 @@ fn cmd_pipeline(files: usize, size: usize, profile: &str, coverage: usize, redun
         let filename = format!("stress_{:04}.bin", i);
 
         // Build a fresh NucleOS with noise enabled
-        let noise_cfg = SimulationConfig {
-            seed: 42 + i as u64,
-            coverage_depth: coverage as u32,
-            synthesis_profile,
-            sequencing_profile,
-            simulate_decay: false,
-            decay_rate: 0.0,
-            storage_time: 0.0,
-            coverage_log_sigma: 0.0,
-        };
+        let noise_cfg = SimulationConfig::realistic(hw_profile, coverage as u32, 42 + i as u64).with_copies(copies);
         let mut os = NucleOS::new(10).with_noise(noise_cfg);
 
         // Write through full pipeline

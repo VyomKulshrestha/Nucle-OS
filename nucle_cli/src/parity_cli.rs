@@ -19,6 +19,7 @@ pub struct ParityArgs {
     pub codec: String,
     pub profile: String,
     pub coverage: u32,
+    pub copies: f64,
     pub max_failure: f64,
 }
 
@@ -37,7 +38,7 @@ pub fn cmd_parity(args: ParityArgs, json: bool) {
     }
 
     let profile = crate::parse_hw_profile(&args.profile);
-    let os = NucleOS::new(10).with_noise(SimulationConfig::realistic(profile, args.coverage, 42));
+    let os = NucleOS::new(10).with_noise(SimulationConfig::realistic(profile, args.coverage, 42).with_copies(crate::at_least_some(args.copies)));
     let plan = match os.plan_parity(&data, codec_kind, args.max_failure) {
         Ok(plan) => plan,
         Err(e) => {
@@ -53,6 +54,7 @@ pub fn cmd_parity(args: ParityArgs, json: bool) {
             "codec": args.codec,
             "profile": args.profile,
             "coverage": args.coverage,
+            "copies": args.copies,
             "max_failure": args.max_failure,
             "data_strands": plan.data_strands,
             "unread": o.unread,
@@ -67,7 +69,7 @@ pub fn cmd_parity(args: ParityArgs, json: bool) {
         return;
     }
 
-    println!("Parity plan for {} ({}, {}, {} reads per strand)", args.file, args.codec, args.profile, args.coverage);
+    println!("Parity plan for {} ({}, {}, {} reads and {} copies per strand)", args.file, args.codec, args.profile, args.coverage, args.copies);
     println!("  data strands         {}", plan.data_strands);
     println!("  no usable read       {:.1}%", o.unread * 100.0);
     println!("  read, not decoded    {:.1}% (upper 95% bound)", o.undecoded * 100.0);
@@ -90,6 +92,7 @@ pub fn cmd_parity(args: ParityArgs, json: bool) {
 pub struct Channel {
     pub profile: String,
     pub coverage: u32,
+    pub copies: f64,
     pub max_failure: f64,
 }
 
@@ -99,7 +102,7 @@ impl Channel {
             fail!("--coverage must be at least 1");
         }
         let profile = crate::parse_hw_profile(&self.profile);
-        NucleOS::new(10).with_noise(SimulationConfig::realistic(profile, self.coverage, 42))
+        NucleOS::new(10).with_noise(SimulationConfig::realistic(profile, self.coverage, 42).with_copies(crate::at_least_some(self.copies)))
     }
 
     /// The parity `data` written with `codec` needs through this channel.
@@ -117,7 +120,7 @@ impl Channel {
             Ok(plan) => plan,
             Err(e) => {
                 let instead = hedges().map_or_else(String::new, |h| format!("\nhedges would need {} parity strands per stripe for {} data strands: try --codec hedges", h.parity, h.data_strands));
-                fail!("Parity plan failed: {} ({} through {} at {} reads per strand){instead}", e, codec_name, self.profile, self.coverage);
+                fail!("Parity plan failed: {} ({} through {} at {} reads and {} copies per strand){instead}", e, codec_name, self.profile, self.coverage, self.copies);
             }
         };
         if plan.parity > plan.data_strands {
@@ -144,9 +147,10 @@ impl Channel {
     /// One line on what `plan` chose, for text output.
     pub fn describe(&self, plan: &ParityPlan) -> String {
         format!(
-            "Parity planned for {} at {} reads per strand: {} per stripe ({:.1}% of strands unread; chance of losing the file {})",
+            "Parity planned for {} at {} reads and {} copies per strand: {} per stripe ({:.1}% of strands unread; chance of losing the file {})",
             self.profile,
             self.coverage,
+            self.copies,
             plan.parity,
             plan.outcomes.unread * 100.0,
             percent(plan.failure_probability)

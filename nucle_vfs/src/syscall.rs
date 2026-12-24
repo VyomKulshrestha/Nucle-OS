@@ -34,7 +34,7 @@ use nucle_ecc::pipeline::{
 use nucle_index::primer::{PrimerLibrary, PrimerPair};
 use nucle_index::crispr_sim::{CrisprSimulator, CrisprConfig};
 use nucle_index::search::{SearchEngine, FileMeta, SearchResult};
-use nucle_synth::noise::{NoiseEngine, SimulationConfig};
+use nucle_synth::noise::{Channel, NoiseEngine, SimulationConfig};
 use nucle_synth::planning::{unread_share, ParityPlan, StrandOutcomes, DEFAULT_LOSS_SAMPLES};
 use crate::screened::Screened;
 use serde::{Serialize, Deserialize};
@@ -165,15 +165,12 @@ fn check_strands_hold(data: &[u8], tagged: &[DnaStrand], pair: &PrimerPair, code
 
 /// Optionally run strands through synthesis/sequencing noise, returning
 /// each surviving strand alongside the logical (pre-coverage-expansion)
-/// index of the strand it's a copy of.
+/// index of the strand it's a copy of, in that order.
 ///
 /// When `simulate` is false, this is the identity mapping (`source_index ==
-/// position`). When true, `NoiseEngine::simulate` produces `coverage_depth`
-/// independent noisy copies per input strand in copy-major order with a
-/// flat, monotonically increasing `strand_id`; dividing that id by
-/// `coverage_depth` recovers which original strand a given copy belongs to.
-/// Copies that were dropped entirely (`!is_intact`) carry no information and
-/// are not stored.
+/// position`). When true, each read names the strand it is of
+/// (`SynthStrand::source`), as no sequencer does. Copies the older channel
+/// lost (`!is_intact`) carry no information and are not stored.
 fn simulate_with_provenance(
     simulate: bool,
     noise_config: &SimulationConfig,
@@ -188,11 +185,10 @@ fn simulate_with_provenance(
     let collection = StrandCollection::from_strands(strands, original_size);
     let engine = NoiseEngine::new(noise_config.clone());
     let result = engine.simulate(&collection);
-    let coverage = noise_config.coverage_depth.max(1) as u64;
 
-    result.pool.strands.iter()
+    result.pool.strands.into_iter()
         .filter(|s| s.is_intact && !s.is_truncated)
-        .map(|s| (s.sequence.clone(), (s.strand_id / coverage) as usize))
+        .map(|s| (s.sequence, s.source))
         .unzip()
 }
 
@@ -1305,11 +1301,8 @@ impl NucleOS {
 
         // ── Layer 2: Synth (optional) ── simulate noise
         //
-        // When coverage_depth > 1, `simulate()` produces several independent
-        // noisy copies of each strand (real sequencing reads a pool many
-        // times over). Each copy's `source_index` (its position divided by
-        // coverage_depth, per `NoiseEngine::simulate`'s copy-major loop
-        // order) is preserved through to storage so `dna_read` can regroup
+        // The simulation gives each strand's reads. Which strand a read is of
+        // is preserved through to storage so `dna_read` can regroup
         // and consensus-vote coverage copies of the same logical strand
         // before Reed-Solomon ever sees them -- RS alone can only recover a
         // strand that's entirely missing, never one that survived corrupted.
@@ -1413,7 +1406,9 @@ impl NucleOS {
         let simulation_assumptions = if self.simulate_noise {
             Some(SimulationAssumptions {
                 seed: self.noise_config.seed,
+                channel: self.noise_config.channel.name().to_string(),
                 coverage_depth: self.noise_config.coverage_depth,
+                copies: (self.noise_config.channel == Channel::Molecules).then_some(self.noise_config.copies),
                 synthesis_profile: self.noise_config.synthesis_profile.name().to_string(),
                 sequencing_profile: self.noise_config.sequencing_profile.name().to_string(),
             })

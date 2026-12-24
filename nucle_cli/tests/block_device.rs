@@ -51,6 +51,8 @@ fn a_persistent_rewritable_device_round_trips_across_cli_processes() {
     assert_eq!(info["backend"], "rewritable-nanopore");
     assert_eq!(info["written_blocks"], 1);
     assert_eq!(info["rewritable"], true);
+    // Kinder than real pools, so it says which channel it is.
+    assert_eq!(info["channel"], "independent-copies");
 
     let read = run(&[
         "block", "read", image.to_str().unwrap(), "2", "--output", output.to_str().unwrap(),

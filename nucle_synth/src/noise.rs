@@ -1,15 +1,17 @@
 //! # Noise Injection Engine
 //!
-//! Applies error models to collections of DNA strands, simulating
-//! the full synthesis → storage → sequencing pipeline.
+//! Sends collections of DNA strands through synthesis, storage and
+//! sequencing, as a [`SimulationConfig`] says. There are two channels:
 //!
-//! Supports:
-//! - Single-pass error injection (one round of errors)
-//! - Multi-copy simulation (coverage depth with independent errors)
-//! - Decay simulation (long-term storage degradation, see [`crate::decay`])
-//! - Pipeline simulation (synthesis → storage → sequencing chain)
+//! - [`Channel::Molecules`], the one everything uses unless it asks for the
+//!   other: [`crate::molecules`].
+//! - [`Channel::IndependentCopies`], the older one, kept so that a seeded
+//!   run of it still gives what it gave. It is kinder than real pools: every
+//!   read is a molecule of its own, and strands are lost copy by copy, so at
+//!   any usual depth none is.
 
 use crate::errors::ErrorModel;
+use crate::molecules::{self, standard_normal, Run, DEFAULT_COPIES};
 use crate::profiles::HardwareProfile;
 use crate::strand::{SynthStrand, SynthPool};
 use nucle_codec::base::StrandCollection;
@@ -21,16 +23,59 @@ use std::fmt;
 // Simulation Configuration
 // ---------------------------------------------------------------------------
 
+/// Which model of a pool a simulation uses. A change to what a seed gives is
+/// a new channel with a new name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Channel {
+    /// Reads of molecules of strands made in unequal amounts
+    /// ([`crate::molecules`]).
+    #[default]
+    #[serde(rename = "molecules-1")]
+    Molecules,
+    /// `coverage_depth` copies of every strand, each with errors of its own
+    /// and each lost at a fixed rate.
+    #[serde(rename = "independent-copies")]
+    IndependentCopies,
+}
+
+impl Channel {
+    /// The name reports and stored files give it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Molecules => "molecules-1",
+            Self::IndependentCopies => "independent-copies",
+        }
+    }
+
+    /// The channel of configurations saved before there were two.
+    fn before_molecules() -> Self {
+        Self::IndependentCopies
+    }
+}
+
+fn default_copies() -> f64 {
+    DEFAULT_COPIES
+}
+
 /// Configuration for the noise injection simulation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SimulationConfig {
     /// PRNG seed for reproducible simulations.
     pub seed: u64,
 
-    /// Number of copies of each strand to simulate (coverage depth).
-    /// Higher coverage enables consensus-based error correction.
-    /// Typical: 5–20× for DNA storage.
+    #[serde(default = "Channel::before_molecules")]
+    pub channel: Channel,
+
+    /// Reads per strand: the reads sequenced divided by the strands
+    /// ordered. A strand gets more or fewer by its amount and by chance; in
+    /// the older channel, this many less those lost.
     pub coverage_depth: u32,
+
+    /// Molecules of each strand taken from the tube to be amplified and
+    /// read, on average. Fewer copies lose strands no depth brings back.
+    /// The older channel has no such number.
+    #[serde(default = "default_copies")]
+    pub copies: f64,
 
     /// Hardware profile for synthesis errors.
     pub synthesis_profile: HardwareProfile,
@@ -57,7 +102,8 @@ pub struct SimulationConfig {
     /// `w = exp(sigma * z - sigma^2 / 2)` (mean 1) and keeps each of its
     /// `coverage_depth` copies with probability `min(1, w)`, so
     /// under-represented strands lose reads the way real pools do. 0 gives
-    /// every strand full coverage and draws no extra random numbers.
+    /// every strand full coverage and draws no extra random numbers. Only
+    /// the older channel uses it.
     #[serde(default)]
     pub coverage_log_sigma: f64,
 }
@@ -66,7 +112,9 @@ impl Default for SimulationConfig {
     fn default() -> Self {
         Self {
             seed: 42,
+            channel: Channel::Molecules,
             coverage_depth: 1,
+            copies: DEFAULT_COPIES,
             synthesis_profile: HardwareProfile::TwistBioscience,
             sequencing_profile: HardwareProfile::Illumina,
             simulate_decay: false,
@@ -96,7 +144,8 @@ impl SimulationConfig {
         }
     }
 
-    /// No-error simulation for baseline testing.
+    /// No errors and no losses: exactly `coverage_depth` perfect copies of
+    /// every strand, unless they are stored.
     pub fn pristine() -> Self {
         Self {
             synthesis_profile: HardwareProfile::Pristine,
@@ -105,11 +154,11 @@ impl SimulationConfig {
         }
     }
 
-    /// A realistic run for a pool declared with `profile`: synthesis and
-    /// sequencing come from [`realistic_stage_pair`], at the given coverage
-    /// and seed, with no decay.
+    /// A realistic run for a pool declared with `profile`: how it is made
+    /// and read come from [`stages`], at the given depth and seed, with
+    /// [`DEFAULT_COPIES`] and no storage.
     pub fn realistic(profile: HardwareProfile, coverage_depth: u32, seed: u64) -> Self {
-        let (synthesis_profile, sequencing_profile) = realistic_stage_pair(profile);
+        let (synthesis_profile, sequencing_profile) = stages(profile);
         Self {
             seed,
             coverage_depth,
@@ -118,7 +167,20 @@ impl SimulationConfig {
             simulate_decay: false,
             decay_rate: 0.0,
             storage_time: 0.0,
+            ..Self::default()
+        }
+    }
+
+    /// The same run through the older channel, as it was set up before there
+    /// was another.
+    pub fn independent_copies(profile: HardwareProfile, coverage_depth: u32, seed: u64) -> Self {
+        let (synthesis_profile, sequencing_profile) = realistic_stage_pair(profile);
+        Self {
+            channel: Channel::IndependentCopies,
+            synthesis_profile,
+            sequencing_profile,
             coverage_log_sigma: profile.coverage_log_sigma(),
+            ..Self::realistic(profile, coverage_depth, seed)
         }
     }
 
@@ -137,6 +199,12 @@ impl SimulationConfig {
         self
     }
 
+    /// Set the molecules of each strand taken from the tube.
+    pub fn with_copies(mut self, copies: f64) -> Self {
+        self.copies = copies;
+        self
+    }
+
     /// Set PRNG seed.
     pub fn with_seed(mut self, seed: u64) -> Self {
         self.seed = seed;
@@ -144,15 +212,20 @@ impl SimulationConfig {
     }
 }
 
-/// One draw from a standard normal distribution (Box-Muller).
-fn standard_normal(rng: &mut StableRng) -> f64 {
-    let u1: f64 = rng.gen_f64().max(f64::MIN_POSITIVE);
-    let u2: f64 = rng.gen_f64();
-    (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()
+/// How a pool declared with `profile` is made and how it is read: a
+/// sequencer's pool is made by Twist, a synthesizer's is read by Illumina,
+/// and an array pool was measured from one end to the other.
+pub fn stages(profile: HardwareProfile) -> (HardwareProfile, HardwareProfile) {
+    use HardwareProfile::*;
+    match profile {
+        Illumina | OxfordNanopore | OxfordNanoporeSup => (TwistBioscience, profile),
+        TwistBioscience | Idt | ColumnSynthesis => (profile, Illumina),
+        Pristine | ArrayHighFidelity | ArrayLowFidelity => (profile, profile),
+    }
 }
 
-/// The (synthesis, sequencing) profiles a real run uses for a pool whose
-/// declared profile is `profile`.
+/// The (synthesis, sequencing) profiles of the older channel for a pool
+/// whose declared profile is `profile`.
 ///
 /// Illumina and Oxford Nanopore are sequencers: nobody synthesizes DNA on
 /// them, so those pools are written by Twist and read by the named
@@ -163,7 +236,7 @@ fn standard_normal(rng: &mut StableRng) -> f64 {
 /// immaterial, and Pristine twice is still zero.
 pub fn realistic_stage_pair(profile: HardwareProfile) -> (HardwareProfile, HardwareProfile) {
     match profile {
-        HardwareProfile::Illumina | HardwareProfile::OxfordNanopore => (HardwareProfile::TwistBioscience, profile),
+        HardwareProfile::Illumina | HardwareProfile::OxfordNanopore | HardwareProfile::OxfordNanoporeSup => (HardwareProfile::TwistBioscience, profile),
         // Measured end to end: sequencing is already in the profile.
         p if p.includes_sequencing() => (p, HardwareProfile::Pristine),
         other => (other, other),
@@ -183,16 +256,22 @@ pub struct SimulationResult {
     pub config: SimulationConfig,
     /// Number of input strands.
     pub input_strand_count: usize,
-    /// Number of output strands (after dropout, × coverage).
+    /// Reads that came out. The older channel counts the lost ones too.
     pub output_strand_count: usize,
+    /// Input strands with at least one read.
+    pub strands_read: usize,
     /// Molecules that broke during storage and so never reached sequencing.
     pub decayed_count: usize,
 }
 
 impl SimulationResult {
-    /// Fraction of strands that survived (not dropped).
+    /// The share of strands that were read at all; in the older channel, of
+    /// copies that were not lost.
     pub fn survival_rate(&self) -> f64 {
-        self.pool.survival_rate()
+        match self.config.channel {
+            Channel::Molecules if self.input_strand_count > 0 => self.strands_read as f64 / self.input_strand_count as f64,
+            _ => self.pool.survival_rate(),
+        }
     }
 
     /// Average per-base error rate across intact strands.
@@ -207,13 +286,17 @@ impl fmt::Display for SimulationResult {
         writeln!(f, "┌─ Simulation Results ────────────────")?;
         writeln!(f, "│ Synthesis:     {}", self.config.synthesis_profile.name())?;
         writeln!(f, "│ Sequencing:    {}", self.config.sequencing_profile.name())?;
+        writeln!(f, "│ Channel:       {}", self.config.channel.name())?;
         writeln!(f, "│ Coverage:      {}×", self.config.coverage_depth)?;
+        if self.config.channel == Channel::Molecules {
+            writeln!(f, "│ Copies:        {} per strand", self.config.copies)?;
+        }
         if self.config.simulate_decay {
             writeln!(f, "│ Storage:       {} time units, {} decayed", self.config.storage_time, self.decayed_count)?;
         }
         writeln!(f, "│ Input strands: {}", self.input_strand_count)?;
         writeln!(f, "│ Output strands:{}", self.output_strand_count)?;
-        writeln!(f, "│ Intact:        {}", self.pool.intact_count())?;
+        writeln!(f, "│ Strands read:  {}", self.strands_read)?;
         writeln!(f, "│ Survival:      {:.1}%", self.survival_rate() * 100.0)?;
         writeln!(f, "│ Avg error rate:{:.4}%", self.avg_error_rate() * 100.0)?;
         writeln!(f, "│ Substitutions: {}", errors.substitutions)?;
@@ -251,12 +334,51 @@ impl NoiseEngine {
         &self.config
     }
 
-    /// Run the full simulation pipeline on a strand collection.
-    ///
-    /// Pipeline: [pristine strands] → [synthesis errors] → [sequencing errors] → [SynthPool]
+    /// Run the full simulation pipeline on a strand collection. The reads
+    /// come back in the order of the strands they are of
+    /// ([`SynthStrand::source`]).
     pub fn simulate(&self, collection: &StrandCollection) -> SimulationResult {
+        match self.config.channel {
+            Channel::Molecules => self.simulate_molecules(collection),
+            Channel::IndependentCopies => self.simulate_independent_copies(collection),
+        }
+    }
+
+    fn simulate_molecules(&self, collection: &StrandCollection) -> SimulationResult {
+        let config = &self.config;
+        let stored = if config.simulate_decay { (config.decay_rate * config.storage_time).max(0.0) } else { 0.0 };
+        let all_pristine = [config.synthesis_profile, config.sequencing_profile] == [HardwareProfile::Pristine; 2];
+        let (reads, broken) = if all_pristine && stored == 0.0 {
+            let copies = (0..config.coverage_depth.max(1)).map(|_| ());
+            let reads = collection.strands.iter().enumerate().flat_map(|(source, strand)| {
+                copies.clone().map(move |()| SynthStrand { source, ..SynthStrand::pristine(strand.clone(), 0) })
+            });
+            (reads.enumerate().map(|(id, read)| SynthStrand { strand_id: id as u64, ..read }).collect(), 0)
+        } else {
+            let run = Run { seed: config.seed, reads: f64::from(config.coverage_depth), copies: config.copies, breaks_per_nt: stored };
+            let out = molecules::sequence(&collection.strands, &config.synthesis_profile.synthesis(), &config.sequencing_profile.instrument(), run);
+            (out.reads, out.broken as usize)
+        };
+        self.result(collection, reads, broken)
+    }
+
+    fn result(&self, collection: &StrandCollection, reads: Vec<SynthStrand>, decayed_count: usize) -> SimulationResult {
+        let mut read = vec![false; collection.strands.len()];
+        for strand in reads.iter().filter(|s| s.is_intact) {
+            read[strand.source] = true;
+        }
+        SimulationResult {
+            config: self.config.clone(),
+            input_strand_count: collection.strands.len(),
+            output_strand_count: reads.len(),
+            strands_read: read.iter().filter(|&&r| r).count(),
+            decayed_count,
+            pool: SynthPool::from_strands(reads),
+        }
+    }
+
+    fn simulate_independent_copies(&self, collection: &StrandCollection) -> SimulationResult {
         let mut rng = StableRng::seed_from_u64(self.config.seed);
-        let input_count = collection.strands.len();
 
         let synth_model = self.config.synthesis_profile.to_error_model();
         let seq_model = self.config.sequencing_profile.to_error_model();
@@ -265,7 +387,7 @@ impl NoiseEngine {
         let mut strand_id: u64 = 0;
         let mut decayed = 0usize;
 
-        for strand in &collection.strands {
+        for (source, strand) in collection.strands.iter().enumerate() {
             let keep = if self.config.coverage_log_sigma > 0.0 {
                 let sigma = self.config.coverage_log_sigma;
                 (sigma * standard_normal(&mut rng) - sigma * sigma / 2.0).exp().min(1.0)
@@ -275,6 +397,7 @@ impl NoiseEngine {
             // Generate `coverage_depth` copies of each strand
             for _copy in 0..self.config.coverage_depth {
                 let mut synth = SynthStrand::pristine(strand.clone(), strand_id);
+                synth.source = source;
                 strand_id += 1;
 
                 if keep < 1.0 && rng.gen_f64() >= keep {
@@ -321,19 +444,11 @@ impl NoiseEngine {
             }
         }
 
-        let output_count = all_strands.len();
-        let pool = SynthPool::from_strands(all_strands);
-
-        SimulationResult {
-            pool,
-            config: self.config.clone(),
-            input_strand_count: input_count,
-            output_strand_count: output_count,
-            decayed_count: decayed,
-        }
+        self.result(collection, all_strands, decayed)
     }
 
-    /// Quick simulation with a single hardware profile (combined synth+seq).
+    /// One read of every strand through the older channel with a single
+    /// hardware profile (combined synth+seq).
     pub fn simulate_single_profile(
         collection: &StrandCollection,
         profile: HardwareProfile,
@@ -341,13 +456,14 @@ impl NoiseEngine {
     ) -> SimulationResult {
         let config = SimulationConfig {
             seed,
+            channel: Channel::IndependentCopies,
             coverage_depth: 1,
             synthesis_profile: profile,
             sequencing_profile: HardwareProfile::Pristine, // Only one stage
             simulate_decay: false,
             decay_rate: 0.0,
             storage_time: 0.0,
-            coverage_log_sigma: 0.0,
+            ..SimulationConfig::default()
         };
         NoiseEngine::new(config).simulate(collection)
     }
@@ -459,6 +575,8 @@ mod tests {
             (HardwareProfile::TwistBioscience, HardwareProfile::Illumina)
         );
         assert_eq!(realistic_stage_pair(HardwareProfile::Idt), (HardwareProfile::Idt, HardwareProfile::Idt));
+        assert_eq!(stages(HardwareProfile::OxfordNanopore), (HardwareProfile::TwistBioscience, HardwareProfile::OxfordNanopore));
+        assert_eq!(stages(HardwareProfile::Idt), (HardwareProfile::Idt, HardwareProfile::Illumina));
         let config = SimulationConfig::realistic(HardwareProfile::OxfordNanopore, 7, 3);
         assert_eq!(config.synthesis_profile, HardwareProfile::TwistBioscience);
         assert_eq!(config.coverage_depth, 7);
@@ -469,12 +587,13 @@ mod tests {
     fn realistic_nanopore_noise_is_half_the_doubled_rate() {
         let collection = make_test_collection();
         let doubled = SimulationConfig {
+            channel: Channel::IndependentCopies,
             synthesis_profile: HardwareProfile::OxfordNanopore,
             sequencing_profile: HardwareProfile::OxfordNanopore,
             ..SimulationConfig::default()
         }
         .with_coverage(40);
-        let realistic = SimulationConfig::realistic(HardwareProfile::OxfordNanopore, 40, 42);
+        let realistic = SimulationConfig::independent_copies(HardwareProfile::OxfordNanopore, 40, 42);
         let doubled_rate = NoiseEngine::new(doubled).simulate(&collection).avg_error_rate();
         let realistic_rate = NoiseEngine::new(realistic).simulate(&collection).avg_error_rate();
         assert!(
@@ -484,11 +603,13 @@ mod tests {
     }
 
     #[test]
-    fn decay_drops_molecules_at_the_arrhenius_rate() {
+    fn decay_drops_the_older_channels_copies_at_the_arrhenius_rate() {
         use crate::decay::{strand_survival, StorageMedium};
         // 10 strands x 400 copies of 24 nt, in bone at 25 °C for 500 years.
         let collection = make_test_collection();
-        let config = SimulationConfig::pristine().with_coverage(400).with_storage(StorageMedium::Bone, 25.0, 500.0);
+        let config = SimulationConfig { channel: Channel::IndependentCopies, ..SimulationConfig::pristine() }
+            .with_coverage(400)
+            .with_storage(StorageMedium::Bone, 25.0, 500.0);
         let result = NoiseEngine::new(config.clone()).simulate(&collection);
         let expected_loss = 1.0 - strand_survival(config.decay_rate, 24, 500.0);
         let observed_loss = result.decayed_count as f64 / 4000.0;
@@ -497,6 +618,16 @@ mod tests {
             "observed {observed_loss}, expected {expected_loss}"
         );
         assert_eq!(result.pool.intact_count(), 4000 - result.decayed_count);
+    }
+
+    #[test]
+    fn decay_breaks_molecules_at_the_arrhenius_rate() {
+        use crate::decay::{strand_survival, StorageMedium};
+        let collection = make_test_collection();
+        let config = SimulationConfig::pristine().with_copies(400.0).with_storage(StorageMedium::Bone, 25.0, 500.0);
+        let result = NoiseEngine::new(config.clone()).simulate(&collection);
+        let expected = 4000.0 * (1.0 - strand_survival(config.decay_rate, 24, 500.0));
+        assert!((result.decayed_count as f64 - expected).abs() < 4.0 * expected.sqrt(), "{} of {expected}", result.decayed_count);
     }
 
     #[test]

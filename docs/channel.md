@@ -1,0 +1,210 @@
+# The simulated channel
+
+`nucle_synth::molecules` simulates what a sequencer gives back of a pool of
+strands. Every recovery figure in these docs that is not marked as real reads
+comes from it. This page says what it does, which real pools its numbers come
+from, and where it still differs from real pools.
+
+## What happens to a strand
+
+1. **Synthesis** makes each strand in its own amount, and each molecule with
+   its own errors. A strand's amount is `exp(spread × z)`, `z` normal; for the
+   share of strands that come out **weak** it is multiplied by a uniform draw
+   between 0 and 1. Some molecules lack a stretch.
+2. **Copies.** What is taken from the tube holds a Poisson number of each
+   strand's molecules, `--copies` on average.
+3. **Storage** breaks molecules at the rates of
+   [Storage decay](architecture.md#storage-decay) and damages bases:
+   1.64 × 10⁻⁴ substitutions per base for each half-life, 77% of them C to T or
+   G to A (Gimpel et al. 2023).
+4. **PCR** copies each molecule 95% of the time in each cycle, so families
+   differ in size. Strands also amplify unequally: a standard deviation of
+   0.005 per cycle over 30 cycles (Gimpel et al. 2023, who call it an upper
+   bound).
+5. **Sequencing** gives each strand a Poisson number of reads in proportion to
+   its molecules. `--coverage` is the reads sequenced divided by the strands
+   ordered. Each read has an error rate of its own, and some places, set by
+   the five bases around them, are misread more often in every read.
+
+There is no rate of lost strands. A strand is lost because it had no molecule
+or no read. Errors made in synthesis are in every read of a molecule, so with
+few molecules no number of reads votes them out.
+
+The channel is called `molecules-1`. A seed gives the same reads on every run,
+and a strand's reads do not depend on the strands after it. The channel used
+before it, `independent-copies`, made every read a molecule of its own and lost
+strands copy by copy, so that at 5 reads per strand fewer than 1 in 100,000 was
+lost. It is kept for seeded runs of it, and the block devices
+([architecture.md](architecture.md)) still use it: their recovery figures are
+kinder than real pools.
+
+## The numbers
+
+| Profile | Spread | Weak | Lacks a stretch | Errors in the molecule | Errors in each read |
+|---|---:|---:|---:|---:|---:|
+| Twist | 0.25 | 8% | 0.5% | 0.07% | |
+| Illumina | | | | | 0.05% |
+| Nanopore | | | | | 5.7% |
+| Nanopore, super-accurate calls (`nanopore-sup`) | | | | | 1.2% |
+| `array-hifi` | 0.25 | 50% | 0.25% | 0.07% | 0.04% |
+| `array-lofi` | 0.60 | 100% | 0.9% | 1.1% | 0.4% |
+| IDT, column synthesis | 0.58 | 5% | 0.5% | 0.08%, 0.8% | |
+
+A sequencer's pool is taken to be made by Twist, and a synthesizer's to be read
+by Illumina. The numbers of IDT and column synthesis are assumptions: no reads
+of such pools are public that we know of.
+
+`Nanopore` is MinION with fast or early base calls. In NucleScript a Nanopore
+pool has an error rate of 5%, not the 5.7% simulated: programs branch on that
+number, so it stays what it was. `nanopore-sup` can be chosen in the CLI only.
+
+### Where they come from
+
+| Part | Fitted on |
+|---|---|
+| Errors of Twist's molecules and Illumina's reads | DNAformer's first file, Illumina reads (Bar-Lev et al. 2025). The two cannot be told apart in it; they are split as in `array-hifi`, whose pool Twist made too |
+| Errors of `nanopore` | Clustered Nanopore Reads (Srinivasavaradhan et al. 2021) |
+| Errors of `nanopore-sup` | DNA-MGC+, PromethION R10.4.1 (Khabbaz et al. 2026), less the errors its Illumina reads show too |
+| Errors of the array pools | the 1,000-copy runs of ERP173549 (Gimpel et al. 2026); which substitutions sit in the molecule, its runs of 5 to 50 copies |
+| Amounts of Twist's strands | reads per strand in one pool from each of four laboratories, below |
+| Amounts of the array pools | the runs of 1,000, 25 and 5 copies, and of 1,000, 50 and 5. For the low-fidelity pool a spread of 0.70 with 60% weak fits as well as the 0.60 with 100% used |
+
+`scripts/channel/fit_yield.py` repeats the fit of the amounts. The four
+laboratories' pools differ more from each other than the fit's error, so each
+was also left out once and predicted from the other three:
+
+| Pool, Twist's | Lacks at 3 reads per strand | 5 | 10 | Predicted without it |
+|---|---:|---:|---:|---:|
+| Gimpel et al. 2023, ageing series | 7.2% | 2.1% | 0.5% | 8.5%, 2.7%, 0.7% |
+| Bar-Lev et al. 2025, DNAformer | 6.5% | 1.4% | 0.1% | 8.3%, 2.9%, 0.9% |
+| Srinivasavaradhan et al. 2021 | 13.1% | 5.2% | 1.0% | 7.0%, 2.0%, 0.6% |
+| Gimpel et al. 2026, high fidelity | 13.9% | 7.8% | 3.8% | 7.4%, 2.1%, 0.4% |
+| **All four, as used** | | | | 8.3%, 2.9%, 0.9% |
+
+So at 10 reads a pool can lose a ninth of what the profile says, or four times as
+much; at 3 reads the pools are within a factor of two of it. LCRC's
+high-fidelity pool (Zhang et al. 2026, maker not named), which took no part in
+any fit, lacks 10.1%, 3.3% and 0.5%.
+
+Gimpel et al. 2023 give the spread after synthesis as 0.27 and 0.30 for Twist's
+pools and 0.58 and 1.30 for electrochemical ones, with GC content held at 50%
+and not. In the pools here GC content between 40 and 60% explains next to none
+of the spread, except in that last one, so it is not simulated.
+
+## Fewer copies
+
+The runs of ERP173549 were diluted to 2 to 50 copies of each strand. The
+copies named are not the molecules that were sequenced. Two reads of one
+molecule share the insertions it was made with, so how often two reads of a
+strand share one says how many molecules it had
+(`channel_check --undiluted`). Counted so, from strands of ordinary amount and
+without looking at the ones that are missing, the high-fidelity runs had more
+molecules than named, and the low-fidelity runs of 25 and 50 fewer:
+
+| ERP173549 | Copies named | Molecules counted | Lacks, real | Simulated |
+|---|---:|---:|---:|---:|
+| high fidelity | 1,000 | taken as 1,000 | 0.7 (0.6-0.9)% | 0.7 (0.6-0.9)% |
+| high fidelity | 25 | 38.7 (31.6-51.9) | 1.1 (0.9-1.3)% | 1.0 (0.8-1.2)% |
+| high fidelity, not fitted | 10 | 11.2 (9.7-13.2) | 3.2 (2.9-3.5)% | 3.5 (3.2-3.9)% |
+| high fidelity | 5 | 6.8 (5.9-8.0) | 5.8 (5.4-6.3)% | 5.9 (5.5-6.3)% |
+| high fidelity, not fitted | 2 | 3.2 (2.6-3.8) | 13.1 (12.5-13.8)% | 13.1 (12.5-13.7)% |
+| low fidelity | 1,000 | taken as 1,000 | 0.6 (0.5-0.8)% | 0.9 (0.7-1.1)% |
+| low fidelity | 50 | 20.9 (19.6-22.4) | 3.9 (3.5-4.3)% | 3.5 (3.2-3.8)% |
+| low fidelity, not fitted | 25 | 17.7 (16.8-18.8) | 4.5 (4.2-4.9)% | 4.0 (3.7-4.4)% |
+| low fidelity, not fitted | 10 | 7.5 (7.2-7.9) | 9.5 (8.9-10.0)% | 9.1 (8.6-9.7)% |
+| low fidelity | 5 | 5.4 (5.0-5.8) | 12.9 (12.3-13.5)% | 12.8 (12.2-13.5)% |
+
+With the molecules counted, the simulated pools lose what the real ones do.
+With the copies named they would lose too many at 2 copies in the first pool
+(22.5%) and too few at 50 in the second (1.7%). `--copies` therefore means molecules
+that are amplified and read, not what a dilution was meant to hold. The
+low-fidelity runs were checked by qPCR, at 12.5 copies for 10 and 52 for 50, so
+qPCR counts molecules that the reads do not show; we do not know why.
+
+An outside check: Gimpel et al. 2023 find 24% of the sequences of an
+electrochemical pool (spread 1.30) lost at 10 copies after one half-life. This
+channel loses 23%.
+
+## Against real pools
+
+`scripts/channel/compare.py` sends each pool's own strands through the channel
+at the pool's own depth, and measures and decodes both sets of reads with the
+same code. Real / simulated, %, with 95% intervals. "Right" is a strand rebuilt
+base for base from at most that many of its reads, of all strands ordered:
+
+| Pool, and part in the fit | No read | Right from 1 | 3 | 5 | 10 | 30 |
+|---|---:|---:|---:|---:|---:|---:|
+| DNAformer, Illumina; errors, amounts | 0.1 (0.0-0.1) / 0.3 (0.3-0.4) | 89.1 (88.0-90.2) / 86.6 (85.3-87.8) | 99.9 (99.7-100.0) / 99.4 (99.0-99.6) | 100.0 (99.8-100.0) / 99.5 (99.2-99.7) | 100.0 (99.8-100.0) / 99.5 (99.2-99.7) | 100.0 (99.8-100.0) / 99.5 (99.2-99.7) |
+| DNAformer, Illumina, second file; none | 0.1 (0.0-0.1) / 0.3 (0.3-0.4) | 90.1 (89.0-91.1) / 86.6 (85.3-87.8) | 99.9 (99.7-100.0) / 99.3 (99.0-99.6) | 99.9 (99.8-100.0) / 99.5 (99.2-99.7) | 99.9 (99.8-100.0) / 99.5 (99.2-99.7) | 100.0 (99.8-100.0) / 99.5 (99.2-99.7) |
+| LCRC high fidelity, Illumina; none | 0.1 (0.1-0.2) / 0.4 (0.3-0.6) | 86.9 (85.6-88.0) / 84.6 (83.3-85.8) | 99.8 (99.5-99.9) / 99.2 (98.8-99.5) | 99.8 (99.6-99.9) / 99.4 (99.1-99.7) | 99.8 (99.6-99.9) / 99.4 (99.1-99.7) | 99.8 (99.6-99.9) / 99.4 (99.1-99.7) |
+| Clustered Nanopore Reads, MinION; errors, amounts | 0.2 (0.1-0.3) / 0.3 (0.2-0.4) | 2.2 (1.7-2.8) / 1.8 (1.4-2.3) | 31.9 (30.3-33.6) / 31.5 (29.9-33.2) | 71.9 (70.3-73.5) / 68.9 (67.2-70.5) | 90.7 (89.6-91.7) / 88.1 (86.9-89.2) | 94.7 (93.8-95.4) / 94.2 (93.3-95.0) |
+| DNAformer, MinION (a); none | 0.0 (0.0-0.0) / 0.4 (0.4-0.5) | 14.2 (13.0-15.5) / 0.8 (0.6-1.2) | 56.9 (55.1-58.7) / 28.4 (26.9-30.1) | 85.7 (84.4-86.9) / 64.8 (63.1-66.5) | 96.7 (96.0-97.3) / 86.3 (85.0-87.5) | 98.0 (97.4-98.4) / 91.1 (90.1-92.1) |
+| LCRC high fidelity, MinION, fast; none | 0.3 (0.2-0.5) / 0.8 (0.7-1.0) | 0.5 (0.3-0.8) / 0.6 (0.3-0.9) | 12.6 (11.4-13.8) / 18.7 (17.4-20.2) | 41.7 (39.9-43.4) / 55.3 (53.5-57.1) | 66.8 (65.1-68.4) / 75.9 (74.4-77.4) | 70.5 (68.8-72.1) / 78.5 (77.0-79.9) |
+| DNA-MGC+, PromethION, fast (b); none | 0.6 (0.5-0.8) / 0.2 (0.2-0.3) | 0.7 (0.5-1.1) / 0.8 (0.5-1.2) | 17.2 (15.9-18.6) / 25.3 (23.8-26.9) | 54.7 (52.9-56.5) / 62.6 (60.9-64.3) | 86.1 (84.8-87.3) / 83.1 (81.7-84.4) | 93.4 (92.5-94.3) / 92.4 (91.4-93.3) |
+| DNA-MGC+, PromethION, super-accurate (b); errors | 0.4 (0.3-0.5) / 0.2 (0.1-0.2) | 35.6 (33.9-37.3) / 39.0 (37.3-40.8) | 90.7 (89.6-91.7) / 91.4 (90.3-92.3) | 98.2 (97.7-98.7) / 98.6 (98.1-99.0) | 98.9 (98.4-99.2) / 99.5 (99.1-99.7) | 98.9 (98.5-99.2) / 99.5 (99.1-99.7) |
+| LCRC low cost, MinION, super-accurate (b); none | 0.1 (0.1-0.2) / 0.6 (0.5-0.7) | 32.6 (30.9-34.3) / 34.8 (33.1-36.5) | 89.6 (88.5-90.6) / 88.9 (87.7-89.9) | 99.0 (98.6-99.3) / 98.1 (97.5-98.5) | 99.7 (99.5-99.9) / 98.7 (98.2-99.0) | 99.8 (99.5-99.9) / 98.7 (98.2-99.0) |
+| ERP173549, high fidelity, 1,000 copies; errors, amounts | 0.7 (0.6-0.9) / 0.7 (0.6-0.9) | 90.0 (88.9-91.0) / 87.3 (86.0-88.4) | 99.1 (98.7-99.4) / 99.2 (98.8-99.5) | 99.4 (99.0-99.6) / 99.2 (98.8-99.5) | 99.4 (99.0-99.6) / 99.2 (98.8-99.5) | 99.4 (99.1-99.7) / 99.2 (98.8-99.5) |
+| ERP173549, high fidelity, 25 copies; amounts | 1.1 (0.9-1.3) / 1.0 (0.8-1.2) | 86.7 (85.5-87.9) / 87.6 (86.4-88.8) | 97.9 (97.3-98.4) / 98.3 (97.8-98.7) | 98.8 (98.3-99.1) / 98.9 (98.4-99.2) | 99.0 (98.5-99.3) / 99.0 (98.5-99.3) | 99.0 (98.5-99.3) / 99.0 (98.5-99.3) |
+| ERP173549, high fidelity, 10 copies; none | 3.2 (2.9-3.5) / 3.5 (3.2-3.9) | 83.6 (82.2-84.9) / 85.0 (83.7-86.2) | 94.2 (93.3-95.0) / 94.8 (94.0-95.6) | 95.8 (95.1-96.5) / 95.5 (94.7-96.2) | 97.0 (96.3-97.5) / 96.0 (95.2-96.6) | 97.3 (96.7-97.8) / 96.2 (95.4-96.8) |
+| ERP173549, high fidelity, 5 copies; amounts | 5.8 (5.4-6.3) / 5.9 (5.5-6.3) | 80.4 (79.0-81.8) / 82.4 (81.0-83.7) | 90.0 (88.9-91.0) / 91.0 (90.0-92.0) | 91.5 (90.5-92.5) / 92.1 (91.1-93.0) | 92.9 (92.0-93.8) / 92.6 (91.6-93.5) | 93.7 (92.8-94.5) / 93.1 (92.2-94.0) |
+| ERP173549, high fidelity, 2 copies; none | 13.1 (12.5-13.8) / 13.1 (12.5-13.7) | 77.7 (76.2-79.2) / 76.1 (74.5-77.6) | 83.7 (82.4-85.0) / 82.5 (81.1-83.8) | 84.8 (83.4-86.0) / 83.0 (81.6-84.3) | 85.6 (84.3-86.8) / 83.7 (82.3-85.0) | 86.1 (84.8-87.3) / 84.1 (82.7-85.3) |
+| ERP173549, low fidelity, 1,000 copies; errors, amounts | 0.6 (0.5-0.8) / 0.9 (0.7-1.1) | 18.5 (17.1-19.9) / 14.4 (13.2-15.7) | 87.4 (86.2-88.5) / 88.1 (86.9-89.2) | 96.6 (95.8-97.2) / 97.2 (96.5-97.7) | 97.3 (96.7-97.8) / 97.8 (97.2-98.3) | 97.6 (97.0-98.1) / 97.8 (97.2-98.3) |
+| ERP173549, low fidelity, 50 copies; amounts | 3.9 (3.5-4.3) / 3.5 (3.2-3.8) | 13.8 (12.6-15.1) / 16.0 (14.8-17.4) | 70.3 (68.6-71.9) / 72.7 (71.0-74.2) | 83.3 (81.9-84.6) / 84.9 (83.6-86.2) | 87.4 (86.2-88.5) / 88.8 (87.6-89.8) | 88.8 (87.6-89.9) / 90.4 (89.3-91.4) |
+| ERP173549, low fidelity, 25 copies; none | 4.5 (4.2-4.9) / 4.0 (3.7-4.4) | 15.1 (13.8-16.4) / 14.5 (13.3-15.8) | 69.0 (67.3-70.6) / 69.1 (67.4-70.7) | 81.5 (80.1-82.9) / 81.6 (80.2-83.0) | 86.0 (84.8-87.2) / 86.3 (85.1-87.5) | 87.5 (86.3-88.7) / 88.5 (87.3-89.6) |
+| ERP173549, low fidelity, 10 copies; none | 9.5 (8.9-10.0) / 9.1 (8.6-9.7) | 13.3 (12.1-14.6) / 12.3 (11.2-13.5) | 53.9 (52.1-55.7) / 55.1 (53.3-56.8) | 66.6 (64.9-68.3) / 65.8 (64.0-67.4) | 72.6 (71.0-74.2) / 71.9 (70.3-73.5) | 77.3 (75.8-78.8) / 76.3 (74.8-77.8) |
+| ERP173549, low fidelity, 5 copies; amounts | 12.9 (12.3-13.5) / 12.8 (12.2-13.5) | 12.9 (11.8-14.2) / 12.9 (11.8-14.2) | 49.2 (47.5-51.0) / 49.8 (48.0-51.6) | 61.2 (59.5-63.0) / 58.9 (57.2-60.7) | 67.3 (65.6-69.0) / 63.8 (62.1-65.5) | 71.9 (70.3-73.5) / 68.7 (67.0-70.3) |
+
+(a) Its publishers kept only reads whose first 12 bases are right, about a third
+of them, which the simulation does not do. (b) The pools are not Twist's, and
+were simulated as if they were, because it is the reading that is compared:
+GenScript made DNA-MGC+'s, and LCRC does not name the maker of its low-cost one.
+
+The intervals hold chance alone. What else is between a real pool and its
+simulation:
+
+- **Pools differ.** One set of amounts stands for all of Twist's pools, and one
+  set of errors for all fast base calls. LCRC's fast calls have 6.4% errors and
+  the pool the errors were fitted to 5.8%; from LCRC's the simulation gets 8 to 14
+  points too many strands right.
+- **The datasets were filtered.** DNAformer, LCRC and DNA-MGC+ keep reads of
+  about the ordered length, so reads that lack a stretch are missing from them
+  and not from the simulation. In all of them a read was given to the strand it
+  resembled most. In ERP173549 that left out 0.4 to 1.4% of reads, the most
+  damaged ones, so its real error rates are somewhat higher than measured.
+- **Errors at many copies.** In the array pools two reads share a deletion 4 to
+  5% of the time even at 1,000 copies, in the simulation 0.2 to 1%.
+- **Damage at few copies.** The low-fidelity runs of 5 and 10 copies have 3 and 5
+  reads in 100 with ten errors or more, the simulation 1.
+
+## Not simulated
+
+- Which way a read runs, its adapters, two strands joined in one read, and ends
+  that are cut off. `dna_read` is given each read's strand; a sequencer does not
+  say it. `nucle restore` starts from reads as they come.
+- Amounts that follow from the sequence, such as GC content or a strand that
+  copies badly, beyond the spread.
+- Errors that the first cycles of PCR put in many reads of a molecule.
+- Strands of one file coming from different syntheses or tubes.
+
+## What it means for a file
+
+At 10 reads per strand about 1 strand in 110 of a Twist pool has no read, at 5
+reads 1 in 35, and a file without parity needs them all. Files of 1 KB, written
+with the ternary codec, that came back of 100, with 95% intervals (50 files for
+the planned Nanopore row; `cargo run --release -p nucle_vfs --example recovery`):
+
+| Reads | Reads per strand | Parity | 1,000 copies | 10 copies |
+|---|---:|---:|---:|---:|
+| Illumina | 4 | 0 | 3 (1-8) | 1 (0-5) |
+| Illumina | 4 | 4 | 79 (70-86) | 56 (46-65) |
+| Illumina | 10 | 0 | 59 (49-68) | 30 (22-40) |
+| Illumina | 10 | 3 | 100 (96-100) | 96 (90-98) |
+| Illumina | 10 | 4 | 100 (96-100) | 100 (96-100) |
+| Nanopore | 10 | 4 | 47 (38-57) | 11 (6-19) |
+| Nanopore | 10 | 6 | 70 (60-78) | 25 (18-34) |
+| Nanopore | 10 | 12 | 98 (93-99) | 72 (63-80) |
+| Illumina | 4 | planned | 100 (96-100) at 23 parity | 100 (96-100) at 29 parity |
+| Illumina | 10 | planned | 100 (96-100) at 9 parity | 100 (96-100) at 14 parity |
+| Nanopore | 10 | planned | 100 (93-100) at 39 parity | 100 (93-100) at 54 parity |
+
+`nucle parity` plans the parity for a depth and a number of copies.

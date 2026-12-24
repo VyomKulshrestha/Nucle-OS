@@ -1012,19 +1012,16 @@ All encoding must satisfy hard constraints imposed by DNA chemistry:
 
 ## Error Channel Model
 
-DNA storage has a unique error profile unlike any digital channel:
-
-| Error Type | Synthesis (Twist) | Illumina Seq | Nanopore Seq |
-|-----------|-------------------|-------------|-------------|
-| Substitution | ~0.01% | ~0.1% | ~3-5% |
-| Insertion | ~0.005% | ~0.002% | ~2-5% |
-| Deletion | ~0.02% | ~0.002% | ~2-5% |
-| Strand dropout | 0.5-5% | — | — |
+[channel.md](channel.md) describes the simulated channel: what happens to a
+strand from synthesis to reads, the real pools its numbers come from, and how
+its reads compare with those of pools it was not fitted to. In short, a strand
+is lost because the tube held no molecule of it or the sequencer drew no read,
+and errors made in synthesis are in every read of a molecule.
 
 ### Measured array-pool channels
 
-The rates above come from the literature. Two profiles, `array-hifi` and
-`array-lofi`, come from raw reads instead. Gimpel, Remschak, Stark, Heckel and
+Two profiles, `array-hifi` and `array-lofi`, come from the raw reads of one
+study. Gimpel, Remschak, Stark, Heckel and
 Grass ("Comparison of state-of-the-art error-correction coding for
 sequence-based DNA data storage", Nature Communications 2026; ENA study
 ERP173549 / PRJEB90546) synthesized one benchmark pool of 11,293 129 nt
@@ -1060,29 +1057,21 @@ length. (f) Reads per oligo over the mean.*
 | Oligos with no reads | 81 | 58 |
 
 `HardwareProfile::ArrayHighFidelity` and `ArrayLowFidelity` carry these
-numbers, and `StandardErrorModel::measured` (`MeasuredFeatures`) carries the
-structure behind them: a 4×4 substitution matrix in place of a uniform choice
+numbers, and `MeasuredFeatures` the structure behind them: a 4×4 substitution matrix in place of a uniform choice
 of wrong base, linear 5′→3′ ramps for each error type, the first-base spike,
 and deletion and insertion factors for homopolymer runs of 1 to 6+ (the
-high-fidelity pool deletes 2.4× more often inside runs of 6 or more). Models
-without measured features draw exactly the same random numbers as before.
+high-fidelity pool deletes 2.4× more often inside runs of 6 or more).
 Coverage is the other half of the measurement: real pools do not give every
-oligo the same number of reads. `SimulationConfig::coverage_log_sigma` gives
-each strand a log-normal weight `w` with mean 1 and the measured σ, and keeps
-each of its copies with probability `min(1, w)`. The engine can only thin
-copies, so `-c` becomes a ceiling: on average a strand keeps 2Φ(−σ/2) of it,
-70% for `array-hifi` and 57% for `array-lofi`, and some strands lose every
-copy, as 81 and 58 oligos did in the real runs. Both profiles were measured through the sequencer, so
-`realistic_stage_pair` pairs them with a pristine sequencing stage instead of
-adding Illumina noise a second time. `nucle_synth/tests/measured_channel.rs`
-checks the simulated rates, spectrum, homopolymer ratio and coverage spread
-against the measurements.
+oligo the same number of reads. How uneven these two are, and how many strands
+they lose when few copies are taken, is in [channel.md](channel.md).
+`nucle_synth/tests/measured_channel.rs` checks the simulated rates, spectrum
+and homopolymer ratio against the measurements.
 
 The same runs corrected the Illumina profile. On the high-fidelity run,
 where the molecules are clean enough to separate the two sources, the
 sequencer added 2.8 × 10⁻⁴ (R1) to 7.1 × 10⁻⁴ (R2) substitutions per base
 but only 2.8 × 10⁻⁶ to 1.9 × 10⁻⁵ insertions and deletions, 5 to 40 times
-below the 10⁻⁴ the profile had used. Illumina indels are now 2 × 10⁻⁵. (On the
+below the 10⁻⁴ the profile had used. Illumina indels are now 10⁻⁵ each. (On the
 low-fidelity run the subtraction leaves up to 1.3 × 10⁻⁴ for R1 deletions,
 but there 95% of all errors are shared and the remainder is small against
 them.)
@@ -1881,7 +1870,7 @@ Nanopore's full end-to-end recovery still failed at realistic settings even with
 
 **That conclusion was wrong — not because the ablation was reasoned about incorrectly, but because the "~14% combined error rate" it was measured at was never the real rate.** The test (and every CLI command using `--profile nanopore`: `simulate`, `bench`, `benchmark`, `pipeline`) set *both* `synthesis_profile` and `sequencing_profile` to `OxfordNanopore`. `NoiseEngine::simulate` correctly applies both stages in sequence — synthesis and sequencing are genuinely different physical processes with independent error sources — but synthesis and sequencing on the *same* Nanopore device isn't a real pipeline (you don't synthesize DNA on a nanopore sequencer), and handing the noise engine the same high-error profile for both stages silently doubles the effective per-base rate. Measured directly: `nucle simulate --profile nanopore` reported **~13-14%**, not the ~7% (3% substitution + 2% insertion + 2% deletion) this document had been citing as "Nanopore's real per-base rate" the whole time. The correct pairing — `SimulationConfig::twist_nanopore()`, realistic Twist synthesis + noisy Nanopore sequencing — already existed in `nucle_synth`; it just wasn't the one the test or the CLI used.
 
-With the correct pairing, consensus + Reed-Solomon **does** converge reliably at realistic coverage/redundancy, verified directly rather than assumed: 15x coverage / 6 parity strands recovers exactly on 5/5 seeds (`nucle_vfs::tests::test_roundtrip_survives_nanopore_noise_via_consensus`, always-run), and the *exact* original 50x/12 scale this "wall" was first diagnosed at also recovers exactly on 5/5 seeds under the fix (`test_nanopore_recovery_is_reliable_at_the_original_diagnostic_scale_thorough`, `#[ignore]`d for cost, not because the answer is in doubt). `nucle_cli::realistic_synth_seq_pair` now pairs `Illumina`/`OxfordNanopore` (sequencing-only technologies in this project's catalog) with `TwistBioscience` synthesis everywhere the CLI simulates noise, rather than the same profile for both stages — `nucle benchmark -p nanopore -r 4`/`-r 12` now report ~7% error rate per file (matching the documented rate) and **PASS** for every standard fixture at `-r 12`, a complete reversal from the FAIL this section used to describe. `Twist`/`Pristine` are left paired with themselves in that helper: Twist's own error rate is low enough that doubling it is immaterial, and Pristine doubled is still zero. The pairing now lives in one place, `nucle_synth::noise::realistic_stage_pair` (with `SimulationConfig::realistic` built on it). NucleScript's `simulate store` and the playground's shared demo core had kept applying a sequencer pool's profile to both stages, so `simulate store` into a Nanopore pool ran at the doubled rate the CLI had already stopped using; all three now call the shared helper.
+With the correct pairing, consensus + Reed-Solomon **does** converge reliably at realistic coverage/redundancy, verified directly rather than assumed: 15x coverage / 6 parity strands recovers exactly on 5/5 seeds (`nucle_vfs::tests::test_roundtrip_survives_nanopore_noise_via_consensus`, always-run), and the *exact* original 50x/12 scale this "wall" was first diagnosed at also recovers exactly on 5/5 seeds under the fix (`test_nanopore_recovery_is_reliable_at_the_original_diagnostic_scale_thorough`, `#[ignore]`d for cost, not because the answer is in doubt). `nucle_synth::noise::stages` pairs `Illumina`/`OxfordNanopore` (sequencing-only technologies in this project's catalog) with `TwistBioscience` synthesis everywhere the CLI simulates noise, rather than the same profile for both stages — `nucle benchmark -p nanopore -r 4`/`-r 12` now report ~7% error rate per file (matching the documented rate) and **PASS** for every standard fixture at `-r 12`, a complete reversal from the FAIL this section used to describe. `Twist`/`Pristine` are left paired with themselves in that helper: Twist's own error rate is low enough that doubling it is immaterial, and Pristine doubled is still zero. The pairing now lives in one place, `nucle_synth::noise::realistic_stage_pair` (with `SimulationConfig::realistic` built on it). NucleScript's `simulate store` and the playground's shared demo core had kept applying a sequencer pool's profile to both stages, so `simulate store` into a Nanopore pool ran at the doubled rate the CLI had already stopped using; all three now call the shared helper.
 
 Two findings of that investigation stayed open. The consensus was the path with the most votes on its edges, which favours an inserted base; that is fixed (see "Choosing the consensus from the votes"). And where a vote is close, three fold orders are compared (`CONTESTED_CONFIDENCE_THRESHOLD`), which shows that the result does not depend on the order the reads were folded in. It does not show that the result is right: three orders can agree on the same wrong base.
 
@@ -3021,6 +3010,8 @@ Where write-time and read-time noise get applied differs between the two backend
 **Persistent images and CLI.** Both backends serialize a versioned JSON image, written as [pool state is](#files-that-survive-a-crash): flushed, with a checksum, keeping the image it replaces. A write changes one block and saves the whole image, so `nucle_blockdev::update_image` holds the lock `<image>.lock` from loading it to saving it, and processes writing to one image take turns. Without the lock, 12 parallel writes reported 12 blocks written and left as few as one. A library user who loads, changes and saves separately is refused if the image is not byte for byte what was loaded, so that a save by an older release counts too. The image records backend kind, block dimensions/configuration, and written groups; the rewritable backend additionally persists `read_counter` and `write_generation`, so reopening cannot reuse a prior noise draw. `block read` therefore saves such an image too, whether or not the block could be read; if it cannot, it says so and still delivers the block. Reading a synthesis array changes and locks nothing. `nucle block create/info/write/read` detects the backend from the image header and performs real cross-process round trips. Synthesis-array overwrite attempts remain write-once failures without damaging the existing block; rewritable images permit overwrite.
 
 **Honesty about the numbers.** Neither the Atlas/imec partnership announcement nor the Mizzou paper's public reporting states a per-write/per-read latency, array parallelism count, coverage/redundancy factor, or per-base error rate this crate could cite as confirmed. `write_latency`/`op_latency`/`array_parallelism`/`coverage_depth`, and the choice of which existing `nucle_synth::HardwareProfile` approximates each backend's error behavior, are all caller-configurable with an illustrative, clearly-documented default — the same honesty stance already established for `nucle_hardware`'s vendor adapters above, applied to a case where the "vendor" is a published research approach rather than a company with (partially) public API docs.
+
+The devices still use the older simulated channel, `independent-copies`, which hardly ever loses a strand, so blocks come back more often than they would from a real pool ([channel.md](channel.md)); `nucle block info` says so.
 
 **Verified:** 25 `nucle_blockdev` tests cover the device contract, write-once and rewritable behavior, corruption recovery, relative batch-latency savings, blob layout, versioned save/load, persistent Nanopore counters/generations, dimension validation, and malformed-image rejection. On 30 August 2026 the workspace inventory was 764 tests: 763 runnable and one intentionally expensive Nanopore test ignored. All runnable tests, including three doctests, passed in 161.5 seconds; `cargo audit` reported no known vulnerabilities across 279 locked dependencies.
 

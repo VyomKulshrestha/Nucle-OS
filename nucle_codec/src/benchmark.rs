@@ -61,6 +61,9 @@ pub struct BenchmarkResult {
     /// Callers with access to both crates (e.g. `nucle_cli`) should fill
     /// this in after calling `benchmark_codec`.
     pub recovery_probability: Option<f64>,
+    /// The same with only 10 molecules of each strand taken from the tube.
+    #[serde(default)]
+    pub recovery_probability_at_10_copies: Option<f64>,
     /// Estimated synthesis cost in USD. Same caveat as `recovery_probability`:
     /// left `None` here, populated by callers that know the target hardware
     /// profile's cost-per-base.
@@ -83,6 +86,9 @@ impl fmt::Display for BenchmarkResult {
         writeln!(f, "│ Decode:       {} μs ({:.0} KB/s)", self.decode_time_us, self.decode_throughput / 1024.0)?;
         if let Some(p) = self.recovery_probability {
             writeln!(f, "│ Recovery:     {:.1}%", p * 100.0)?;
+        }
+        if let Some(p) = self.recovery_probability_at_10_copies {
+            writeln!(f, "│   at 10 copies: {:.1}%", p * 100.0)?;
         }
         if let Some(c) = self.estimated_cost_usd {
             writeln!(f, "│ Est. cost:    ${:.4}", c)?;
@@ -165,6 +171,7 @@ pub fn benchmark_codec(
         decode_throughput,
         gc_distribution,
         recovery_probability: None,
+        recovery_probability_at_10_copies: None,
         estimated_cost_usd: None,
     })
 }

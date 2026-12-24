@@ -106,3 +106,37 @@ fn store_points_at_hedges_when_ternary_cannot_hold_up() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("--codec hedges"), "{stderr}");
 }
+
+/// Fewer molecules lose more strands at the same number of reads, so the
+/// plan asks for more parity, and says for how many it is.
+#[test]
+fn fewer_copies_need_more_parity() {
+    let dir = scratch("copies");
+    let file = dir.join("payload.bin");
+    std::fs::write(&file, (0..1024u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect::<Vec<u8>>()).unwrap();
+    let plan = |copies: &str| json(nucle().arg("--json").arg("parity").arg(&file).args(["-c", "hedges", "-p", "illumina", "--copies", copies]));
+    let (many, few) = (plan("1000"), plan("5"));
+    assert_eq!((&many["copies"], &few["copies"]), (&serde_json::json!(1000.0), &serde_json::json!(5.0)));
+    assert!(few["unread"].as_f64().unwrap() > 2.0 * many["unread"].as_f64().unwrap(), "{many} {few}");
+    assert!(few["parity"].as_u64().unwrap() > many["parity"].as_u64().unwrap(), "{many} {few}");
+    assert!(!nucle().arg("parity").arg(&file).args(["--copies", "0"]).output().unwrap().status.success());
+
+    let text = nucle().arg("parity").arg(&file).output().unwrap();
+    assert!(String::from_utf8_lossy(&text.stdout).contains("10 reads and 1000 copies per strand"));
+}
+
+/// The usual number of copies is a kind one, so a recovery table never shows
+/// it alone.
+#[test]
+fn the_benchmark_gives_a_row_at_ten_copies_too() {
+    let dir = scratch("benchmark");
+    let file = dir.join("payload.txt");
+    std::fs::write(&file, b"sixty bytes or so of text for two rows of the benchmark table").unwrap();
+    let rows = json(nucle().args(["--json", "benchmark", "-p", "illumina"]).arg(&file));
+    let copies: Vec<f64> = rows.as_array().unwrap().iter().map(|r| r["copies"].as_f64().unwrap()).collect();
+    assert_eq!(copies, [1000.0, 10.0]);
+
+    let simulated = json(nucle().args(["--json", "simulate", "-p", "nanopore-sup", "-c", "5", "--copies", "20"]).arg(&file));
+    assert_eq!((simulated["channel"].as_str(), simulated["copies"].as_f64()), (Some("molecules-1"), Some(20.0)));
+    assert!(simulated["strands_read"].as_u64().unwrap() <= simulated["input_strands"].as_u64().unwrap());
+}

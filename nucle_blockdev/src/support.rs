@@ -194,7 +194,8 @@ pub fn encode(data: &[u8], parity_count: usize) -> Result<EncodedBlock, String> 
 /// [`nucle_ecc::pipeline::consensus_then_rs_decode`] expects to vote
 /// across. Reuses `nucle_synth::NoiseEngine` (the same engine
 /// `nucle_vfs` applies at the file level) rather than reimplementing
-/// error injection.
+/// error injection, with its older channel, `independent-copies`, which is
+/// kinder than real pools: a strand is lost copy by copy, so almost never.
 pub fn noisy_copies(strands: &[DnaStrand], profile: HardwareProfile, coverage_depth: u32, seed: u64) -> Vec<Vec<DnaStrand>> {
     if strands.is_empty() {
         return Vec::new();
@@ -206,13 +207,14 @@ pub fn noisy_copies(strands: &[DnaStrand], profile: HardwareProfile, coverage_de
     let collection = StrandCollection::from_strands(strands.to_vec(), 0);
     let config = SimulationConfig {
         seed,
+        channel: crate::CHANNEL,
         coverage_depth: coverage_depth.max(1),
         synthesis_profile: profile,
         sequencing_profile: HardwareProfile::Pristine,
         simulate_decay: false,
         decay_rate: 0.0,
         storage_time: 0.0,
-        coverage_log_sigma: 0.0,
+        ..SimulationConfig::default()
     };
     let result = NoiseEngine::new(config).simulate(&collection);
 

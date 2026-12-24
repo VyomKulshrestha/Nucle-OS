@@ -62,6 +62,11 @@ pub use synthesis_array::{SynthesisArrayBlockDevice, SynthesisArrayConfig};
 
 use std::path::Path;
 
+/// The simulated channel every read of a block goes through. It is the older
+/// one, which hardly ever loses a strand, so blocks come back more often than
+/// they would from a real pool.
+pub const CHANNEL: nucle_synth::noise::Channel = nucle_synth::noise::Channel::IndependentCopies;
+
 /// A block device kept in an image file.
 pub trait ImageDevice: BlockDevice {
     /// What was wrong with the image, if this device was read from the copy

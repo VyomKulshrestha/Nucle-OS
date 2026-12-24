@@ -839,14 +839,13 @@ let final: Pool<Recovered> = recover_pool(noisy)</textarea>
                         <div class="metric-card"><div class="metric-label">Strands</div><div class="metric-value" id="m-strands">&mdash;</div></div>
                         <div class="metric-card"><div class="metric-label">Nucleotides</div><div class="metric-value" id="m-nt">&mdash;</div></div>
                         <div class="metric-card"><div class="metric-label">Est. Cost</div><div class="metric-value" id="m-cost">&mdash;</div></div>
-                        <div class="metric-card"><div class="metric-label">Recovery Prob.</div><div class="metric-value" id="m-recovery">&mdash;</div></div>
+                        <div class="metric-card"><div class="metric-label">Recovery (at 10 copies)</div><div class="metric-value" id="m-recovery">&mdash;</div></div>
                     </div>
                     <div class="section-title" style="padding: 1rem 1.4rem 0;">GC Content Distribution (10 bins, 0%&ndash;100%)</div>
                     <div class="gc-chart" id="gc-chart"></div>
                     <div class="callout">
                         <strong>How the recovery estimate works.</strong>
-                        Each trial writes the sample, simulates synthesis (Twist, for the sequencer profiles) followed by 10 independent reads per strand, votes a consensus for every strand, polishes it to the codec's strand length, and runs Reed-Solomon on the result. The percentage is the share of trials that return the exact input.
-                        With the default sample and the ternary codec, Illumina recovered in every trial and Nanopore, at roughly 7% per-base error, in 9 of 10, at both 2 and 6 parity strands.
+                        Each trial writes the sample, simulates synthesis (Twist, for the sequencer profiles), takes 1,000 molecules of each strand from the tube, or 10, and gives 10 reads per strand on average, some strands more and some none. It votes a consensus for every strand, polishes it to the codec's strand length, and runs Reed-Solomon on the result. The percentages are the shares of trials that return the exact input.
                         On real MinION reads (Microsoft's Clustered Nanopore Reads dataset) the same decoder reproduces 94.7% of strands exactly; <code>nucle reads</code> runs that check.
                     </div>
                 </div>
@@ -1196,7 +1195,7 @@ let final: Pool<Recovered> = recover_pool(noisy)</textarea>
                 animateMetric(document.getElementById('m-strands'), String(report.strand_count));
                 animateMetric(document.getElementById('m-nt'), String(report.total_nucleotides));
                 animateMetric(document.getElementById('m-cost'), '$' + report.estimated_cost_usd.toFixed(4), '$');
-                animateMetric(document.getElementById('m-recovery'), (report.recovery_probability * 100).toFixed(0) + '%');
+                animateMetric(document.getElementById('m-recovery'), `${(report.recovery_probability * 100).toFixed(0)}% (${(report.recovery_probability_at_10_copies * 100).toFixed(0)}%)`);
 
                 const chart = document.getElementById('gc-chart');
                 const maxCount = Math.max(1, ...report.gc_distribution);
@@ -1286,13 +1285,13 @@ let final: Pool<Recovered> = recover_pool(noisy)</textarea>
                     const block = document.createElement('div');
                     block.className = 'strand-block ' + strandClass(s, 'noise');
                     block.textContent = strandLabel(s);
-                    block.title = (s.dropped ? 'No read survived' : `${s.reads} of ${report.coverage} reads survived; consensus ${s.consensus_exact ? 'exact' : 'still wrong'}`)
+                    block.title = (s.dropped ? 'No read' : `${s.reads} reads; consensus ${s.consensus_exact ? 'exact' : 'still wrong'}`)
                         + (s.dropped ? '' : '\nSample read: ' + (s.corrupted ? `${s.error_count} error(s)` : 'clean')
                         + '\n' + s.after_noise.slice(0, 40) + (s.after_noise.length > 40 ? '...' : ''));
                     noiseGrid.appendChild(block);
                     setTimeout(() => block.classList.add('show'), i * 30);
                 });
-                noiseStats.textContent = `${report.coverage} reads per strand · ${(report.survival_rate * 100).toFixed(0)}% survived · read error ${(report.avg_error_rate * 100).toFixed(2)}% · consensus exact for ${report.consensus_exact} of ${report.strands.length} strands`;
+                noiseStats.textContent = `${report.coverage} reads per strand on average, from ${report.copies} copies of each · ${(report.survival_rate * 100).toFixed(0)}% of strands read · read error ${(report.avg_error_rate * 100).toFixed(2)}% · consensus exact for ${report.consensus_exact} of ${report.strands.length} strands`;
 
                 await sleep(report.strands.length * 30 + 500);
 
@@ -1303,11 +1302,11 @@ let final: Pool<Recovered> = recover_pool(noisy)</textarea>
                 if (rec.success) {
                     const rebuilt = report.strands.length - report.consensus_exact;
                     const how = rebuilt === 0
-                        ? `Voting across ${report.coverage} reads fixed every strand.`
-                        : `Voting across ${report.coverage} reads fixed ${report.consensus_exact} of ${report.strands.length} strands; Reed-Solomon rebuilt the other ${rebuilt}.`;
+                        ? `Voting across about ${report.coverage} reads fixed every strand.`
+                        : `Voting across about ${report.coverage} reads fixed ${report.consensus_exact} of ${report.strands.length} strands; Reed-Solomon rebuilt the other ${rebuilt}.`;
                     recoveryPanel.innerHTML = `<strong>Recovered exactly</strong><br><br>${how}<br><br>"${escapeHtml(rec.recovered_preview)}"`;
                 } else {
-                    recoveryPanel.innerHTML = `<strong>Recovery failed</strong><br><br>After voting across ${report.coverage} reads per strand, ${report.strands.length - report.consensus_exact} of ${report.strands.length} strands were still wrong or missing, more than Reed-Solomon can rebuild at this redundancy. Try more redundancy or a lower-error profile.`;
+                    recoveryPanel.innerHTML = `<strong>Recovery failed</strong><br><br>After voting across about ${report.coverage} reads per strand, ${report.strands.length - report.consensus_exact} of ${report.strands.length} strands were still wrong or missing, more than Reed-Solomon can rebuild at this redundancy. Try more redundancy or a lower-error profile.`;
                 }
             } catch (err) {
                 recoveryPanel.className = 'recovery-result failure';

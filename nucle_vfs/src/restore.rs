@@ -1916,7 +1916,12 @@ mod tests {
             DnaStrand::from_str("TGCATCAGTCAGACTGCATG").unwrap(),
         );
         let ordered: Vec<DnaStrand> = os.strands_with_header().unwrap().iter().map(|s| flank.tag_strand(s)).collect();
-        let reads = reads_of(&ordered, HardwareProfile::OxfordNanopore, 12, 11);
+        // The header has no parity, and one strand of it without a read is the
+        // end of it. The older channel leaves none unread, so this tests the
+        // flanks and not that.
+        let result = NoiseEngine::new(SimulationConfig::independent_copies(HardwareProfile::OxfordNanopore, 12, 11))
+            .simulate(&StrandCollection::from_strands(ordered, 0));
+        let reads: Vec<DnaStrand> = result.pool.strands.into_iter().filter(|s| s.is_intact && !s.is_truncated).map(|s| s.sequence).collect();
         let report = restore_from_reads(&reads, Some(&flank)).unwrap();
         let got: Vec<(&str, Option<&[u8]>)> = report.files.iter().map(|f| (f.name.as_str(), f.bytes.as_deref())).collect();
         assert_eq!(got, vec![("pilot/a.bin", Some(&a[..])), ("pilot/b.bin", Some(&b[..]))], "{:?}", report.files);

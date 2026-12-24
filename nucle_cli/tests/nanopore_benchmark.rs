@@ -5,7 +5,7 @@
 //! documented ~7%) -- which made real recovery at realistic redundancy
 //! look like an unsolvable consensus/alignment limitation, when it was
 //! actually a noise-configuration bug in the benchmark itself. Fixed via
-//! `realistic_synth_seq_pair` (pairs Illumina/Nanopore, both
+//! `nucle_synth::noise::stages` (pairs Illumina/Nanopore, both
 //! sequencing-only technologies in this project's catalog, with
 //! realistic Twist synthesis instead of themselves). See
 //! `docs/architecture.md` for the full investigation. Spawns the real,

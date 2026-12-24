@@ -3,7 +3,7 @@
 
 use nucle_codec::base::{DnaStrand, Nucleotide, StrandCollection};
 use nucle_synth::errors::ErrorModel;
-use nucle_synth::noise::{realistic_stage_pair, NoiseEngine, SimulationConfig};
+use nucle_synth::noise::{realistic_stage_pair, Channel, NoiseEngine, SimulationConfig};
 use nucle_synth::profiles::HardwareProfile;
 use nucle_synth::strand::SynthStrand;
 use nucle_codec::stable_rng::StableRng;
@@ -122,7 +122,7 @@ fn long_homopolymers_carry_more_deletions() {
 fn coverage_spread_thins_reads_per_strand_like_a_lognormal() {
     let strands: Vec<DnaStrand> = (0..4000).map(|i| DnaStrand::from_str(if i % 2 == 0 { "ACGTACGTAC" } else { "TTGCAATGCA" }).unwrap()).collect();
     let collection = StrandCollection::from_strands(strands, 0);
-    let config = SimulationConfig { coverage_log_sigma: 1.14, ..SimulationConfig::pristine().with_coverage(30) };
+    let config = SimulationConfig { channel: Channel::IndependentCopies, coverage_log_sigma: 1.14, ..SimulationConfig::pristine().with_coverage(30) };
     let result = NoiseEngine::new(config).simulate(&collection);
     let intact_per_strand: Vec<usize> = result
         .pool
@@ -145,13 +145,35 @@ fn coverage_spread_thins_reads_per_strand_like_a_lognormal() {
 fn measured_profiles_already_include_sequencing() {
     for p in [HardwareProfile::ArrayHighFidelity, HardwareProfile::ArrayLowFidelity] {
         assert_eq!(realistic_stage_pair(p), (p, HardwareProfile::Pristine));
-        assert!(SimulationConfig::realistic(p, 10, 1).coverage_log_sigma > 0.0);
+        assert!(SimulationConfig::independent_copies(p, 10, 1).coverage_log_sigma > 0.0);
     }
-    assert_eq!(SimulationConfig::realistic(HardwareProfile::Illumina, 10, 1).coverage_log_sigma, 0.0);
+    assert_eq!(SimulationConfig::independent_copies(HardwareProfile::Illumina, 10, 1).coverage_log_sigma, 0.0);
 }
 
 #[test]
 fn illumina_indels_follow_the_measured_sequencing_rate() {
     let rates = HardwareProfile::Illumina.error_rates();
     assert!(rates.insertion <= 2e-5 && rates.deletion <= 2e-5);
+}
+
+/// What a seed gave before there was a second channel, as a digest of the
+/// reads: the older channel must go on giving it.
+#[test]
+fn the_older_channel_gives_what_it_gave() {
+    let mut rng = StableRng::seed_from_u64(9);
+    let strands: Vec<DnaStrand> = (0..40).map(|_| random_strand(&mut rng, 150)).collect();
+    let collection = StrandCollection::from_strands(strands, 0);
+    let digest = |profile| {
+        let config = SimulationConfig::independent_copies(profile, 6, 77);
+        let result = NoiseEngine::new(config).simulate(&collection);
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for read in &result.pool.strands {
+            for byte in read.sequence.to_string().bytes().chain([u8::from(read.is_intact)]) {
+                hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        hash
+    };
+    let given = [HardwareProfile::Illumina, HardwareProfile::OxfordNanopore, HardwareProfile::TwistBioscience, HardwareProfile::Idt, HardwareProfile::ArrayLowFidelity].map(digest);
+    assert_eq!(given.map(|d| format!("{d:016x}")), ["326b644f4d0282d8", "b918c2d121f237e0", "ad315c7f5679bc70", "efca843b2b0c6ffe", "6cfc777f3dab291e"]);
 }

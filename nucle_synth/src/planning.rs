@@ -43,12 +43,10 @@ pub fn unread_share(config: &SimulationConfig, strands: &[DnaStrand], usable: im
     let mut probe = config.clone();
     probe.seed = config.seed ^ 0x9E37_79B9_7F4A_7C15;
     let result = NoiseEngine::new(probe).simulate(&StrandCollection::from_strands(strands.to_vec(), 0));
-    let coverage = u64::from(config.coverage_depth.max(1));
     let mut read = vec![false; strands.len()];
     for s in result.pool.strands.iter().filter(|s| s.is_intact && !s.is_truncated) {
-        let slot = (s.strand_id / coverage) as usize;
-        if slot < read.len() && !read[slot] && usable(&s.sequence) {
-            read[slot] = true;
+        if !read[s.source] && usable(&s.sequence) {
+            read[s.source] = true;
         }
     }
     read.iter().filter(|&&r| !r).count() as f64 / strands.len() as f64

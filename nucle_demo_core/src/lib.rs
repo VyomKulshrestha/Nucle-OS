@@ -14,6 +14,7 @@ use nucle_codec::ternary::{TernaryCodec, TernaryConfig};
 use nucle_codec::yinyang::{YinYangCodec, YinYangConfig};
 use nucle_ecc::pipeline::{consensus_then_rs_decode_with_retry, pack_bases, vote_groups_of_lengths, StrandLayout};
 use nucle_ecc::reed_solomon::{ReedSolomon, RsConfig};
+use nucle_synth::molecules::DEFAULT_COPIES;
 use nucle_synth::noise::{NoiseEngine, SimulationConfig, SimulationResult};
 use nucle_synth::profiles::HardwareProfile;
 use nucle_synth::strand::SynthStrand;
@@ -46,7 +47,9 @@ pub struct BenchmarkResponse {
     pub constraint_violations: usize,
     pub roundtrip_ok: bool,
     pub gc_distribution: Vec<usize>,
+    /// From [`DEFAULT_COPIES`] molecules of each strand, and from 10.
     pub recovery_probability: f64,
+    pub recovery_probability_at_10_copies: f64,
     pub estimated_cost_usd: f64,
 }
 
@@ -54,6 +57,7 @@ pub fn parse_hw_profile(profile: &str) -> Result<HardwareProfile, String> {
     match profile.to_lowercase().as_str() {
         "illumina" => Ok(HardwareProfile::Illumina),
         "nanopore" => Ok(HardwareProfile::OxfordNanopore),
+        "nanopore-sup" => Ok(HardwareProfile::OxfordNanoporeSup),
         "twist" => Ok(HardwareProfile::TwistBioscience),
         "idt" => Ok(HardwareProfile::Idt),
         "column-synthesis" => Ok(HardwareProfile::ColumnSynthesis),
@@ -70,7 +74,7 @@ pub fn profile_cost_per_base(profile: HardwareProfile) -> f64 {
     match profile {
         HardwareProfile::TwistBioscience => 0.00015,
         HardwareProfile::Illumina => 0.0001,
-        HardwareProfile::OxfordNanopore => 0.00005,
+        HardwareProfile::OxfordNanopore | HardwareProfile::OxfordNanoporeSup => 0.00005,
         HardwareProfile::Idt => 0.00012,
         HardwareProfile::ColumnSynthesis => 0.00008,
         HardwareProfile::Pristine => 0.00001,
@@ -110,17 +114,13 @@ fn parity_strands(data: &[DnaStrand], redundancy: usize) -> Result<Vec<DnaStrand
 /// behavior rather than a simplified one-shot read.
 const RECOVERY_COVERAGE_DEPTH: u32 = 10;
 
-/// Group a noise-simulation result's surviving reads by which pre-coverage
-/// logical strand each is a copy of (see `NoiseEngine::simulate`'s
-/// copy-major loop order: dividing the flat `strand_id` by coverage depth
-/// recovers the original index). Returns a dense `Vec` of length
-/// `input_count`; a logical position with zero surviving reads is an empty
+/// Group a noise-simulation result's reads by the strand each is of. Returns
+/// a dense `Vec` of length `input_count`; a strand without a read is an empty
 /// group, which Reed-Solomon treats as an erasure.
 fn grouped_reads(result: &SimulationResult, input_count: usize) -> Vec<Vec<DnaStrand>> {
-    let coverage = u64::from(RECOVERY_COVERAGE_DEPTH);
     let mut groups: Vec<Vec<DnaStrand>> = vec![Vec::new(); input_count];
     for s in result.pool.strands.iter().filter(|s| s.is_intact && !s.is_truncated) {
-        if let Some(group) = groups.get_mut((s.strand_id / coverage) as usize) {
+        if let Some(group) = groups.get_mut(s.source) {
             group.push(s.sequence.clone());
         }
     }
@@ -128,8 +128,8 @@ fn grouped_reads(result: &SimulationResult, input_count: usize) -> Vec<Vec<DnaSt
 }
 
 /// Monte-Carlo estimate of how often a file comes back: encoded, given
-/// Reed-Solomon parity, sent through the channel with
-/// `RECOVERY_COVERAGE_DEPTH` reads per strand, voted and
+/// Reed-Solomon parity, sent through the channel with `copies` molecules of
+/// each strand and `RECOVERY_COVERAGE_DEPTH` reads per strand, voted and
 /// corrected as `dna_read` does it. Parity rebuilds the strands nobody read
 /// and those the vote got wrong.
 pub fn estimate_recovery_probability(
@@ -137,6 +137,7 @@ pub fn estimate_recovery_probability(
     data: &[u8],
     profile: HardwareProfile,
     redundancy: usize,
+    copies: f64,
     trials: u64,
 ) -> f64 {
     if profile == HardwareProfile::Pristine {
@@ -161,7 +162,7 @@ pub fn estimate_recovery_probability(
 
     let mut successes = 0u64;
     for t in 0..trials {
-        let config = SimulationConfig::realistic(profile, RECOVERY_COVERAGE_DEPTH, 9000 + t);
+        let config = SimulationConfig::realistic(profile, RECOVERY_COVERAGE_DEPTH, 9000 + t).with_copies(copies);
         let sim = NoiseEngine::new(config).simulate(&collection);
         let groups = grouped_reads(&sim, strand_count);
         let (data_groups, parity_groups) = groups.split_at(encoded.strands.len());
@@ -186,7 +187,8 @@ pub fn run_benchmark(req: BenchmarkRequest) -> Result<BenchmarkResponse, String>
     }
 
     let bench = benchmark_codec(codec.as_ref(), data).map_err(|e| e.to_string())?;
-    let recovery_probability = estimate_recovery_probability(codec.as_ref(), data, profile, req.redundancy, 20);
+    let recovery = |copies| estimate_recovery_probability(codec.as_ref(), data, profile, req.redundancy, copies, 20);
+    let (recovery_probability, recovery_probability_at_10_copies) = (recovery(DEFAULT_COPIES), recovery(10.0));
 
     // Redundancy adds parity nucleotides on top of the data strands the
     // codec-only benchmark measured, so cost must account for them too.
@@ -208,6 +210,7 @@ pub fn run_benchmark(req: BenchmarkRequest) -> Result<BenchmarkResponse, String>
         roundtrip_ok: bench.roundtrip_ok,
         gc_distribution: bench.gc_distribution,
         recovery_probability,
+        recovery_probability_at_10_copies,
         estimated_cost_usd,
     })
 }
@@ -261,7 +264,9 @@ pub struct PipelineResponse {
     pub original_size: usize,
     /// Reads sequenced per strand.
     pub coverage: u32,
-    /// Share of all reads that survived.
+    /// Molecules of each strand taken from the tube, on average.
+    pub copies: f64,
+    /// Share of strands that were read at all.
     pub survival_rate: f64,
     /// Per-base error rate of the surviving reads.
     pub avg_error_rate: f64,
@@ -326,7 +331,7 @@ pub fn run_pipeline_demo(req: PipelineRequest) -> Result<PipelineResponse, Strin
     let survived = |x: &SynthStrand| x.is_intact && !x.is_truncated;
     let mut samples: Vec<Option<&SynthStrand>> = vec![None; all_strands.len()];
     for s in &sim_result.pool.strands {
-        if let Some(slot) = samples.get_mut((s.strand_id / u64::from(coverage)) as usize) {
+        if let Some(slot) = samples.get_mut(s.source) {
             if slot.is_none_or(|kept| !survived(kept) && survived(s)) {
                 *slot = Some(s);
             }
@@ -355,6 +360,7 @@ pub fn run_pipeline_demo(req: PipelineRequest) -> Result<PipelineResponse, Strin
         redundancy: req.redundancy,
         original_size: data.len(),
         coverage,
+        copies: sim_result.config.copies,
         survival_rate: sim_result.survival_rate(),
         avg_error_rate: sim_result.avg_error_rate(),
         consensus_exact: exact.iter().filter(|&&e| e).count(),
@@ -534,7 +540,7 @@ mod tests {
         let data = b"Consensus voting across simulated sequencing coverage \
             corrects substitution errors that Reed-Solomon alone cannot.";
 
-        let recovery = estimate_recovery_probability(codec.as_ref(), data, HardwareProfile::Illumina, 2, 3);
+        let recovery = estimate_recovery_probability(codec.as_ref(), data, HardwareProfile::Illumina, 2, DEFAULT_COPIES, 3);
         assert!(recovery > 0.5, "with real coverage + consensus + RS, recovery should be reliably high, got {recovery}");
     }
 
@@ -577,7 +583,9 @@ mod tests {
             assert!(result.recovery.success, "{profile}");
             assert_eq!(result.recovery.recovered_preview, "Hello NucleOS! DNA storage demo.");
             assert_eq!(result.coverage, 10);
-            assert!(result.strands.iter().all(|s| s.reads <= 10 && s.dropped == (s.reads == 0)));
+            assert!(result.strands.iter().all(|s| s.dropped == (s.reads == 0)));
+            // Ten is the average: strands get more reads or fewer.
+            assert!(result.strands.iter().any(|s| s.reads != 10));
             assert_eq!(result.consensus_exact, result.strands.iter().filter(|s| s.consensus_exact).count());
             // The same message and settings replay the same run.
             let again = run_pipeline_demo(request()).unwrap();

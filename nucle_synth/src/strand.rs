@@ -30,6 +30,11 @@ pub struct SynthStrand {
     /// Unique identifier for this strand in the pool.
     pub strand_id: u64,
 
+    /// The place, among the strands that went into the simulation, of the
+    /// one this is a read of. A sequencer does not say.
+    #[serde(default)]
+    pub source: usize,
+
     /// Whether this strand survived the full pipeline (not dropped).
     pub is_intact: bool,
 
@@ -64,6 +69,7 @@ impl SynthStrand {
             quality_scores: vec![40; len], // Q40 = very high quality
             coverage: 1,
             strand_id,
+            source: 0,
             is_intact: true,
             is_truncated: false,
             error_count: ErrorCounts::default(),
@@ -83,6 +89,7 @@ impl SynthStrand {
             quality_scores,
             coverage: 1,
             strand_id,
+            source: 0,
             is_intact: true,
             is_truncated: false,
             error_count: ErrorCounts::default(),

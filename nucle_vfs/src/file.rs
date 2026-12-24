@@ -13,9 +13,21 @@ use std::fmt;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SimulationAssumptions {
     pub seed: u64,
+    /// The channel's name ([`nucle_synth::noise::Channel::name`]).
+    #[serde(default = "channel_before_molecules")]
+    pub channel: String,
+    /// Reads per strand.
     pub coverage_depth: u32,
+    /// Molecules of each strand taken from the tube, on average. The
+    /// channel of older files has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copies: Option<f64>,
     pub synthesis_profile: String,
     pub sequencing_profile: String,
+}
+
+fn channel_before_molecules() -> String {
+    nucle_synth::noise::Channel::IndependentCopies.name().to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

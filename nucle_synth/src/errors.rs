@@ -125,12 +125,18 @@ pub struct MeasuredFeatures {
 }
 
 impl MeasuredFeatures {
-    fn ramp((start, end): (f64, f64), rel: f64) -> f64 {
+    pub(crate) fn ramp((start, end): (f64, f64), rel: f64) -> f64 {
         start + (end - start) * rel
     }
 
-    fn base_index(n: Nucleotide) -> usize {
+    pub(crate) fn base_index(n: Nucleotide) -> usize {
         Nucleotide::ALL.iter().position(|&b| b == n).unwrap_or(0)
+    }
+
+    /// The same with every substitution rate multiplied.
+    pub fn with_substitutions_times(mut self, factor: f64) -> Self {
+        self.substitution.iter_mut().flatten().for_each(|rate| *rate *= factor);
+        self
     }
 
     /// Mean per-base substitution probability across the four bases.
@@ -139,7 +145,7 @@ impl MeasuredFeatures {
     }
 
     /// For each position, the length of the homopolymer run containing it.
-    fn run_lengths(bases: &[Nucleotide]) -> Vec<usize> {
+    pub(crate) fn run_lengths(bases: &[Nucleotide]) -> Vec<usize> {
         let mut out = vec![1; bases.len()];
         let mut start = 0;
         for i in 1..=bases.len() {

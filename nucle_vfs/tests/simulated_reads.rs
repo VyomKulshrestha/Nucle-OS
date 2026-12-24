@@ -34,3 +34,17 @@ fn a_parity_strand_does_not_share_the_luck_of_a_data_strand() {
     assert!(of_data.iter().any(|&n| n < 10), "every strand has all its reads: {of_data:?}");
     assert_ne!(of_data, of_parity);
 }
+
+/// A file written through the channel says which one it was, and a manifest
+/// from before there were two says the older one.
+#[test]
+fn a_file_names_the_channel_it_went_through() {
+    let mut os = NucleOS::new(10).with_noise(SimulationConfig::realistic(HardwareProfile::Illumina, 10, 1).with_copies(50.0));
+    os.dna_write_with_codec("f", b"some bytes", 2, CodecKind::Ternary).unwrap();
+    let assumed = os.catalog.get_by_name("f").unwrap().manifest.as_ref().unwrap().simulation_assumptions.clone().unwrap();
+    assert_eq!((assumed.channel.as_str(), assumed.copies), ("molecules-1", Some(50.0)));
+
+    let older = r#"{"seed":42,"coverage_depth":10,"synthesis_profile":"Twist Bioscience","sequencing_profile":"Illumina"}"#;
+    let older: nucle_vfs::file::SimulationAssumptions = serde_json::from_str(older).unwrap();
+    assert_eq!((older.channel.as_str(), older.copies), ("independent-copies", None));
+}
