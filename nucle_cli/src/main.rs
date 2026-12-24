@@ -857,13 +857,13 @@ fn run() {
             cmd_pipeline(files, size, &profile, coverage, redundancy, cli.json)
         }
         Commands::Check { source, json } => cmd_check(&source, cli.json || json),
-        Commands::Explain { source } => cmd_explain(&source),
+        Commands::Explain { source } => cmd_explain(&source, cli.json),
         Commands::Fmt { source, check, write } => cmd_fmt(&source, check, write),
         Commands::Test { source, json } => cmd_test(&source, cli.json || json),
-        Commands::Run { source } => cmd_run(&source, cli.pool_dir.is_some().then_some(&pool)),
+        Commands::Run { source } => cmd_run(&source, cli.pool_dir.is_some().then_some(&pool), cli.json),
         Commands::Doc { source, output, force } => cmd_doc(&source, output.as_deref().map(|path| OutputFile::new(path, force))),
         Commands::New { name } => cmd_new(&name),
-        Commands::Plan { source } => cmd_plan(&source),
+        Commands::Plan { source } => cmd_plan(&source, cli.json),
         Commands::Packages => cmd_packages(),
         Commands::Package { action } => cmd_package(action, cli.json),
         Commands::Hardware { subcommand } => cmd_hardware(subcommand, &pool_dir, passphrase.as_deref(), cli.json),
@@ -1067,13 +1067,21 @@ fn change_pool<T>(pool: &PoolAt, failed: &str, nothing: &str, change: impl FnOnc
 
 /// The same for a command that may change nothing, and says so.
 fn change_pool_if<T>(pool: &PoolAt, failed: &str, nothing: &str, change: impl FnOnce(&mut NucleOS) -> Result<(T, bool), String>) -> T {
+    try_change_pool_if(pool, failed, nothing, change).unwrap_or_else(|why| {
+        eprintln!("{why}");
+        std::process::exit(1);
+    })
+}
+
+/// The same for a command that has more to say of a failure.
+fn try_change_pool_if<T>(pool: &PoolAt, failed: &str, nothing: &str, change: impl FnOnce(&mut NucleOS) -> Result<(T, bool), String>) -> Result<T, String> {
     note_unused_passphrase(pool.dir, pool.passphrase);
     let why = match nucle_vfs::update::update_if(*pool, change) {
         Ok(done) => {
             if let Some(notice) = done.recovery_notice {
                 eprintln!("Warning: {}", notice);
             }
-            return done.value;
+            return Ok(done.value);
         }
         Err(UpdateError::Open(e)) => format!("Failed to open pool at '{}': {}", pool.dir.display(), e),
         Err(UpdateError::Refused(e)) => format!("{failed}: {e}"),
@@ -1087,8 +1095,7 @@ fn change_pool_if<T>(pool: &PoolAt, failed: &str, nothing: &str, change: impl Fn
         ),
         Err(UpdateError::NotSaved(e)) => format!("{failed}: the pool could not be saved, so {nothing}: {e}"),
     };
-    eprintln!("{why}");
-    std::process::exit(1);
+    Err(why)
 }
 
 /// Saves what reading files found out about them, for `history` and `pool` to
@@ -2217,9 +2224,10 @@ fn cmd_check(source: &str, json: bool) {
     }
 }
 
-fn cmd_explain(source: &str) {
+fn cmd_explain(source: &str, json: bool) {
     let source_content = match std::fs::read_to_string(source) {
         Ok(content) => content,
+        Err(e) if json => did_not_compile(source, &nucle_lang::CompileError::Io { path: source.to_string(), source: e }, true),
         Err(e) => {
             eprintln!("Error reading file '{}': {}", source, e);
             std::process::exit(1);
@@ -2228,6 +2236,7 @@ fn cmd_explain(source: &str) {
 
     let tokens = match nucle_lang::lexer::Lexer::new(&source_content).tokenize() {
         Ok(t) => t,
+        Err(e) if json => did_not_compile(source, &e.into(), true),
         Err(e) => {
             eprintln!("Lex error: {}", e);
             std::process::exit(1);
@@ -2236,6 +2245,7 @@ fn cmd_explain(source: &str) {
 
     let program = match nucle_lang::parser::Parser::new(tokens).parse_program() {
         Ok(p) => p,
+        Err(e) if json => did_not_compile(source, &e.into(), true),
         Err(e) => {
             eprintln!("Parse error: {}", e);
             std::process::exit(1);
@@ -2245,6 +2255,34 @@ fn cmd_explain(source: &str) {
     let summary = nucle_lang::effects::effect_summary(&program);
     let mir_program = nucle_lang::middle::lower_program(&program);
     let notes = mir_program.notes;
+
+    if json {
+        let declarations: Vec<serde_json::Value> = summary
+            .declarations
+            .iter()
+            .map(|decl| {
+                let mut value = serde_json::to_value(decl).unwrap();
+                value["effects"] = decl.effects.kinds().map(|effect| effect.to_string()).collect::<Vec<_>>().into();
+                value
+            })
+            .collect();
+        // Effects are worked out for a program that `check` refuses too, but
+        // the value says that it does.
+        let diagnostics = diagnostics_of(source);
+        let ok = diagnostics.iter().all(|d| d.level != nucle_lang::DiagnosticLevel::Error);
+        let value = serde_json::json!({
+            "ok": ok,
+            "language": nucle_lang::LANGUAGE_VERSION,
+            "diagnostics": diagnostics,
+            "notes": notes,
+            "declarations": declarations,
+        });
+        println!("{}", serde_json::to_string_pretty(&value).unwrap());
+        if !ok {
+            std::process::exit(1);
+        }
+        return;
+    }
 
     let explanation = nucle_lang::diagnostics::generate_explanation(&notes, &summary);
     println!("{}", explanation);
@@ -2318,8 +2356,19 @@ fn cmd_fmt(source: &str, check: bool, write: bool) {
 }
 
 fn cmd_test(source: &str, json: bool) {
+    // As `compile_errors`, where those of the checker are.
+    let wrong = |error: nucle_lang::CompileError| -> ! {
+        let mut errors = serde_json::to_value(diagnostics_of(source)).unwrap();
+        if errors.as_array().is_some_and(|errors| errors.is_empty()) {
+            errors = serde_json::json!([{ "level": "error", "message": error.to_string() }]);
+        }
+        let value = serde_json::json!({ "ok": false, "language": nucle_lang::LANGUAGE_VERSION, "compile_errors": errors, "results": [] });
+        println!("{}", serde_json::to_string_pretty(&value).unwrap());
+        std::process::exit(1);
+    };
     let source_content = match std::fs::read_to_string(source) {
         Ok(content) => content,
+        Err(e) if json => wrong(nucle_lang::CompileError::Io { path: source.to_string(), source: e }),
         Err(e) => {
             eprintln!("Error reading file '{}': {}", source, e);
             std::process::exit(1);
@@ -2328,6 +2377,7 @@ fn cmd_test(source: &str, json: bool) {
 
     let tokens = match nucle_lang::Lexer::new(&source_content).tokenize() {
         Ok(t) => t,
+        Err(e) if json => wrong(e.into()),
         Err(e) => {
             eprintln!("Lex error: {}", e);
             std::process::exit(1);
@@ -2335,6 +2385,7 @@ fn cmd_test(source: &str, json: bool) {
     };
     let program = match nucle_lang::Parser::new(tokens).parse_program() {
         Ok(p) => p,
+        Err(e) if json => wrong(e.into()),
         Err(e) => {
             eprintln!("Parse error: {}", e);
             std::process::exit(1);
@@ -2347,6 +2398,7 @@ fn cmd_test(source: &str, json: bool) {
     if json {
         let json_report = serde_json::json!({
             "ok": report.all_passed(),
+            "language": nucle_lang::LANGUAGE_VERSION,
             "compile_errors": report.compile_errors,
             "results": report.results.iter().map(|r| serde_json::json!({
                 "name": r.name,
@@ -2409,16 +2461,42 @@ fn cmd_test(source: &str, json: bool) {
 }
 
 /// Runs a program on `pool` and saves that as one change, or in memory.
-fn cmd_run(source: &str, pool: Option<&PoolAt>) {
+fn cmd_run(source: &str, pool: Option<&PoolAt>, json: bool) {
     warn_on_lock_mismatch(source);
-    let failed = |e: String| -> ! {
-        eprintln!("NucleScript failed: {e}");
+    let run = nucle_lang::load_source_file(source).unwrap_or_else(|e| did_not_compile(source, &e, json));
+    // The line of the statement that failed, which is all a message lacks.
+    let failed_at = std::cell::Cell::new(None);
+    let run = |os: &mut NucleOS| {
+        run(os).map_err(|e| {
+            let message = if let nucle_lang::CompileError::Execution(message) = e { message } else { e.to_string() };
+            failed_at.set(nucle_lang::take_run_trace().failed_at.map(|span| span.line));
+            message
+        })
+    };
+    let at_line = |message: &str| failed_at.get().map_or_else(|| message.to_string(), |line| format!("line {line}: {message}"));
+    let stop = |message: &str, text: String| -> ! {
+        if json {
+            let value = serde_json::json!({
+                "ok": false,
+                "language": nucle_lang::LANGUAGE_VERSION,
+                "diagnostics": diagnostics_of(source),
+                "error": { "message": message, "line": failed_at.get() },
+                "pool_dir": pool.map(|pool| pool.dir),
+                "saved": false,
+            });
+            println!("{}", serde_json::to_string_pretty(&value).unwrap());
+        } else {
+            eprintln!("{text}");
+        }
         std::process::exit(1);
     };
-    let run = nucle_lang::load_source_file(source).unwrap_or_else(|e| failed(e.to_string()));
     let Some(pool) = pool else {
         let mut os = NucleOS::new(MAX_FILES);
-        println!("{}", run(&mut os).unwrap_or_else(|e| failed(e.to_string())));
+        let report = run(&mut os).unwrap_or_else(|e| stop(&e, format!("NucleScript failed: {}", at_line(&e))));
+        if json {
+            return print_run(&report, None, os.catalog.len());
+        }
+        println!("{report}");
         if !os.catalog.is_empty() {
             println!(
                 "The pools of this run were in memory only, and the {} file(s) in them are gone. `nucle --pool-dir DIR run {source}` keeps them.",
@@ -2427,20 +2505,74 @@ fn cmd_run(source: &str, pool: Option<&PoolAt>) {
         }
         return;
     };
-    let report = change_pool_if(pool, "NucleScript failed", "nothing the program did was saved", |os| {
+    let failure = std::cell::RefCell::new(None);
+    let report = try_change_pool_if(pool, "NucleScript failed", "nothing the program did was saved", |os| {
         run(os)
             .map(|report| {
                 let changed = report.changed;
                 (report, changed)
             })
-            .map_err(|e| format!("{e}\nNothing the program did was saved: the pool at '{}' is as it was before the run.", pool.dir.display()))
+            .map_err(|e| {
+                let text = format!("{}\nNothing the program did was saved: the pool at '{}' is as it was before the run.", at_line(&e), pool.dir.display());
+                *failure.borrow_mut() = Some(e);
+                text
+            })
+    })
+    .unwrap_or_else(|text| {
+        let message = failure.take().unwrap_or_else(|| text.clone());
+        stop(&message, text)
     });
+    if json {
+        return print_run(&report, Some(pool.dir), 0);
+    }
     println!("{report}");
     if report.changed {
         println!("What this run did is saved in the pool at '{}'.", pool.dir.display());
     } else {
         println!("This run changed nothing in the pool at '{}'.", pool.dir.display());
     }
+}
+
+/// A run that finished, for `--json`. `lost` files were in memory only.
+fn print_run(report: &nucle_lang::ExecutionReport, pool_dir: Option<&std::path::Path>, lost: usize) {
+    let value = serde_json::json!({
+        "ok": true,
+        "language": nucle_lang::LANGUAGE_VERSION,
+        "diagnostics": report.type_report.diagnostics,
+        "steps": report.steps,
+        "simulated": report.simulated,
+        "pool": report.pool_status,
+        "pool_dir": pool_dir,
+        "saved": pool_dir.is_some() && report.changed,
+        "files_in_memory_only": lost,
+    });
+    println!("{}", serde_json::to_string_pretty(&value).unwrap());
+}
+
+/// What `nucle check` says of a source file.
+fn diagnostics_of(source: &str) -> Vec<nucle_lang::Diagnostic> {
+    nucle_lang::check_source_file(source).map_or_else(|_| Vec::new(), |report| report.diagnostics)
+}
+
+/// Says why `source` cannot be run, planned or explained, and exits.
+fn did_not_compile(source: &str, error: &nucle_lang::CompileError, json: bool) -> ! {
+    if json {
+        let message = match error {
+            // They are the diagnostics.
+            nucle_lang::CompileError::Type(_) => "type check failed".to_string(),
+            _ => error.to_string(),
+        };
+        let value = serde_json::json!({
+            "ok": false,
+            "language": nucle_lang::LANGUAGE_VERSION,
+            "diagnostics": diagnostics_of(source),
+            "error": { "message": message, "line": null },
+        });
+        println!("{}", serde_json::to_string_pretty(&value).unwrap());
+    } else {
+        eprintln!("NucleScript failed: {error}");
+    }
+    std::process::exit(1);
 }
 
 fn cmd_doc(source: &str, output: Option<OutputFile>) {
@@ -2547,21 +2679,38 @@ package install <name>` -- see the main NucleOS repository's
     println!("  nucle run main.nsl");
 }
 
-fn cmd_plan(source: &str) {
+fn cmd_plan(source: &str, json: bool) {
     let text = match fs::read_to_string(source) {
         Ok(text) => text,
+        Err(e) if json => did_not_compile(source, &nucle_lang::CompileError::Io { path: source.to_string(), source: e }, true),
         Err(e) => {
             eprintln!("Error reading '{}': {}", source, e);
             std::process::exit(1);
         }
     };
-    match nucle_lang::compile_for_simulation(&text) {
-        Ok(plan) => println!("{}", plan),
-        Err(e) => {
-            eprintln!("NucleScript failed: {}", e);
-            std::process::exit(1);
-        }
+    let plan = nucle_lang::compile_for_simulation(&text).unwrap_or_else(|e| did_not_compile(source, &e, json));
+    if !json {
+        println!("{plan}");
+        return;
     }
+    let steps: Vec<serde_json::Value> = plan
+        .steps
+        .iter()
+        .map(|step| {
+            let mut value = serde_json::to_value(step.operation()).unwrap();
+            // What the step hangs on, in the words of the text form.
+            value["when"] = step.conditions().iter().map(|when| when.to_string()).collect::<Vec<_>>().into();
+            value
+        })
+        .collect();
+    let value = serde_json::json!({
+        "ok": true,
+        "language": nucle_lang::LANGUAGE_VERSION,
+        "diagnostics": plan.type_report.diagnostics,
+        "notes": plan.optimiser_notes,
+        "steps": steps,
+    });
+    println!("{}", serde_json::to_string_pretty(&value).unwrap());
 }
 
 fn cmd_packages() {

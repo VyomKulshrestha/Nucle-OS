@@ -104,7 +104,8 @@ fn run_one_test(test: &TestDecl, at: usize, program: &Program, report: &TypeRepo
 
     let mut os = NucleOS::new(100);
     if let Err(err) = crate::codegen::execute_test(&mut os, program, at, base_dir) {
-        failures.push(TestFailure { message: err, span: test.span });
+        let span = crate::codegen::take_run_trace().failed_at.unwrap_or(test.span);
+        failures.push(TestFailure { message: err, span });
     }
 
     TestResult { name: test.name.clone(), span: test.span, passed: failures.is_empty(), failures }

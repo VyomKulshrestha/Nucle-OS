@@ -17,7 +17,8 @@ pub struct SimulationPlan {
     pub type_report: TypeReport,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(tag = "step", rename_all = "snake_case")]
 pub enum SimulationStep {
     Pool {
         name: String,
@@ -56,7 +57,8 @@ pub enum SimulationStep {
 }
 
 /// What a step hangs on.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum When {
     /// Whether the store or delete at `step` of the plan works.
     Operation { step: usize, operation: String, succeeds: bool },

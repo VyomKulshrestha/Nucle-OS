@@ -85,6 +85,9 @@ pub struct RunTrace {
     /// another enum with the name of the one in sight, if it did. The checker
     /// must have warned of it (`E-ENUM-NAME-CLASH`).
     pub wrong_enum: Option<(usize, String)>,
+    /// The statement that failed, if the run did: the one furthest in, in the
+    /// function or closure it is in.
+    pub failed_at: Option<Span>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1013,7 +1016,10 @@ fn call_user_function(
     // here, at the boundary, matching `typeck::TypeChecker::
     // check_function`'s doc comment for exactly this function.
     let returned = match outcome {
-        EvalOutcome::Err(msg) if matches!(func.return_type, TypeExpr::Result(_, _)) => EvalOutcome::Value(Value::Result(Err(msg))),
+        EvalOutcome::Err(msg) if matches!(func.return_type, TypeExpr::Result(_, _)) => {
+            caught();
+            EvalOutcome::Value(Value::Result(Err(msg)))
+        }
         // Not reachable for a program that passed type-checking (`?` is
         // only valid inside a `Result`-returning function) -- passed
         // through as a genuine short-circuit rather than silently
@@ -1078,7 +1084,10 @@ fn call_closure(
     // Same tail-wrapping logic as `call_user_function`'s own boundary --
     // see its doc comment for the full rationale.
     let returned = match outcome {
-        EvalOutcome::Err(msg) if matches!(return_type, TypeExpr::Result(_, _)) => EvalOutcome::Value(Value::Result(Err(msg))),
+        EvalOutcome::Err(msg) if matches!(return_type, TypeExpr::Result(_, _)) => {
+            caught();
+            EvalOutcome::Value(Value::Result(Err(msg)))
+        }
         EvalOutcome::Err(msg) => EvalOutcome::Err(msg),
         EvalOutcome::Stop(msg) => EvalOutcome::Stop(msg),
         EvalOutcome::Value(_) if *return_type == TypeExpr::Void => EvalOutcome::Value(Value::Unit),
@@ -1138,8 +1147,36 @@ fn exec_retrieve(op: &RetrieveOp, env: &Names<Value>, os: &NucleOS, steps: &mut 
 ///
 /// Every declaration is named here, none left to a catch-all, so a new one
 /// cannot be skipped without anyone deciding that it should be.
+///
+/// Where it fails is kept for the message, unless something it called did and
+/// has said where.
 #[allow(clippy::too_many_arguments)]
 fn exec_declaration(
+    decl: &Declaration,
+    env: &mut Names<Value>,
+    funcs: &FunctionTable,
+    pools: &HashMap<String, PoolDecl>,
+    os: &mut NucleOS,
+    base_dir: &Path,
+    steps: &mut Vec<String>,
+) -> Result<Option<Value>, Failure> {
+    caught();
+    let outcome = exec_declaration_here(decl, env, funcs, pools, os, base_dir, steps);
+    if outcome.is_err() {
+        RUN_TRACE.with(|t| {
+            t.borrow_mut().failed_at.get_or_insert(decl.span());
+        });
+    }
+    outcome
+}
+
+/// Whatever has failed so far did not stop the run.
+fn caught() {
+    RUN_TRACE.with(|t| t.borrow_mut().failed_at = None);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_declaration_here(
     decl: &Declaration,
     env: &mut Names<Value>,
     funcs: &FunctionTable,
