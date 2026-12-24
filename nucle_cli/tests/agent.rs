@@ -200,6 +200,39 @@ fn a_delete_is_of_the_one_file_that_is_named_and_asks_first() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A sentence and a command mean the same file, however its path is written.
+#[test]
+fn a_file_is_found_by_any_spelling_of_its_path() {
+    let dir = scratch("spelling");
+    // Windows has one more.
+    let spellings: &[&str] = if cfg!(windows) { &["docs/plan.md", "./docs/plan.md", "docs//plan.md", "docs\\plan.md", ".\\docs\\plan.md"] } else { &["docs/plan.md", "./docs/plan.md", "docs//plan.md"] };
+    for (i, path) in spellings.iter().enumerate() {
+        std::fs::write(dir.join("docs/plan.md"), format!("plan {i}")).unwrap();
+        // One by a sentence, the next by a command.
+        if i % 2 == 0 { done(&dir, &["agent", &format!("store {path}")]) } else { done(&dir, &["store", path]) };
+        assert_eq!(pool(&dir), BTreeMap::from([("docs/plan.md".to_string(), (format!("plan {i}").into_bytes(), i + 1))]), "{path}");
+    }
+    let versions = spellings.len();
+    for (i, path) in spellings.iter().enumerate() {
+        let last = format!("plan {}", versions - 1);
+        assert!(done(&dir, &["agent", &format!("retrieve {path}")]).contains(&last), "{path}");
+        done(&dir, &["agent", &format!("retrieve \"{path}\" to copy{i}.md")]);
+        assert_eq!(std::fs::read_to_string(dir.join(format!("copy{i}.md"))).unwrap(), last);
+        done(&dir, &["agent", &format!("migrate {path} to {}", ["hedges", "ternary"][i % 2])]);
+        assert_eq!(pool(&dir)["docs/plan.md"].1, versions + i + 1, "{path}");
+    }
+    // A name that is given for the file is one of them as well.
+    done(&dir, &["agent", "store one.txt as ./docs//one.txt"]);
+    done(&dir, &["agent", "store the text \"new\" as docs/./one.txt"]);
+    assert_eq!(pool(&dir)["docs/one.txt"], (b"new".to_vec(), 2));
+    for (path, left) in [("./docs/one.txt", 1), (spellings[spellings.len() - 1], 0)] {
+        let says = done(&dir, &["agent", &format!("delete {path}"), "--confirm"]);
+        assert!(says.contains("'docs/"), "{says}");
+        assert_eq!(pool(&dir).len(), left);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The version from before stays, so nothing is asked.
 #[test]
 fn a_migration_is_to_all_that_the_sentence_names() {

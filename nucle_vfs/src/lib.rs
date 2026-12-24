@@ -12,6 +12,7 @@
 
 pub mod pool;
 pub mod pool_files;
+pub mod pool_name;
 pub mod file;
 pub mod catalog;
 pub mod syscall;

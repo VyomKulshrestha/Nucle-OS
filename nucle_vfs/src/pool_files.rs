@@ -5,7 +5,7 @@
 //! over `state.json.previous` is what the pool would fall back to.
 
 use crate::syscall::{LOCK_FILE_NAME, STATE_FILE_NAME};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Files a pool keeps itself in. The first three also come with a suffix, for
 /// the copy, the damaged one and unfinished saves.
@@ -25,16 +25,20 @@ pub fn is_pool_file(path: &Path) -> bool {
     own && is_pool
 }
 
-/// The name that a file on the disk is stored under.
+/// What a file on the disk is called when it is stored. A pool that has a file
+/// of this name keeps the next version under it, and otherwise the usual
+/// spelling is the name: [`crate::pool_name::find_or_new`] says which.
 ///
 /// A relative path (e.g. "docs/readme.txt") is its own name, giving the pool's
 /// flat namespace a directory-like structure: "docs/readme.txt" and
 /// "downloads/readme.txt" don't collide, and `nucle list docs/` finds the
-/// first alone. Of an absolute path it is the last part, since where the local
-/// file system keeps a file is not something a caller wants in the pool.
+/// first alone. Of a path from the root or a drive it is the last part, since
+/// where the local file system keeps a file is not something a caller wants in
+/// the pool.
 pub fn stored_name(path: &str) -> &str {
     let at = Path::new(path);
-    if at.is_absolute() { at.file_name().and_then(|name| name.to_str()).unwrap_or(path) } else { path }
+    let from_elsewhere = at.has_root() || matches!(at.components().next(), Some(Component::Prefix(_)));
+    at.file_name().and_then(|name| name.to_str()).filter(|_| from_elsewhere).unwrap_or(path)
 }
 
 /// The directory a file is or would be in, and its name there, with symbolic
@@ -46,4 +50,21 @@ fn resolve(path: &Path) -> Option<(PathBuf, String)> {
     });
     let full = full.ok()?;
     Some((full.parent()?.to_path_buf(), full.file_name()?.to_str()?.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stored_name;
+
+    #[test]
+    fn a_path_from_elsewhere_is_called_by_its_last_part() {
+        assert_eq!(stored_name("/srv/a.txt"), "a.txt");
+        assert_eq!(stored_name("../a.txt"), "../a.txt");
+        assert_eq!(stored_name("./docs/a.txt"), "./docs/a.txt");
+        if cfg!(windows) {
+            for path in ["C:\\data\\a.txt", "C:a.txt", "\\data\\a.txt", "\\\\server\\share\\a.txt"] {
+                assert_eq!(stored_name(path), "a.txt", "{path}");
+            }
+        }
+    }
 }

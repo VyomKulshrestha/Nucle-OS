@@ -129,3 +129,164 @@ fn list_with_no_prefix_shows_everything() {
     let _ = std::fs::remove_dir_all(&pool_dir);
     let _ = std::fs::remove_dir_all(&src_dir);
 }
+
+/// A pool directory and a folder with `sub/a.txt` in it, to run `nucle` in.
+struct Place {
+    dir: PathBuf,
+}
+
+impl Place {
+    fn new(name: &str) -> Self {
+        let dir = scratch_dir(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        Self { dir }
+    }
+
+    fn write(&self, content: &str) {
+        std::fs::write(self.dir.join("sub").join("a.txt"), content).unwrap();
+    }
+
+    /// What it printed, and what it said besides.
+    fn run(&self, args: &[&str]) -> (String, String) {
+        let out = Command::new(nucle_cli_bin()).current_dir(&self.dir).args(["--pool-dir", "pool"]).args(args).output().unwrap();
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
+        (text(&out.stdout), text(&out.stderr))
+    }
+
+    fn names(&self) -> Vec<String> {
+        let files: serde_json::Value = serde_json::from_str(&self.run(&["--json", "list"]).0).unwrap();
+        files.as_array().unwrap().iter().map(|file| file["filename"].as_str().unwrap().to_string()).collect()
+    }
+
+    /// Gives the files other names in the pool, as an older release did.
+    fn rename_in_the_state(&self, renames: &[(&str, &str)]) {
+        let path = self.dir.join("pool").join("state.json");
+        let mut state = std::fs::read_to_string(&path).unwrap();
+        for (from, to) in renames {
+            let (from, to) = (serde_json::to_string(from).unwrap(), serde_json::to_string(to).unwrap());
+            assert!(state.contains(&from), "{from}");
+            state = state.replace(&from, &to);
+        }
+        // Without the checksum, as releases up to v0.1.97 saved it.
+        let unsealed: String = state.lines().filter(|line| !line.trim_start().starts_with("\"sha256\"")).collect::<Vec<_>>().join("\n");
+        std::fs::write(&path, unsealed).unwrap();
+    }
+}
+
+/// `./sub/a.txt` was a file of its own beside `sub/a.txt`, and one that
+/// `restore` would not write.
+#[test]
+fn one_path_written_in_two_ways_is_one_file() {
+    let place = Place::new("dots");
+    for (i, path) in ["sub/a.txt", "./sub/a.txt", "sub//a.txt", "sub/./a.txt", "sub/../sub/a.txt"].iter().enumerate() {
+        place.write(&format!("content {i}"));
+        place.run(&["store", path]);
+        assert_eq!(place.names(), ["sub/a.txt"], "{path}");
+        assert_eq!(place.run(&["retrieve", "sub/a.txt"]).0, format!("content {i}"));
+    }
+    assert_eq!(place.run(&["retrieve", "./sub/a.txt", "--version", "2"]).0, "content 1");
+    // A pool that has the file under the other spelling goes on with that.
+    place.rename_in_the_state(&[("sub/a.txt", "./sub/a.txt")]);
+    assert_eq!(place.run(&["retrieve", "sub/a.txt"]).0, "content 4");
+    place.write("content 5");
+    place.run(&["store", "sub/a.txt"]);
+    assert_eq!(place.names(), ["./sub/a.txt"]);
+    assert_eq!(place.run(&["retrieve", "./sub/a.txt"]).0, "content 5");
+    let _ = std::fs::remove_dir_all(&place.dir);
+}
+
+/// Two files that an older release kept under two spellings of one path. `store`
+/// under the one wrote a version of the other, and `retrieve` of it gave what was
+/// there before. The exact name comes first in every command.
+#[test]
+fn a_name_that_is_there_exactly_is_the_one_that_is_meant() {
+    let place = Place::new("exact");
+    for (content, name) in [("one", "other.txt"), ("two", "sub/a.txt")] {
+        place.write(content);
+        place.run(&["store", "sub/a.txt"]);
+        place.run(&["rename", "sub/a.txt", name]);
+    }
+    let odd = if cfg!(windows) { "sub\\a.txt" } else { "./sub/a.txt" };
+    place.rename_in_the_state(&[("other.txt", odd)]);
+    let content = |name: &str| place.run(&["retrieve", name]).0;
+    let versions = |name: &str| place.run(&["--json", "history", name]).0.matches("\"version\"").count();
+    assert_eq!((content(odd), content("sub/a.txt")), ("one".to_string(), "two".to_string()));
+
+    for (i, store) in [&["store", odd][..], &["agent", "store", odd], &["agent", &format!("store {odd} as {odd}")]].iter().enumerate() {
+        let new = format!("newer {i}");
+        place.write(&new);
+        place.run(store);
+        assert_eq!((content(odd), content("sub/a.txt")), (new.clone(), "two".to_string()), "{store:?}");
+        assert!(place.run(&["agent", "retrieve", odd]).0.contains(&new), "{store:?}");
+        assert_eq!((versions(odd), versions("sub/a.txt")), (i + 2, 1), "{store:?}");
+    }
+    place.run(&["migrate", odd, "--codec", "hedges"]);
+    place.run(&["agent", &format!("migrate {odd} to yin-yang")]);
+    assert_eq!((versions(odd), versions("sub/a.txt")), (6, 1));
+    place.write("three");
+    place.run(&["store", "sub/a.txt"]);
+    // Neither is there by this one, so it is the usual spelling.
+    assert_eq!((content(odd), content("sub/a.txt"), content("sub//a.txt")), ("newer 2".to_string(), "three".to_string(), "three".to_string()));
+    place.run(&["delete", odd, "--confirm"]);
+    assert_eq!(place.names(), ["sub/a.txt"]);
+    let _ = std::fs::remove_dir_all(&place.dir);
+}
+
+/// Windows takes both separators, so `store sub\a.txt` and `store sub/a.txt`
+/// are of one file. They were two in the pool, and `retrieve` of the one gave
+/// what had been stored before the other.
+#[cfg(windows)]
+#[test]
+fn both_separators_are_one_name_on_windows() {
+    let place = Place::new("separators");
+    place.write("older");
+    place.run(&["store", "sub\\a.txt"]);
+    place.write("newer");
+    place.run(&["store", "sub/a.txt"]);
+    assert_eq!(place.names(), ["sub/a.txt"]);
+    for name in ["sub\\a.txt", "sub/a.txt", ".\\sub\\a.txt"] {
+        assert_eq!(place.run(&["retrieve", name]).0, "newer", "{name}");
+        assert!(place.run(&["history", name]).0.contains('2'), "{name}");
+    }
+    assert!(place.run(&["list", "sub\\"]).0.contains("sub/a.txt"));
+    place.run(&["migrate", "sub\\a.txt", "--codec", "hedges"]);
+    place.run(&["rename", "sub\\a.txt", "other\\b.txt"]);
+    assert_eq!(place.names(), ["other/b.txt"]);
+    place.run(&["delete", "other\\b.txt", "--confirm"]);
+    assert!(place.names().is_empty());
+    let _ = std::fs::remove_dir_all(&place.dir);
+}
+
+/// The pools older releases made on Windows stay readable, also one that has a
+/// file under each spelling.
+#[cfg(windows)]
+#[test]
+fn a_pool_with_backslashes_in_its_names_is_read_and_written() {
+    let place = Place::new("backslashes");
+    place.write("first");
+    place.run(&["store", "sub/a.txt"]);
+    place.rename_in_the_state(&[("sub/a.txt", "sub\\a.txt")]);
+    for name in ["sub\\a.txt", "sub/a.txt"] {
+        assert_eq!(place.run(&["retrieve", name]).0, "first", "{name}");
+    }
+    assert!(place.run(&["list", "sub/"]).0.contains("sub\\a.txt"));
+    place.write("second");
+    place.run(&["store", "sub/a.txt"]);
+    assert_eq!(place.names(), ["sub\\a.txt"]);
+    assert_eq!(place.run(&["retrieve", "sub/a.txt"]).0, "second");
+
+    // Two files that one path means: each is the one it is called, and the
+    // other is named.
+    place.write("third");
+    std::fs::copy(place.dir.join("sub").join("a.txt"), place.dir.join("sub").join("c.txt")).unwrap();
+    place.run(&["store", "sub/c.txt"]);
+    place.rename_in_the_state(&[("sub/c.txt", "sub/a.txt")]);
+    for (name, content, other) in [("sub\\a.txt", "second", "sub/a.txt"), ("sub/a.txt", "third", "sub\\a.txt")] {
+        let (printed, said) = place.run(&["retrieve", name]);
+        assert_eq!(printed, content, "{name}");
+        assert!(said.contains(&format!("'{other}'")), "{said}");
+    }
+    let _ = std::fs::remove_dir_all(&place.dir);
+}

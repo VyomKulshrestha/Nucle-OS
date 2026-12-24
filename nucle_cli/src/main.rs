@@ -20,6 +20,7 @@ mod tube;
 
 use clap::{Parser, Subcommand};
 use nucle_hardware::JobHandle;
+use nucle_vfs::pool_name;
 use nucle_vfs::syscall::NucleOS;
 use nucle_agent::tools;
 use nucle_codec::base::DnaCodec;
@@ -1068,6 +1069,16 @@ fn note_unused_passphrase(pool_dir: &std::path::Path, passphrase: Option<&str>) 
     }
 }
 
+/// The name that the pool has a file under which is called `given` here, or
+/// will have. A second one under another spelling of it is mentioned.
+fn stored_as(os: &NucleOS, given: &str) -> String {
+    let found = pool_name::find_or_new(&os.catalog, given);
+    if let Some(note) = found.note() {
+        eprintln!("Note: {note}.");
+    }
+    found.name
+}
+
 /// Opens the pool, changes it and saves it, while no other process can (see
 /// `nucle_vfs::update`). If any of that fails it prints why, and that
 /// `nothing` was done, and exits: `failed` is what the message starts with.
@@ -1162,10 +1173,11 @@ fn cmd_store(
     let redundancy = redundancy.or(plan.map(|plan| plan.parity)).unwrap_or(2);
 
     let (result, status, outside) = change_pool(pool, "Store failed", "nothing was stored", |os| {
-        let result = os.dna_write_with_codec(filename, &data, redundancy, codec_kind)?;
-        Ok((result, os.dna_stat(), os.strands_outside_practice(filename)))
+        let filename = stored_as(os, filename);
+        let result = os.dna_write_with_codec(&filename, &data, redundancy, codec_kind)?;
+        Ok((result, os.dna_stat(), os.strands_outside_practice(&filename)))
     });
-    note_strands_outside_practice(filename, &outside);
+    note_strands_outside_practice(&result.filename, &outside);
     if json {
         let mut value = serde_json::to_value(&result).unwrap();
         if let Some(plan) = plan {
@@ -1190,6 +1202,7 @@ fn cmd_retrieve(name: &str, version: Option<u32>, to: Option<OutputFile>, pool: 
         to.check().unwrap_or_else(|e| failed(e));
     }
     let mut os = open_pool(pool.dir, pool.passphrase);
+    let name = &stored_as(&os, name);
     let result = match version {
         Some(version) => os.dna_read_version(name, version),
         None => os.dna_read(name),
@@ -1272,6 +1285,7 @@ fn print_retrieved(data: &[u8]) {
 
 fn cmd_history(name: &str, pool_dir: &std::path::Path, passphrase: Option<&str>, json: bool) {
     let os = open_pool(pool_dir, passphrase);
+    let name = &stored_as(&os, name);
     let versions = os.dna_history(name);
     if versions.is_empty() {
         eprintln!("History failed: file '{}' not found", name);
@@ -1298,7 +1312,11 @@ fn cmd_history(name: &str, pool_dir: &std::path::Path, passphrase: Option<&str>,
 }
 
 fn cmd_rename(old_name: &str, new_name: &str, pool: &PoolAt, json: bool) {
-    let result = change_pool(pool, "Rename failed", "nothing was renamed", |os| os.dna_rename(old_name, new_name));
+    let result = change_pool(pool, "Rename failed", "nothing was renamed", |os| {
+        let old_name = stored_as(os, old_name);
+        let new_name = pool_name::for_rename(&os.catalog, &old_name, new_name)?;
+        os.dna_rename(&old_name, &new_name)
+    });
     if json {
         println!("{}", serde_json::to_string_pretty(&result).unwrap());
     } else {
@@ -1318,7 +1336,10 @@ fn cmd_delete(name: &str, confirm: bool, pool: &PoolAt, json: bool) {
         std::process::exit(1);
     }
 
-    let result = change_pool(pool, "Delete failed", "nothing was deleted", |os| os.dna_delete(name));
+    let result = change_pool(pool, "Delete failed", "nothing was deleted", |os| {
+        let name = stored_as(os, name);
+        os.dna_delete(&name)
+    });
     if json {
         println!("{}", serde_json::to_string_pretty(&result).unwrap());
     } else {
@@ -1349,25 +1370,27 @@ fn cmd_migrate(
     pool: &PoolAt,
     json: bool,
 ) {
-    let (manifest, plan, outside) = change_pool(pool, "Migration failed", "nothing was migrated", |os| {
+    let (name, manifest, plan, outside) = change_pool(pool, "Migration failed", "nothing was migrated", |os| {
+        let name = stored_as(os, name);
         // Plan from the file's own bytes under the codec it will be written
         // with: the new one if given, else the one it has now.
         let plan = match channel {
             Some(channel) => {
-                let current = os.catalog.get_by_name(name).map(|file| file.codec.clone()).ok_or_else(|| format!("file '{name}' not found"))?;
+                let current = os.catalog.get_by_name(&name).map(|file| file.codec.clone()).ok_or_else(|| format!("file '{name}' not found"))?;
                 let codec_name = codec.unwrap_or(&current);
                 let codec_kind = nucle_vfs::syscall::CodecKind::from_codec_name(codec_name)
                     .ok_or_else(|| format!("unknown codec '{codec_name}'; expected {}", nucle_vfs::syscall::CODECS))?;
-                let data = os.dna_read(name)?;
+                let data = os.dna_read(&name)?;
                 Some(channel.plan(&data, codec_kind, codec_name, redundancy))
             }
             None => None,
         };
         let redundancy = redundancy.or(plan.map(|plan| plan.parity));
-        let manifest = nucle_vfs::migrate::migrate_object(os, name, redundancy, codec)?;
-        Ok((manifest, plan, os.strands_outside_practice(name)))
+        let manifest = nucle_vfs::migrate::migrate_object(os, &name, redundancy, codec)?;
+        let outside = os.strands_outside_practice(&name);
+        Ok((name, manifest, plan, outside))
     });
-    note_strands_outside_practice(name, &outside);
+    note_strands_outside_practice(&name, &outside);
     if json {
         let mut value = serde_json::to_value(&manifest).unwrap();
         if let Some(plan) = plan {
@@ -1387,13 +1410,16 @@ fn cmd_migrate(
 }
 
 fn cmd_extend_fountain(name: &str, droplets: usize, pool: &PoolAt, json: bool) {
-    let result = change_pool(pool, "Fountain extension failed", "nothing was added", |os| os.dna_extend_fountain(name, droplets));
+    let result = change_pool(pool, "Fountain extension failed", "nothing was added", |os| {
+        let name = stored_as(os, name);
+        os.dna_extend_fountain(&name, droplets)
+    });
     if json {
         println!("{}", serde_json::to_string_pretty(&result).unwrap());
     } else {
         println!(
             "Extended '{}' to version {} with {} Fountain droplets.",
-            name, result.version, result.data_strand_count
+            result.filename, result.version, result.data_strand_count
         );
     }
 }
@@ -1427,7 +1453,8 @@ fn cmd_pool(pool_dir: &std::path::Path, passphrase: Option<&str>, json: bool) {
 
 fn cmd_list(prefix: &str, pool_dir: &std::path::Path, passphrase: Option<&str>, json: bool) {
     let os = open_pool(pool_dir, passphrase);
-    let files = os.dna_list(prefix);
+    let named: std::collections::HashSet<String> = pool_name::under(&os.catalog, prefix).into_iter().collect();
+    let files: Vec<_> = os.dna_list("").into_iter().filter(|file| named.contains(&file.filename)).collect();
     if json {
         println!("{}", serde_json::to_string_pretty(&files).unwrap());
     } else if files.is_empty() {
@@ -1585,7 +1612,7 @@ fn cmd_decrypt_pool(pool: &PoolAt, json: bool) {
 
 fn cmd_scan(prefix: &str, pool: &PoolAt, json: bool) {
     let mut os = open_pool(pool.dir, pool.passphrase);
-    let report = os.dna_scan(prefix);
+    let report = os.dna_scan_files(&pool_name::under(&os.catalog, prefix));
     if json {
         println!("{}", serde_json::to_string_pretty(&report).unwrap());
     } else {

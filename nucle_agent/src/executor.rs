@@ -15,6 +15,7 @@ use crate::tools::{tools_help, ToolName, ToolCall, ToolResult};
 use crate::planner::{Plan, Planner};
 use nucle_vfs::migrate::SUPPORTED_CODECS;
 use nucle_vfs::pool_files::is_pool_file;
+use nucle_vfs::pool_name::find_or_new;
 use nucle_vfs::syscall::{CodecKind, NucleOS};
 use std::fmt;
 use std::io::Write;
@@ -164,8 +165,20 @@ impl Executor {
         }
     }
 
-    /// Execute a single tool call.
+    /// Execute a single tool call. The stored file it names is the one the pool
+    /// has under any spelling of its path, as for the commands.
     fn execute_tool(os: &mut NucleOS, call: &ToolCall, files: &dyn Files) -> ToolResult {
+        let Some(found) = call.get_arg("filename").map(|name| find_or_new(&os.catalog, name)) else { return Self::execute_named(os, call, files) };
+        let mut call = call.clone();
+        call.args.iter_mut().filter(|(name, _)| name.as_str() == "filename").for_each(|(_, value)| value.clone_from(&found.name));
+        let mut result = Self::execute_named(os, &call, files);
+        if let Some(note) = found.note() {
+            result.message += &format!(" ({note})");
+        }
+        result
+    }
+
+    fn execute_named(os: &mut NucleOS, call: &ToolCall, files: &dyn Files) -> ToolResult {
         match call.tool {
             ToolName::StoreFile => Self::exec_store(os, call, files),
             ToolName::RetrieveFile => Self::exec_retrieve(os, call, files),

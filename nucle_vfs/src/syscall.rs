@@ -1928,11 +1928,15 @@ impl NucleOS {
     /// pipeline.
     pub fn dna_scan(&mut self, prefix: &str) -> crate::scan::ScanReport {
         let filenames: Vec<String> = self.catalog.list_prefixed(prefix).iter().map(|f| f.filename.clone()).collect();
+        self.dna_scan_files(&filenames)
+    }
 
+    /// [`Self::dna_scan`] of the files with these names.
+    pub fn dna_scan_files(&mut self, filenames: &[String]) -> crate::scan::ScanReport {
         let mut results = Vec::with_capacity(filenames.len());
         let mut healthy = 0usize;
 
-        for filename in &filenames {
+        for filename in filenames {
             let Some((file_id, expected_strands)) = self.catalog.get_by_name(filename)
                 .map(|f| (f.file_id.clone(), f.total_strands()))
             else {

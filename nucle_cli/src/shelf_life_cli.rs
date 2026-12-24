@@ -38,7 +38,7 @@ pub fn cmd_shelf_life(args: ShelfLifeArgs, pool_dir: &std::path::Path, passphras
     let (data, parity, length, source) = match &args.stored {
         Some(name) => {
             let os = crate::open_pool(pool_dir, passphrase);
-            let Some(file) = os.catalog.get_by_name(name) else {
+            let Some(file) = os.catalog.get_by_name(&crate::stored_as(&os, name)) else {
                 eprintln!("No stored file named '{}' in {}", name, pool_dir.display());
                 std::process::exit(1);
             };

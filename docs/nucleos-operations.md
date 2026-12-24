@@ -217,6 +217,14 @@ nucle rename report.bin archive/2026/report.bin
 nucle delete archive/2026/report.bin --confirm
 ```
 
+`store` keeps a file under the path it is given, or under the last part of an
+absolute one. `./docs/a.txt` and `docs//a.txt` are `docs/a.txt`, and so is
+`docs\a.txt` on Windows, for every command that takes a name and in a sentence for
+`nucle agent`. Older releases kept a path as it was typed. Such a file is found by any spelling of its path and keeps
+its name; if a pool has two that differ in the spelling only, each is found by its
+own, with a note about the other, and `rename` tells them apart. Upper and lower
+case are two names on every system.
+
 Rename is metadata-only and moves the complete version chain; archive IDs,
 primers, and DNA strands do not change. Rename refuses collisions. Delete
 requires `--confirm` and removes the current record plus every historical
