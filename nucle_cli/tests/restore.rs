@@ -180,3 +180,72 @@ fn restore_leaves_files_that_are_there_unless_told_to_replace_them() {
     assert!(ok, "{json}");
     assert_eq!(std::fs::read_to_string(out.join("a.txt")).unwrap(), "a.txt");
 }
+
+/// [`exported`] for names that no file here may be able to have: each file is
+/// stored under one that it can, and renamed in the pool.
+fn exported_as(dir: &Path, names: &[&str]) -> PathBuf {
+    let run = |args: &[&str]| {
+        let out = nucle().current_dir(dir).args(["--pool-dir", "pool"]).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    for name in names {
+        std::fs::write(dir.join("stored"), name).unwrap();
+        run(&["store", "stored", "-c", "hedges", "-r", "2"]);
+        run(&["rename", "stored", name]);
+    }
+    run(&["bootstrap", "export", "pool.fasta"]);
+    dir.join("pool.fasta")
+}
+
+/// The files under `dir`, whatever their names.
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let entries: Vec<PathBuf> = std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()).collect();
+    entries.into_iter().flat_map(|path| if path.is_dir() { files_under(&path) } else { vec![path] }).collect()
+}
+
+/// Windows takes `case.txt`, `CASE.TXT` and `case.txt.` for one file, has none
+/// called `NUL` or `q?.txt`, and hides what is written to `ab:cd`. With --force
+/// the second of two such names was written over the first and both were
+/// reported, and without it the second was not written at all.
+#[test]
+fn every_restored_file_has_a_file_of_its_own() {
+    let dir = scratch("own");
+    let names = [
+        "case.txt", "CASE.TXT", "Case.txt.", "dot.txt", "dot.txt.", "dot.txt ", "f", "F/inner.txt", "F/other.txt", "D/x.txt", "d", "NUL", "con.txt", "ab:cd", "a:b", "q?.txt", "...",
+        "caf\u{e9}.txt", "cafe\u{301}.txt", "CAF\u{c9}.TXT",
+    ];
+    let strands = exported_as(&dir, &names);
+    let out = dir.join("restored");
+    let all_there = |more: &[&str]| {
+        let (ok, json, said) = restore(&strands, &out, more);
+        assert!(ok, "{more:?}: {json}{said}");
+        for name in names {
+            let path = entry(&json, name)["path"].as_str().unwrap().to_string();
+            assert!(std::fs::read(&path).unwrap() == name.as_bytes(), "{more:?}: '{name}' is not what '{path}' holds: {json}");
+        }
+        let there = files_under(&out);
+        assert_eq!(there.len(), names.len(), "{more:?}: {there:?}");
+    };
+    all_there(&[]);
+    // What was there before is replaced, and nothing that this command wrote.
+    all_there(&["--force"]);
+    let (ok, json, _) = restore(&strands, &out, &[]);
+    assert!(!ok && names.iter().all(|name| entry(&json, name)["problem"].as_str().unwrap().contains("--force")), "{json}");
+    std::fs::remove_dir_all(&out).unwrap();
+    all_there(&["--force"]);
+}
+
+/// A name of a pool is not a way out of the directory, whatever this system
+/// makes of it.
+#[test]
+fn a_file_of_the_users_is_not_replaced_under_another_spelling() {
+    let dir = scratch("spelling");
+    let strands = exported_as(&dir, &["Notes.txt"]);
+    let out = dir.join("restored");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("notes.TXT"), "mine").unwrap();
+    let (ok, json, _) = restore(&strands, &out, &[]);
+    assert_eq!(std::fs::read(out.join("notes.TXT")).unwrap(), b"mine");
+    // One file where the disk takes the two names for one, or both.
+    assert_eq!(files_under(&out).len(), if ok { 2 } else { 1 }, "{json}");
+}

@@ -8,6 +8,7 @@ mod cost_cli;
 mod export_strands;
 mod hardware_cli;
 mod order_cli;
+mod output_dir;
 mod output_file;
 mod parity_cli;
 mod reads_cli;

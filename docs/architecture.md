@@ -2755,6 +2755,15 @@ from DNA, and neither is one that is already there, unless `--force` is given.
 Such a file is listed with the reason, the others are written, and the command
 exits with 1.
 
+Every file gets a file of its own on the disk. Names that differ in a pool can
+be one here: Windows and macOS take `a.txt` and `A.TXT` for the same, Windows
+drops a dot or a space at the end, and two orders in one tube can each have an
+`a.txt`. The second is written as `a.txt-2`, the next as `a.txt-3`, and so is a
+file whose name a folder has. `--force` replaces what was there before and never
+what the same command wrote. Which names are one is asked of the disk. What
+Windows can give no file is written as the nearest name it can: `ab_cd` for
+`ab:cd`, `_NUL` for `NUL`. The command says where each file is.
+
 ### Explicitly out of scope
 
 Beyond durable persistence, concurrency safety, encryption at rest, proactive integrity scanning, per-tenant pool isolation, and rewrite/versioning (above), the following remain deliberate non-goals for the current design:
