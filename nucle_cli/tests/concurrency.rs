@@ -136,7 +136,9 @@ fn every_one_of_twelve_parallel_stores_is_kept() {
     let running: Vec<_> = changes.iter().map(|args| nucle(&pool, args)).collect();
     let done: Vec<_> = running.into_iter().map(finished).collect();
     for (args, (ok, said)) in changes.iter().zip(&done) {
-        assert!(*ok || ((args[1] == "00.txt" || args[1] == files[0]) && said.contains("changed '00.txt'")), "{args:?}: {said}");
+        let one_of_the_two = args.get(1).is_some_and(|file| *file == "00.txt" || *file == files[0]);
+        assert!(*ok || (one_of_the_two && said.contains("changed '00.txt'")), "{args:?}: {said}");
+        assert!(!said.contains("damaged") && !said.contains("audit log"), "{args:?}: {said}");
     }
     let names = listed(&pool);
     for gone in ["01.txt", "04.txt"] {

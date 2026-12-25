@@ -284,6 +284,30 @@ pub(crate) fn under_lock<T>(pool_dir: &std::path::Path, held: bool, f: impl FnOn
     if held { f() } else { nucle_durable::locked(&pool_dir.join(LOCK_FILE_NAME), f) }
 }
 
+/// How long to wait for what a process has saved and not logged while it goes on
+/// having the pool.
+const LOG_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The audit log, read after the pool as it was saved as `version`, with the
+/// changes of that save in it. They are logged after it, by the process that has
+/// the lock, so a log that lacks them is read again when that has given it back.
+/// If they are not there then, they never will be: the process was killed, or the
+/// disk was full.
+fn log_of_save(pool_dir: &std::path::Path, version: u64) -> Vec<crate::audit::AuditEvent> {
+    let lock = pool_dir.join(LOCK_FILE_NAME);
+    let start = std::time::Instant::now();
+    loop {
+        // Asked before the log is read. A pool that cannot be locked can be saved
+        // by someone else all the same.
+        let is_free = !lock.exists() || matches!(nucle_durable::locked_within(&lock, std::time::Duration::ZERO, || ()), Ok(Some(())));
+        let events = crate::audit::read_events(pool_dir).unwrap_or_default();
+        if is_free || crate::audit::has_save(&events, version) || start.elapsed() >= LOG_WAIT {
+            return events;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+}
+
 /// Droplets of a Fountain file for each of its segments that can be of use, and how
 /// many the smallest file can have.
 const DROPLETS_OF_USE: usize = 16;
@@ -773,20 +797,24 @@ impl NucleOS {
     }
 
     fn open_impl(pool_dir: &std::path::Path, max_files: usize, dek: Option<crate::crypto::Dek>, lock_held: bool) -> Result<Self, String> {
-        let mut loaded = read_persisted_state(pool_dir, dek.as_ref())?;
-        if loaded.as_ref().is_some_and(|l| l.problem.is_some()) {
+        let look = || Ok((read_persisted_state(pool_dir, dek.as_ref())?, crate::audit::read_events(pool_dir).unwrap_or_default()));
+        let (mut loaded, mut events) = look()?;
+        if loaded.as_ref().map_or_else(|| events.iter().any(|e| e.is_change()), |l| l.problem.is_some()) {
             // Where there are no hard links a save leaves an instant with no
-            // current file. Look again once no save is under way; a pool
+            // current file, and the first save of a pool can have come after the
+            // look for one. Look again once no save is under way; a pool
             // that cannot be locked, such as a read-only one, is not being
             // saved.
-            loaded = under_lock(pool_dir, lock_held, || read_persisted_state(pool_dir, dek.as_ref())).unwrap_or(loaded);
+            if let Ok(again) = under_lock(pool_dir, lock_held, look) {
+                (loaded, events) = again;
+            }
         }
         let Some(loaded) = loaded else {
             if let Some(gone) = state_is_gone(pool_dir) {
                 return Err(gone);
             }
             let mut os = Self::new(max_files);
-            os.primers_used = crate::primers_given::count(pool_dir, &crate::audit::read_events(pool_dir).unwrap_or_default());
+            os.primers_used = crate::primers_given::count(pool_dir, &events);
             os.audit = Some(crate::audit::Trail::new(pool_dir));
             os.kept_in = std::path::absolute(pool_dir).ok();
             os.dek = dek;
@@ -798,26 +826,30 @@ impl NucleOS {
             wrong if wrong.is_empty() => None,
             wrong => Some(format!("the pool's state has numbers that cannot be right: {}. The files concerned may not be readable; the others are not affected", wrong.join(", "))),
         };
-        let events = crate::audit::read_events(pool_dir).unwrap_or_default();
-        let recovered = loaded.problem.as_ref().map(|problem| recovery_message(&events, problem, &persisted));
-        let state_is_damaged = recovered.is_some();
-        let (recovered, mut older) = recovered.map_or((None, Older::These(Vec::new())), |(message, older)| (Some(message), older));
         // What the pool lacks of what was stored: since an older copy of its state
         // was opened now, and since one was before that it has gone on from.
         let ids: std::collections::HashSet<String> = persisted.catalog.ids().into_values().flatten().collect();
-        let lost_by = |version| crate::audit::lost_writes(&events, version, |id| ids.contains(id));
+        let lost_by = |events: &[crate::audit::AuditEvent], version| crate::audit::lost_writes(events, version, |id| ids.contains(id));
+        let mut before = lost_by(&events, persisted.version);
+        if !before.is_empty() && loaded.problem.is_none() && !lock_held {
+            events = log_of_save(pool_dir, persisted.version);
+            before = lost_by(&events, persisted.version);
+        }
+        let recovered = loaded.problem.as_ref().map(|problem| recovery_message(&events, problem, &persisted));
+        let state_is_damaged = recovered.is_some();
+        let (recovered, mut older) = recovered.map_or((None, Older::These(Vec::new())), |(message, older)| (Some(message), older));
         let named = |names: &[&String]| names.iter().map(|name| format!("'{name}'")).collect::<Vec<_>>().join(", ");
-        let before = lost_by(persisted.version);
         let (still_there, gone): (Vec<&String>, Vec<&String>) = before.iter().partition(|name| persisted.catalog.contains_name(name));
         let what = [
             (!still_there.is_empty()).then(|| format!("something newer was stored as {} than the pool has", named(&still_there))),
             (!gone.is_empty()).then(|| format!("what was stored as {} is not there any more", named(&gone))),
         ];
         let lost_before = what.into_iter().flatten().reduce(|a, b| format!("{a}, and {b}")).map(|what| {
-            format!("The pool was damaged once and goes on from an older copy of it: by the audit log {what}. To settle it, store it again or delete it")
+            let or = if crate::audit::has_save(&events, persisted.version) { "" } else { ", unless a command that was cut off before it could log it deleted it" };
+            format!("The pool was damaged once and goes on from an older copy of it: by the audit log {what}{or}. To settle it, store it again or delete it")
         });
         if let Older::These(names) = &mut older {
-            names.extend(if state_is_damaged { lost_by(u64::MAX) } else { before });
+            names.extend(if state_is_damaged { lost_by(&events, u64::MAX) } else { before });
         }
         let recovery_notice = [recovered, wrong_numbers, lost_before].into_iter().flatten().reduce(|a, b| format!("{a} And {b}"));
         if loaded.problem.is_some() {
@@ -1052,7 +1084,15 @@ impl NucleOS {
         let saved = self
             .belongs_in(pool_dir)
             .and_then(|()| std::fs::create_dir_all(pool_dir).map_err(|e| format!("failed to create pool directory '{}': {}", pool_dir.display(), e)))
-            .and_then(|()| under_lock(pool_dir, self.lock_held, || self.save_state(pool_dir, write_dek, previous)));
+            .and_then(|()| {
+                under_lock(pool_dir, self.lock_held, || {
+                    let saved = self.save_state(pool_dir, write_dek, previous)?;
+                    // No one else gets the lock before the log has it, so whoever
+                    // does can go by the log (`log_of_save`).
+                    self.audit.iter_mut().for_each(|trail| trail.saved(saved.0));
+                    Ok(saved)
+                })
+            });
         match &saved {
             Ok((version, identity, _)) => {
                 self.loaded_version = *version;
@@ -1063,7 +1103,6 @@ impl NucleOS {
                 self.reads.clear();
                 self.may_hold_deleted = if self.deleted { still_with_deleted(&pool_dir.join(STATE_FILE_NAME)) } else { Vec::new() };
                 self.deleted = false;
-                self.audit.iter_mut().for_each(|trail| trail.saved(*version));
             }
             Err(e) => self.audit.iter_mut().for_each(|trail| trail.not_saved(e)),
         }

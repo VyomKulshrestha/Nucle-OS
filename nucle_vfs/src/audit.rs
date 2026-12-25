@@ -208,6 +208,11 @@ fn after(events: &[AuditEvent], version: u64) -> &[AuditEvent] {
     &events[since..]
 }
 
+/// Whether the log has got as far as the save of this version.
+pub(crate) fn has_save(events: &[AuditEvent], version: u64) -> bool {
+    events.iter().any(|e| e.saved_as.is_some_and(|v| v >= version))
+}
+
 /// The most primer pairs that can have been given out since the pool was
 /// saved as `version`: one for each file or version stored. Some of those can
 /// be in the pool already, and leaving out a pair too many does no harm.

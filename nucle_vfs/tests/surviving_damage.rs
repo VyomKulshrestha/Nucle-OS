@@ -339,3 +339,100 @@ fn a_primer_pair_does_not_come_back_after_a_loss() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Takes the last entry out of the log, as it is between a save and its entry.
+fn hold_back_the_last_entry(dir: &Path) -> String {
+    let log = dir.join("audit.log");
+    let text = fs::read_to_string(&log).unwrap();
+    let (before, last) = text.trim_end().rsplit_once('\n').unwrap();
+    fs::write(&log, format!("{before}\n")).unwrap();
+    format!("{last}\n")
+}
+
+fn append(dir: &Path, entry: &str) {
+    use std::io::Write;
+    fs::OpenOptions::new().append(true).open(dir.join("audit.log")).unwrap().write_all(entry.as_bytes()).unwrap();
+}
+
+/// A change is logged after it is saved. Whoever opened the pool in between was
+/// told that the file that was deleted is lost with a damaged state.
+#[test]
+fn a_change_that_is_not_logged_yet_is_no_loss() {
+    let dir = two_saves("not_logged_yet");
+    let mut os = NucleOS::open(&dir, 10).unwrap();
+    os.dna_delete("last.txt").unwrap();
+    os.persist(&dir).unwrap();
+    let entry = hold_back_the_last_entry(&dir);
+    // The process that deleted it is still at it: it has the lock.
+    let lock = fs::OpenOptions::new().write(true).open(dir.join(".lock")).unwrap();
+    lock.lock().unwrap();
+    let opening = std::thread::spawn({
+        let dir = dir.clone();
+        move || NucleOS::open(&dir, 10).unwrap().recovery_notice().map(str::to_string)
+    });
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    append(&dir, &entry);
+    drop(lock);
+    assert_eq!(opening.join().unwrap(), None);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The entry never comes when the process was killed first or the disk was full.
+/// No one waits for it, and it is said that something is missing: it can be.
+#[test]
+fn a_change_that_was_never_logged_is_not_waited_for() {
+    let dir = two_saves("never_logged");
+    let mut os = NucleOS::open(&dir, 10).unwrap();
+    os.dna_delete("last.txt").unwrap();
+    os.persist(&dir).unwrap();
+    hold_back_the_last_entry(&dir);
+    let started = std::time::Instant::now();
+    let os = NucleOS::open(&dir, 10).unwrap();
+    let notice = os.recovery_notice().unwrap();
+    assert!(notice.contains("'last.txt' is not there any more") && notice.contains("cut off"), "{notice}");
+    assert!(started.elapsed().as_secs() < 3, "waited {:?}", started.elapsed());
+    // Not even for one that has the pool for long.
+    let lock = fs::OpenOptions::new().write(true).open(dir.join(".lock")).unwrap();
+    lock.lock().unwrap();
+    assert!(NucleOS::open(&dir, 10).unwrap().recovery_notice().is_some());
+    assert!(started.elapsed().as_secs() < 30, "waited {:?}", started.elapsed());
+    drop(lock);
+
+    // What a damaged state took is missed whether or not the save after it is in
+    // the log, and at once if it is.
+    let dir = two_saves("lost_and_not_logged");
+    fs::write(dir.join(STATE_FILE_NAME), b"").unwrap();
+    let mut os = NucleOS::open(&dir, 10).unwrap();
+    store(&mut os, &dir, "after.txt", b"after");
+    let is_missed = || NucleOS::open(&dir, 10).unwrap().recovery_notice().is_some_and(|notice| notice.contains("'last.txt' is not there any more"));
+    let lock = fs::OpenOptions::new().write(true).open(dir.join(".lock")).unwrap();
+    lock.lock().unwrap();
+    let started = std::time::Instant::now();
+    assert!(is_missed() && started.elapsed().as_secs() < 3, "waited {:?}", started.elapsed());
+    drop(lock);
+    hold_back_the_last_entry(&dir);
+    assert!(is_missed());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The first save of a pool, seen by one who looked for a state before it and at
+/// the log after it: "its state is gone".
+#[test]
+fn a_pool_that_is_made_meanwhile_is_not_gone() {
+    let dir = scratch("made_meanwhile");
+    let mut os = NucleOS::open(&dir, 10).unwrap();
+    store(&mut os, &dir, "first.txt", b"first");
+    let state = fs::read(dir.join(STATE_FILE_NAME)).unwrap();
+    fs::remove_file(dir.join(STATE_FILE_NAME)).unwrap();
+    let lock = fs::OpenOptions::new().write(true).open(dir.join(".lock")).unwrap();
+    lock.lock().unwrap();
+    let opening = std::thread::spawn({
+        let dir = dir.clone();
+        move || NucleOS::open(&dir, 10).map(|os| os.dna_list("").len())
+    });
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    fs::write(dir.join(STATE_FILE_NAME), state).unwrap();
+    drop(lock);
+    assert_eq!(opening.join().unwrap(), Ok(1));
+    let _ = fs::remove_dir_all(&dir);
+}

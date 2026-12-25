@@ -2397,6 +2397,10 @@ nothing of it. A change does go on from the copy. What is older for that is know
 from the audit log as long as it is so: the newest write of a file whose archive ID
 the pool does not have was lost. The file's next store, or its deletion, ends that,
 also the deletion of a file that is not there any more.
+A change is logged after it is saved, under the same lock. So a reader that finds
+something lost, in a log that has not got as far as the state, reads the log again
+once the lock is free, for five seconds at most. An entry that is not there then
+never comes, because the process was killed or the disk was full.
 A log without version numbers, of a release up to v0.1.98, is not gone by after a
 change, and before one every file can be older.
 
