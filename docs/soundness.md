@@ -339,7 +339,11 @@ failed test. It runs two sets of programs:
   checker's rejections are exercised too. Some functions take a closure
   without a ceiling and pass it on to one that has a ceiling, by name or
   inside a closure of their own. Of the 350, 178 were accepted; they ran
-  1,042 stores and 159 deletes.
+  1,043 stores and 168 deletes. Every other six of them run on a pool that has
+  files from before, so that a loop over files has something to go over that the
+  program did not store, and half of the shapes below that loop over files or
+  delete do too. The batch that `nucle hardware export` makes of a program is held
+  against its run as its plan is.
 
 A longer run of 5,833 programs (`NSL_SOUNDNESS_PROGRAMS=5000`) on 24
 December 2026 accepted 2,857, ran 18,555 stores and 2,896 deletes, and broke

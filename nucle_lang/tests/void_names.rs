@@ -310,6 +310,35 @@ fn recorded() -> Vec<(String, Vec<String>)> {
     .collect()
 }
 
+/// A loop over files was followed with the pools empty, as they are when a run
+/// keeps nothing. On one that is kept the guard stopped what the checker had let
+/// through.
+#[test]
+fn what_a_void_is_given_in_a_loop_over_files_is_known() {
+    let pools = "pool hot: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }\npool cold: DnaPool { codec: Ternary, redundancy: 4x, profile: Twist }\n";
+    let takes = "fn needs(p: Pool<Illumina>) returns Void { retrieve from p }\nfn passes(hot: Void) returns Void { let d: Void = needs(hot) }\nfn stores(x: Void) returns Void { store x into hot }\n";
+    for (body, refused) in [
+        ("for f in files of cold { let a: Void = passes(cold) }", true),
+        ("for f in files of cold { let a: Void = passes(hot) }", false),
+        ("for f in files of cold { for g in files of cold { let a: Void = passes(cold) } }", true),
+        ("fn all(p: Pool<Twist>) returns Void { for f in files of p { let a: Void = passes(p) } }\nlet a: Void = all(cold)", true),
+        ("store \"a.txt\" into cold\nfor f in files of cold { let a: Void = passes(cold) }", true),
+        ("for f in files of cold { let a: Void = stores(f) }", false),
+    ] {
+        let source = format!("{pools}{takes}{body}\n");
+        let found = check_source(&source);
+        assert_eq!(found.ok, !refused, "{source}\n{:?}", found.diagnostics);
+        if refused {
+            assert!(found.diagnostics.iter().any(|d| d.code == "E-ARG-TYPE-MISMATCH" && d.message.contains("it is the pool 'cold', a Pool<Twist>")), "{:?}", found.diagnostics);
+            continue;
+        }
+        let mut os = NucleOS::new(4);
+        os.dna_write("cold/kept.txt", b"kept", 1).unwrap();
+        execute_program(&mut os, &mut compile(&source).unwrap(), Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap_or_else(|e| panic!("{e}\n{source}"));
+        assert_eq!(take_run_trace().faults, Vec::<String>::new());
+    }
+}
+
 #[test]
 fn a_void_names_what_it_was_given_as_in_1_0() {
     let programs = programs();

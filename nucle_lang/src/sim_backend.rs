@@ -566,7 +566,7 @@ impl<'p> Planner<'p> {
         while let Some(held_here) = held.pop() {
             let what = match (role, held_here) {
                 (Role::File, Some(Held::Text(path))) => What::Given(format!("\"{path}\"")),
-                (Role::File, Some(Held::Stored(file, _))) => What::Given(format!("'{file}'")),
+                (Role::File, Some(Held::Stored(file, _))) => What::Given(named_file(file)),
                 (Role::Pool, Some(Held::Pool(pool))) => What::Given(format!("'{}'", pool.name)),
                 (_, Some(Held::Either(choice))) => {
                     held.extend([Some(&choice.failed), Some(&choice.worked)]);
@@ -578,7 +578,7 @@ impl<'p> Planner<'p> {
                 (Role::Value, Some(Held::Simulated(state) | Held::Idle(_, Some(state)))) => value(format!("a simulated Pool<{state}>"), Some(state.clone()), true),
                 (Role::Value, Some(Held::Idle(was, None))) => value(was.to_string(), None, false),
                 (Role::Value, Some(Held::Text(text))) => value(format!("the text \"{text}\""), None, false),
-                (Role::Value, Some(Held::Stored(file, _))) => value(format!("the file '{file}'"), None, false),
+                (Role::Value, Some(Held::Stored(file, _))) => value(format!("the file {}", named_file(file)), None, false),
                 (Role::Value, _) => What::Nothing,
             };
             let found = (of.clone(), what);
@@ -849,6 +849,9 @@ impl<'p> Planner<'p> {
             return;
         }
         let names = pool.as_ref().zip(self.files.as_ref()).map(|(pool, files)| files.keys().filter(|(of, _)| of == pool).map(|(_, name)| name.clone()).collect::<Vec<String>>());
+        // The checker asks for every pool that a run can be given, and that can
+        // hold files from before.
+        let names = names.filter(|names| self.asked.is_empty() || !names.is_empty());
         if let (Some(pool), Some(names)) = (&pool, names) {
             let note = of_a_pool_not_read(&for_decl.binding, pool, for_decl.span.line);
             if !self.read && !self.notes.contains(&note) {
@@ -1436,6 +1439,14 @@ fn file_name(file: &Held) -> String {
 
 /// How a plan names the files of a loop that only the run knows.
 const EACH_FILE_IN: &str = "(each file in ";
+
+/// A stored file for a message.
+fn named_file(file: &str) -> String {
+    match file.strip_prefix(EACH_FILE_IN) {
+        Some(pool) => format!("that a pool can hold, in '{}'", pool.trim_end_matches(')')),
+        None => format!("'{file}'"),
+    }
+}
 
 /// The name a pool gives it.
 fn kept_as(file: &Held) -> String {
