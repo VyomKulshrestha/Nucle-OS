@@ -1482,7 +1482,8 @@ wrong too, and takes a result only if at least four bytes of parity beyond
 those it needed agree with it. It runs only for a stripe that failed position by
 position.
 
-With strands of one stripe replaced by random bases, 20 files each read back:
+With strands of one stripe replaced by random bases, 20 files each read back, and 40
+of the Fountain files of 1 KB, which have about 108 strands. None was read back wrong:
 
 | Codec | File | Parity | Wrong strands | Files right |
 |---|---:|---:|---:|---:|
@@ -1490,8 +1491,9 @@ With strands of one stripe replaced by random bases, 20 files each read back:
 | ternary, Yin-Yang, Fountain | 20 KB | 8 | 4, 5, 6, 7 | 20 of 20 each |
 | ternary, Yin-Yang | 20 KB | 16 | 8 to 15 | 20 of 20 each |
 | ternary, Yin-Yang | 1 KB, 20 KB | n | n, n + 1 | 0 of 240 |
-| Fountain | 1 KB | 4 | 4 | 19 of 20 |
-| Fountain | 1 KB | 4 | 5 | 13 of 20 |
+| Fountain | 1 KB | 4 | 4, 5, 6, 8 | 40 of 40 each |
+| Fountain | 1 KB | 4 | 12, 16, 20 | 36, 35 and 29 of 40 |
+| Fountain | 1 KB | 4 | 25, 30 | 17 and 6 of 40 |
 
 Before, none of 20 ternary files of 1 KB at parity 4 came back with 3 wrong
 strands. Through simulated sequencing, 100 files of 4,000 bytes at each
