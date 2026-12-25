@@ -2572,8 +2572,16 @@ say that there is one. Its files are missing then, and `restore` exits with 1.
 If no strand of it can be decoded, reads are left over that the archives listed
 do not account for: at least 3 with the primers of a header and the number of a
 row, or at least 4 under one of the first 256 primer pairs that no listed file
-has. `restore` gives their number on standard error, and exits with 0, since
-what it lists is complete. Chance has fewer: one read in 600 of other DNA
+has. `restore` gives their number on standard error, and for a trace of another
+archive that is all: it exits with 0.
+
+The reads under one such pair can also be a whole file, which the pool got after
+the header was written that is among the reads. Then the file is missing, and
+`restore` says so and exits with 1 (`unlisted_files` in `--json`). They are taken
+for one if most are of strands that were read three times or more, if there are 16
+of them, or if a listed file was itself read less than twice for each strand, as
+in an export, where a file of one strand is one read. There 2 reads are enough, or
+one that has both primers without an error. Chance has fewer: one read in 600 of other DNA
 starts like the number of a row. A read is of a listed header if at most one
 base in 6 differs from one of its strands. Noisy reads can differ in more, so
 as many reads as are just inside that limit are allowed for on top of the 3.

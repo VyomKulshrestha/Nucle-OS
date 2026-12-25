@@ -82,6 +82,7 @@ pub fn cmd_restore(reads_path: &str, out: &str, force: bool, flank: Option<&str>
                 "reads_inside_flanks": report.reads_inside_flanks,
                 "header_problems": report.header_problems,
                 "other_reads": others,
+                "unlisted_files": report.others.a_file,
                 "files": files,
             })
         );
@@ -100,7 +101,7 @@ pub fn cmd_restore(reads_path: &str, out: &str, force: bool, flank: Option<&str>
     }
     // A second archive whose files cannot be listed is missing as much as a
     // file that does not come back.
-    if restored < report.files.len() || !report.header_problems.is_empty() {
+    if restored < report.files.len() || !report.header_problems.is_empty() || report.others.a_file {
         std::process::exit(1);
     }
 }

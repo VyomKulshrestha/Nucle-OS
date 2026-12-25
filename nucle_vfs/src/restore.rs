@@ -294,7 +294,10 @@ pub fn restore_and_say(reads: &[DnaStrand], flanks: Option<&PrimerPair>, say: &d
         files[i].problem = Some(format!("none of the first {MOST_PAIRS_TRIED} primer pairs has reads that decode to the header's hash; the header does not say which pair is the file's"));
     }
 
-    let others = OtherReads { of_header: of_no_header, of_files: under_other_primers(&inner, &header) };
+    // How often the strands of the file that was read the least were read.
+    let depths = files.iter().zip(&header.files).filter(|(file, _)| file.bytes.is_some()).map(|(file, entry)| file.reads as f64 / strand_count(entry).max(1) as f64);
+    let (of_files, a_file) = under_other_primers(&inner, &header, depths.fold(f64::INFINITY, f64::min));
+    let others = OtherReads { of_header: of_no_header, of_files, a_file };
     Ok(RestoreReport { reads: reads.len(), reads_inside_flanks, header, header_problems, others, files })
 }
 
@@ -305,6 +308,8 @@ pub struct OtherReads {
     pub of_header: usize,
     /// With a primer pair that none of the listed files has.
     pub of_files: usize,
+    /// Whether these are a file by the number of them, and not a trace.
+    pub a_file: bool,
 }
 
 impl OtherReads {
@@ -313,36 +318,71 @@ impl OtherReads {
         let files = (self.of_files > 0).then(|| format!("{} reads carry primers that no listed file has", self.of_files));
         let header = (self.of_header > 0).then(|| format!("{} reads carry the primers of an archive header and are of none that was read", self.of_header));
         let what: Vec<String> = files.into_iter().chain(header).collect();
-        (!what.is_empty()).then(|| format!("{}: perhaps another archive, too few of its reads to list it", what.join(", and ")))
+        let means = if self.a_file {
+            "that is as many as a file has, and it is missing here: the archive header that was read does not list it. An export from before the file was stored has such a header"
+        } else {
+            "perhaps another archive, too few of its reads to list it"
+        };
+        (!what.is_empty()).then(|| format!("{}: {means}", what.join(", and ")))
     }
 }
 
-/// Reads with both primers of a pair that none of a header's files has. A
-/// pool's first files have the first pairs, and an order can be told to begin
-/// further on.
-fn under_other_primers(reads: &[DnaStrand], header: &ArchiveHeader) -> usize {
+/// How many reads have both primers of a pair that none of a header's files has,
+/// and whether these are of a whole file: a pool that got another one after its
+/// header was written, or another archive. A pool's first files have the first
+/// pairs, and an order can be told to begin further on.
+///
+/// `depth` is how often the strands of the listed files were read. Where that is
+/// once, as in an export, a file is no more than a read for each of its strands,
+/// and a read with the very primers of a pair is not there by chance.
+fn under_other_primers(reads: &[DnaStrand], header: &ArchiveHeader, depth: f64) -> (usize, bool) {
     /// Pairs looked for, at least.
     const PAIRS: usize = 256;
     const MOST_READS: usize = 200_000;
-    /// Reads under one pair that chance does not explain, and the share of all
-    /// reads with primers that errors in those of the listed files do.
+    /// Reads under one pair that chance does not explain, where strands were
+    /// read many times and where they were not, and the share of all reads with
+    /// primers that errors in those of the listed files do.
     const LEAST: usize = 4;
+    const LEAST_OF_FEW: usize = 2;
     const BY_ERROR: usize = 2_000;
+    /// Less than this many times read is few, and from this many reads on it is
+    /// a file, however often its strands were read.
+    const FEW: f64 = 2.0;
+    const A_FILE: usize = 16;
     // Older headers do not say which pairs are theirs.
-    let Some(listed) = header.files.iter().map(|file| file.primer.map(|pair| pair as usize)).collect::<Option<HashSet<usize>>>() else { return 0 };
+    let Some(listed) = header.files.iter().map(|file| file.primer.map(|pair| pair as usize)).collect::<Option<HashSet<usize>>>() else { return (0, false) };
     let pairs = PAIRS.max(2 * (listed.iter().max().unwrap_or(&0) + 1)).min(MOST_PAIRS_TRIED);
     let library = library(pairs);
     let of_header = primers();
     let search = PrimerSearch::new(library.primers.iter().chain([&of_header]));
     let count = reads.len().min(MOST_READS);
     let some: Vec<&DnaStrand> = evenly(reads.len(), count).map(|i| &reads[i]).collect();
-    let mut under = vec![0usize; pairs + 1];
-    for found in parallel_map(&some, |read| search.locate(read)).into_iter().flatten().filter(|found| found.certain) {
-        under[found.pair] += 1;
+    let mut with_primers = 0;
+    let mut under: BTreeMap<usize, (Vec<DnaStrand>, bool)> = BTreeMap::new();
+    let found = parallel_map(&some, |read| search.locate(read));
+    let of_reads = some.iter().zip(found).flat_map(|(read, found)| found.into_iter().map(move |found| (read, found)));
+    for (read, found) in of_reads.filter(|(_, found)| found.certain) {
+        with_primers += 1;
+        if found.pair < pairs && !listed.contains(&found.pair) {
+            let whole = library.primers[found.pair].tag_strand(&found.strand);
+            let whole = if found.turned { whole.reverse_complement() } else { whole };
+            let of_pair = under.entry(found.pair).or_default();
+            of_pair.1 |= read.bases().windows(whole.len()).any(|part| part == whole.bases());
+            of_pair.0.push(found.strand);
+        }
     }
-    let least = LEAST.max(under.iter().sum::<usize>() / BY_ERROR);
-    let others: usize = (0..pairs).filter(|pair| !listed.contains(pair)).map(|pair| under[pair]).filter(|&reads| reads >= least).sum();
-    others * reads.len() / count.max(1)
+    let few = depth < FEW;
+    let least = if few { LEAST_OF_FEW } else { LEAST }.max(with_primers / BY_ERROR);
+    under.retain(|_, (strands, exact)| strands.len() >= least || few && *exact);
+    let others: usize = under.values().map(|(strands, _)| strands.len()).sum();
+    let a_file = few && others > 0 || under.values().any(|(strands, _)| strands.len() >= A_FILE || is_read_often(strands));
+    (others * reads.len() / count.max(1), a_file)
+}
+
+/// Whether most of these reads are of strands with three or more of them.
+fn is_read_often(reads: &[DnaStrand]) -> bool {
+    let often: usize = cluster_reads(reads, &ClusterConfig::fitted(reads)).iter().map(Vec::len).filter(|&reads| reads >= 3).sum();
+    2 * often > reads.len()
 }
 
 fn library(pairs: usize) -> PrimerLibrary {
@@ -2039,9 +2079,30 @@ mod tests {
             }
         }
         assert!(without_a_strand > 0);
-        let both = OtherReads { of_header: 6, of_files: 212 }.note().unwrap();
+        let both = OtherReads { of_header: 6, of_files: 212, a_file: false }.note().unwrap();
         assert!(both.starts_with("212 reads carry primers that no listed file has, and 6 reads"), "{both}");
         assert_eq!(OtherReads::default().note(), None);
+    }
+
+    /// However few and however wrong the reads of an archive are, they are of
+    /// files that its header lists.
+    #[test]
+    fn reads_of_listed_files_are_never_taken_for_anothers() {
+        let mut os = NucleOS::new(8);
+        for i in 0..8u32 {
+            let codec = [CodecKind::Hedges, CodecKind::Ternary, CodecKind::YinYang, CodecKind::Fountain][i as usize % 4];
+            os.dna_write_with_codec(&format!("{i}"), &data(20 + 20 * i, i), 6, codec).unwrap();
+        }
+        let strands = os.strands_with_header().unwrap();
+        for (i, profile) in [HardwareProfile::Illumina, HardwareProfile::OxfordNanopore].into_iter().enumerate() {
+            for copies in [1, 2, 8] {
+                // The header has to be read, whatever becomes of the files.
+                let mut reads = reads_of(&strands, profile, copies, 10 * i as u64 + u64::from(copies));
+                reads.extend(crate::header::header_strands(&os.archive_header()).unwrap());
+                let report = restore_from_reads(&reads, None).unwrap();
+                assert_eq!((report.files.len(), report.others), (8, OtherReads::default()), "{profile:?}, {copies}");
+            }
+        }
     }
 
     /// Archives in one tube that were all read well account for every read,

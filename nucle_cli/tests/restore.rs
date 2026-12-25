@@ -132,6 +132,47 @@ fn a_second_archive_read_once_is_restored_or_said_to_be_there() {
     assert!(v["other_reads"].as_str().unwrap().contains("too few of its reads"), "{v}");
 }
 
+/// A file stored after the export whose header is there. Its strands were
+/// mentioned with exit code 0, or, if they were three or fewer, not at all.
+#[test]
+fn a_file_that_the_header_does_not_list_is_a_failure() {
+    let dir = scratch("unlisted");
+    let run = |args: &[&str]| {
+        let out = nucle().current_dir(&dir).args(["--pool-dir", "pool"]).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    for (size, parity) in [(5, "0"), (5, "2"), (300, "2")] {
+        let _ = std::fs::remove_dir_all(dir.join("pool"));
+        for name in ["one", "two", "last"] {
+            if name == "last" {
+                run(&["bootstrap", "export", "older.fasta", "--force"]);
+            }
+            std::fs::write(dir.join(name), name.repeat(size).split_at(size).0).unwrap();
+            run(&["store", name, "-r", parity, "-c", "hedges"]);
+        }
+        run(&["bootstrap", "export", "newer.fasta", "--force"]);
+        let records = |name: &str, kind: &str| -> Vec<String> {
+            let text = std::fs::read_to_string(dir.join(name)).unwrap();
+            text.split('>').filter(|record| record.contains(kind)).map(|record| format!(">{record}")).collect()
+        };
+        let (header, strands) = (records("older.fasta", " header"), records("newer.fasta", " data "));
+        let of_last = records("newer.fasta", " data last ").len();
+        for copies in [1, 7] {
+            std::fs::write(dir.join("mix.fasta"), (0..copies).flat_map(|_| header.iter().chain(&strands).cloned()).collect::<String>()).unwrap();
+            let (ok, json, said) = restore(&dir.join("mix.fasta"), &dir.join("out"), &["--force"]);
+            assert!(["one", "two"].iter().all(|name| entry(&json, name)["restored"] == true), "{json}");
+            assert!(!ok, "{of_last} strands, {copies} times: {said}");
+            assert!(said.contains(&format!("{} reads carry primers that no listed file has", of_last * copies)) && said.contains("missing"), "{said}");
+            assert_eq!(json["unlisted_files"], true);
+            // With the header that lists it, nothing is over.
+            let whole = records("newer.fasta", " ");
+            std::fs::write(dir.join("all.fasta"), (0..copies).flat_map(|_| whole.clone()).collect::<String>()).unwrap();
+            let (ok, json, said) = restore(&dir.join("all.fasta"), &dir.join("out"), &["--force"]);
+            assert!(ok && json["unlisted_files"] == false && !said.contains("no listed file"), "{said}");
+        }
+    }
+}
+
 /// `restore` used to rebuild HEDGES files only.
 #[test]
 fn a_ternary_file_comes_back_from_reads_that_run_both_ways() {
