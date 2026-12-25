@@ -103,3 +103,51 @@ fn an_export_of_an_earlier_release_still_reads() {
     assert_eq!(std::fs::read_to_string(dir.join("restored/notes.txt")).unwrap(), "the second version\n");
     assert_eq!(std::fs::read_to_string(dir.join("restored/other.txt")).unwrap(), "another file\n");
 }
+
+/// Changes every strand of the pool but those in `kept`, as a disk can.
+fn spoil(dir: &Path, kept: &str) {
+    let state = dir.join("pool").join("state.json");
+    let text = std::fs::read_to_string(&state).unwrap();
+    let is_strand = |text: &str| text.len() > 40 && text.bytes().all(|b| b"ACGT".contains(&b));
+    let spoiled: Vec<String> = text.split('"').map(|part| if is_strand(part) && !kept.contains(part) { part.replace('A', "T") } else { part.to_string() }).collect();
+    let spoiled = spoiled.join("\"");
+    assert_ne!(spoiled, text);
+    // Without the checksum, as releases up to v0.1.97 saved it.
+    let unsealed: String = spoiled.lines().filter(|line| !line.trim_start().starts_with("\"sha256\"")).collect::<Vec<_>>().join("\n");
+    std::fs::write(&state, unsealed).unwrap();
+}
+
+/// A file that `scan` calls CORRUPTED was exported with exit code 0, and would
+/// have been ordered.
+#[test]
+fn a_file_that_cannot_be_read_is_named_when_it_is_exported() {
+    let dir = scratch("unreadable");
+    let run = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_nucle-cli")).args(["--pool-dir", "pool"]).args(args).current_dir(&dir).output().unwrap();
+    store(&dir, "good.txt", "the good one");
+    nucle(&dir, &["bootstrap", "export", "good.fasta"]);
+    let good: String = std::fs::read_to_string(dir.join("good.fasta")).unwrap().lines().filter(|line| !line.starts_with('>')).collect::<Vec<_>>().join(" ");
+    store(&dir, "bad.txt", "the first version of the bad one");
+    store(&dir, "bad.txt", "the second version of the bad one");
+    spoil(&dir, &good);
+
+    for (more, expected) in [(&[][..], vec![("bad.txt", 2)]), (&["--all-versions"], vec![("bad.txt", 1), ("bad.txt", 2)])] {
+        let out = run(&[&["--json", "bootstrap", "export", "all.fasta", "--force"], more].concat());
+        let (answer, said): (serde_json::Value, _) = (serde_json::from_slice(&out.stdout).unwrap(), String::from_utf8_lossy(&out.stderr).into_owned());
+        assert!(!out.status.success() && answer["ok"] == false, "{answer}{said}");
+        let named: Vec<(&str, u64)> = answer["unreadable"].as_array().unwrap().iter().map(|file| (file["name"].as_str().unwrap(), file["version"].as_u64().unwrap())).collect();
+        assert_eq!(named, expected, "{answer}");
+        assert!(answer["unreadable"].as_array().unwrap().iter().all(|file| !file["why"].as_str().unwrap().is_empty()));
+        assert!(said.contains("'bad.txt' v2") && !said.contains("'good.txt'") && answer["error"]["message"].as_str().unwrap().contains("'bad.txt' v2"), "{said}{answer}");
+        // What is there is written, for who wants it.
+        let text = std::fs::read_to_string(dir.join("all.fasta")).unwrap();
+        assert!(text.contains(" data bad.txt v2 d0") && text.contains(" data good.txt v1 d0"));
+        assert!(answer["hard_to_make"].as_array().unwrap().iter().all(|file| file["name"] != "bad.txt"), "{answer}");
+    }
+    let out = run(&["bootstrap", "export", "all.fasta", "--force"]);
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("'bad.txt' v2"));
+    // The other file comes back from it.
+    let out = run(&["restore", "all.fasta", "--out", "back"]);
+    assert!(!out.status.success());
+    assert_eq!(std::fs::read(dir.join("back").join("good.txt")).unwrap(), b"the good one");
+    let _ = std::fs::remove_dir_all(&dir);
+}

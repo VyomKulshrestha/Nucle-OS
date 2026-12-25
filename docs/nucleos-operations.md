@@ -248,7 +248,9 @@ the exact name. Upper and lower case are
 two names on every system. A name has at most 255 bytes, which is what the archive
 header has room for, with the pool's name in front for a file that a program
 stores. `bootstrap export` leaves out a file whose name an older release took and
-that is longer, says so, writes the others and exits with 1.
+that is longer, says so, writes the others and exits with 1. It reads every file from
+its strands first: one that cannot be read is written as far as it is there and named
+(`unreadable` in `--json`), with exit code 1, since it could not be restored.
 
 A deleted file's strands are in none of the pool's files afterwards: the state
 from before, which is kept as `state.json.previous` after any other command, is

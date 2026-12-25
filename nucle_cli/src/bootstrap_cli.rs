@@ -48,10 +48,13 @@ pub fn cmd_export(out: &str, force: bool, all_versions: bool, pool_dir: &Path, p
         fail!("Export failed: {why}");
     };
     to.check().unwrap_or_else(|e| failed(e));
-    let os = crate::open_pool(pool_dir, passphrase);
+    let mut os = crate::open_pool(pool_dir, passphrase);
     let export = export(&os, all_versions).unwrap_or_else(|e| {
         fail!("Could not build the archive header: {e}");
     });
+    // What does not come back from the pool's own strands does not come back from
+    // these either.
+    let unreadable: Vec<(&ExportedFile, String)> = export.files.iter().filter_map(|file| Some((file, os.dna_read_version(&file.name, file.version).err()?))).collect();
     // Each strand's name says what it is. Readers go by the strands alone.
     let mut names: Vec<String> = vec!["header".to_string(); export.header_strands.len()];
     for file in &export.files {
@@ -72,7 +75,9 @@ pub fn cmd_export(out: &str, force: bool, all_versions: bool, pool_dir: &Path, p
         let why = nucle_vfs::pool_name::check_length(name).err().unwrap_or_default();
         eprintln!("Not exported: {why}. Give the file a shorter one with `nucle rename`, and export again.");
     }
-    let hard = hard_to_make(&os, pool_dir, &export.files);
+    let mut hard = hard_to_make(&os, pool_dir, &export.files);
+    // These two are not to be written again from what the pool has.
+    hard.retain(|hard| !os.may_be_older(hard.name) && !unreadable.iter().any(|(file, _)| file.current && file.name == hard.name));
     if !hard.is_empty() {
         const NAMED: usize = 10;
         let mut lines: Vec<String> = hard.iter().take(NAMED).map(|file| format!("  {} strands: {}", file.strands, file.command)).collect();
@@ -89,6 +94,12 @@ pub fn cmd_export(out: &str, force: bool, all_versions: bool, pool_dir: &Path, p
     let mut wrong = Vec::new();
     if !export.names_too_long.is_empty() {
         wrong.push(format!("{} file(s) are not exported, because their names are too long for the header", export.names_too_long.len()));
+    }
+    if !unreadable.is_empty() {
+        let named: Vec<String> = unreadable.iter().map(|(file, why)| format!("'{}' v{} ({why})", file.name, file.version)).collect();
+        let why = format!("exported as far as it is there, but it cannot be read from its strands, and could not be restored: {}", named.join(", "));
+        eprintln!("Not readable: {why}.");
+        wrong.push(why);
     }
     if !older.is_empty() {
         let why = format!("exported as they were before what was stored last under their names, or can be, which was lost with a damaged state of the pool: {}", older.join(", "));
@@ -111,7 +122,8 @@ pub fn cmd_export(out: &str, force: bool, all_versions: bool, pool_dir: &Path, p
             .collect();
         let left_out: Vec<serde_json::Value> = export.left_out.iter().map(|(name, version)| serde_json::json!({ "name": name, "version": version })).collect();
         let hard_to_make: Vec<serde_json::Value> = hard.iter().map(|file| serde_json::json!({ "name": file.name, "strands": file.strands, "command": file.command })).collect();
-        let value = serde_json::json!({ "out": out, "header_strands": header_strands, "total_strands": total, "files": files, "older_versions_left_out": left_out, "hard_to_make": hard_to_make, "names_too_long": export.names_too_long, "files_lost": lost });
+        let unreadable: Vec<serde_json::Value> = unreadable.iter().map(|(file, why)| serde_json::json!({ "name": file.name, "version": file.version, "why": why })).collect();
+        let value = serde_json::json!({ "out": out, "header_strands": header_strands, "total_strands": total, "files": files, "older_versions_left_out": left_out, "hard_to_make": hard_to_make, "names_too_long": export.names_too_long, "files_lost": lost, "unreadable": unreadable });
         crate::failure::print_line(if wrong.is_empty() { value } else { crate::failure::with_failure(value, &wrong.join("; ")) });
     } else {
         println!("Wrote {total} strands to {out} ({header_strands} header + {} data).", total - header_strands);
