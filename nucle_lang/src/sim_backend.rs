@@ -1323,7 +1323,8 @@ impl<'p> Planner<'p> {
                 Err(_) => one_of_many = true,
             }
         }
-        let step = self.step(SimulationStep::Delete { file: shown, pool: key.0.clone(), hardware_free: true });
+        // A lab destroys it, as `explain` says, even one that this program stored.
+        let step = self.step(SimulationStep::Delete { file: shown, pool: key.0.clone(), hardware_free: false });
         self.used.insert(key.clone());
         let tried = Held::Attempt(Cause::Step(step), Rc::new(Held::Other));
         let found = self.files.as_mut().and_then(|files| files.remove(&key));

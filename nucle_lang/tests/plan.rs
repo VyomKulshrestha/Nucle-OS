@@ -169,6 +169,18 @@ fn a_delete_is_listed_as_the_file_it_means() {
     lists(&format!("{gone}{after}"), &["delete report.txt from hot", "store (each file in hot) into cold"]);
 }
 
+/// A lab destroys a file, as `explain` says.
+#[test]
+fn a_delete_is_not_free_of_hardware() {
+    let source = format!("{POOLS}store \"a.txt\" into hot\ndelete \"a.txt\" from hot confirm physical_key\nfor f in files of cold {{ delete f from cold confirm physical_key }}\n");
+    let steps = compile_for_simulation_on(&source, None, Some(&["cold/b.txt".to_string()])).unwrap().steps;
+    let deletes: Vec<&SimulationStep> = steps.iter().filter(|step| matches!(step, SimulationStep::Delete { .. })).collect();
+    assert_eq!(deletes.len(), 2);
+    for step in deletes {
+        assert!(matches!(step, SimulationStep::Delete { hardware_free: false, .. }) && step.to_string().ends_with("hardware_free=false"), "{step}");
+    }
+}
+
 /// Recursion that is sure to happen is followed as far as a run goes, and one
 /// that may is followed until it repeats itself. Neither can keep the plan
 /// from ending.
