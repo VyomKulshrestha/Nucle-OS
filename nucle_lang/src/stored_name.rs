@@ -62,7 +62,7 @@ pub(crate) fn could_be_any(name: &str, pool: &str, files: &[String]) -> String {
 
 /// What there is to say of a `for ... in files of` whose pool nobody has read.
 pub(crate) fn of_a_pool_not_read(item: &str, pool: &str, line: usize) -> String {
-    format!("`for {item} in files of {pool}` on line {line} goes over the files that the program itself has stored by then, since no pool was read; with `--pool-dir DIR` those that the pool there holds in '{pool}' count too")
+    format!("`for {item} in files of {pool}` on line {line} goes over the files that the program itself has stored by then, since there was no kept pool to read; with `--pool-dir` and the directory of one, the files it holds in '{pool}' count too")
 }
 
 /// The name a pool gives the file at `path`; see the module docs.
