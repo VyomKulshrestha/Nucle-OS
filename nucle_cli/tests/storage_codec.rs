@@ -316,3 +316,46 @@ fn an_export_names_the_command_that_makes_a_file_ready_to_order() {
     assert_eq!(std::fs::read(root.join("back/all zeros.bin")).unwrap(), zeros);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// `extend-fountain -d 99999999999` ran on every core and never ended. More
+/// droplets than a file can use are refused before any is made.
+#[test]
+fn a_fountain_file_is_not_extended_without_end() {
+    let dir = std::env::temp_dir().join(format!("nucle_cli_droplets_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("f.bin"), vec![b'f'; 300]).unwrap();
+    let run = |args: &[&str]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_nucle-cli"))
+            .current_dir(&dir)
+            .args(["--pool-dir", "pool"])
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while child.try_wait().unwrap().is_none() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let ended = child.try_wait().unwrap().is_some();
+        let _ = child.kill();
+        let out = child.wait_with_output().unwrap();
+        assert!(ended, "{args:?} did not end");
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    assert!(run(&["store", "f.bin", "-c", "fountain"]).0);
+    let mut most = None;
+    for droplets in ["99999999999", "18446744073709551615", "1000000"] {
+        let (ok, said) = run(&["extend-fountain", "f.bin", "--droplets", droplets]);
+        assert!(!ok && said.contains("can use") && said.contains("at most"), "{droplets}: {said}");
+        most = said.split("at most ").nth(1).and_then(|rest| rest.split(' ').next()).map(str::to_string);
+    }
+    // As many as it says are taken, and one more is not.
+    let most = most.unwrap();
+    let one_more = (most.parse::<usize>().unwrap() + 1).to_string();
+    assert!(!run(&["extend-fountain", "f.bin", "--droplets", &one_more]).0);
+    let (ok, said) = run(&["extend-fountain", "f.bin", "--droplets", &most]);
+    assert!(ok, "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

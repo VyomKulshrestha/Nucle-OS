@@ -112,7 +112,8 @@ and droplets that contradict the others are left aside, in files up to 43 KB.
 
 Use `nucle extend-fountain report.bin --droplets 20` to materialize a larger
 batch. Extension is a new immutable version with freshly computed parity; the
-older physical representation stays readable. The software checks demonstrate
+older physical representation stays readable. A file has at most 16 droplets for each
+of its segments, or 1,024 if it is small, and more are refused before any is made. The software checks demonstrate
 constraint compliance, not successful physical synthesis. A stored Fountain
 file decodes with any two of its droplets lost, parity or not: the encoder
 checks the droplets it chose and adds more until that holds. Recovery from a

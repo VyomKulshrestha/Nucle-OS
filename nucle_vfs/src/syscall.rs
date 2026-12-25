@@ -284,6 +284,11 @@ pub(crate) fn under_lock<T>(pool_dir: &std::path::Path, held: bool, f: impl FnOn
     if held { f() } else { nucle_durable::locked(&pool_dir.join(LOCK_FILE_NAME), f) }
 }
 
+/// Droplets of a Fountain file for each of its segments that can be of use, and how
+/// many the smallest file can have.
+const DROPLETS_OF_USE: usize = 16;
+const LEAST_MOST_DROPLETS: usize = 1_024;
+
 pub(crate) const MIN_PRIMER_CAPACITY: usize = 10;
 pub(crate) const PRIMER_LENGTH: usize = 20;
 pub(crate) const PRIMER_SEED: u64 = 42;
@@ -1373,12 +1378,24 @@ impl NucleOS {
             ));
         }
 
-        let data = self.dna_read(filename)?;
         let config = current
             .manifest
             .as_ref()
             .and_then(|manifest| manifest.fountain_config.clone())
             .unwrap_or_default();
+        // Before any is made: every one takes a core some time.
+        let segments = current.size.div_ceil(config.segment_size.max(1)).max(1);
+        let most = segments.saturating_mul(DROPLETS_OF_USE).max(LEAST_MOST_DROPLETS);
+        let more = most.saturating_sub(current.data_strand_count);
+        if additional_droplets > more {
+            return Err(format!(
+                "{additional_droplets} more droplets are more than '{filename}' can use: it is {segments} segments, is read from about as many droplets, and has {}. With {most} it comes \
+                 back when {} of {DROPLETS_OF_USE} are lost. Add at most {more} to it",
+                current.data_strand_count,
+                DROPLETS_OF_USE - 1
+            ));
+        }
+        let data = self.dna_read(filename)?;
 
         let result = self.dna_write_with_codec_config_impl(
             filename,
