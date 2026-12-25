@@ -99,6 +99,10 @@ default parity (the table is in
 [architecture.md](architecture.md#largest-file-per-codec)). Reed-Solomon
 parity goes up to 255 strands per stripe.
 
+An empty file is refused ("empty input data"), except with `--codec hedges`, which
+stores its name and nothing else. A NucleScript program that stores one stops there
+and keeps nothing, so leave empty files out or give that pool `codec: Hedges`.
+
 Every version of every file takes a primer pair of its own, and a pool has
 65,536 of them to give out. A pair is not used again when its file is deleted,
 since the strands may still be in the tube. After the last one the pool can be
