@@ -232,7 +232,10 @@ file that was encoded or exits with 1. What it does with damage:
 A strand file written before there were checksums has no such line and no
 such labels. It still decodes, with a warning that the result cannot be
 verified: a wrong base or another file's strand that spells a valid file is
-not caught, so here `decode` can return bytes that are not the file.
+not caught, so here `decode` can return bytes that are not the file. It says
+"Decoded, not checked: this list has no checksum", and `"verified": false` with
+`--json`. The exit code is 0 all the same, since scripts read such lists: one that
+has to know goes by `verified`.
 Missing strands, copies that disagree and bases no byte could have been
 written as are errors there too.
 

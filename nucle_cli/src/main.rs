@@ -1024,7 +1024,8 @@ fn cmd_decode(file: &str, output: Option<OutputFile>, size: usize, json: bool) {
                 let (is_text, content) = text_or_hex(&data);
                 print_made(serde_json::json!({"file": file, "bytes": data.len(), "verified": verified, "is_text": is_text}), &content, output);
             } else if let Some(out) = output {
-                println!("✓ Decoded {} → {} ({} bytes)", file, out.path.display(), data.len());
+                let done = if verified { "✓ Decoded" } else { "Decoded, not checked: this list has no checksum." };
+                println!("{done} {} → {} ({} bytes)", file, out.path.display(), data.len());
             } else {
                 // Try printing as UTF-8, fall back to hex
                 match String::from_utf8(data.clone()) {

@@ -230,3 +230,43 @@ fn every_command_that_fails_prints_one_json_value_that_says_so() {
     let _ = source;
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A strand list of an earlier release has no checksums. One changed base gave
+/// other bytes, and `decode` said "✓ Decoded".
+#[test]
+fn a_strand_list_without_a_checksum_is_not_said_to_be_right() {
+    let dir = scratch("unchecked");
+    assert!(nucle(&dir, &["encode", "a.txt", "-o", "a.dna"]).status.success());
+    let written = std::fs::read_to_string(dir.join("a.dna")).unwrap();
+    let is_checksum = |line: &&str| line.starts_with('>') || line.contains("SHA-256") || line.to_lowercase().contains("sha256");
+    let older = written.lines().filter(|line| !is_checksum(line)).collect::<Vec<_>>().join("\n");
+    let decode = |more: &[&str]| nucle(&dir, &[more, &["decode", "old.dna", "-s", "5", "-o", "back.txt"]].concat());
+    // Every base in turn, until one gives other bytes.
+    let bases: Vec<usize> = older.match_indices(|c| "ACGT".contains(c)).map(|(at, _)| at).filter(|&at| !older[..at].rsplit('\n').next().unwrap().starts_with('#')).collect();
+    let mut texts = vec![older.clone()];
+    texts.extend(bases.iter().flat_map(|&at| ["A", "C", "G", "T"].map(|base| format!("{}{base}{}", &older[..at], &older[at + 1..]))).filter(|text| *text != older));
+    let mut given = std::collections::BTreeSet::new();
+    for text in texts {
+        std::fs::write(dir.join("old.dna"), text).unwrap();
+        let _ = std::fs::remove_file(dir.join("back.txt"));
+        let out = decode(&[]);
+        if !out.status.success() {
+            continue;
+        }
+        let (printed, said) = (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned());
+        assert!(printed.contains("Decoded, not checked: this list has no checksum") && !printed.contains('✓') && printed.lines().count() == 1, "{printed}");
+        assert!(printed.contains("back.txt") && printed.contains("5 bytes") && said.contains("Warning"), "{printed}{said}");
+        given.insert(std::fs::read(dir.join("back.txt")).unwrap());
+        if given.len() == 2 {
+            break;
+        }
+    }
+    assert_eq!(given.len(), 2, "no base gave other bytes");
+    let out = decode(&["--json"]);
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(out.status.success() && answer["verified"] == false && answer["bytes"] == 5, "{answer}");
+    // One with its checksums is what it was.
+    let out = nucle(&dir, &["decode", "a.dna", "-s", "5", "-o", "back.txt"]);
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("✓ Decoded"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
