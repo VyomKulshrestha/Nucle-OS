@@ -10,20 +10,33 @@
 //!
 //! A strand can be lost three ways, counted in [`StrandOutcomes`]: no read
 //! survives, reads survive but none decodes, or it decodes to the wrong
-//! strand. The first two leave a gap Reed-Solomon fills with one parity
-//! strand; the third is an error it has to find as well as fix, which costs
-//! two. [`unread_share`] measures the first by sending sample strands
-//! through the same [`NoiseEngine`] the archive would see; the caller
-//! measures the other two with its own decoder. Losses are independent in
-//! the simulator, so a stripe of `n` strands with `p` parity survives when
-//! twice its wrong strands plus its missing ones come to at most `p`, a
-//! trinomial tail, and [`parity_for`] picks the smallest parity per stripe
-//! that keeps the chance of losing any stripe under a target.
+//! strand. [`share_without_a_read`] and [`unread_share`] tell the first; the
+//! caller measures the other two with its own decoder.
+//!
+//! What a stripe with so many of each survives is what the decoder does
+//! (`nucle_ecc::reed_solomon`):
+//!
+//! - A missing strand takes one parity strand.
+//! - Strands that are wrong all along are found together, at all places of the
+//!   stripe, and take one each and one more for the finding.
+//! - A strand with a few wrong symbols is corrected at those places, for two
+//!   parity strands at each. So such strands take two for each of them that is
+//!   wrong in the same place, where most are, and not two each. Reading also
+//!   leaves every strand out in turn and asks the file's hash. So one alone
+//!   takes one, and of several in one place one does.
+//!
+//! Losses are independent in the simulator, so the chance that these come to
+//! at most the parity is a sum over how many there are of each.
+//! [`failure_probability`] is that sum, for a plan and for a forecast alike.
+//! [`parity_for`] picks the smallest parity per stripe that keeps the chance of
+//! losing any stripe under a target, from shares at the upper end of what the
+//! trial leaves open.
 
 use crate::decay::binomial_cdf;
 use crate::noise::{NoiseEngine, SimulationConfig};
 use nucle_codec::base::{DnaStrand, Nucleotide, StrandCollection};
 use nucle_codec::stable_rng::StableRng;
+use std::sync::OnceLock;
 
 /// Symbols per Reed-Solomon codeword over GF(256), data and parity together;
 /// mirrors the striping of `nucle_ecc::reed_solomon::ReedSolomon`.
@@ -88,26 +101,22 @@ pub struct StrandOutcomes {
     pub undecoded: f64,
     /// Decoded to something other than the strand written.
     pub wrong: f64,
+    /// Those of the wrong ones that are so in a quarter of their Reed-Solomon
+    /// symbols or fewer, mostly in one.
+    #[serde(default)]
+    pub slight: f64,
+    /// The share of its symbols that such a strand has wrong.
+    #[serde(default)]
+    pub slight_off: f64,
+    /// Symbols of a strand.
+    #[serde(default)]
+    pub places: usize,
 }
 
 impl StrandOutcomes {
     /// A channel whose only loss is strands nobody reads.
     pub fn unread_only(unread: f64) -> Self {
         Self { unread, ..Self::default() }
-    }
-
-    /// From the unread share and a decode trial: of `attempts` strands that
-    /// had reads, `undecoded` came back with nothing and `wrong` with the
-    /// wrong strand. The trial is far smaller than the unread sample, so
-    /// each of its rates is taken at the upper end of its 95% Wilson
-    /// interval: none failing in 200 tries still allows about 2%.
-    pub fn measured(unread: f64, attempts: usize, undecoded: usize, wrong: usize) -> Self {
-        let read = 1.0 - unread;
-        Self {
-            unread,
-            undecoded: read * wilson_upper(undecoded, attempts),
-            wrong: read * wilson_upper(wrong, attempts),
-        }
     }
 
     /// Strands that leave a gap: unread or undecoded.
@@ -137,16 +146,30 @@ pub struct StrandTrial {
 }
 
 impl StrandTrial {
-    /// The shares to plan with: no lower than the trial allows
-    /// ([`StrandOutcomes::measured`]).
+    /// The shares to plan with. The trial is far smaller than the sample for
+    /// the unread ones, so each of its rates is taken at the upper end of its
+    /// 95% Wilson interval: none failing in 200 tries still allows about 2%.
     pub fn at_worst(&self) -> StrandOutcomes {
-        StrandOutcomes::measured(self.unread, self.attempts, self.undecoded, self.wrong)
+        self.shares(|count| wilson_upper(count, self.attempts))
     }
 
     /// The shares as they were found.
     pub fn as_found(&self) -> StrandOutcomes {
-        let of_all = |count: usize| (1.0 - self.unread) * count as f64 / self.attempts.max(1) as f64;
-        StrandOutcomes { unread: self.unread, undecoded: of_all(self.undecoded), wrong: of_all(self.wrong) }
+        self.shares(|count| count as f64 / self.attempts.max(1) as f64)
+    }
+
+    fn shares(&self, rate: impl Fn(usize) -> f64) -> StrandOutcomes {
+        let of_all = |count: usize| (1.0 - self.unread) * rate(count);
+        let slight = of_all(self.slightly);
+        let places = self.places.max(1);
+        StrandOutcomes {
+            unread: self.unread,
+            undecoded: of_all(self.undecoded),
+            wrong: (of_all(self.wrong - self.slightly) + slight).min(1.0),
+            slight,
+            slight_off: (self.slight_places as f64 / (self.slightly * places).max(1) as f64).max(1.0 / places as f64),
+            places,
+        }
     }
 
     /// Counts a strand that came back with `off` of its symbols wrong.
@@ -156,42 +179,6 @@ impl StrandTrial {
             self.slightly += 1;
             self.slight_places += off;
         }
-    }
-
-    /// The chance that a file of `data_strands` with `parity` parity strands per
-    /// stripe comes back, for saying so and not for planning with:
-    /// [`failure_probability`] is for being safe.
-    ///
-    /// A strand that is lost costs one parity strand. So does one that is wrong
-    /// all over, since reading tries again without the strands that seem wrong,
-    /// against the file's hash. Those with a wrong symbol or two cost less.
-    /// Reed-Solomon corrects each place along the strands by itself, so all of
-    /// them together take two for each of them that is wrong in one place, at
-    /// the place where most are. Files that were counted are beside it in
-    /// `docs/channel.md`.
-    pub fn recovery_probability(&self, data_strands: usize, parity: usize) -> f64 {
-        let found = self.as_found();
-        let slight = found.wrong * self.slightly as f64 / self.wrong.max(1) as f64;
-        let off = self.slight_places as f64 / (self.slightly * self.places).max(1) as f64;
-        let lost = ((found.missing() + found.wrong - slight) / (1.0 - slight).max(f64::MIN_POSITIVE)).min(1.0);
-        all_stripes(data_strands, parity, |n| {
-            let with_slight = |few: usize| -> f64 {
-                let (mut comes, mut before) = (0.0, 0.0);
-                // Each is wrong somewhere, so in some place at least one is.
-                for together in few.min(1)..=few {
-                    let cost = few.min(2 * together);
-                    let no_more = if cost == few { 1.0 } else { binomial_cdf(few, together, off).powf(self.places as f64) };
-                    comes += parity.checked_sub(cost).map_or(0.0, |left| (no_more - before) * binomial_cdf(n - few, left, lost));
-                    before = no_more;
-                    if cost == few {
-                        break;
-                    }
-                }
-                comes
-            };
-            let of = |few: usize| Some(binomial_pmf(n, few, slight)).filter(|&chance| chance > 1e-12).map_or(0.0, |chance| chance * with_slight(few));
-            (0..=n).map(of).sum::<f64>().min(1.0)
-        })
     }
 }
 
@@ -207,6 +194,20 @@ fn wilson_upper(hits: usize, trials: usize) -> f64 {
     ((centre + spread) / (1.0 + z2 / n)).min(1.0)
 }
 
+/// The logarithm of `n!`. Those for a stripe are worked out once.
+fn ln_factorial(n: usize) -> f64 {
+    static KNOWN: OnceLock<Vec<f64>> = OnceLock::new();
+    let known = KNOWN.get_or_init(|| {
+        let mut sum = 0.0;
+        let next = |i: usize| {
+            sum += (i.max(1) as f64).ln();
+            sum
+        };
+        (0..=RS_MAX_SYMBOLS).map(next).collect()
+    });
+    known.get(n).copied().unwrap_or_else(|| known[RS_MAX_SYMBOLS] + (RS_MAX_SYMBOLS + 1..=n).map(|i| (i as f64).ln()).sum::<f64>())
+}
+
 /// P(X = k) for X ~ Binomial(n, p), in log space.
 fn binomial_pmf(n: usize, k: usize, p: f64) -> f64 {
     if k > n {
@@ -216,24 +217,80 @@ fn binomial_pmf(n: usize, k: usize, p: f64) -> f64 {
         let certain = if p <= 0.0 { 0 } else { n };
         return if k == certain { 1.0 } else { 0.0 };
     }
-    let ln_choose: f64 = (0..k).map(|i| ((n - i) as f64).ln() - ((i + 1) as f64).ln()).sum();
+    let ln_choose = ln_factorial(n) - ln_factorial(k) - ln_factorial(n - k);
     (ln_choose + k as f64 * p.ln() + (n - k) as f64 * (1.0 - p).ln()).exp()
 }
 
-/// The chance a stripe of `n` strands with `parity` of them parity can be
-/// rebuilt: twice the wrong strands plus the missing ones at most `parity`.
+/// The counts of a binomial that are not next to impossible, and how likely
+/// each is.
+fn likely(n: usize, p: f64) -> impl Iterator<Item = (usize, f64)> {
+    const HARDLY: f64 = 1e-13;
+    (0..=n).map(move |k| (k, binomial_pmf(n, k, p))).skip_while(|&(_, chance)| chance < HARDLY).take_while(|&(_, chance)| chance >= HARDLY)
+}
+
+/// The chance that a stripe of `n` strands, `parity` of them parity, comes out:
+/// that the decoder corrects what is missing and wrong in it (see the module's
+/// documentation).
 fn stripe_survival(n: usize, parity: usize, outcomes: &StrandOutcomes) -> f64 {
-    let (missing, wrong) = (outcomes.missing(), outcomes.wrong.min(1.0));
-    if wrong <= 0.0 {
-        return binomial_cdf(n, parity, missing);
+    if outcomes.wrong <= 0.0 {
+        return binomial_cdf(n, parity, outcomes.missing());
     }
-    // Given e wrong strands, each of the rest is missing with the
-    // conditional probability missing / (1 - wrong).
-    let missing_given_right = if wrong < 1.0 { (missing / (1.0 - wrong)).min(1.0) } else { 0.0 };
-    (0..=(parity / 2).min(n))
-        .map(|e| binomial_pmf(n, e, wrong) * binomial_cdf(n - e, parity - 2 * e, missing_given_right))
-        .sum::<f64>()
-        .min(1.0)
+    let slight = outcomes.slight.min(outcomes.wrong).clamp(0.0, 1.0);
+    // Of the strands that are not one kind, the share that is the next.
+    let of_rest = |share: f64, rest: f64| if rest > 0.0 { (share / rest).clamp(0.0, 1.0) } else { 0.0 };
+    let all_along = of_rest(outcomes.wrong - slight, 1.0 - slight);
+    let missing = of_rest(outcomes.missing(), 1.0 - outcomes.wrong);
+    // For so many strands that are not wrong, the chance that up to 0, 1, 2 and
+    // so on of them are missing.
+    let mut up_to: Vec<Vec<f64>> = vec![Vec::new(); n + 1];
+    let mut missing_up_to = |strands: usize, most: usize| -> f64 {
+        if most >= strands {
+            return 1.0;
+        }
+        let sums = &mut up_to[strands];
+        if sums.is_empty() {
+            let mut sum = 0.0;
+            sums.extend((0..=parity).map(|k| {
+                sum += binomial_pmf(strands, k, missing);
+                sum.min(1.0)
+            }));
+        }
+        sums[most]
+    };
+    // With `most` parity strands gone to those with few wrong symbols.
+    let mut without_slight = |n: usize, most: usize, any_slight: bool| -> f64 {
+        let comes = likely(n, all_along).map(|(wrong, chance)| {
+            // Left out, a strand is no help to find others, which takes one.
+            let finding = match (wrong > 0, any_slight) {
+                (true, true) => most.max(2),
+                (true, false) => 1,
+                (false, _) => most,
+            };
+            parity.checked_sub(wrong + finding).map_or(0.0, |left| chance * missing_up_to(n - wrong, left))
+        });
+        comes.sum()
+    };
+    let mut comes = 0.0;
+    for (few, chance) in likely(n, slight) {
+        if few < 2 {
+            comes += chance * without_slight(n - few, few, few > 0);
+            continue;
+        }
+        // How many of them are wrong in the same place, where most are.
+        let mut before = 0.0;
+        for together in 1..=few {
+            let no_more = if together == few { 1.0 } else { binomial_cdf(few, together, outcomes.slight_off).powf(outcomes.places as f64) };
+            let most = if together > 1 { 2 * together - 1 } else { 2 };
+            if no_more - before > 1e-12 {
+                comes += chance * (no_more - before) * without_slight(n - few, most, true);
+            }
+            before = no_more;
+            if 1.0 - before < 1e-12 {
+                break;
+            }
+        }
+    }
+    comes.min(1.0)
 }
 
 /// The chance that all stripes of `data_strands` strands come out, at `parity`
@@ -260,7 +317,23 @@ pub fn parity_for(data_strands: usize, outcomes: &StrandOutcomes, max_failure: f
     if data_strands == 0 || (outcomes.missing() <= 0.0 && outcomes.wrong <= 0.0) {
         return Some(0);
     }
-    (0..RS_MAX_SYMBOLS).find(|&p| failure_probability(data_strands, p, outcomes) <= max_failure)
+    let meets = |parity: usize| failure_probability(data_strands, parity, outcomes) <= max_failure;
+    // The chance falls with each parity strand more, so look in ever larger
+    // steps, and then between the last two.
+    let mut enough = (0..).map(|step| (1usize << step) - 1).take_while(|&parity| parity < RS_MAX_SYMBOLS).find(|&parity| meets(parity))?;
+    let mut too_few = match enough {
+        0 => return Some(0),
+        _ => enough / 2,
+    };
+    while enough - too_few > 1 {
+        let middle = (enough + too_few) / 2;
+        if meets(middle) {
+            enough = middle;
+        } else {
+            too_few = middle;
+        }
+    }
+    Some(enough)
 }
 
 /// A parity plan for one file through one channel.
@@ -295,31 +368,45 @@ mod tests {
     use super::*;
     use crate::profiles::HardwareProfile;
 
+    /// A trial of 1,000 strands: `(how many, wrong in so many of 40 symbols)`.
+    fn trial(unread: f64, off: &[(usize, usize)]) -> StrandTrial {
+        let mut trial = StrandTrial { unread, attempts: 1_000, places: 40, ..StrandTrial::default() };
+        off.iter().for_each(|&(strands, off)| (0..strands).for_each(|_| trial.count_wrong(off)));
+        trial
+    }
+
+    /// Each wrong strand counted as two missing ones, whatever the decoder
+    /// needs for it: 1 KB in ternary from 10 nanopore reads was planned 46
+    /// parity strands, and 700 of 700 files came back with 12.
     #[test]
-    fn a_strand_with_one_wrong_symbol_costs_less_than_a_lost_one() {
-        let trial = |unread: f64, off: &[(usize, usize)]| {
-            let mut trial = StrandTrial { unread, attempts: 1_000, places: 40, ..StrandTrial::default() };
-            off.iter().for_each(|&(strands, off)| (0..strands).for_each(|_| trial.count_wrong(off)));
-            trial
-        };
-        assert_eq!(trial(0.0, &[]).recovery_probability(40, 0), 1.0);
-        // Lost strands alone are as `failure_probability` has them, and those
-        // that are wrong all over count as lost.
-        let lost = StrandOutcomes::unread_only(0.05);
-        for trial in [trial(0.05, &[]), trial(0.0, &[(50, 30)])] {
-            assert!((trial.recovery_probability(600, 8) + failure_probability(600, 8, &lost) - 1.0).abs() < 1e-9);
-        }
-        // One in five wrong in one symbol: of 48 strands some ten, and hardly
-        // ever three of them in one place.
+    fn a_wrong_strand_costs_what_the_decoder_takes_for_it() {
+        let survives = |n: usize, parity: usize, trial: StrandTrial| stripe_survival(n, parity, &trial.as_found());
+        assert_eq!(survives(48, 0, trial(0.0, &[])), 1.0);
+        let missing = trial(0.1, &[]);
+        assert!((survives(50, 6, missing) - binomial_cdf(50, 6, 0.1)).abs() < 1e-12);
+
+        // Wrong all along: up to one less than the parity, and one alone too
+        // takes two.
+        let along = trial(0.0, &[(100, 30)]);
+        assert_eq!((along.wrong, along.slightly), (100, 0));
+        assert!((survives(50, 7, along) - binomial_cdf(50, 6, 0.1)).abs() < 1e-12);
+        assert!((survives(50, 1, along) - 0.9f64.powi(50)).abs() < 1e-12);
+
+        // Wrong in one symbol: one can be left out, and of more than one those
+        // that meet in one place count, for two each.
         let slight = trial(0.0, &[(200, 1)]);
         assert_eq!((slight.wrong, slight.slightly, slight.slight_places), (200, 200, 200));
-        assert!(slight.recovery_probability(40, 8) > 0.99 && trial(0.2, &[]).recovery_probability(40, 8) < 0.4);
-        // Without parity any wrong strand is one too many, and of one parity
-        // strand one is not.
-        assert!((slight.recovery_probability(4, 0) - 0.8f64.powi(4)).abs() < 1e-12);
-        assert!((slight.recovery_probability(4, 1) - 0.8f64.powi(5) - 5.0 * 0.2 * 0.8f64.powi(4)).abs() < 1e-12);
-        // Planning counts two for each.
-        assert!(1.0 - failure_probability(40, 8, &slight.as_found()) < slight.recovery_probability(40, 8));
+        let one_or_none = 0.8f64.powi(5) + 5.0 * 0.2 * 0.8f64.powi(4);
+        assert!((survives(5, 1, slight) - one_or_none).abs() < 1e-12);
+        // Two of two strands are in one place once in 40 times, and take three.
+        let meet = 1.0 - (1.0 - 1.0 / 1600.0f64).powi(40);
+        assert!((survives(2, 2, slight) - (1.0 - 0.04 * meet)).abs() < 1e-9 && (survives(2, 3, slight) - 1.0).abs() < 1e-12);
+        assert!(survives(48, 6, slight) > 0.99 && survives(48, 6, trial(0.2, &[])) < 0.2);
+
+        // Both kinds, and missing ones: nothing is counted twice or left out.
+        let all = trial(0.1, &[(100, 30), (100, 2)]);
+        assert!((survives(20, 200, all) - 1.0).abs() < 1e-9);
+        assert!(survives(50, 20, all) < survives(50, 21, all) && survives(50, 20, all) < survives(50, 20, missing));
     }
 
     #[test]
@@ -357,26 +444,16 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_strand_costs_two_parity_and_a_missing_one_costs_one() {
-        let missing = StrandOutcomes { undecoded: 0.05, ..StrandOutcomes::default() };
-        let wrong = StrandOutcomes { wrong: 0.05, ..StrandOutcomes::default() };
-        // With wrong strands only, odd parity buys nothing over the even
-        // parity below it.
-        assert!((stripe_survival(70, 7, &wrong) - stripe_survival(70, 6, &wrong)).abs() < 1e-12);
-        assert!(stripe_survival(70, 6, &wrong) < stripe_survival(70, 6, &missing));
-        let (p_missing, p_wrong) = (parity_for(64, &missing, 1e-3).unwrap(), parity_for(64, &wrong, 1e-3).unwrap());
-        assert!(p_wrong > p_missing + p_missing / 2, "{p_wrong} vs {p_missing}");
-        // The trinomial tail agrees with the binomial one when nothing is wrong.
-        assert!((stripe_survival(80, 16, &missing) - binomial_cdf(80, 16, 0.05)).abs() < 1e-12);
-    }
-
-    #[test]
     fn a_clean_decode_trial_still_allows_a_little_failure() {
-        let o = StrandOutcomes::measured(0.2, 200, 0, 0);
-        assert!((0.014..0.016).contains(&o.undecoded), "{o:?}");
-        assert_eq!(o.undecoded, o.wrong);
-        assert!(StrandOutcomes::measured(0.2, 200, 10, 0).undecoded > 0.8 * 10.0 / 200.0);
-        assert_eq!(StrandOutcomes::measured(1.0, 0, 0, 0).missing(), 1.0);
+        let of = |trial: StrandTrial| StrandTrial { attempts: 200, ..trial }.at_worst();
+        let clean = of(trial(0.2, &[]));
+        assert!((0.014..0.016).contains(&clean.undecoded), "{clean:?}");
+        // As much for each way to be wrong.
+        assert_eq!((clean.slight, clean.wrong), (clean.undecoded, 2.0 * clean.undecoded));
+        assert_eq!((clean.slight_off, clean.places), (1.0 / 40.0, 40));
+        let some = StrandTrial { undecoded: 10, ..trial(0.2, &[]) };
+        assert!(of(some).undecoded > 0.8 * 10.0 / 200.0);
+        assert_eq!(StrandTrial { unread: 1.0, ..StrandTrial::default() }.at_worst().missing(), 1.0);
     }
 
     #[test]

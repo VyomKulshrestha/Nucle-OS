@@ -347,8 +347,9 @@ where the simulation gives 56.
 (`E-STORE-UNLIKELY-RECOVERY` in [errors.md](errors.md)): less often than it asks
 for, or than 95% of the time. They look up how strands fare at that depth, in a
 table that the planner's trial fills (`nucle_lang/src/strand_outcomes.txt`), at
-1,000 copies, and count what it costs. A strand that is lost costs one parity
-strand, and so does one that is wrong all over. But of Illumina reads seven wrong
+1,000 copies, and count what it costs, as the [parity plan](architecture.md#parity-planning)
+does. A strand that is lost costs one parity strand, and so does one that is wrong
+all along, with one more to find them by. But of Illumina reads seven wrong
 strands in ten have one wrong symbol. Reed-Solomon corrects each place along the
 strands by itself, so such strands cost two parity strands for each of them that
 is wrong in the same place, and not one for each.
@@ -364,10 +365,10 @@ Files of random bytes that were counted, 100 for each row:
 | File | Reads | Per strand | Codec | Parity | Expected | Came back |
 |---|---|---:|---|---:|---:|---:|
 | 1 KB | Illumina | 3 | HEDGES | 12 | 99% | 100% |
-| 1 KB | Illumina | 3 | ternary | 8 | 86% | 86% |
+| 1 KB | Illumina | 3 | ternary | 8 | 85% | 86% |
 | 1 KB | Illumina | 5 | HEDGES | 4 | 95% | 94% |
 | 1 KB | Illumina | 5 | ternary | 8 | 100% | 100% |
-| 1 KB | Illumina | 5 | Yin-Yang | 4 | 98% | 97% |
+| 1 KB | Illumina | 5 | Yin-Yang | 4 | 97% | 97% |
 | 1 KB | Illumina | 10 | HEDGES | 2 | 98% | 97% |
 | 1 KB | Illumina | 10 | ternary | 2 | 98% | 97% |
 | 1 KB | Illumina | 10 | Yin-Yang | 2 | 99% | 99% |
@@ -376,36 +377,36 @@ Files of random bytes that were counted, 100 for each row:
 | 1 KB | Nanopore | 10 | Yin-Yang | 14 | 100% | 100% |
 | 1 KB | Nanopore | 15 | ternary | 8 | 100% | 100% |
 | 1 KB | Nanopore | 15 | Yin-Yang | 10 | 100% | 100% |
-| 4 KB | Illumina | 3 | ternary | 16 | 19% | 23% |
+| 4 KB | Illumina | 3 | ternary | 16 | 23% | 23% |
 | 4 KB | Illumina | 4 | HEDGES | 20 | 99% | 100% |
 | 4 KB | Illumina | 5 | HEDGES | 12 | 96% | 95% |
-| 4 KB | Illumina | 5 | ternary | 12 | 96% | 98% |
+| 4 KB | Illumina | 5 | ternary | 12 | 97% | 98% |
 | 4 KB | Illumina | 5 | Yin-Yang | 9 | 95% | 93% |
 | 4 KB | Illumina | 5 | Yin-Yang | 12 | 100% | 99% |
 | 4 KB | Illumina | 10 | HEDGES | 4 | 91% | 90% |
-| 4 KB | Illumina | 10 | ternary | 4 | 94% | 89% |
+| 4 KB | Illumina | 10 | ternary | 4 | 93% | 89% |
 | 4 KB | Illumina | 10 | ternary | 5 | 98% | 97% |
 | 4 KB | Illumina | 10 | Yin-Yang | 4 | 98% | 99% |
 | 4 KB | Nanopore | 10 | HEDGES | 12 | 98% | 100% |
 | 4 KB | Nanopore | 20 | ternary | 12 | 100% | 100% |
-| 8 KB | Illumina | 10 | ternary | 4 | 78% | 79% |
-| 20 KB | Illumina | 5 | ternary | 16 | 89% | 94% |
+| 8 KB | Illumina | 10 | ternary | 4 | 77% | 79% |
+| 20 KB | Illumina | 5 | ternary | 16 | 92% | 94% |
 | 20 KB | Illumina | 10 | HEDGES | 6 | 95% | 97% |
 | 20 KB | Illumina | 10 | HEDGES | 8 | 100% | 100% |
-| 20 KB | Illumina | 10 | ternary | 4 | 48% | 54% |
-| 20 KB | Illumina | 10 | ternary | 6 | 88% | 89% |
-| 20 KB | Illumina | 10 | ternary | 8 | 99% | 99% |
+| 20 KB | Illumina | 10 | ternary | 4 | 46% | 54% |
+| 20 KB | Illumina | 10 | ternary | 6 | 87% | 89% |
+| 20 KB | Illumina | 10 | ternary | 8 | 98% | 99% |
 | 20 KB | Illumina | 10 | Yin-Yang | 8 | 99% | 99% |
 | 20 KB | Nanopore | 10 | HEDGES | 12 | 90% | 100% |
 | 100 KB | Illumina | 10 | HEDGES | 7 | 93% | 97% |
 | 100 KB | Illumina | 10 | HEDGES | 10 | 100% | 100% |
 | 100 KB | Illumina | 10 | ternary | 10 | 99% | 100% |
-| 100 KB | Illumina | 10 | Yin-Yang | 7 | 84% | 86% |
-| 100 KB | Illumina | 10 | Yin-Yang | 10 | 100% | 99% |
+| 100 KB | Illumina | 10 | Yin-Yang | 7 | 81% | 86% |
+| 100 KB | Illumina | 10 | Yin-Yang | 10 | 99% | 99% |
 
-In 33 of the 39 rows the two are within 3 of each other, and in 37 within 5. The
+In 34 of the 39 rows the two are within 3 of each other, and in 37 within 5. The
 other two are of HEDGES and ternary files of 20 KB, of which more came back than
-expected, by 10 and 6: reading tries further ways to sort the reads, which can
+expected, by 10 and 8: reading tries further ways to sort the reads, which can
 find a strand that the first did not. Of the rows where fewer than 95 came back
-all have a warning but one, with 93 counted where 95.3 were expected, and three
+all have a warning but one, with 93 counted where 95.1 were expected, and three
 have one where 95 or more did.

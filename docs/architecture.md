@@ -1594,8 +1594,6 @@ Marking strands that fail a cheap check (wrong length, a homopolymer the
 rotating cipher never writes) as erasures was tried and dropped: most
 wrong ternary strands carry one or two substitutions, which cost parity
 only at the symbols they spoil, while an erasure costs it at every symbol.
-The parity planner still charges a wrong strand at every symbol, so for
-the consensus codecs it asks for more parity than this decoder needs.
 
 ### What is left to the hash
 
@@ -1630,8 +1628,15 @@ reads agreed least. That is at most a few thousand decodes of one stripe, a
 second or two. A result that enough of the parity agrees with settles the
 stripe; one that uses all of the parity can only be told by the hash of the
 whole file, so the stripes that are left are searched together. For one stripe
-that finds what there is to find. For several it finds strands whose reads
-agreed least.
+that finds what there is to find place by place. For several it finds strands
+whose reads agreed least.
+
+Strands that are wrong all along are [found together](#reed-solomon-over-strand-bases),
+which fails, or takes a right strand for a wrong one, where two others have an
+error in the same place. So last each strand of a stripe is left out in turn and
+the wrong ones are looked for once more. Of 700 files of 1 KB from 10 Nanopore
+reads per strand one was lost at 16 parity strands, with 5 strands missing, 8
+wrong all along and two with an error in one place; it comes back so.
 
 Before any retry the codec is also given the strands as they were read. It
 finds their order in them, so strands that changed places need no correction,
@@ -1698,14 +1703,28 @@ loses through one channel and plan the parity from that:
    result is checked against what was written: nothing back (undecoded) or
    another strand (wrong). The trial is much smaller than the unread sample,
    so each of its rates is taken at the upper end of its 95% Wilson interval.
-3. **Parity.** Reed-Solomon fills a gap with one parity strand but has to
-   find a wrong strand as well as fix it, which costs two, so a stripe of `n`
-   strands with `p` parity survives when twice its wrong strands plus its
-   missing ones come to at most `p`. Losses are independent in the
-   simulator, which makes that a trinomial tail per stripe, and
-   `nucle_synth::planning::parity_for` picks the smallest `p` that keeps the
-   chance of losing any stripe at or below `--max-failure` (0.1% by default),
-   with stripes of `256 − p` data strands as `ReedSolomon` cuts them.
+3. **Parity.** What a stripe survives is what the decoder does. A missing
+   strand takes one parity strand. Strands that are wrong all along are found
+   together and take one each, and one more for the finding. Strands with a few
+   wrong symbols are corrected at those places, for two at each place, so they
+   take two for each of them that is wrong in the same place, less one if they
+   are several, since each strand is left out in turn. The trial counts the two
+   kinds apart: those with a quarter of their symbols wrong or fewer, and the
+   others. Losses are independent in the simulator, so the chance that a stripe
+   survives is a sum over how many there are of each kind
+   (`nucle_synth::planning::failure_probability`), and `parity_for` picks the
+   smallest parity that keeps the chance of losing any stripe at or below
+   `--max-failure` (0.1% by default), with stripes of `256 − p` data strands as
+   `ReedSolomon` cuts them. `nucle check` and `nucle run` reckon by the same
+   rule how often a store brings its file back, from the shares as they were
+   found and not at their upper ends ([channel.md](channel.md#what-a-program-is-told)).
+
+   The plan used to take each wrong strand for two missing ones. For 1 KB in
+   ternary from 10 Nanopore reads per strand that gave 46 parity strands, where
+   700 of 700 files came back at 12. It gives 20 now. Of 3,000 files at the
+   planned parity none was lost in any of four cases: that one, the same from 10
+   Illumina reads at 7 parity strands, Yin-Yang from 10 Nanopore reads at 25, and
+   512 bytes in HEDGES from 6 reads of the low-fidelity array at 17.
 
 The planning noise is seeded apart from the write, so it never shifts the
 noise the archive itself sees. The same 1 KB HEDGES file, written and read 10

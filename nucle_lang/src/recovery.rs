@@ -188,7 +188,7 @@ pub(crate) fn expected(codec: Codec, profile: Profile, coverage: usize, parity: 
     let (_, trial) = strand_table().range(key(0)..=key(coverage)).next_back()?;
     let found = trial.as_found();
     Some(Expected {
-        percent: 100.0 * trial.recovery_probability(data_strands, parity),
+        percent: 100.0 * (1.0 - failure_probability(data_strands, parity, &found)),
         missing: 100.0 * (found.missing() + found.wrong),
         parity: parity_for(data_strands, &trial.at_worst(), PLANNED_LOSS),
     })

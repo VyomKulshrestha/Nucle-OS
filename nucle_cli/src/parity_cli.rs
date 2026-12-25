@@ -73,7 +73,7 @@ pub fn cmd_parity(args: ParityArgs, json: bool) {
     println!("  data strands         {}", plan.data_strands);
     println!("  no usable read       {:.1}%", o.unread * 100.0);
     println!("  read, not decoded    {:.1}% (upper 95% bound)", o.undecoded * 100.0);
-    println!("  read, decoded wrong  {:.1}% (upper 95% bound, costs two parity each)", o.wrong * 100.0);
+    println!("  read, decoded wrong  {:.1}% (upper 95% bound; {:.1}% in a few places, which costs less)", o.wrong * 100.0, o.slight * 100.0);
     println!(
         "  parity per stripe    {:<4} chance of losing the file {}",
         plan.parity,
