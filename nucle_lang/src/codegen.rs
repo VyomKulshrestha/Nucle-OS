@@ -26,6 +26,7 @@ use crate::stored_name::{could_be_any, meant_in_pool, pool_path, stored_name};
 use crate::tables::{Sight, Tables};
 use crate::typeck::TypeReport;
 use crate::value::{same_kind, Closure, EvalOutcome, Failure, Value};
+use nucle_vfs::droplet_plan::CountedBefore;
 use nucle_vfs::file::DnaFile;
 use nucle_vfs::syscall::{CodecKind, NucleOS, PoolStatus};
 use std::collections::{HashMap, HashSet};
@@ -805,15 +806,9 @@ fn store_file_here(source: &Source, pool: &str, settings: &StoreSettings, os: &m
     let fountain = settings.codec == Codec::Fountain;
     if fountain && settings.read {
         let files = recovery::fountain_files(settings.profile, settings.coverage);
-        let like = recovery::fountain_like(&files, data.len());
-        if like.is_some_and(|like| like.percent() < settings.expect.unwrap_or(recovery::EXPECTED_PERCENT)) {
-            steps.push(format!(
-                "⚠ {path}: may not come back: it has {}, and of Fountain files at {}x coverage {} came back when they were counted. {}",
-                recovery::size_text(data.len()),
-                settings.coverage,
-                recovery::fountain_counts(&files),
-                recovery::FOUNTAIN_ADVICE
-            ));
+        let falls_short = |files: &CountedBefore| files.like(data.len()).is_some_and(|like| like.percent() < settings.expect.unwrap_or(recovery::EXPECTED_PERCENT));
+        if let Some(files) = files.filter(falls_short) {
+            steps.push(format!("⚠ {path}: may not come back: it has {}, and {}. {}", recovery::size_text(data.len()), recovery::fountain_counts(&files, settings.coverage), recovery::FOUNTAIN_ADVICE));
         }
     }
     let at_most = settings.expect.filter(|_| !fountain).map(|target| {

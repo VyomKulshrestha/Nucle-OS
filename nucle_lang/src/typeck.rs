@@ -4887,16 +4887,16 @@ impl TypeChecker {
     /// [`Self::check_expected_recovery`] of a Fountain file: by files that were
     /// counted, and no more than they show.
     fn check_fountain_recovery(&mut self, store: &StoreOp, profile: Profile, coverage: usize) {
-        let files = recovery::fountain_files(profile, coverage);
+        let Some(files) = recovery::fountain_files(profile, coverage) else { return };
         let size = self.size_of(&store.file);
-        let Some(like) = recovery::fountain_like(&files, size.unwrap_or(recovery::UNSEEN_BYTES)) else { return };
+        let Some(like) = files.like(size.unwrap_or(recovery::UNSEEN_BYTES)) else { return };
         if like.percent() >= store.options.expect_recovery_gt.unwrap_or(recovery::EXPECTED_PERCENT) {
             return;
         }
         let file = size.map_or_else(|| "The file is not here to see how large it is".to_string(), |bytes| format!("This one has {}", recovery::size_text(bytes)));
         self.report.warning(store.span, "E-STORE-UNLIKELY-RECOVERY", format!(
-            "'{}' may not give '{}' back: of Fountain files at {coverage}x coverage ({profile}) {} came back when they were counted. {file}. {}",
-            store.pool, store.file, recovery::fountain_counts(&files), recovery::FOUNTAIN_ADVICE
+            "'{}' may not give '{}' back ({profile}): {}. {file}. {}",
+            store.pool, store.file, recovery::fountain_counts(&files, coverage), recovery::FOUNTAIN_ADVICE
         ));
     }
 

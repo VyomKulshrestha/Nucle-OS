@@ -161,12 +161,20 @@ fn a_fountain_file_is_judged_by_files_that_were_counted() {
     assert!(matches!(&warned[..], [one] if one.contains("came back when they were counted") && one.contains("of 20 of 10 KB") && one.contains("raise `coverage`")), "{warned:?}");
     assert!(!warned[0].contains("redundancy") && !warned[0].contains("% of the time"), "{warned:?}");
 
+    // The files were counted from 2 reads a strand to 20. Below, no more come
+    // back than at 2, and above, what is said is of 20.
+    let warned = found(&store("Nanopore", "coverage: 1x, expect recovery > 99%"));
+    assert!(matches!(&warned[..], [one] if one.contains("counted at 2x")), "{warned:?}");
+    std::fs::write(folder.join("fifty.bin"), vec![7u8; 50_000]).unwrap();
+    let warned = found(&store("Nanopore", "coverage: 100x").replace("ten.bin", "fifty.bin"));
+    assert!(matches!(&warned[..], [one] if one.contains("counted at 20x") && !one.contains("at 100x coverage (")), "{warned:?}");
+
     let ran = |source: &str| {
         let mut plan = compile_in(source, Some(&folder)).unwrap();
         execute_program(&mut NucleOS::new(4), &mut plan, &folder).unwrap().steps.join("\n")
     };
     let steps = ran(&store("Nanopore", "coverage: 10x"));
-    assert!(steps.contains("may not come back: it has 9.8 KB") && steps.contains("came back when they were counted"), "{steps}");
+    assert!(steps.contains("may not come back: it has 9.8 KB, and of Fountain files ") && steps.contains("came back when they were counted"), "{steps}");
     let steps = ran(&store("Illumina", "coverage: 5x, expect recovery > 99%"));
     assert!(!steps.contains("may not come back") && !steps.contains("is not met"), "{steps}");
     let _ = std::fs::remove_dir_all(&folder);
