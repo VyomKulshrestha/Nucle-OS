@@ -142,13 +142,22 @@ report.bin --codec hedges -p array-lofi --coverage 3` prints the same plan
 without storing anything.
 
 Fountain gets no parity planned, since a file cannot use it once a droplet is
-lost. Whole files are sent through the channel and counted, and if some are lost,
-again with more droplets. `store` and `migrate` write as many droplets as brought
-all of them back, and say how many files that were and what so few do not show.
-Where no number of droplets does, they stop and name a codec that suits.
-With `--json`, `failure_probability` is `null` for Fountain, `more_droplets` are
-those beyond what a store writes by itself, and `files_back` of `files_tried` came
-back.
+lost. The file is sent through the channel several times and counted, and if it
+is lost, again with more droplets. `store` and `migrate` write as many droplets
+as brought all of them back, and say how many files that were and what so few do
+not show. Where that does not help they name a codec that suits, and end with
+exit code 1, as `nucle parity` does. A file of more than about 100 KB at 10
+reads per strand is not counted, and the plan says what is known instead. While
+`migrate` plans, other commands can use the pool; if one changes the file, it
+says so and changes nothing. A `migrate` without `--channel` keeps the droplets
+that a Fountain file has.
+
+With `--json`, `failure_probability` is `null` for Fountain. `files_back` of
+`files_tried` came back, and `could_lose` is the largest share of files that can
+be lost with such a count. `target_shown` says whether that is within
+`--max-failure`; `suits` only says that no more were lost than that of those
+counted, and is `null` if none was. `more_droplets` are those beyond what a
+store writes by itself.
 
 ## Programs on a pool
 

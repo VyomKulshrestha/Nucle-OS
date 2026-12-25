@@ -20,6 +20,7 @@ use crate::pool::{DnaPool, PoolEntry};
 use crate::file::{DnaFile, StorageManifest, SimulationAssumptions};
 use crate::catalog::Catalog;
 use crate::state::{PersistedState, StateToSave};
+use crate::droplet_plan::PIECE;
 use crate::restore::{PoolReads, StrandReads};
 use nucle_codec::base::{DnaCodec, DnaStrand, StrandCollection};
 use nucle_codec::bootstrap::{codec_id, FileEntry};
@@ -1347,6 +1348,17 @@ impl NucleOS {
                 outcomes.wrong * 100.0
             )
         })
+    }
+
+    /// About what [`Self::plan_parity`] plans, from how the strands of the first 8
+    /// KB fare, which takes a second whatever the size: to name a codec that
+    /// would do.
+    pub fn plan_parity_roughly(&self, data: &[u8], codec_kind: CodecKind, max_failure: f64) -> Option<ParityPlan> {
+        let trial = self.trial(&data[..data.len().min(PIECE)], codec_kind, PLAN_DECODE_SAMPLES, false).ok()?;
+        let pair = self.primers.assign_next(0)?;
+        let codec = codec_kind.to_boxed(None, data.len(), 0, pair);
+        let strands = encode_for_pool(data, codec.as_ref(), None, 0, pair).ok()?.strands.len();
+        ParityPlan::new(strands, trial.at_worst(), max_failure)
     }
 
     /// How the strands of `data` fare through this pool's noise channel.

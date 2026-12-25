@@ -13,7 +13,7 @@
 
 use nucle_synth::noise::SimulationConfig;
 use nucle_synth::planning::{failure_probability, ParityPlan, RS_MAX_SYMBOLS};
-use nucle_vfs::droplet_plan::{DropletPlan, FilesCounted};
+use nucle_vfs::droplet_plan::{CountedBefore, DropletPlan};
 use nucle_vfs::syscall::{CodecKind, CODECS, NucleOS};
 use serde::Serialize;
 
@@ -100,10 +100,11 @@ pub fn cmd_parity(args: ParityArgs, json: bool) {
 }
 
 /// `nucle parity` for a Fountain file: how many of the files that were counted
-/// came back.
+/// came back. Fails, as for the other codecs, where no plan would do.
 fn droplets_for(os: &NucleOS, data: &[u8], args: &ParityArgs, json: bool) {
-    let plan = os.plan_droplets(data, args.max_failure).unwrap_or_else(|e| fail!("Plan failed: {}", e));
-    let instead = if plan.suits() { None } else { codec_that_suits(os, data, args.max_failure) };
+    let plan = os.plan_droplets(data, args.max_failure, &counting).unwrap_or_else(|e| fail!("Plan failed: {}", e));
+    let instead = if plan.suits == Some(false) { codec_that_suits(os, data, args.max_failure) } else { None };
+    let failed = (plan.suits == Some(false)).then(|| does_not_suit(&plan, instead.as_ref(), &args.profile, args.coverage));
     if json {
         let count = plan.last_count();
         let value = serde_json::json!({
@@ -122,18 +123,17 @@ fn droplets_for(os: &NucleOS, data: &[u8], args: &ParityArgs, json: bool) {
             "default_parity": STORE_DEFAULT_PARITY,
             "default_failure_probability": null,
             "more_droplets": plan.more_droplets,
-            "files_tried": count.map(|count| count.tried),
+            "files_tried": count.map_or(0, |count| count.tried),
             "files_back": count.map(|count| count.back),
-            "could_lose": count.map(|count| count.could_lose()),
-            "target_shown": count.is_some_and(|count| count.could_lose() <= args.max_failure),
+            "could_lose": plan.could_lose,
+            "target_shown": plan.target_shown,
             "counted": plan.counted,
-            "suits": plan.suits(),
+            "counted_before": plan.before,
+            "more_tried": plan.more_tried,
+            "suits": plan.suits,
             "codec_that_suits": instead.as_ref().map(|(codec, _)| codec),
         });
-        if plan.suits() {
-            return crate::failure::print(&value);
-        }
-        let why = does_not_suit(&plan, instead);
+        let Some(why) = failed else { return crate::failure::print(&value) };
         crate::failure::print(&crate::failure::with_failure(value, &why));
         eprintln!("{why}");
         std::process::exit(1);
@@ -141,14 +141,13 @@ fn droplets_for(os: &NucleOS, data: &[u8], args: &ParityArgs, json: bool) {
     println!("Plan for {} ({}, {}, {} reads and {} copies per strand)", args.file, args.codec, args.profile, args.coverage, args.copies);
     for (i, count) in plan.counted.iter().enumerate() {
         let stored = if i == 0 && count.droplets == plan.data_strands - plan.more_droplets { ", as `nucle store` writes them" } else { "" };
-        println!("  {} droplets: {} of {} files counted came back{stored}", count.droplets, count.back, count.tried);
+        let files = if count.tried == 1 { format!("the one file that was counted {}", if count.back == 1 { "came back" } else { "was lost" }) } else { format!("{} of {} files counted came back", count.back, count.tried) };
+        println!("  {} droplets: {files}{stored}", count.droplets);
     }
-    if !plan.suits() {
-        fail!("{}", does_not_suit(&plan, instead));
+    if let Some(why) = failed {
+        fail!("{}", why);
     }
-    if let Some(count) = plan.last_count() {
-        println!("{}", what_that_shows(count, args.max_failure));
-    }
+    println!("{}", what_that_shows(&plan, args.max_failure));
     println!("Parity is not planned: a Fountain file cannot use it once a droplet is lost.");
     let copies = if args.copies == nucle_synth::molecules::DEFAULT_COPIES { String::new() } else { format!(" --copies {}", args.copies) };
     let target = if args.max_failure == DEFAULT_MAX_FAILURE { String::new() } else { format!(" --max-failure {}", args.max_failure) };
@@ -159,32 +158,51 @@ fn droplets_for(os: &NucleOS, data: &[u8], args: &ParityArgs, json: bool) {
     }
 }
 
-/// What a count says of a target, and what it does not.
-fn what_that_shows(count: FilesCounted, max_failure: f64) -> String {
-    if count.could_lose() <= max_failure {
-        return format!("So fewer than {} of the files are lost.", percent(max_failure));
-    }
-    format!("So few files do not show that fewer than {} are lost; as many as {} could be.", percent(max_failure), percent(count.could_lose()))
+/// Says which file is being counted, on standard error.
+fn counting(what: String) {
+    eprintln!("{what}");
 }
 
-/// A codec that a plan can be made for where Fountain does not suit, with its
-/// parity.
+/// What a count says of a target, and what it does not, or what is known where
+/// nothing was counted.
+fn what_that_shows(plan: &DropletPlan, max_failure: f64) -> String {
+    let Some(could_lose) = plan.could_lose else {
+        let lost = format!("Of its droplets {} would be lost and {} read wrong", percent(plan.outcomes.missing()), percent(plan.outcomes.wrong));
+        let known = plan.before.as_ref().and_then(largest_counted).unwrap_or_else(|| "No files were counted for this channel.".to_string());
+        return format!("The file is too large to be counted: reading it once takes minutes. {lost}. {known}");
+    };
+    if plan.target_shown {
+        return format!("So fewer than {} of the files are lost.", percent(max_failure));
+    }
+    format!("So few files do not show that fewer than {} are lost; as many as {} could be.", percent(max_failure), percent(could_lose))
+}
+
+/// What is known of the largest files that were counted before.
+fn largest_counted(before: &CountedBefore) -> Option<String> {
+    let largest = before.files.last()?;
+    Some(format!("Of files of {} KB, the largest that were counted at {} reads per strand, {} of {} came back; a larger one is lost more often.", largest.bytes / 1024, before.coverage, largest.back, largest.tried))
+}
+
+/// A codec that a plan can be made for where Fountain does not suit, with about
+/// its parity.
 fn codec_that_suits(os: &NucleOS, data: &[u8], max_failure: f64) -> Option<(&'static str, ParityPlan)> {
-    let plans = [("ternary", CodecKind::Ternary), ("hedges", CodecKind::Hedges)].into_iter().filter_map(|(name, codec)| Some((name, os.plan_parity(data, codec, max_failure).ok()?)));
+    let plans = [("ternary", CodecKind::Ternary), ("hedges", CodecKind::Hedges)].into_iter().filter_map(|(name, codec)| Some((name, os.plan_parity_roughly(data, codec, max_failure)?)));
     plans.min_by_key(|(_, plan)| total_strands(plan))
 }
 
 /// That files do not come back from Fountain through a channel, and what does.
-fn does_not_suit(plan: &DropletPlan, instead: Option<(&'static str, ParityPlan)>) -> String {
-    let found = match plan.last_count() {
-        Some(count) => format!("with {} droplets {} of {} files counted were lost", count.droplets, count.tried - count.back, count.tried),
-        None => "too few droplets come back right to hold the file".to_string(),
+fn does_not_suit(plan: &DropletPlan, instead: Option<&(&'static str, ParityPlan)>, profile: &str, coverage: u32) -> String {
+    let found = match (plan.last_count(), plan.before.as_ref().and_then(largest_counted)) {
+        (Some(count), _) => format!("with {} droplets {} of {} files counted were lost.", count.droplets, count.tried - count.back, count.tried),
+        (None, Some(known)) => known,
+        (None, None) => "too few droplets come back right to hold the file.".to_string(),
     };
+    let found = if plan.more_tried { found } else { format!("{found} More droplets were not tried, which takes minutes for one so large.") };
     let instead = match instead {
-        Some((codec, plan)) => format!("{codec} would do with {} parity strands per stripe for {} data strands: try --codec {codec} --redundancy {}", plan.parity, plan.data_strands, plan.parity),
-        None => "no other codec would do either: raise `--coverage`".to_string(),
+        Some((codec, plan)) => format!("{codec} would do with about {} parity strands per stripe for {} data strands: try --codec {codec} --channel {profile} --coverage {coverage}", plan.parity, plan.data_strands),
+        None => "No other codec would do either: raise `--coverage`".to_string(),
     };
-    format!("fountain does not suit this file and channel: {found}. {instead}")
+    format!("fountain does not suit this file and channel: {found} {instead}")
 }
 
 /// What is planned for a store: parity, or droplets for a Fountain file.
@@ -204,11 +222,11 @@ impl Plan {
         }
     }
 
-    /// The droplets to write, of a Fountain file.
+    /// The droplets to write, of a Fountain file that was counted.
     pub fn droplets(&self) -> Option<usize> {
         match self {
-            Self::Droplets(plan) => Some(plan.data_strands),
-            Self::Parity(_) => None,
+            Self::Droplets(plan) if plan.suits.is_some() => Some(plan.data_strands),
+            _ => None,
         }
     }
 }
@@ -239,9 +257,9 @@ impl Channel {
     pub fn plan(&self, data: &[u8], codec: CodecKind, codec_name: &str, given: Option<usize>) -> Plan {
         let planner = self.planner();
         if codec == CodecKind::Fountain {
-            let plan = planner.plan_droplets(data, self.max_failure).unwrap_or_else(|e| fail!("Plan failed: {}", e));
-            if !plan.suits() {
-                fail!("{} ({} at {} reads and {} copies per strand)", does_not_suit(&plan, codec_that_suits(&planner, data, self.max_failure)), self.profile, self.coverage, self.copies);
+            let plan = planner.plan_droplets(data, self.max_failure, &counting).unwrap_or_else(|e| fail!("Plan failed: {}", e));
+            if plan.suits == Some(false) {
+                fail!("{} ({} at {} reads and {} copies per strand)", does_not_suit(&plan, codec_that_suits(&planner, data, self.max_failure).as_ref(), &self.profile, self.coverage), self.profile, self.coverage, self.copies);
             }
             if let Some(given) = given.filter(|&given| given > 0) {
                 eprintln!("warning: {given} parity strands per stripe are written as asked, but a Fountain file cannot use them once a droplet is lost. More droplets make up for lost ones.");
@@ -300,8 +318,11 @@ impl Channel {
 
     fn describe_droplets(&self, plan: &DropletPlan) -> String {
         let more = if plan.more_droplets > 0 { format!(", {} of them more than usual", plan.more_droplets) } else { String::new() };
-        let counted = plan.last_count().map_or_else(String::new, |count| format!(": {} of {} files counted came back. {}", count.back, count.tried, what_that_shows(count, self.max_failure)));
-        format!("Droplets planned for {} at {} reads and {} copies per strand: {}{more}{counted}", self.profile, self.coverage, self.copies, plan.data_strands)
+        let counted = match plan.last_count() {
+            Some(count) => format!("{} of {} files counted came back. ", count.back, count.tried),
+            None => String::new(),
+        };
+        format!("Droplets planned for {} at {} reads and {} copies per strand: {}{more}. {counted}{}", self.profile, self.coverage, self.copies, plan.data_strands, what_that_shows(plan, self.max_failure))
     }
 }
 

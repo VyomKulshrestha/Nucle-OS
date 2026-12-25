@@ -18,11 +18,14 @@ use nucle_codec::bootstrap::{FileEntry, CODEC_FOUNTAIN};
 use nucle_codec::fountain::{FountainCodec, FountainConfig};
 use nucle_ecc::parallel::parallel_map;
 use nucle_ecc::pipeline::RETRY_WORK;
+use nucle_synth::molecules::DEFAULT_COPIES;
 use nucle_synth::planning::StrandOutcomes;
 use nucle_synth::profiles::HardwareProfile;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::cell::Cell;
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 /// Files that were stored with so many droplets and read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -152,84 +155,166 @@ pub struct DropletPlan {
     pub failure_probability: Option<f64>,
     /// Of the droplets, those that a store does not write by itself.
     pub more_droplets: usize,
+    /// Whether as many of the files counted came back as was asked. `null` where
+    /// none was counted, since the file is too large for that.
+    pub suits: Option<bool>,
     /// The files that were counted at each number of droplets, the planned one
-    /// last. Empty if the pool has no noise.
+    /// last.
     pub counted: Vec<FilesCounted>,
+    /// The largest share of files that can be lost with such a count
+    /// ([`FilesCounted::could_lose`]).
+    pub could_lose: Option<f64>,
+    /// Whether that is no more than was asked. So few files seldom show it.
+    pub target_shown: bool,
+    /// Whether more droplets than a store writes were tried, or would have been.
+    /// Not for a large file.
+    pub more_tried: bool,
+    /// Files that were counted at some other time, if this one was not.
+    pub before: Option<CountedBefore>,
 }
 
 impl DropletPlan {
-    /// Whether files came back as often as was asked, as far as counted.
-    pub fn suits(&self) -> bool {
-        self.parity.is_some()
-    }
-
     /// What was counted at the planned number of droplets, or at the last.
     pub fn last_count(&self) -> Option<FilesCounted> {
         self.counted.last().copied()
     }
+
+    fn with(mut self, suits: Option<bool>, max_failure: f64) -> Self {
+        self.suits = suits;
+        self.parity = if suits == Some(false) { None } else { Some(0) };
+        self.could_lose = self.last_count().map(|count| count.could_lose());
+        self.target_shown = self.could_lose.is_some_and(|share| share <= max_failure);
+        self
+    }
 }
 
-/// Files counted at each number of droplets, and the reads of them all, if more
-/// than the least is asked for: some seconds.
+/// Files counted at each number of droplets, and the reads that all of them have
+/// where that gives fewer. A file of 100 KB from 10 reads has 96,000, and is the
+/// largest that is counted: some ten seconds on a desktop PC.
 const MOST_FILES: usize = 20;
-const LEAST_FILES: usize = 3;
-const READS_COUNTED: usize = 100_000;
+const READS_COUNTED: usize = 60_000;
+const READS_OF_ONE: usize = 100_000;
+const DROPLETS_OF_ONE: usize = 10_000;
 
-/// Reads of a file up to which more droplets are tried. Each takes a file to
-/// tell that it is not enough.
+/// Reads and droplets of a file up to which more droplets are tried. Each number
+/// of them takes a file to tell that it is not enough, and one that is lost takes
+/// the longest: 20 seconds with 10,000 droplets.
 const READS_WITH_MORE: usize = 60_000;
+const DROPLETS_WITH_MORE: usize = 6_500;
+
+/// Bytes of a file whose strands are looked at to see how they fare, which does
+/// not hang on how many there are.
+pub(crate) const PIECE: usize = 8 * 1024;
 
 /// Files that are read at once after the first, and droplets of them, each of
 /// which takes up to 50 KB of memory.
 const FILES_AT_ONCE: usize = 4;
 const DROPLETS_AT_ONCE: usize = 10_000;
 
+/// Says what is being counted if that takes more than some seconds, and again
+/// each time some have gone by.
+struct Progress<'a> {
+    said: Cell<Instant>,
+    say: &'a dyn Fn(String),
+}
+
+impl<'a> Progress<'a> {
+    fn new(say: &'a dyn Fn(String)) -> Self {
+        Self { said: Cell::new(Instant::now()), say }
+    }
+
+    fn at(&self, file: usize, files: usize, droplets: usize, reads: usize) {
+        if self.said.get().elapsed() > Duration::from_secs(3) || reads > READS_OF_ONE / 4 {
+            self.said.set(Instant::now());
+            (self.say)(format!("Reading file {file} of up to {files} through the simulated channel, with {droplets} droplets and {reads} reads."));
+        }
+    }
+}
+
 impl NucleOS {
     /// The droplets that `data` needs, stored as a Fountain file, to come back
     /// through this pool's noise channel with at most `max_failure` of the files
     /// counted lost: as many as a store writes, or up to three times that. Files are
     /// counted until one too many is lost, and then with a third more, unless a
-    /// file has too many reads for that ([`READS_WITH_MORE`]).
-    pub fn plan_droplets(&self, data: &[u8], max_failure: f64) -> Result<DropletPlan, String> {
+    /// file has too many reads for that or more have stopped to help. One with more than 100,000 or
+    /// 10,000 droplets is not counted at all, and what is known of others is given. `say` hears what is
+    /// being counted where it takes long.
+    pub fn plan_droplets(&self, data: &[u8], max_failure: f64, say: &dyn Fn(String)) -> Result<DropletPlan, String> {
         if !(max_failure > 0.0 && max_failure < 1.0) {
             return Err(format!("failure target must be between 0 and 1, got {max_failure}"));
         }
+        let progress = Progress::new(say);
         let config = FountainConfig::default();
         let pair = self.primers.assign_next(0).ok_or("the pool has no primer pair to plan with")?;
         let codec = FountainCodec::new(config.clone());
         // A file with more droplets starts with those of one with fewer.
         let droplets = |at_least: usize| encode_for_pool(data, &codec, Some(&config), at_least, pair).map(|encoded| encoded.strands);
-        let stored = droplets(0)?;
-        let mut plan = DropletPlan { data_strands: stored.len(), outcomes: StrandOutcomes::default(), parity: Some(0), failure_probability: None, more_droplets: 0, counted: Vec::new() };
+        // Choosing them takes minutes for 1 MB, and is for files that are counted.
+        let by_size = codec.base_droplets(data.len());
+        let mut plan = DropletPlan {
+            data_strands: by_size,
+            outcomes: StrandOutcomes::default(),
+            parity: Some(0),
+            failure_probability: None,
+            more_droplets: 0,
+            suits: Some(true),
+            counted: Vec::new(),
+            could_lose: None,
+            target_shown: false,
+            more_tried: true,
+            before: None,
+        };
         if !self.simulate_noise {
             return Ok(plan);
         }
-        plan.outcomes = self.try_strands(data, CodecKind::Fountain, crate::syscall::PLAN_DECODE_SAMPLES)?.as_found();
+        plan.outcomes = self.try_strands(&data[..data.len().min(PIECE)], CodecKind::Fountain, crate::syscall::PLAN_DECODE_SAMPLES)?.as_found();
         let come_right = 1.0 - plan.outcomes.missing() - plan.outcomes.wrong;
         let needed = codec.segment_count(data.len());
+        let coverage = self.noise_config.coverage_depth.max(1) as usize;
+        let can_be_tried = |count: usize| count <= DROPLETS_WITH_MORE && count.saturating_mul(coverage) <= READS_WITH_MORE;
+        plan.more_tried = can_be_tried(by_size * 4 / 3);
+
+        // With fewer copies fewer come back than were counted.
+        plan.before = counted_before(self.noise_config.sequencing_profile, coverage).filter(|_| self.noise_config.copies >= DEFAULT_COPIES);
+        let none_so_small = plan.before.as_ref().is_some_and(|before| before.files.iter().any(|counted| counted.back == 0 && counted.bytes <= data.len()));
+        if !plan.more_tried && (none_so_small || by_size as f64 * come_right < needed as f64) {
+            return Ok(plan.with(Some(false), max_failure));
+        }
+        if by_size > DROPLETS_OF_ONE || by_size.saturating_mul(coverage) > READS_OF_ONE {
+            return Ok(plan.with(None, max_failure));
+        }
+        plan.before = None;
+        let stored = droplets(0)?;
+        plan.data_strands = stored.len();
         for thirds in 3..=9 {
             let count = stored.len() * thirds / 3;
-            let reads_of_one = count * self.noise_config.coverage_depth.max(1) as usize;
-            if thirds > 3 && reads_of_one > READS_WITH_MORE {
+            let reads_of_one = count * coverage;
+            if thirds > 3 && !can_be_tried(count) {
                 break;
             }
-            // More are not checked against each other, and too few do not hold
-            // the file whichever they are.
-            if thirds > 3 && count > FountainCodec::CHECKED_DROPLETS || count as f64 * come_right < needed as f64 {
+            // Too few do not hold the file whichever they are.
+            if (count as f64) * come_right < needed as f64 {
                 continue;
             }
             let strands = if thirds == 3 { stored.clone() } else { droplets(count)? };
-            let files = (READS_COUNTED / reads_of_one).clamp(LEAST_FILES, MOST_FILES);
-            let counted = self.count_files(data, &strands, files, max_failure)?;
+            let files = (READS_COUNTED / reads_of_one).clamp(1, MOST_FILES);
+            let counted = self.count_files(data, &strands, files, max_failure, &progress)?;
             plan.counted.push(counted);
             if counted.lost() <= max_failure {
                 plan.more_droplets = strands.len() - stored.len();
                 plan.data_strands = strands.len();
-                return Ok(plan);
+                return Ok(plan.with(Some(true), max_failure));
+            }
+            // More have to help more, once some files come back.
+            let lost: Vec<f64> = plan.counted.iter().map(FilesCounted::lost).collect();
+            if let [before @ .., _, _] = &lost[..] {
+                let best = before.iter().copied().fold(1.0, f64::min);
+                if best < 1.0 && lost[before.len()..].iter().all(|&lost| lost >= best) {
+                    break;
+                }
             }
         }
-        plan.parity = None;
-        Ok(plan)
+        Ok(plan.with(Some(false), max_failure))
     }
 
     /// Sends `files` files with the droplets that a store writes through this
@@ -238,17 +323,18 @@ impl NucleOS {
         let config = FountainConfig::default();
         let pair = self.primers.assign_next(0).ok_or("the pool has no primer pair to plan with")?;
         let droplets = encode_for_pool(data, &FountainCodec::new(config.clone()), Some(&config), 0, pair)?.strands;
-        self.count_files(data, &droplets, files, 1.0)
+        self.count_files(data, &droplets, files, 1.0, &Progress::new(&|_| {}))
     }
 
     /// Reads `files` files with these droplets, or until more than
     /// `max_failure` of so many are lost.
-    fn count_files(&self, data: &[u8], droplets: &[DnaStrand], files: usize, max_failure: f64) -> Result<FilesCounted, String> {
+    fn count_files(&self, data: &[u8], droplets: &[DnaStrand], files: usize, max_failure: f64, progress: &Progress) -> Result<FilesCounted, String> {
         let at_once = (DROPLETS_AT_ONCE / droplets.len()).clamp(1, FILES_AT_ONCE);
         let mut counted = FilesCounted { droplets: droplets.len(), back: 0, tried: 0 };
         while counted.tried < files && (counted.tried - counted.back) as f64 <= max_failure * files as f64 {
             // One alone first: where most are lost, that one is too.
             let more = if counted.tried == 0 { 1 } else { at_once.min(files - counted.tried) };
+            progress.at(counted.tried + 1, files, droplets.len(), droplets.len() * self.noise_config.coverage_depth as usize);
             counted.back += self.files_back(data, droplets, counted.tried..counted.tried + more)?;
             counted.tried += more;
         }
@@ -320,19 +406,28 @@ mod tests {
 
     #[test]
     fn a_plan_adds_droplets_where_files_are_lost_and_says_where_none_help() {
-        let plan = |profile, reads, size: usize| NucleOS::new(4).with_noise(SimulationConfig::realistic(profile, reads, 42)).plan_droplets(&bytes(size), 1e-3).unwrap();
+        let plan = |profile, reads, size: usize| NucleOS::new(4).with_noise(SimulationConfig::realistic(profile, reads, 42)).plan_droplets(&bytes(size), 1e-3, &|_| {}).unwrap();
         let clean = plan(HardwareProfile::Illumina, 10, 500);
-        assert!(clean.suits() && clean.more_droplets == 0 && clean.counted.len() == 1 && clean.last_count().unwrap().lost() == 0.0, "{clean:?}");
+        assert!(clean.suits == Some(true) && clean.more_droplets == 0 && clean.counted.len() == 1 && clean.last_count().unwrap().lost() == 0.0, "{clean:?}");
         let noisy = plan(HardwareProfile::OxfordNanopore, 6, 500);
-        assert!(noisy.suits() && noisy.more_droplets > 0 && noisy.counted[0].lost() > 0.0 && noisy.last_count().unwrap().lost() == 0.0, "{noisy:?}");
+        assert!(noisy.suits == Some(true) && noisy.more_droplets > 0 && noisy.counted[0].lost() > 0.0 && noisy.last_count().unwrap().lost() == 0.0, "{noisy:?}");
         assert_eq!(noisy.last_count().unwrap().droplets, noisy.data_strands);
         let hopeless = plan(HardwareProfile::OxfordNanopore, 1, 500);
-        assert!(!hopeless.suits() && hopeless.more_droplets == 0, "{hopeless:?}");
+        assert!(hopeless.suits == Some(false) && hopeless.more_droplets == 0, "{hopeless:?}");
 
         // Without noise nothing is lost, and nothing is counted.
-        let still = NucleOS::new(4).plan_droplets(&bytes(500), 1e-3).unwrap();
-        assert_eq!((still.parity, still.counted.len(), still.data_strands), (Some(0), 0, clean.data_strands));
-        assert!(NucleOS::new(4).plan_droplets(&bytes(500), 1.0).is_err());
+        let still = NucleOS::new(4).plan_droplets(&bytes(500), 1e-3, &|_| {}).unwrap();
+        assert_eq!((still.parity, still.counted.len()), (Some(0), 0));
+
+        // A file too large to be counted: what is known of others.
+        let large = plan(HardwareProfile::Illumina, 10, 300_000);
+        assert_eq!((large.suits, large.parity, large.counted.len(), large.could_lose, large.target_shown), (None, Some(0), 0, None, false));
+        assert_eq!((large.before.unwrap().files[2].bytes, large.data_strands), (51_200, 28_127));
+        assert!(large.outcomes.unread > 0.0);
+        // None of 50 KB came back from 10 Nanopore reads, so none is sent.
+        let hopeless = plan(HardwareProfile::OxfordNanopore, 10, 100_000);
+        assert!(hopeless.suits == Some(false) && hopeless.counted.is_empty() && !hopeless.more_tried, "{hopeless:?}");
+        assert!(NucleOS::new(4).plan_droplets(&bytes(500), 1.0, &|_| {}).is_err());
         assert!(NucleOS::new(4).plan_parity(&bytes(500), CodecKind::Fountain, 1e-3).unwrap_err().contains("droplet"));
     }
 
