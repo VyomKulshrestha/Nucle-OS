@@ -1805,18 +1805,20 @@ through one channel and plan the parity from that:
    reads it, first with as many droplets as a store writes, and where more are
    lost than `--max-failure` allows, with a third more, up to three times as many.
    Files of 1 KB are sent up to 20 times, of 10 KB 6 times from 10 reads per
-   strand and of 50 and 100 KB once, which takes 4 to 20 seconds on four cores.
-   More droplets are tried up to 50 KB, until two numbers of them in a row bring
-   back no more than fewer did. A file with more than 100,000 reads is not
-   counted, which takes a second: the plan says what share of its droplets would
-   be lost and read wrong, and how the largest files fared that were counted
-   before. The answer is how many came back and what share can still be lost with
-   such a count, by the one-sided 95% bound of Clopper and Pearson: 14% with 20 of
-   20 and 95% with one of one. `nucle store --channel` writes the droplets that
-   are planned and no parity. Of 40 files of 10 KB from 10 Nanopore reads per
-   strand 11 came back as they are stored, and 37 with a third more droplets. The
-   plan used to be 16 parity strands for 10 KB from 10 Illumina reads, where 20 of
-   20 files came back without any.
+   strand and of 50 and 100 KB 4 times, four side by side, which takes 4 to 30
+   seconds on four cores for each number of droplets. More droplets are tried up
+   to 50 KB, until two numbers of them in a row bring back no more than fewer did.
+   A file with more than 100,000 reads or 10,000 droplets is not counted. It is
+   judged by the largest files that were counted before at that depth: only if no
+   more of them were lost than `--max-failure` allows is it planned for, with what
+   share of its droplets would be lost and read wrong. For a channel of which none
+   were counted there is no plan. The answer is how many came back and what share
+   can still be lost with such a count, by the one-sided 95% bound of Clopper and
+   Pearson: 14% with 20 of 20 and 53% with 4 of 4. `nucle store --channel` writes
+   the droplets that are planned and no parity. Of 40 files of 10 KB from 10
+   Nanopore reads per strand 11 came back as they are stored, and 37 with a third
+   more droplets. The plan used to be 16 parity strands for 10 KB from 10 Illumina
+   reads, where 20 of 20 files came back without any.
 
 The planning noise is seeded apart from the write, so it never shifts the
 noise the archive itself sees. For one HEDGES file of 1 KB, what the plan finds,

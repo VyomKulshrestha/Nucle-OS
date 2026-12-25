@@ -117,10 +117,13 @@ impl DropletPlan {
 }
 
 /// Files counted at each number of droplets, and the reads that all of them have
-/// where that gives fewer. A file of 100 KB from 10 reads has 96,000, and is the
-/// largest that is counted: some ten seconds on a desktop PC.
+/// where that gives fewer. One file or two say little of how often one is lost.
 const MOST_FILES: usize = 20;
+const LEAST_FILES: usize = 4;
 const READS_COUNTED: usize = 60_000;
+
+/// Reads and droplets of the largest file that is counted. One of 100 KB from 10
+/// reads has 96,000.
 const READS_OF_ONE: usize = 100_000;
 const DROPLETS_OF_ONE: usize = 10_000;
 
@@ -134,10 +137,9 @@ const DROPLETS_WITH_MORE: usize = 6_500;
 /// not hang on how many there are.
 pub(crate) const PIECE: usize = 8 * 1024;
 
-/// Files that are read at once after the first, and droplets of them, each of
-/// which takes up to 50 KB of memory.
+/// Files that are read side by side, before it is seen how many are lost. Four of
+/// 10,000 droplets take up to 2 GB of memory.
 const FILES_AT_ONCE: usize = 4;
-const DROPLETS_AT_ONCE: usize = 10_000;
 
 /// Says what is being counted if that takes more than some seconds, and again
 /// each time some have gone by.
@@ -151,10 +153,10 @@ impl<'a> Progress<'a> {
         Self { said: Cell::new(Instant::now()), say }
     }
 
-    fn at(&self, file: usize, files: usize, droplets: usize, reads: usize) {
+    fn at(&self, file: usize, more: usize, files: usize, droplets: usize, reads: usize) {
         if self.said.get().elapsed() > Duration::from_secs(3) || reads > READS_OF_ONE / 4 {
             self.said.set(Instant::now());
-            (self.say)(format!("Reading file {file} of up to {files} through the simulated channel, with {droplets} droplets and {reads} reads."));
+            (self.say)(format!("Reading files {file} to {} of up to {files} through the simulated channel, each with {droplets} droplets and {reads} reads.", file + more - 1));
         }
     }
 }
@@ -232,7 +234,7 @@ impl NucleOS {
                 continue;
             }
             let strands = if thirds == 3 { stored.clone() } else { droplets(count)? };
-            let files = (READS_COUNTED / reads_of_one).clamp(1, MOST_FILES);
+            let files = (READS_COUNTED / reads_of_one).clamp(LEAST_FILES, MOST_FILES);
             let counted = self.count_files(data, &strands, files, max_failure, &progress)?;
             plan.counted.push(counted);
             if counted.lost() <= max_failure {
@@ -264,12 +266,10 @@ impl NucleOS {
     /// Reads `files` files with these droplets, or until more than
     /// `max_failure` of so many are lost.
     fn count_files(&self, data: &[u8], droplets: &[DnaStrand], files: usize, max_failure: f64, progress: &Progress) -> Result<FilesCounted, String> {
-        let at_once = (DROPLETS_AT_ONCE / droplets.len()).clamp(1, FILES_AT_ONCE);
         let mut counted = FilesCounted { droplets: droplets.len(), back: 0, tried: 0 };
         while counted.tried < files && (counted.tried - counted.back) as f64 <= max_failure * files as f64 {
-            // One alone first: where most are lost, that one is too.
-            let more = if counted.tried == 0 { 1 } else { at_once.min(files - counted.tried) };
-            progress.at(counted.tried + 1, files, droplets.len(), droplets.len() * self.noise_config.coverage_depth as usize);
+            let more = FILES_AT_ONCE.min(files - counted.tried);
+            progress.at(counted.tried + 1, more, files, droplets.len(), droplets.len() * self.noise_config.coverage_depth as usize);
             counted.back += self.files_back(data, droplets, counted.tried..counted.tried + more)?;
             counted.tried += more;
         }
@@ -386,6 +386,14 @@ mod tests {
         assert_eq!((unknown.suits, unknown.parity, unknown.before), (None, None, None));
     }
 
+    /// One file said that Fountain suits 30 KB from 15 Nanopore reads, of which 5
+    /// of 8 come back.
+    #[test]
+    fn a_plan_counts_four_files_or_more() {
+        let plan = NucleOS::new(4).with_noise(SimulationConfig::realistic(HardwareProfile::Illumina, 15, 42)).plan_droplets(&bytes(20_000), 1e-3, &|_| {}).unwrap();
+        assert!(plan.suits == Some(true) && plan.last_count().unwrap().tried >= 4, "{plan:?}");
+    }
+
     /// The files of one line of `fountain_files.txt` in nucle_synth. Each is another file, since
     /// it hangs on which droplets a file has how well it does without some.
     fn count_fountain(profile: HardwareProfile, coverage: usize, bytes: usize, files: usize) -> SizeCounted {
@@ -396,8 +404,8 @@ mod tests {
             os.count_fountain_files(&file, 1).unwrap().back
         };
         let runs: Vec<u64> = (0..files as u64).collect();
-        // A large one has the memory for itself.
-        let back = if bytes > 20_000 { runs.iter().map(comes_back).sum::<usize>() } else { parallel_map(&runs, comes_back).into_iter().sum::<usize>() };
+        // Four large ones side by side take a gigabyte.
+        let back = runs.chunks(if bytes > 20_000 { 4 } else { files }).flat_map(|runs| parallel_map(runs, comes_back)).sum();
         SizeCounted { bytes, tried: files, back }
     }
 
@@ -411,11 +419,15 @@ mod tests {
     fn the_fountain_table_is_what_counting_gives() {
         const DEPTHS: [usize; 9] = [2, 3, 4, 5, 6, 8, 10, 15, 20];
         const SIZES: [(usize, usize); 3] = [(1_024, 20), (10_240, 20), (51_200, 5)];
+        // Where files of 50 KB begin to be lost, 5 of them say little.
+        const AT_THE_EDGE: [(HardwareProfile, usize); 6] =
+            [(HardwareProfile::Illumina, 3), (HardwareProfile::Illumina, 4), (HardwareProfile::OxfordNanopore, 15), (HardwareProfile::OxfordNanopore, 20), (HardwareProfile::Idt, 4), (HardwareProfile::Idt, 5)];
         if let Ok(which) = std::env::var("NUCLE_WRITE_FOUNTAIN_TABLE") {
             let mut rows = String::from("# profile, reads per strand, bytes of a file, files counted, files that came back.\n# Written by the test the_fountain_table_is_what_counting_gives.\n");
             for profile in [HardwareProfile::Illumina, HardwareProfile::OxfordNanopore, HardwareProfile::Idt] {
                 for coverage in DEPTHS {
                     for (bytes, files) in SIZES {
+                        let files = if AT_THE_EDGE.contains(&(profile, coverage)) { 20 } else { files };
                         let key = format!("{} {coverage} {bytes} ", in_the_table(profile).unwrap());
                         let kept = FOUNTAIN_FILES.lines().find(|line| line.starts_with(&key)).filter(|_| which != "1" && !which.split(',').any(|start| key.starts_with(start)));
                         let line = kept.map_or_else(|| format!("{key}{files} {}", count_fountain(profile, coverage, bytes, files).back), str::to_string);

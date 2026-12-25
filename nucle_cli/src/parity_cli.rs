@@ -142,8 +142,7 @@ fn droplets_for(os: &NucleOS, data: &[u8], args: &ParityArgs, json: bool) {
     println!("Plan for {} ({}, {}, {} reads and {} copies per strand)", args.file, args.codec, args.profile, args.coverage, args.copies);
     for (i, count) in plan.counted.iter().enumerate() {
         let stored = if i == 0 && count.droplets == plan.data_strands - plan.more_droplets { ", as `nucle store` writes them" } else { "" };
-        let files = if count.tried == 1 { format!("the one file that was counted {}", if count.back == 1 { "came back" } else { "was lost" }) } else { format!("{} of {} files counted came back", count.back, count.tried) };
-        println!("  {} droplets: {files}{stored}", count.droplets);
+        println!("  {} droplets: {} of {} files counted came back{stored}", count.droplets, count.back, count.tried);
     }
     if let Some(why) = failed {
         fail!("{}", why);

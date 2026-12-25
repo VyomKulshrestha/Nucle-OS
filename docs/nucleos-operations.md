@@ -147,17 +147,19 @@ is lost, again with more droplets. `store` and `migrate` write as many droplets
 as brought all of them back, and say how many files that were and what so few do
 not show. Where that does not help they name a codec that suits, and end with
 exit code 1, as `nucle parity` does. A file of more than about 100 KB at 10
-reads per strand is not counted, and the plan says what is known instead. While
-`migrate` plans, other commands can use the pool; if one changes the file, it
-says so and changes nothing. A `migrate` without `--channel` keeps the droplets
-that a Fountain file has.
+reads per strand is not counted. It is stored if all of the largest files came
+back that were counted before for the channel, and the plan says so; if some
+were lost or none counted, nothing is stored. While `migrate` plans, other
+commands can use the pool; if one changes the file, it says so and changes
+nothing. A `migrate` without `--channel` keeps the droplets that a Fountain file
+has.
 
 With `--json`, `failure_probability` is `null` for Fountain. `files_back` of
 `files_tried` came back, and `could_lose` is the largest share of files that can
 be lost with such a count. `target_shown` says whether that is within
 `--max-failure`; `suits` only says that no more were lost than that of those
-counted, and is `null` if none was. `more_droplets` are those beyond what a
-store writes by itself.
+counted, and is `null` for a file that was not. `parity` is `null` where there
+is no plan. `more_droplets` are those beyond what a store writes by itself.
 
 ## Programs on a pool
 
