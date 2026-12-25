@@ -422,7 +422,7 @@ impl ReedSolomon {
     /// their errors are independent. If not, the result can be another
     /// codeword. The caller has to hold it to a hash, as it has to past half
     /// the parity in any case.
-    fn decode_stripe(&self, received: &[Option<Vec<u8>>], parity: &[Option<Vec<u8>>]) -> Result<Vec<Vec<u8>>, RsError> {
+    pub(crate) fn decode_stripe(&self, received: &[Option<Vec<u8>>], parity: &[Option<Vec<u8>>]) -> Result<Vec<Vec<u8>>, RsError> {
         let word = Word::new(received, parity, self.config.parity_count)?;
         let failure = match word.correct() {
             Ok(corrected) => return Ok(corrected.strands),

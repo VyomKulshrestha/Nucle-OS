@@ -693,6 +693,14 @@ const RANDOM_SETS_WORK: u64 = 500_000_000;
 /// it, if the work allows as many.
 const STRIPES_LEFT_OUT: usize = 64;
 
+/// Parity strands that have to be left of a stripe to look for its wrong
+/// strands together with one more left out: one for a wrong strand, one to find
+/// it by, and the one.
+const LEAST_LEFT_TO_FIND: usize = 3;
+
+/// What that look takes, in corrections place by place.
+const FOUND_TOGETHER: u64 = 30;
+
 /// Retries made for a file whatever they cost, if there are as many.
 pub const MIN_RETRIES: usize = 8;
 
@@ -943,6 +951,41 @@ fn retry_voted<'g>(voted_data: Voted<'g>, voted_parity: Voted<'g>, layout: Stran
         return retried.with(found, earlier + budget.tried);
     }
 
+    // So far each place was corrected by itself. The strands that are wrong all
+    // along can be found together, which the first decoding did, and that
+    // fails, or finds one that is right, where two others have an error in the
+    // same place. Without one of the two it does not.
+    for &stripe in &open {
+        let (of_data, of_parity) = stripes[stripe].clone();
+        let slots = search_of(&[stripe]).slots;
+        let missing = of_data.len() + of_parity.len() - slots.len();
+        if of_parity.len() < missing + LEAST_LEFT_TO_FIND {
+            continue;
+        }
+        retried.possible += slots.len();
+        let cost = FOUND_TOGETHER * packed.cost(&stripes[stripe]);
+        for Doubted { slot, .. } in slots {
+            if budget.is_spent() {
+                break;
+            }
+            budget.tried += 1;
+            budget.spent += cost;
+            let row = packed.row_mut(slot).take();
+            let corrected = packed.rs.decode_stripe(&packed.data[of_data.clone()], &packed.parity[of_parity.clone()]);
+            *packed.row_mut(slot) = row;
+            let Ok(rows) = corrected else { continue };
+            let mut strands = retried.recovered.strands.clone();
+            rows.iter().zip(of_data.clone()).for_each(|(row, i)| strands[i] = Some(packed.unpack(i, row, &as_read[i])));
+            if strands[of_data.clone()] == retried.recovered.strands[of_data.clone()] {
+                continue;
+            }
+            budget.spent += limit.per_check;
+            if is_valid(&strands, true) {
+                return retried.with(strands, earlier + budget.tried);
+            }
+        }
+    }
+
     // More strands are wrong than were left out, or neither the reads nor the
     // other strands show which. Any set without them will do if it is large
     // enough.
@@ -1030,14 +1073,7 @@ impl StripeSearch {
             let (data, parity) = self.stripes[at].clone();
             packed.rs.correct_stripe(&packed.data[data], &packed.parity[parity])
         };
-        // Every strand is added to every syndrome, and packing it into
-        // symbols and back costs about as much as eight more.
-        let cost = |packed: &Packed, at: usize| {
-            let (data, parity) = self.stripes[at].clone();
-            let symbols = packed.data[data.clone()].iter().flatten().map(Vec::len).max().unwrap_or(0);
-            ((data.len() + parity.len()) * symbols * (packed.layout.rs_config.parity_count + 8)) as u64
-        };
-        let costs: Vec<u64> = (0..self.stripes.len()).map(|at| cost(packed, at)).collect();
+        let costs: Vec<u64> = self.stripes.iter().map(|stripe| packed.cost(stripe)).collect();
         let mut corrected: Vec<Option<Corrected>> = (0..self.stripes.len()).map(|at| correct(packed, at)).collect();
         let mut left_out: Vec<(Place, Option<Vec<u8>>)> = Vec::new();
         let mut accepted = false;
@@ -1083,6 +1119,14 @@ impl StripeSearch {
 }
 
 impl Packed<'_> {
+    /// What correcting a stripe place by place takes. Every strand is added to
+    /// every syndrome, and packing it into symbols and back costs about as much
+    /// as eight more.
+    fn cost(&self, (data, parity): &(Range<usize>, Range<usize>)) -> u64 {
+        let symbols = self.data[data.clone()].iter().flatten().map(Vec::len).max().unwrap_or(0);
+        ((data.len() + parity.len()) * symbols * (self.layout.rs_config.parity_count + 8)) as u64
+    }
+
     fn row_mut(&mut self, slot: Place) -> &mut Option<Vec<u8>> {
         match slot {
             Place::Data(i) => &mut self.data[i],
@@ -1256,13 +1300,14 @@ mod tests {
         let config = RsConfig::new(4).with_bases_per_symbol(4);
         let (data, parity) = (strands(30), strands(4));
         let run = |work, per_check| retry_decode_within(&data, &parity, config, RetryLimit { work, per_check, spare: 0 }, |_, _| false);
-        // 34 strands of 10 symbols, added up 4 + 8 times: 4,080 a retry.
+        // 34 strands of 10 symbols, added up 4 + 8 times: 4,080 a retry. Then
+        // each strand once more, to find the wrong ones together without it.
         let all = run(u64::MAX, 0);
-        assert_eq!((all.tried, all.possible, all.valid), (130, 34 + 33 + 32 + 31, false));
+        assert_eq!((all.tried, all.possible, all.valid), (164, 34 + 33 + 32 + 31 + 34, false));
         assert!(all.to_string().contains("1 of 1 stripes") && all.to_string().contains("every retry"), "{all}");
         let some = run(4_080 * 17, 0);
-        assert_eq!((some.tried, some.possible), (17, 130));
-        assert!(some.to_string().contains("decoded 17 more times") && some.to_string().contains("of 130 possible"), "{some}");
+        assert_eq!((some.tried, some.possible), (17, 164));
+        assert!(some.to_string().contains("decoded 17 more times") && some.to_string().contains("of 164 possible"), "{some}");
         assert_eq!(some.recovered.strands, all.recovered.strands);
         // Without four strands nothing is left to disagree, and only the
         // whole file can tell. That check is work too.
@@ -1280,7 +1325,7 @@ mod tests {
         let limit = RetryLimit { work: 0, per_check: 1, spare: 0 };
         let (data, parity) = (strands(30), strands(4));
         let retried = retry_decode_within(&data, &parity, config, limit, |_, _| false);
-        assert_eq!((retried.tried, retried.possible), (MIN_RETRIES, 130));
+        assert_eq!((retried.tried, retried.possible), (MIN_RETRIES, 164));
         // Fewer where there are fewer to make.
         let retried = retry_decode_within(&data[..3], &parity[..1], RsConfig::new(1), limit, |_, _| false);
         assert_eq!((retried.tried, retried.possible), (4, 4));
@@ -1346,6 +1391,44 @@ mod tests {
         });
         assert!(retried.valid, "{retried}");
         assert_eq!((retried.recovered.failed.len(), retried.stripes, checks), (2, 3, 2));
+    }
+
+    /// Of 700 files of 1 KB through a nanopore channel one was lost at 16
+    /// parity strands: 5 of its strands were missing and 8 wrong all along, and
+    /// two had an error in the same place, which takes 17. Without one of the
+    /// two, the others are found and corrected.
+    #[test]
+    fn two_errors_in_one_place_beside_strands_that_are_wrong_all_along() {
+        let mut rng = StableRng::seed_from_u64(42);
+        let config = RsConfig::new(16).with_bases_per_symbol(4);
+        for _ in 0..5 {
+            let strands: Vec<DnaStrand> = (0..42).map(|_| random_strand(&mut rng, 164)).collect();
+            let (mut data, mut parity) = stored(&strands, config);
+            for lost in [16, 22, 29] {
+                data[lost].clear();
+            }
+            parity[4].clear();
+            parity[15].clear();
+            for wrong in [2, 12, 35, 36] {
+                data[wrong] = vec![random_strand(&mut rng, 164)];
+            }
+            for wrong in [3, 7, 10, 14] {
+                let len = parity[wrong][0].len();
+                parity[wrong] = vec![random_strand(&mut rng, len)];
+            }
+            let change = |group: &mut Vec<DnaStrand>, at: usize| {
+                let mut bases = group[0].bases().to_vec();
+                bases[at] = bases[at].complement();
+                *group = vec![DnaStrand::new(bases)];
+            };
+            change(&mut data[13], 81);
+            change(&mut parity[8], 82);
+            change(&mut data[10], 20);
+            let retried = retry_decode_within(&data, &parity, config, RetryLimit { work: RETRY_WORK, per_check: 0, spare: 0 }, |got, _| {
+                got.iter().zip(&strands).all(|(got, strand)| got.as_deref() == Some(strand))
+            });
+            assert!(retried.valid, "{retried}");
+        }
     }
 
     #[test]
