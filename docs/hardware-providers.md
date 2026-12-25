@@ -97,9 +97,11 @@ hardware` at the top level to have it in the batch.
   answers says nothing about the order.
 - An order counts as placed only on a 2xx answer that holds the order's id as
   text (`id`, or `Id` for BaseSpace), and a MinKNOW run as started only on an
-  answer with the run's id. Anything else is a failure. If the vendor may have
-  taken the order all the same, as after a 2xx without an id, a redirect, a
-  5xx or a timeout, the message says to ask before sending it again.
+  answer with the run's id. If the vendor may have taken the order all the same,
+  as after a 2xx without an id, a redirect, a 5xx or a timeout, it is not known
+  whether it was submitted: the message says to look for the order in the account
+  there, or to ask, before sending it again, and `--json` has `"status": "Unknown"`.
+  Anything else is a failure, and no order was placed.
 - Vendor endpoint paths must remain on the configured host. Status templates
   contain exactly one `{id}` placeholder, and returned job IDs are validated
   and percent-encoded before use in a URL.
@@ -118,9 +120,12 @@ hardware` at the top level to have it in the batch.
   the program still gives what was ordered. Job files are in version 2 for
   this; version 1 is read as before, and earlier releases refuse version 2.
 - A successful vendor export means `Submitted`, not `Complete`. Use
-  `hardware status` until the provider reports a terminal state. A polling or
-  transport error exits non-zero but does not remove the job file; retrying the
-  status command is safe.
+  `hardware status` until the provider reports a terminal state. A job is only
+  Failed if the vendor says so. If the vendor cannot be asked, for want of a network
+  or with a wrong password, or its answer is none, the state is not known: that is
+  said with the reason, `--json` has `"status": "Unknown"`, and the command exits
+  with 1. The job is what it was and the job file stays; asking again is safe, and
+  ordering again is not.
 - HTTP and MinKNOW connection/RPC calls have bounded five-second timeouts.
 - Library callers can use `JobHandle::wait_timeout` or
   `Provider::execute_batch_timeout` to bound a complete job wait. A local

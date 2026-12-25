@@ -55,9 +55,12 @@ fn an_answer_that_names_no_run_is_a_failure() {
         let minknow = MinKnow::start(answers);
         let handle = provider(&minknow).submit(&[sequencing("reads")]);
         assert_eq!(handle.resume_token(), None);
-        let JobStatus::Failed(why) = handle.status() else { panic!("{:?}", handle.status()) };
         let started = minknow.started.lock().unwrap().len();
-        (why, started)
+        // A run that was asked for may be there.
+        match (handle.status(), started) {
+            (JobStatus::Unknown(why), 1) | (JobStatus::Failed(why), 0) => (why, started),
+            other => panic!("{other:?}"),
+        }
     };
     for run_id in ["", "run\n1"] {
         let (why, started) = failure(Answers { run_id, ..Default::default() });
@@ -75,4 +78,21 @@ fn an_answer_that_names_no_run_is_a_failure() {
     // service of this very test listens.
     let (why, started) = failure(Answers { port_offset: 65_536, ..Default::default() });
     assert!(started == 0 && why.contains("port"), "{why}");
+}
+
+/// A run goes on whether or not its state can be asked for.
+#[test]
+fn a_run_whose_state_cannot_be_asked_for_is_not_failed() {
+    let minknow = MinKnow::start(Answers::default());
+    let token = provider(&minknow).submit(&[sequencing("reads")]).resume_token().unwrap();
+    // Another program's port, which speaks no gRPC and hangs up.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || listener.incoming().for_each(drop));
+    let mut token: serde_json::Value = serde_json::from_str(&token).unwrap();
+    token["position_port"] = port.into();
+    match provider(&minknow).resume(&token.to_string()) {
+        Ok(handle) => assert!(matches!(handle.status(), JobStatus::Unknown(why) if !why.is_empty())),
+        Err(why) => assert!(!why.is_empty()),
+    }
 }

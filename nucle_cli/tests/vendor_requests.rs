@@ -389,3 +389,102 @@ fn a_job_file_of_an_earlier_release_is_resumed() {
         }
     }
 }
+
+/// A server that takes a request and never answers it.
+fn silent() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in listener.incoming() {
+            held.push(stream);
+        }
+    });
+    address
+}
+
+/// An address that nobody listens at. A port that was free a moment ago can be
+/// another test's by now.
+fn nobody() -> String {
+    "http://127.0.0.1:1".to_string()
+}
+
+/// A job was called Failed when its vendor could not be asked, by a network that
+/// was down for one. Whoever believes that orders again what is on its way.
+#[test]
+fn a_vendor_that_cannot_be_asked_says_nothing_of_a_job() {
+    let lab = Lab::new("unknown");
+    for provider in ["twist", "idt", "illumina"] {
+        let mut bases = vec![("nobody there", nobody()), ("no answer", silent())];
+        for (status, body) in [
+            ("401 Unauthorized", ""), ("403 Forbidden", r#"{"status":"complete"}"#), ("404 Not Found", ""), ("429 Too Many Requests", ""), ("500 Internal Server Error", r#"{"status":"failed","ExecutionStatus":"Aborted"}"#),
+            ("503 Service Unavailable", ""), ("200 OK", "<html>complete</html>"), ("200 OK", "{}"), ("200 OK", ""), ("200 OK", r#"{"status":7,"ExecutionStatus":7}"#), ("302 Found", ""),
+        ] {
+            bases.push((status, server(status, "", body).0));
+        }
+        let mut tokens = vec![None; bases.len()];
+        if provider == "idt" {
+            // Without a token IDT is not even asked.
+            for (status, body) in [("401 Unauthorized", ""), ("200 OK", "{}")] {
+                bases.push((status, server("200 OK", "", r#"{"status":"shipped"}"#).0));
+                tokens.push(Some(server(status, "", body).0));
+            }
+        }
+        for ((case, base), token_url) in bases.iter().zip(&tokens) {
+            lab.write_config(provider, base, Some(token_url.as_deref().unwrap_or(&lab.token_url)), false);
+            let jobs = job_file(2, provider, "job-1");
+            std::fs::write(lab.job(), &jobs).unwrap();
+            let out = lab.status();
+            let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{provider}, {case}: {e}: {}", stderr(&out)));
+            assert_eq!((out.status.code(), &answer["status"], &answer["ok"]), (Some(1), &"Unknown".into(), &false.into()), "{provider}, {case}: {answer}");
+            assert!(!answer["message"].as_str().unwrap().is_empty() && answer["error"]["message"].as_str().unwrap().contains("not known"), "{provider}, {case}: {answer}");
+            assert_eq!(std::fs::read_to_string(lab.job()).unwrap(), jobs, "{provider}, {case}");
+            if *case != "no answer" {
+                let out = lab.nucle().args(["hardware", "status", "job.jsonl", "--config", "config.json"]).output().unwrap();
+                let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), stderr(&out));
+                assert!(!out.status.success() && said.contains("not known") && !said.contains("Failed") && !said.contains('✗'), "{provider}, {case}: {said}");
+            }
+        }
+        // What the vendor says is what it is, for each of several jobs.
+        let base = server("200 OK", "", r#"{"status":"cancelled","ExecutionStatus":"Aborted"}"#).0;
+        lab.write_config(provider, &base, Some(&lab.token_url), false);
+        let one = job_file(2, provider, "job-1");
+        std::fs::write(lab.job(), format!("{one}{}\n", one.lines().nth(1).unwrap())).unwrap();
+        let out = lab.status();
+        let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let states: Vec<&serde_json::Value> = answer["results"].as_array().unwrap().iter().map(|job| &job["status"]).collect();
+        assert!(!out.status.success() && states == [&serde_json::Value::from("Failed"), &"Failed".into()], "{provider}: {answer}");
+    }
+}
+
+/// An order that got no answer is neither placed nor not, and there is no id to
+/// ask for.
+#[test]
+fn an_order_without_an_answer_may_be_placed() {
+    let lab = Lab::new("no_answer");
+    let submit = |provider: &str, base: &str| {
+        lab.write_config(provider, base, Some(&lab.token_url), false);
+        let source = match provider {
+            "twist" => "Twist.nsl",
+            "idt" => "IDT.nsl",
+            _ => "Illumina.nsl",
+        };
+        let out = lab.nucle().args(["--json", "hardware", "export", source, "--provider", provider, "--config", "config.json", "--job-file", "job.jsonl", "--confirm"]).output().unwrap();
+        assert!(!out.status.success() && !lab.job().exists(), "{provider}");
+        let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{provider}: {e}: {}", stderr(&out)));
+        (answer, stderr(&out))
+    };
+    for provider in ["twist", "idt", "illumina"] {
+        for base in [silent(), server("500 Internal Server Error", "", "").0, server("200 OK", "", "").0] {
+            let (answer, said) = submit(provider, &base);
+            assert_eq!((&answer["ok"], &answer["status"]), (&false.into(), &"Unknown".into()), "{provider}: {answer}");
+            for part in ["may have taken it", "in your account there", "before sending it again"] {
+                assert!(said.contains(part) && answer["error"]["message"].as_str().unwrap().contains(part), "{provider}: {said}{answer}");
+            }
+        }
+        for base in [nobody(), server("422 Unprocessable Content", "", "").0] {
+            let (answer, said) = submit(provider, &base);
+            assert!(answer["status"] == "Failed" && !said.contains("may have taken it"), "{provider}: {said}{answer}");
+        }
+    }
+}

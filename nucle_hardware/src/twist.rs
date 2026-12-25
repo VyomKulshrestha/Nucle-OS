@@ -159,8 +159,8 @@ impl Provider for TwistProvider {
             .header(&self.config.email_header_name, &self.config.email)
             .send_json(&body);
         started_job("the order", "Twist", &url, result, |order: TwistOrderResponse| order.id)
-            .and_then(|id| self.resume(&id))
-            .unwrap_or_else(|e| Box::new(ImmediateJobHandle::new(Err(e))))
+            .and_then(|id| Ok(self.resume(&id)?))
+            .unwrap_or_else(|why| Box::new(ImmediateJobHandle::not_started(why)))
     }
 }
 
@@ -184,7 +184,7 @@ impl JobHandle for TwistJobHandle {
             .call();
         match read_answer::<TwistOrderStatusResponse>("the Twist order's status", &self.status_url, result) {
             Ok(status) => crate::order_status::of_order("Twist", &status.status),
-            Err(e) => JobStatus::Failed(e.into()),
+            Err(why) => JobStatus::Unknown(why.into()),
         }
     }
 

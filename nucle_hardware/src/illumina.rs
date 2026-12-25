@@ -141,8 +141,8 @@ impl Provider for IlluminaProvider {
             .header("x-access-token", &self.config.access_token)
             .send_json(&body);
         started_job("the app launch", "BaseSpace", &url, result, |session: AppSessionCreated| session.id)
-            .and_then(|id| self.resume(&id))
-            .unwrap_or_else(|e| Box::new(ImmediateJobHandle::new(Err(e))))
+            .and_then(|id| Ok(self.resume(&id)?))
+            .unwrap_or_else(|why| Box::new(ImmediateJobHandle::not_started(why)))
     }
 }
 
@@ -162,7 +162,7 @@ impl JobHandle for IlluminaJobHandle {
             .call();
         match read_answer::<AppSessionStatus>("the BaseSpace AppSession's status", &self.status_url, result) {
             Ok(status) => classify_execution_status(&status.execution_status),
-            Err(e) => JobStatus::Failed(e.into()),
+            Err(why) => JobStatus::Unknown(why.into()),
         }
     }
 

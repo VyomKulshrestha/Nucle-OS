@@ -3337,23 +3337,27 @@ fn export_vendor(sources: &[String], config_path: &std::path::Path, job_file: &s
     for submission in &submissions {
         let handle = nucle_hardware::submit_with_confirmation_async(provider.provider(), &submission.requests, confirm);
         let accepted = match handle {
-            Ok(handle) => handle.resume_token().ok_or_else(|| {
-                let detail = match handle.status() {
-                    nucle_hardware::JobStatus::Failed(error) => error,
-                    other => format!("provider returned non-resumable status {other:?}"),
-                };
-                format!("Vendor submission failed for '{}': {}", submission.source, detail)
+            Ok(handle) => handle.resume_token().ok_or_else(|| match handle.status() {
+                nucle_hardware::JobStatus::Unknown(why) => ("Unknown", format!("It is not known whether '{}' was submitted: {why}", submission.source)),
+                nucle_hardware::JobStatus::Failed(why) => ("Failed", format!("Vendor submission failed for '{}': {why}", submission.source)),
+                other => ("Failed", format!("Vendor submission failed for '{}': provider returned non-resumable status {other:?}", submission.source)),
             }),
-            Err(error) => Err(format!("Refusing to submit '{}': {}", submission.source, error)),
+            Err(error) => Err(("Failed", format!("Refusing to submit '{}': {}", submission.source, error))),
         };
         let resume_token = match accepted {
             Ok(token) => token,
-            Err(error) => {
-                if submitted.is_empty() {
+            Err((status, error)) => {
+                let why = if submitted.is_empty() {
                     job_writer.discard();
-                    fail!("{error}");
+                    error
+                } else {
+                    format!("{error}\nThe jobs accepted before it are in '{}': {}", job_file.display(), submitted.len())
+                };
+                eprintln!("{why}");
+                if json {
+                    failure::print(&failure::with_failure(serde_json::json!({ "source": submission.source, "provider": provider_name, "status": status }), &why));
                 }
-                fail!("{error}\nThe jobs accepted before it are in '{}': {}", job_file.display(), submitted.len());
+                std::process::exit(1);
             }
         };
         let entry = hardware_cli::JobEntry {
@@ -3428,18 +3432,21 @@ fn vendor_status(job_file: &std::path::Path, config_path: &std::path::Path, json
         }
     };
 
-    let mut any_failed = false;
     let mut statuses = Vec::new();
     for entry in entries {
         let status = match provider.resume(&entry.resume_token) {
             Ok(handle) => handle.status(),
-            Err(error) => nucle_hardware::JobStatus::Failed(error),
+            Err(error) => nucle_hardware::JobStatus::Unknown(error),
         };
-        if matches!(status, nucle_hardware::JobStatus::Failed(_)) {
-            any_failed = true;
-        }
         statuses.push((entry, status));
     }
+    // One that is not known is not one that failed, but no answer either.
+    let wrong = statuses.iter().filter_map(|(entry, status)| match status {
+        nucle_hardware::JobStatus::Failed(why) => Some(format!("{}: {why}", entry.source)),
+        nucle_hardware::JobStatus::Unknown(why) => Some(format!("{}: the state of the job is not known, and it is what it was: {why}", entry.source)),
+        _ => None,
+    });
+    let wrong: Vec<String> = wrong.collect();
 
     if json {
         let values: Vec<_> = statuses
@@ -3451,6 +3458,7 @@ fn vendor_status(job_file: &std::path::Path, config_path: &std::path::Path, json
                     nucle_hardware::JobStatus::RunningAs(message) => ("Running", Some(message.as_str())),
                     nucle_hardware::JobStatus::Complete(message) => ("Complete", Some(message.as_str())),
                     nucle_hardware::JobStatus::Failed(message) => ("Failed", Some(message.as_str())),
+                    nucle_hardware::JobStatus::Unknown(message) => ("Unknown", Some(message.as_str())),
                 };
                 serde_json::json!({
                     "source": entry.source,
@@ -3463,12 +3471,7 @@ fn vendor_status(job_file: &std::path::Path, config_path: &std::path::Path, json
             })
             .collect();
         let value = if values.len() == 1 { values[0].clone() } else { values.into() };
-        let failed = statuses.iter().filter_map(|(entry, status)| match status {
-            nucle_hardware::JobStatus::Failed(why) => Some(format!("{}: {why}", entry.source)),
-            _ => None,
-        });
-        let failed: Vec<String> = failed.collect();
-        let value = if failed.is_empty() { value } else { failure::with_failure(value, &failed.join("; ")) };
+        let value = if wrong.is_empty() { value } else { failure::with_failure(value, &wrong.join("; ")) };
         failure::print(&value);
     } else {
         for (entry, status) in &statuses {
@@ -3478,10 +3481,13 @@ fn vendor_status(job_file: &std::path::Path, config_path: &std::path::Path, json
                 nucle_hardware::JobStatus::RunningAs(message) => println!("… [{}] Not finished, as far as can be told. {}", entry.source, message),
                 nucle_hardware::JobStatus::Complete(message) => println!("✓ [{}] {}", entry.source, message),
                 nucle_hardware::JobStatus::Failed(message) => eprintln!("✗ [{}] {}", entry.source, message),
+                nucle_hardware::JobStatus::Unknown(message) => {
+                    eprintln!("? [{}] The state of the job is not known, and it is what it was: {message}. Ask again later; do not order again for that", entry.source);
+                }
             }
         }
     }
-    if any_failed {
+    if !wrong.is_empty() {
         std::process::exit(1);
     }
 }

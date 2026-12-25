@@ -16,7 +16,7 @@
 //! `JobHandle::status()` polls `ProtocolService.get_run_info`
 //! and maps `ProtocolState` onto `JobStatus`.
 
-use crate::provider::{ImmediateJobHandle, JobHandle, JobStatus, Provider, ProviderCapabilities, NANOPORE_CAPABILITIES};
+use crate::provider::{ImmediateJobHandle, JobHandle, JobStatus, NotStarted, Provider, ProviderCapabilities, NANOPORE_CAPABILITIES};
 use nucle_lang::hardware::HardwareRequest;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -244,7 +244,7 @@ impl Provider for NanoporeProvider {
 
     fn submit(&self, batch: &[HardwareRequest]) -> Box<dyn JobHandle> {
         let sample_id = batch.iter().map(|request| request.target.as_str()).collect::<Vec<_>>().join(",");
-        let outcome = (|| -> Result<(Channel, String, u16), String> {
+        let outcome = (|| -> Result<(Channel, String, u16), NotStarted> {
             let (_position_name, position_port) = self.discover_running_position()?;
             let channel = self.connect(&self.config.host, position_port)?;
             let mut client = ProtocolServiceClient::new(channel.clone());
@@ -257,15 +257,18 @@ impl Provider for NanoporeProvider {
                 .runtime
                 .block_on(client.start_protocol(request))
                 .map_err(|e| match e.code() {
-                    Code::Cancelled | Code::DeadlineExceeded | Code::Unknown | Code::Internal => format!("start_protocol failed: {e}. {MAY_BE_RUNNING}"),
-                    _ => format!("start_protocol failed: {e}"),
+                    // The last two for a connection that broke off.
+                    Code::Cancelled | Code::DeadlineExceeded | Code::Unknown | Code::Internal | Code::Unavailable | Code::DataLoss => {
+                        NotStarted::Unanswered(format!("start_protocol failed: {e}. {MAY_BE_RUNNING}"))
+                    }
+                    _ => NotStarted::Refused(format!("start_protocol failed: {e}")),
                 })?
                 .into_inner();
             if response.run_id.is_empty()
                 || response.run_id.len() > 512
                 || response.run_id.chars().any(char::is_control)
             {
-                return Err(format!("MinKNOW returned an invalid run identifier. {MAY_BE_RUNNING}"));
+                return Err(NotStarted::Unanswered(format!("MinKNOW returned an invalid run identifier. {MAY_BE_RUNNING}")));
             }
             Ok((channel, response.run_id, position_port))
         })();
@@ -278,7 +281,7 @@ impl Provider for NanoporeProvider {
                 developer_token: self.developer_token.clone(),
                 runtime: Arc::clone(&self.runtime),
             }),
-            Err(e) => Box::new(ImmediateJobHandle::new(Err(e))),
+            Err(why) => Box::new(ImmediateJobHandle::not_started(why)),
         }
     }
 }
@@ -310,7 +313,7 @@ impl JobHandle for NanoporeJobHandle {
         match self.runtime.block_on(client.get_run_info(request)) {
             Ok(response) => map_protocol_state(response.into_inner().state, &self.run_id),
             Err(status) => {
-                JobStatus::Failed(format!("get_run_info failed for run {}: {status}", self.run_id))
+                JobStatus::Unknown(format!("get_run_info failed for run {}: {status}", self.run_id))
             }
         }
     }

@@ -27,7 +27,7 @@
 
 use crate::http_client::{read_answer, started_job};
 use crate::order_sheet::Vendor;
-use crate::provider::{check_capabilities, strands_to_order, ImmediateJobHandle, JobHandle, JobStatus, Provider, ProviderCapabilities, IDT_CAPABILITIES};
+use crate::provider::{check_capabilities, strands_to_order, ImmediateJobHandle, JobHandle, JobStatus, NotStarted, Provider, ProviderCapabilities, IDT_CAPABILITIES};
 use base64::Engine;
 use nucle_lang::hardware::HardwareRequest;
 use serde::{Deserialize, Serialize};
@@ -178,7 +178,7 @@ impl Provider for IdtProvider {
     }
 
     fn submit(&self, batch: &[HardwareRequest]) -> Box<dyn JobHandle> {
-        let outcome = (|| -> Result<String, String> {
+        let outcome = (|| -> Result<String, NotStarted> {
             let strands = strands_to_order(Vendor::Idt, batch)?;
             let access_token = fetch_access_token(&self.agent, &self.config)?;
             let items: Vec<IdtOrderItem> = strands.into_iter().map(|oligo| IdtOrderItem { name: oligo.name.clone(), sequence: oligo.sequence.clone() }).collect();
@@ -194,8 +194,8 @@ impl Provider for IdtProvider {
         })();
 
         outcome
-            .and_then(|id| self.resume(&id))
-            .unwrap_or_else(|e| Box::new(ImmediateJobHandle::new(Err(e))))
+            .and_then(|id| Ok(self.resume(&id)?))
+            .unwrap_or_else(|why| Box::new(ImmediateJobHandle::not_started(why)))
     }
 }
 
@@ -214,7 +214,7 @@ impl JobHandle for IdtJobHandle {
         });
         match status {
             Ok(status) => crate::order_status::of_order("IDT", &status.status),
-            Err(e) => JobStatus::Failed(e),
+            Err(why) => JobStatus::Unknown(why),
         }
     }
 

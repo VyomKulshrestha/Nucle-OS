@@ -6,6 +6,7 @@
 //! caller forever -- `Provider`'s interface is synchronous, so there is no
 //! outer async timeout layer to rely on instead.
 
+use crate::provider::NotStarted;
 use serde::de::DeserializeOwned;
 use std::time::Duration;
 use ureq::http::{header::LOCATION, Response};
@@ -64,15 +65,18 @@ pub(crate) fn read_answer<T: DeserializeOwned>(request: &str, url: &str, outcome
 
 /// The id of the job that `order` started at `vendor`: a 2xx that holds one
 /// is all that says there is a job.
-pub(crate) fn started_job<T: DeserializeOwned>(order: &str, vendor: &str, url: &str, outcome: Outcome, id: impl Fn(T) -> String) -> Result<String, String> {
+pub(crate) fn started_job<T: DeserializeOwned>(order: &str, vendor: &str, url: &str, outcome: Outcome, id: impl Fn(T) -> String) -> Result<String, NotStarted> {
     let started = read_answer(order, url, outcome).and_then(|answer| {
         let id = id(answer);
         validate_job_id(&id, vendor).map_err(|why| Failure { why: format!("{order} at {url}: {why}"), may_be_done: true })?;
         Ok(id)
     });
     started.map_err(|failure| match failure.may_be_done {
-        true => format!("{}. {vendor} may have taken it all the same: ask before sending it again", failure.why),
-        false => failure.why,
+        true => NotStarted::Unanswered(format!(
+            "{}. {vendor} may have taken it all the same. Look for it in your account there, or ask them, before sending it again: it has no id here that `nucle hardware status` could ask for",
+            failure.why
+        )),
+        false => NotStarted::Refused(failure.why),
     })
 }
 

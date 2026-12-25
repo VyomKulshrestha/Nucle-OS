@@ -136,6 +136,10 @@ pub enum JobStatus {
     /// Not finished, as far as can be told: what the vendor says, in its own
     /// words, which are none that are known here.
     RunningAs(String),
+    /// Nothing is known of the job, and why: the vendor could not be asked, or
+    /// gave no answer to go by. It is what it was, and for a submission that may be
+    /// an order that was placed.
+    Unknown(String),
     Complete(String),
     Failed(String),
 }
@@ -173,6 +177,7 @@ pub trait JobHandle: Send {
             match self.status() {
                 JobStatus::Complete(msg) => return Ok(msg),
                 JobStatus::Failed(msg) => return Err(msg),
+                JobStatus::Unknown(why) => return Err(format!("the state of the job is not known: {why}")),
                 JobStatus::Pending | JobStatus::Running | JobStatus::RunningAs(_) => {
                     let sleep_for = if let Some(timeout) = timeout {
                         let elapsed = started.elapsed();
@@ -196,20 +201,39 @@ pub trait JobHandle: Send {
 
 /// A job handle for a batch that's already finished the instant it was
 /// submitted — the common case for providers with no real hardware delay.
-pub struct ImmediateJobHandle(Result<String, String>);
+pub struct ImmediateJobHandle(JobStatus);
 
 impl ImmediateJobHandle {
     pub fn new(result: Result<String, String>) -> Self {
-        Self(result)
+        Self(result.map_or_else(JobStatus::Failed, JobStatus::Complete))
+    }
+
+    /// For a batch that started no job there is an id of.
+    pub(crate) fn not_started(why: NotStarted) -> Self {
+        Self(match why {
+            NotStarted::Refused(why) => JobStatus::Failed(why),
+            NotStarted::Unanswered(why) => JobStatus::Unknown(why),
+        })
+    }
+}
+
+/// Why a vendor gave no id for a job.
+pub(crate) enum NotStarted {
+    /// There is no job.
+    Refused(String),
+    /// There can be one all the same.
+    Unanswered(String),
+}
+
+impl From<String> for NotStarted {
+    fn from(why: String) -> Self {
+        Self::Refused(why)
     }
 }
 
 impl JobHandle for ImmediateJobHandle {
     fn status(&self) -> JobStatus {
-        match &self.0 {
-            Ok(msg) => JobStatus::Complete(msg.clone()),
-            Err(msg) => JobStatus::Failed(msg.clone()),
-        }
+        self.0.clone()
     }
 }
 
