@@ -113,7 +113,7 @@ Each layer is a real engineering problem. This project owns the whole stack.
 
 Simulates what a sequencer gives back of a pool, in the order it happens: synthesis makes each strand in its own amount, some hardly at all; what is taken from the tube holds a random number of its molecules; PCR copies them unequally; the sequencer draws reads and misreads them. A strand is lost because the tube held no molecule of it or the sequencer drew no read, and an error made in synthesis is in every read of that molecule. Profiles: Illumina, Oxford Nanopore (fast or early calls, and `nanopore-sup` for super-accurate ones), Twist, IDT, column synthesis and two array pools. A seed gives the same reads on any version of the `rand` crate.
 
-The numbers are fitted to public reads. How unevenly strands are made comes from the undiluted pools and four of the eight diluted ones of one study (25 and 5 copies of each strand, and 50 and 5 of a second pool). The other four took no part in that: of 10, 2, 25 and 10 copies, 3.2, 13.1, 4.5 and 9.5% of the strands have no read, and in the simulation 3.5, 13.1, 4.0 and 9.1%. How many molecules a run began with is counted from its own reads, for all eight. [docs/channel.md](docs/channel.md) has the comparison, with what still differs: from one pool of fast Nanopore calls it rebuilds 6 to 14 points too many strands, and with `--copies` set to what a tube was diluted to it lacks 0.4 to 1.7 times the strands the real pool does. IDT and column synthesis are assumptions, since no reads of such pools are public that we know of.
+The numbers are fitted to public reads. How unevenly strands are made comes from the undiluted pools and four of the eight diluted ones of one study (25 and 5 copies of each strand, and 50 and 5 of a second pool). The other four took no part in that: of 10, 2, 25 and 10 copies, 3.2, 13.1, 4.5 and 9.5% of the strands have no read, and in the simulation 3.5, 13.1, 4.0 and 9.1%. How many molecules a run began with is counted from its own reads, for all eight. [docs/channel.md](docs/channel.md) has the comparison, with what still differs: from one pool of fast Nanopore calls it rebuilds 6 to 15 points too many strands, and with `--copies` set to what a tube was diluted to it lacks 0.4 to 1.7 times the strands the real pool does. IDT and column synthesis are assumptions, since no reads of such pools are public that we know of.
 
 ```bash
 nucle simulate myfile.txt -p array-lofi -c 30
@@ -143,7 +143,7 @@ primer-tagged pool strand against the persisted constraint profile:
 Implements multiple codec strategies:
 - **Ternary Rotating Cipher** (Goldman et al.) — at most 1.33 bits/nt, zero homopolymers by construction
 - **DNA Fountain** (Erlich & Zielinski) — screened, continuable seeded LT droplet batches with persisted parameters. A droplet's segments and whitening mask are rebuilt from its seed when a file is read, so they come from `nucle_codec::stable_rng`, a fixed copy of the rand 0.8 generator the existing archives were written with; the workspace now builds on rand 0.10 and those archives still decode
-- **HEDGES** (Press et al., PNAS 2020) — decodes a strand from one noisy read, insertions and deletions included, by searching for the most likely bit sequence; 1 bit/nt, no homopolymers. On the measured low-fidelity channel it decodes 99.2% of single reads (`cargo run --release -p nucle_codec --example hedges_channel`). `--codec hedges` stores files with it: reads are decoded one at a time and the strand they agree on is rebuilt exactly, and the Reed-Solomon parity is computed over the data bytes and written as HEDGES strands too, so parity survives insertions and deletions like data does. Through the measured low-fidelity channel at 6 reads per strand, a 1 KB file came back in 10 of 10 trials, against 0 of 10 for the ternary codec. Through Nanopore noise at 3 reads per strand, where single reads are too noisy to decode, the strands' length-aware consensus is decoded with soft decisions (each base's edit cost set by how strongly the reads agreed) on every core: 10 of 10 files, about a second each, against 0 of 10 for ternary. At 3 reads per strand the low-fidelity channel leaves 23% of strands with no read, more than 16 parity strands can replace (3 of 10 files); `nucle parity` measures what a file loses on a channel (strands unread, read but not decoded, decoded wrong) and plans the parity from it, and 43 parity strands per stripe brought the same file back 10 of 10 times ([parity planning](docs/architecture.md#parity-planning))
+- **HEDGES** (Press et al., PNAS 2020) — decodes a strand from one noisy read, insertions and deletions included, by searching for the most likely bit sequence; 1 bit/nt, no homopolymers. On the measured low-fidelity channel it decodes 99.2% of single reads (`cargo run --release -p nucle_codec --example hedges_channel`). `--codec hedges` stores files with it: reads are decoded one at a time and the strand they agree on is rebuilt exactly, and the Reed-Solomon parity is computed over the data bytes and written as HEDGES strands too, so parity survives insertions and deletions like data does. Through the measured low-fidelity channel at 6 reads per strand, 98 of 100 files of 1 KB with 16 parity strands came back, against 76 for the ternary codec. Nanopore reads are too noisy to decode one at a time, so the strands' length-aware consensus is decoded with soft decisions (each base's edit cost set by how strongly the reads agreed) on every core: 100 of 100 files at 6 reads per strand, against 65 for ternary, and 36 against none at 3. At 3 reads per strand the low-fidelity channel leaves 23% of strands with no read, more than 16 parity strands can replace (34 of 100 files); `nucle parity` measures what a file loses on a channel (strands unread, read but not decoded, decoded wrong) and plans the parity from it, and with 46 parity strands per stripe on average, planned for each file, all 100 came back ([parity planning](docs/architecture.md#parity-planning))
 - **Screened Yin-Yang and ternary** (`yin-yang-screened`, `ternary-screened`) — the same layouts in strands both Twist and IDT take, whatever the file holds. All strands of `yin-yang-screened`, and the parity strands of `ternary-screened`, are written in the best of 16 ways: 40 to 60% G and C with their primers and no base more than 4 times in a row. For one strand in 10 million no way is, and `nucle store` names it. The data strands of `ternary-screened` are those of `ternary`: no base twice in a row, and 38.6 to 60.4% G and C in 755,712 strands. `nucle hardware order` writes these codecs for pools that say Yin-Yang or ternary.
 
 A pool also holds a **self-describing header**: the file table (names, codecs, sizes, versions, strand counts, primer pairs, hash prefixes) as strands, so a reader holding only the DNA can find out how the rest was written. The header has Reed-Solomon parity, primers and a HEDGES code of its own (`nucle_vfs::header`): a header for one file is 5 or 6 strands, more if its name is longer than 22 letters, and any 3 can be lost. Names take most of a header: 120 small files with names of 60 letters have 773 header strands for 480 of their own. Headers of earlier releases, which follow the two-sector layout of the DNA Data Storage Alliance's 2024 specifications without claiming conformance to its byte format, still read (`nucle_codec::bootstrap`).
@@ -226,7 +226,8 @@ cargo run --bin nucle-cli -- --help
 
 ```
 $ nucle bench
-
+Benchmarking codecs on 89 bytes of data (profile: illumina)...
+Recovery is without parity, from 10 reads per strand of 1000 copies of each.
 
 ╔══════════════════════════════════════════════════════════════════╗
 ║               DNA Codec Benchmark Comparison                    ║
@@ -240,9 +241,8 @@ $ nucle bench
 ║ dna-fountain         │    0.824 │  49.8% │    3 │  ✓  │  ✓   ║
 ║ dna-fountain         │    0.824 │  47.2% │    6 │  ✗  │  ✓   ║
 ╚══════════════════════════════════════════════════════════════════╝
-
   Best density:    yin-yang (1.798 bits/nt)
-  Fastest encode:  yin-yang (4 μs)
+  Fastest encode:  yin-yang (8 μs)
 
   Bio = all strands pass biological constraints (GC 40–60%, homopolymer ≤ 3)
   R/T = encode → decode roundtrip produces identical data
@@ -280,7 +280,8 @@ reproducible comparison values.
 
 ```
 $ nucle benchmark --profile pristine -r 4
-
+Reads per strand: 10. Copies: molecules of each strand taken from the tube, on average.
+Parity: Reed-Solomon strands per stripe, as given; without -r it is planned for the reads.
 ╔═════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╗
 ║                                        NucleOS Full-Pipeline Benchmark                                              ║
 ╠═════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╣
@@ -304,7 +305,8 @@ them — and it's now wired into the real `dna_read` path (`nucle_ecc::consensus
 
 ```
 $ nucle benchmark -p illumina
-
+Reads per strand: 10. Copies: molecules of each strand taken from the tube, on average.
+Parity: Reed-Solomon strands per stripe, planned so that a file is lost at most once in 1000 times.
 ╔═════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╗
 ║                                        NucleOS Full-Pipeline Benchmark                                              ║
 ╠═════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╣
@@ -408,7 +410,8 @@ places for that to happen: a 1 KB ternary file through Illumina reads at 3
 per strand came back 8, 7 and 6 times in 10 at 16, 32 and 48 parity strands
 (through the simulator of that day, which lost no strands).
 Gao's decoder, which uses every strand, replaced it, and corrects up to half the
-parity in wrong strands wherever they sit: 10 of 10 at all three. Up to half
+parity in wrong strands wherever they sit: 10 of 10 at all three. Through the
+present channel, which loses strands, 100 of 100 come back at all three. Up to half
 the parity today's decoder gives the same answers from syndromes, and it finds
 strands that are wrong throughout up to one less than the parity. It passes
 over undamaged stripes and works from tables: a 1 MB ternary file at 16 parity strands is encoded in
@@ -425,7 +428,9 @@ strand, and 8 to 13 at 10:
 
 ```
 $ nucle benchmark -p nanopore
-
+Note: the profile 'nanopore' is fitted to one MinION pool with 5.8% errors; pools read with fast base calls have 6.4 to 7.0%, and one of them gives back up to 14 strands in 100 fewer than this profile.
+Reads per strand: 10. Copies: molecules of each strand taken from the tube, on average.
+Parity: Reed-Solomon strands per stripe, planned so that a file is lost at most once in 1000 times.
 ╔═════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╗
 ║                                        NucleOS Full-Pipeline Benchmark                                              ║
 ╠═════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╣
@@ -442,9 +447,9 @@ $ nucle benchmark -p nanopore
 ╚═════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╝
 ```
 
-A 1 KB file gets 20 there, and none of 3,000 was lost with that. With 12,
-which an earlier version of this page showed as enough, 700 of 700 came back,
-which is too few files to promise one loss in 1,000. The error rate there was
+A 1 KB file gets 19 there, and none of 3,000 was lost at 20. With 12, which an
+earlier version of this page showed as enough, 700 of 700 came back, which is too
+few files to promise one loss in 1,000. The error rate there was
 7% and is now 5.8%, as in the MinION pool the profile was fitted to; what
 makes files harder to read is that strands are lost and that reads of a strand
 share errors. [docs/architecture.md](docs/architecture.md#current-status) has
