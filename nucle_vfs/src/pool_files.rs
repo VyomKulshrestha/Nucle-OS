@@ -37,7 +37,7 @@ pub fn is_there(pool_dir: &Path) -> bool {
 
 /// What a file on the disk is called when it is stored. A pool that has a file
 /// of this name keeps the next version under it, and otherwise the usual
-/// spelling is the name: [`crate::pool_name::find_or_new`] says which.
+/// spelling is the name: [`crate::pool_name::for_store`] says which.
 ///
 /// A relative path (e.g. "docs/readme.txt") is its own name, giving the pool's
 /// flat namespace a directory-like structure: "docs/readme.txt" and

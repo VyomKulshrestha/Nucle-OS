@@ -652,7 +652,7 @@ impl NucleOS {
     /// restored `catalog` — only `pool`, `catalog`, and the primer-index
     /// counter (`primers_used`, which must survive deletions to avoid
     /// ever reassigning an in-use primer, and a lost state too, see
-    /// [`crate::primers_given`]) are real, undiscoverable state.
+    /// `primers.json`) are real, undiscoverable state.
     pub fn open(pool_dir: &std::path::Path, max_files: usize) -> Result<Self, String> {
         Self::open_as(pool_dir, max_files, None, false)
     }

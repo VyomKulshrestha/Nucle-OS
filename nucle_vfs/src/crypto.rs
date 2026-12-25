@@ -32,7 +32,7 @@
 //! directory can put one there, and the owner's key would open a stranger's
 //! pool. Only while a pool is being encrypted or decrypted is there one that
 //! belongs to it, and before that `key.json` is given the hash of just that
-//! state, encrypted with the data key ([`KeyFile::plain_states`]). Nobody can
+//! state, encrypted with the data key (`plain_states`). Nobody can
 //! add to it without the key, and it is taken out when the change is done. The
 //! whole directory can still be replaced by that of a pool without a key.
 

@@ -3,7 +3,7 @@
 //! A pool keeps files under plain texts, and one path can be written in several
 //! ways: `sub/a.txt`, `./sub/a.txt`, and on Windows `sub\a.txt`. All of them are
 //! the first, so that storing a file twice gives two versions of it and not two
-//! files. [`stored_name`](crate::pool_files::stored_name) is what a file on the
+//! files. [`stored_name`] is what a file on the
 //! disk is called, and whatever names a file, a command or a sentence, goes
 //! through [`for_store`] or [`named`]. The rule is one for all: the exact name if
 //! the pool has it, else the usual spelling, else any other that the pool has.
