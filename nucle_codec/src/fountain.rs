@@ -515,7 +515,6 @@ impl FountainCodec {
     /// Droplets that are checked against each other when a file is read. The
     /// checks of more would take longer than reading the file does.
     pub const CHECKED_DROPLETS: usize = 16_384;
-    const CHECKED_UNWHITENED: usize = 4_096;
 
     /// Files that are tried where the droplets leave open which are wrong, and
     /// the words that are added up for them.
@@ -676,6 +675,14 @@ impl FountainCodec {
     fn seed_bases(seed: u64) -> [Nucleotide; SEED_BASES] {
         let bytes = Self::permute_seed(seed).to_be_bytes();
         std::array::from_fn(|i| Nucleotide::byte_to_bases(bytes[i / 4])[i % 4])
+    }
+
+    /// Whether droplets are of a file written before v0.1.27, whose seeds and
+    /// payloads stand as they are. Seeds are drawn from a small number on, and a
+    /// whitened one is any of 64 bits.
+    fn without_whitening(strands: &StrandCollection) -> bool {
+        let small = strands.strands.iter().filter(|strand| Self::strand_seed(strand, true).is_ok_and(|seed| seed < 1 << 40)).count();
+        2 * small > strands.strand_count()
     }
 
     /// The seed a strand's first bases spell.
@@ -839,7 +846,8 @@ impl FountainCodec {
         if count < num_segments || count > Self::CHECKED_DROPLETS {
             return None;
         }
-        let droplets = strands.strands.iter().map(|strand| Self::strand_to_droplet(strand, num_segments, segment_size, false)).collect::<Result<Vec<_>, _>>().ok()?;
+        let legacy_raw = Self::without_whitening(strands);
+        let droplets = strands.strands.iter().map(|strand| Self::strand_to_droplet(strand, num_segments, segment_size, legacy_raw)).collect::<Result<Vec<_>, _>>().ok()?;
         let without = |left_out: &[usize]| {
             let order: Vec<usize> = (0..count).filter(|i| !left_out.contains(i)).chain(left_out.iter().copied()).collect();
             let (segments, or_these) = Self::solve_checked(&droplets, &order, num_segments, segment_size);
@@ -1196,14 +1204,7 @@ impl DnaCodec for FountainCodec {
         let segment_size = self.segment_size_of(strands.strands.first()?).ok()?;
         let as_they_are = self.decode_sized(strands, segment_size, false).ok().filter(|file| is_right(file));
         let to_spare = strands.strand_count().saturating_sub(self.segment_count(strands.original_size));
-        // Droplets written before payloads were whitened, of a file no larger
-        // than was looked at so then.
-        let as_they_stand = || {
-            let segments = Some(self.segment_count(strands.original_size)).filter(|_| strands.strand_count() <= Self::CHECKED_UNWHITENED)?;
-            self.decode_droplets(strands, segments, segment_size, true, true).and_then(|file| Self::of_size(file, strands.original_size)).ok().filter(|file| is_right(file))
-        };
-        let told_apart = || self.decode_told_apart(strands, segment_size, many, is_right).or_else(as_they_stand);
-        as_they_are.or_else(|| if many && to_spare > Self::FEW_TO_SPARE { None } else { told_apart() })
+        as_they_are.or_else(|| if many && to_spare > Self::FEW_TO_SPARE { None } else { self.decode_told_apart(strands, segment_size, many, is_right) })
     }
 
     /// Every droplet is an 8-byte seed and one segment, 4 bases to a byte.
@@ -1815,6 +1816,35 @@ mod tests {
             .collect();
 
         assert_eq!(codec.decode(&encoded).unwrap(), data);
+    }
+
+    /// The droplets of a file written before v0.1.27 are looked at for wrong ones
+    /// as well, up to as many as those of any other.
+    #[test]
+    fn wrong_droplets_of_a_file_written_without_whitening_are_told() {
+        let codec = FountainCodec::new(FountainConfig::default());
+        let data = random_bytes(45_000, 12);
+        let mut payload = (data.len() as u32).to_be_bytes().to_vec();
+        payload.extend_from_slice(&data);
+        let segments = FountainCodec::segment_data(&payload, 16);
+        let mut rng = StableRng::seed_from_u64(5);
+        let mut strands = StrandCollection::new(data.len());
+        for i in 0..2 * segments.len() as u64 {
+            let seed = 42 + 1_000 * i;
+            let mut draw = StableRng::seed_from_u64(seed);
+            let degree = sample_degree(&mut draw, segments.len());
+            let mut bytes = seed.to_be_bytes().to_vec();
+            bytes.extend(FountainCodec::xor_segments(&segments, &select_segments(&mut draw, segments.len(), degree)));
+            // One in a hundred is wrong from some byte on.
+            if i % 100 == 7 {
+                let from = rng.gen_range(8..20);
+                bytes[from..].iter_mut().for_each(|byte| *byte = rng.gen_u8());
+            }
+            strands.push(DnaStrand::from_packed_bytes(&bytes));
+        }
+        assert!(strands.strand_count() > 4_096);
+        let read = |many| codec.decode_right(&strands, many, &|read| read == data);
+        assert!(read(false).is_some());
     }
 
     #[test]
