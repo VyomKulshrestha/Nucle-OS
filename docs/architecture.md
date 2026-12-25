@@ -1313,17 +1313,17 @@ strands for such a file and HEDGES 80:
 | Channel | Reads per strand | Copies | Ternary | HEDGES |
 |---|---:|---:|---:|---:|
 | `array-lofi` | 6 | 1,000 | 76 (67-83) | 98 (93-99) |
-| `array-lofi` | 6 | 10 | 26 (18-35) | 93 (86-97) |
+| `array-lofi` | 6 | 10 | 27 (19-36) | 93 (86-97) |
 | `array-lofi` | 3 | 1,000 | 1 (0-5) | 34 (25-44) |
 | `array-lofi` | 3 | 10 | 0 (0-4) | 15 (9-23) |
 | `array-hifi` | 3 | 1,000 | 100 (96-100) | 96 (90-98) |
 | `array-hifi` | 3 | 10 | 91 (84-95) | 84 (76-90) |
 | Illumina | 3 | 1,000 | 100 (96-100) | 100 (96-100) |
 | Illumina | 3 | 10 | 100 (96-100) | 100 (96-100) |
-| Nanopore | 6 | 1,000 | 65 (55-74) | 100 (96-100) |
+| Nanopore | 6 | 1,000 | 66 (56-75) | 100 (96-100) |
 | Nanopore | 6 | 10 | 31 (23-41) | 100 (96-100) |
-| Nanopore | 3 | 1,000 | 0 (0-4) | 36 (27-46) |
-| Nanopore | 3 | 10 | 0 (0-4) | 18 (12-27) |
+| Nanopore | 3 | 1,000 | 0 (0-4) | 37 (28-47) |
+| Nanopore | 3 | 10 | 0 (0-4) | 19 (13-28) |
 
 HEDGES spends more DNA and wins where insertions and deletions decide the
 outcome. Where few strands are read wrong, as on `array-hifi`, ternary does better:
@@ -1836,8 +1836,8 @@ the parity planned for each of them, with its average:
 | `array-lofi` | 6 | 10 | 15.7% | 3.6% / 1.5% | 55.2% | 93 | 34 | 100 at 33 |
 | `array-hifi` | 3 | 1,000 | 14.6% | 0.8% / 1.5% | 22.1% | 96 | 28 | 100 at 28 |
 | `array-hifi` | 3 | 10 | 17.2% | 0.7% / 1.5% | 42.4% | 84 | 32 | 100 at 32 |
-| Nanopore | 3 | 1,000 | 8.4% | 21.5% / 1.5% | 98.7% | 36 | 53 | 100 at 64 |
-| Nanopore | 3 | 10 | 11.0% | 25.7% / 1.5% | 100.0% | 18 | 68 | 100 at 68 |
+| Nanopore | 3 | 1,000 | 8.4% | 21.5% / 1.5% | 98.7% | 37 | 53 | 100 at 64 |
+| Nanopore | 3 | 10 | 11.0% | 25.7% / 1.5% | 100.0% | 19 | 68 | 100 at 68 |
 
 At 16 parity strands fewer files are lost than the plan expects, 66 of 100 against
 95.7% in the first row and 2 against 30.6% in the third. The plan takes the

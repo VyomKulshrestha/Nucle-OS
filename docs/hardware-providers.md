@@ -310,7 +310,7 @@ are what a pool holds, and not what an order writes.
 | Random files, parity strands per stripe | `yin-yang-screened` | `ternary-screened` | `hedges` | `yin-yang` | `ternary` |
 |---|---:|---:|---:|---:|---:|
 | random, 4 | 12 (7-20) | 18 (12-27) | 93 (86-97) | 7 (3-14) | 18 (12-27) |
-| random, 8 | 62 (52-71) | 82 (73-88) | 100 (96-100) | 57 (47-66) | 76 (67-83) |
+| random, 8 | 62 (52-71) | 82 (73-88) | 100 (96-100) | 58 (48-67) | 76 (67-83) |
 | random, 16 | 100 (96-100) | 100 (96-100) | 100 (96-100) | 100 (96-100) | 100 (96-100) |
 
 From 10 Illumina reads per strand, 99 or 100 of 100 came back at 4 parity strands in

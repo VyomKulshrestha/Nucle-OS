@@ -261,20 +261,19 @@ Files of 1 KB that came back of 60, at 10 reads per strand:
 | Nanopore | ternary | 16 | 60 | 60 | 60 | 60 |
 | Nanopore | Yin-Yang | 4 | 11 | 12 | 6 | 4 |
 | Nanopore | Yin-Yang | 16 | 60 | 60 | 60 | 60 |
-| Nanopore, super-accurate | ternary | 4 | 58 | 58 | 49 | 49 |
+| Nanopore, super-accurate | ternary | 4 | 58 | 58 | 50 | 49 |
 | Nanopore, super-accurate | ternary | 16 | 60 | 60 | 60 | 60 |
-| Nanopore, super-accurate | Yin-Yang | 4 | 60 | 60 | 59 | 59 |
+| Nanopore, super-accurate | Yin-Yang | 4 | 60 | 60 | 60 | 60 |
 | Nanopore, super-accurate | Yin-Yang | 16 | 60 | 60 | 60 | 60 |
 | `array-lofi` | ternary | 4 | 3 | 3 | 0 | 0 |
 | `array-lofi` | ternary | 16 | 60 | 60 | 48 | 48 |
-| `array-lofi` | Yin-Yang | 4 | 13 | 12 | 0 | 0 |
-| `array-lofi` | Yin-Yang | 16 | 60 | 60 | 60 | 59 |
+| `array-lofi` | Yin-Yang | 4 | 13 | 13 | 0 | 0 |
+| `array-lofi` | Yin-Yang | 16 | 60 | 60 | 60 | 60 |
 
 Sorting costs a few files where the parity is below what the channel needs: at
 4 parity strands and 10 copies, 4 more ternary and 2 more Yin-Yang files of 60 are
-lost on Nanopore. At 16 parity strands it cost one file of all these, in Yin-Yang
-on `array-lofi` at 10 copies. HEDGES files, measured in the same way, came back as
-often sorted as labelled in every row.
+lost on Nanopore. At 16 parity strands it cost none. HEDGES files, measured in the
+same way, came back as often sorted as labelled in every row.
 
 ## Against real pools
 
@@ -441,7 +440,7 @@ Files of random bytes that were counted, 100 for each row:
 | 100 KB | Illumina | 10 | HEDGES | 7 | 93% | 95% |
 | 100 KB | Illumina | 10 | HEDGES | 10 | 100% | 100% |
 | 100 KB | Illumina | 10 | ternary | 10 | 99% | 99% |
-| 100 KB | Illumina | 10 | Yin-Yang | 7 | 81% | 83% |
+| 100 KB | Illumina | 10 | Yin-Yang | 7 | 81% | 85% |
 | 100 KB | Illumina | 10 | Yin-Yang | 10 | 99% | 98% |
 
 The table was filled with random bytes. Text fares as well: one line again and
@@ -455,8 +454,8 @@ and with what it plans all 40 came back. Others can be counted with `cargo run
 --release -p nucle_vfs --example recovery -- --content random,line,json --file
 F`.
 
-In 33 of the 39 rows the two are within 3 of each other, and in 36 within 5. In
-the six that are further apart more files came back than expected, by 4 to 8:
+In 32 of the 39 rows the two are within 3 of each other, and in 36 within 5. In
+the seven that are further apart more files came back than expected, by 4 to 8:
 reading tries further ways to sort the reads, which can find a strand that the
 first did not. All six rows where fewer than 95 came back have a warning, and so
 have seven where 95 or more did.
