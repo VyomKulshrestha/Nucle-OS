@@ -213,7 +213,7 @@ pub struct ArchiveHeader {
     pub files: Vec<FileEntry>,
 }
 
-#[derive(Debug, Error, PartialEq)]
+#[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum BootstrapError {
     #[error("no intact sector-zero strand found")]
     NoSectorZero,
@@ -227,6 +227,29 @@ pub enum BootstrapError {
     UnknownFormat(u8),
     #[error("the strands of two archive headers are mixed, and nothing tells them apart: both have {0} sector-one strands")]
     Mixed(usize),
+}
+
+/// A sector-one strand that was not read of a header whose others were.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingStrand {
+    pub index: usize,
+    /// Sector-one strands of the header.
+    pub of: usize,
+    /// The bases it starts with: tag, number, how many there are and, if it
+    /// is not the last with anything in it, that it is full.
+    pub start: DnaStrand,
+}
+
+/// What a header lists for sure though some of its strands were not read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartialHeader {
+    /// With the files whose entries do not depend on what is missing.
+    pub header: ArchiveHeader,
+    /// Bytes of the file table that are missing, or may be: first and last.
+    pub missing: Vec<(usize, usize)>,
+    /// How many files the header says it lists, if that was read.
+    pub files: Option<usize>,
+    pub why: BootstrapError,
 }
 
 /// The strands found for one number of sector-one strands: each distinct
@@ -273,6 +296,229 @@ impl HeaderStrands {
             files: parse_file_table(&table, format)?,
         })
     }
+}
+
+impl HeaderStrands {
+    /// The strands that are not there. None if a single strand says that there
+    /// is such a header: one wrong strand in 65,536 passes for right.
+    fn missing(&self, expected: usize) -> Vec<MissingStrand> {
+        let found = self.ones.range(..expected).count() + usize::from(!self.zero.is_empty());
+        if found < 2 {
+            return Vec::new();
+        }
+        let filled = self.ones.iter().filter(|(_, copies)| copies.keys().any(|strand| strand[4] > 0)).map(|(&index, _)| index).max();
+        let absent = (0..expected).filter(|index| !self.ones.contains_key(index));
+        let strand = |index: usize| {
+            let mut start = SECTOR_ONE_TAG.to_vec();
+            start.extend([index as u8, expected as u8]);
+            if filled.is_some_and(|filled| index < filled) {
+                start.push(SECTOR_ONE_PAYLOAD as u8);
+            }
+            MissingStrand { index, of: expected, start: encode_bytes(&start) }
+        };
+        absent.map(strand).collect()
+    }
+
+    /// The files that the strands which are there list for sure.
+    fn read_partly(&self, expected: usize) -> Option<PartialHeader> {
+        let why = self.read(expected).err().filter(|why| matches!(why, BootstrapError::IncompleteSectorOne { .. }))?;
+        let zero = Self::agreed(&self.zero)?;
+        let mut table: Vec<Option<u8>> = Vec::new();
+        let mut missing: Vec<(usize, usize)> = Vec::new();
+        // Where the table can end: it is not known how much the last strands
+        // hold if they are not there.
+        let mut shortest = 0;
+        for index in 0..expected {
+            match self.ones.get(&index) {
+                Some(copies) => {
+                    let strand = Self::agreed(copies)?;
+                    let len = (strand[4] as usize).min(SECTOR_ONE_PAYLOAD);
+                    table.extend(strand[5..5 + len].iter().copied().map(Some));
+                    if len > 0 {
+                        shortest = table.len();
+                    }
+                }
+                None => {
+                    let first = table.len();
+                    table.resize(first + SECTOR_ONE_PAYLOAD, None);
+                    match missing.last_mut() {
+                        Some((_, last)) if *last + 1 == first => *last = table.len() - 1,
+                        _ => missing.push((first, table.len() - 1)),
+                    }
+                }
+            }
+        }
+        // Empty strands come last, so what is missing before one may be empty.
+        let count = table.get(..2).and_then(|count| Some(u16::from_le_bytes([count[0]?, count[1]?]) as usize));
+        let files = entries_for_sure(&table, shortest, zero[2], count);
+        let header = ArchiveHeader { codec: zero[3], strand_len: u16::from_le_bytes([zero[4], zero[5]]), rs_parity: zero[6], files };
+        Some(PartialHeader { header, missing, files: count, why })
+    }
+}
+
+impl MissingStrand {
+    /// The strand, from reads of it that a vote does not give right. Of what
+    /// can be written, few strands are as near to the reads, and of those
+    /// nearest to them all one with the right checksum is taken: one wrong
+    /// strand in 2,000 is, if none is right.
+    pub fn from_reads(&self, reads: &[DnaStrand]) -> Option<DnaStrand> {
+        /// Strands followed at a time, how many of them can be it, and with
+        /// how many errors more than the nearest.
+        const FOLLOWED: usize = 256;
+        const TRIED: usize = 32;
+        const MORE_ERRORS: usize = 3;
+        /// Bases a read can be ahead of the strand or behind.
+        const SLACK: usize = 12;
+        const READS: usize = 16;
+        /// So far: bases, digits of the byte they are in, and the errors in
+        /// each read up to each of its bases about there.
+        #[derive(Clone)]
+        struct Way {
+            bases: Vec<Nucleotide>,
+            byte: u32,
+            errors: Vec<[u16; 2 * SLACK + 1]>,
+            sum: usize,
+        }
+        const FAR: u16 = u16::MAX / 2;
+        let reads = &reads[..reads.len().min(READS)];
+        let mut first = [FAR; 2 * SLACK + 1];
+        (0..=SLACK).for_each(|ahead| first[SLACK + ahead] = ahead as u16);
+        let mut ways = vec![Way { bases: Vec::new(), byte: 0, errors: vec![first; reads.len()], sum: 0 }];
+        for at in 0..6 * SECTOR_ONE_BYTES {
+            let mut next = Vec::with_capacity(3 * ways.len());
+            for way in &ways {
+                let prev = way.bases.last().copied().unwrap_or(Nucleotide::A);
+                for trit in 0..3u8 {
+                    let base = next_base(prev, trit);
+                    let byte = if at % 6 == 0 { 0 } else { way.byte } * 3 + u32::from(trit);
+                    // The digits that follow only add to it.
+                    if byte * 3u32.pow(5 - (at % 6) as u32) > 255 || self.start.bases().get(at).is_some_and(|&known| known != base) {
+                        continue;
+                    }
+                    let mut errors = way.errors.clone();
+                    for (errors, read) in errors.iter_mut().zip(reads) {
+                        // `errors[k]` is for `at + k - SLACK` bases of the
+                        // read, and becomes that for one more of it.
+                        for k in 0..errors.len() {
+                            let read_base = (at + 1 + k).checked_sub(SLACK + 1).and_then(|i| read.bases().get(i));
+                            let same = read_base.map_or(FAR, |&here| errors[k].saturating_add(u16::from(here != base)));
+                            let lost = errors.get(k + 1).map_or(FAR, |errors| errors + 1);
+                            let gained = if k > 0 && read_base.is_some() { errors[k - 1] + 1 } else { FAR };
+                            errors[k] = same.min(lost).min(gained).min(FAR);
+                        }
+                    }
+                    let sum = errors.iter().map(|errors| usize::from(*errors.iter().min().unwrap_or(&FAR))).sum();
+                    let mut bases = way.bases.clone();
+                    bases.push(base);
+                    next.push(Way { bases, byte, errors, sum });
+                }
+            }
+            next.sort_by_key(|way| way.sum);
+            next.truncate(FOLLOWED);
+            ways = next;
+        }
+        let least = ways.first()?.sum;
+        let near = ways.into_iter().take(TRIED).take_while(|way| way.sum <= least + MORE_ERRORS).map(|way| DnaStrand::new(way.bases));
+        let is_it = |strand: &DnaStrand| {
+            decode_at(strand.bases(), 0, SECTOR_ONE_BYTES, &SECTOR_ONE_TAG).is_some_and(|bytes| usize::from(bytes[2]) == self.index && usize::from(bytes[3]) == self.of)
+        };
+        near.into_iter().find(is_it)
+    }
+}
+
+/// The entries of a file table with bytes missing that it has whatever these
+/// are. It ends `shortest` bytes from its start or later, and lists `count`
+/// files if that is known.
+///
+/// After a gap nothing says where an entry starts, and a name that is cut by
+/// it can be taken for a shorter one. So every way is followed in which
+/// entries that a file can have fill the table, and only those that are in all
+/// of them count.
+fn entries_for_sure(table: &[Option<u8>], shortest: usize, format: u8, count: Option<usize>) -> Vec<FileEntry> {
+    const FIRST: usize = 2;
+    let end = table.len();
+    if count.is_some_and(|count| count > end) {
+        return Vec::new();
+    }
+    // From each place, where the next entry can start, and the entry if all
+    // of it is known.
+    let entries: Vec<Vec<(usize, Option<FileEntry>)>> = (0..end).map(|at| if at < FIRST { Vec::new() } else { entries_at(table, at, format) }).collect();
+    // How many entries there are before and after a place is of use only if
+    // it is known how many there are in all.
+    let levels = count.map_or(1, |count| count + 1);
+    let next = |level: usize| if count.is_some() { level + 1 } else { level };
+    let mut before = vec![vec![false; end + 1]; levels];
+    if FIRST <= end {
+        before[0][FIRST] = true;
+    }
+    for at in FIRST..end {
+        for level in (0..levels).filter(|&level| next(level) < levels) {
+            if before[level][at] {
+                entries[at].iter().for_each(|(to, _)| before[next(level)][*to] = true);
+            }
+        }
+    }
+    let mut after = vec![vec![false; end + 1]; levels];
+    (shortest.max(FIRST)..=end).for_each(|at| after[0][at] = true);
+    for at in (FIRST..end).rev() {
+        for level in (0..levels).filter(|&level| next(level) < levels) {
+            if entries[at].iter().any(|(to, _)| after[level][*to]) {
+                after[next(level)][at] = true;
+            }
+        }
+    }
+    let on_a_way = |from: usize, to: usize| match count {
+        Some(count) => (0..count).any(|level| before[level][from] && after[count - level - 1][to]),
+        None => before[0][from] && after[0][to],
+    };
+    let ways: Vec<Vec<&(usize, Option<FileEntry>)>> = entries.iter().enumerate().map(|(from, entries)| entries.iter().filter(|(to, _)| on_a_way(from, *to)).collect()).collect();
+    // Every way goes through a place that none passes over.
+    let mut furthest = FIRST;
+    let mut sure = Vec::new();
+    for (at, ways) in ways.iter().enumerate() {
+        if let (true, [(_, Some(entry))]) = (furthest <= at, ways.as_slice()) {
+            // Unless the table can also end here.
+            if at < shortest || !before[levels - 1][at] {
+                sure.push(entry.clone());
+            }
+        }
+        furthest = ways.iter().map(|(to, _)| *to).max().unwrap_or(0).max(furthest);
+    }
+    sure
+}
+
+/// Where an entry that starts at `at` can end, for each length its name can
+/// have, and what it is if every byte of it is known.
+fn entries_at(table: &[Option<u8>], at: usize, format: u8) -> Vec<(usize, Option<FileEntry>)> {
+    let lengths = table[at].map_or(0..=usize::from(u8::MAX), |len| usize::from(len)..=usize::from(len));
+    let after_name = 1 + 4 + 3 * if format == WIDE { 4 } else { 2 } + 4;
+    let entry = |len: usize| {
+        let to = at + 1 + len + after_name;
+        let bytes = table.get(at..to)?;
+        let (name, rest) = bytes.split_at(1 + len);
+        let all = |bytes: &[Option<u8>]| bytes.iter().copied().collect::<Option<Vec<u8>>>();
+        // No name has a zero, and every entry does, so that no name is made
+        // of the entries after it.
+        let has_zero = name[1..].contains(&Some(0));
+        if has_zero || rest[0].is_some_and(|codec| !(CODEC_TERNARY..=CODEC_TERNARY_SCREENED).contains(&codec)) {
+            return None;
+        }
+        // The hash says nothing of whether there can be such a file.
+        let numbers = &rest[..rest.len() - 4];
+        if let Some(numbers) = all(numbers) {
+            let nameless = [&[1, 0, 0][..], &numbers, &[0; 4]].concat();
+            let file = parse_file_table(&nameless, format).ok()?.pop()?;
+            if file.impossible().is_some() {
+                return None;
+            }
+        }
+        let known = match (all(name), all(rest)) {
+            (Some(name), Some(rest)) => Some(parse_file_table(&[&[1, 0][..], &name, &rest].concat(), format).ok()?.pop()?),
+            _ => None,
+        };
+        Some((to, known))
+    };
+    lengths.filter_map(entry).collect()
 }
 
 impl ArchiveHeader {
@@ -351,6 +597,30 @@ impl ArchiveHeader {
     pub fn every_from_strands(strands: &[DnaStrand]) -> Vec<Result<Self, BootstrapError>> {
         let found = Self::find_strands(strands);
         found.iter().filter(|(_, header)| !header.zero.is_empty()).map(|(&total, header)| header.read(total)).collect()
+    }
+
+    /// The sector-one strands that are missing among `strands` of each header
+    /// there are some of.
+    pub fn missing_strands(strands: &[DnaStrand]) -> Vec<MissingStrand> {
+        Self::find_strands(strands).iter().flat_map(|(&total, header)| header.missing(total)).collect()
+    }
+
+    /// The intact sector-one strands among `strands`, each once and as it was
+    /// written, with its number and how many its header has.
+    pub fn sector_one_strands(strands: &[DnaStrand]) -> Vec<((usize, usize), DnaStrand)> {
+        let found = Self::find_strands(strands);
+        let of_header = |(&total, header): (&usize, &HeaderStrands)| -> Vec<((usize, usize), DnaStrand)> {
+            header.ones.iter().flat_map(|(&index, copies)| copies.keys().map(move |bytes| ((index, total), encode_bytes(bytes)))).collect()
+        };
+        found.iter().flat_map(of_header).collect()
+    }
+
+    /// What `strands` say for sure of a header that has some missing, if they
+    /// are of one alone.
+    pub fn partly_from_strands(strands: &[DnaStrand]) -> Option<PartialHeader> {
+        let found = Self::find_strands(strands);
+        let mut partial = found.iter().filter(|(_, header)| !header.zero.is_empty()).filter_map(|(&total, header)| header.read_partly(total));
+        partial.next().filter(|_| partial.next().is_none())
     }
 
     /// How many sector-one strands each header among `strands` has, those
@@ -682,6 +952,93 @@ mod tests {
                 FileEntry { name: "vault/patient_records_2026.csv".into(), codec: 1, size: 109, version: 1, data_strands: 4, parity_strands: 4, hash_prefix: [0xde, 0xad, 0xbe, 0xef], primer: None, rs_parity: None },
                 FileEntry { name: "vault/genome.fasta".into(), codec: 2, size: 1_048_576, version: 3, data_strands: 36_000, parity_strands: 4_000, hash_prefix: [1, 2, 3, 4], primer: None, rs_parity: None },
             ],
+        }
+    }
+
+    /// Four reads with 6% errors, a third of each kind, of which a vote is
+    /// often wrong somewhere.
+    #[test]
+    fn a_strand_is_read_from_a_few_noisy_reads_by_what_can_be_written() {
+        let mut rng = crate::stable_rng::StableRng::seed_from_u64(3);
+        let header = header();
+        let strands = header.to_strands().unwrap();
+        let missing = ArchiveHeader::missing_strands(&[&strands[..2], &strands[3..]].concat());
+        assert_eq!(missing.len(), 1);
+        assert!(missing[0].index == 1 && strands[2].bases().starts_with(missing[0].start.bases()));
+        let mut read = |strand: &DnaStrand| {
+            let mut bases = Vec::new();
+            for &base in strand.bases() {
+                match rng.gen_range(0..50) {
+                    0 => {}
+                    1 => bases.push(ORDER[rng.gen_range(0..4)]),
+                    2 => bases.extend([base, ORDER[rng.gen_range(0..4)]]),
+                    _ => bases.push(base),
+                }
+            }
+            DnaStrand::new(bases)
+        };
+        let mut found = 0;
+        for _ in 0..20 {
+            let reads: Vec<DnaStrand> = (0..4).map(|_| read(&strands[2])).collect();
+            if let Some(strand) = missing[0].from_reads(&reads) {
+                assert_eq!(strand, strands[2]);
+                found += 1;
+            }
+            // Those of another strand do not give it.
+            let others: Vec<DnaStrand> = (0..4).map(|_| read(&strands[1])).collect();
+            assert_eq!(missing[0].from_reads(&others), None);
+        }
+        assert!(found >= 15, "{found}");
+        assert_eq!(missing[0].from_reads(&[]), None);
+    }
+
+    /// Whatever strand is missing, a file is listed only as it is, and those
+    /// whose entry lies before or after the gap mostly are. After it a long
+    /// name can look like a shorter one, with a letter for its length.
+    #[test]
+    fn files_outside_a_gap_in_the_table_are_listed_and_no_others() {
+        let mut rng = crate::stable_rng::StableRng::seed_from_u64(7);
+        for round in 0..40 {
+            let files: Vec<FileEntry> = (0..1 + rng.gen_range(0..30))
+                .map(|i| {
+                    let size = rng.gen_range(1..5_000) as u32;
+                    let codec = [CODEC_TERNARY, CODEC_YINYANG, CODEC_HEDGES][rng.gen_range(0..3)];
+                    // Letters from the space on stand for 32 and more.
+                    let name: String = match round % 3 {
+                        0 => format!("f{i:03}.bin"),
+                        1 => (0..rng.gen_range(1..90)).map(|_| char::from(rng.gen_range(32..127) as u8)).collect(),
+                        _ => format!("{}{}", " !\"#$%&'()*+,-./0123456789".repeat(1 + i % 3), i),
+                    };
+                    let mut entry = FileEntry { name, codec, size, version: 1 + i as u32 % 3, data_strands: 0, parity_strands: 4, hash_prefix: [rng.gen_u8(), rng.gen_u8(), rng.gen_u8(), rng.gen_u8()], primer: None, rs_parity: None };
+                    entry.data_strands = entry.data_strands_needed().unwrap() as u32;
+                    entry
+                })
+                .collect();
+            let whole = ArchiveHeader { codec: CODEC_TERNARY, strand_len: 150, rs_parity: 4, files };
+            let strands = whole.to_strands().unwrap();
+            let ends: Vec<usize> = whole.files.iter().scan(2, |at, file| { *at += 16 + file.name.len(); Some(*at) }).collect();
+            for lost in 1..strands.len() {
+                let two = 1 + (lost + strands.len() / 2) % (strands.len() - 1);
+                for lost in [vec![lost], vec![lost, two]] {
+                    let left: Vec<DnaStrand> = strands.iter().enumerate().filter(|(i, _)| !lost.contains(i)).map(|(_, strand)| strand.clone()).collect();
+                    if left.len() < strands.len().div_ceil(2) + 1 {
+                        continue;
+                    }
+                    let partial = ArchiveHeader::partly_from_strands(&left).unwrap();
+                    let mut of_whole = whole.files.iter();
+                    for file in &partial.header.files {
+                        assert!(of_whole.any(|other| other == file), "{round}, without {lost:?}: {file:?} of {:?}", whole.files);
+                    }
+                    let is_lost = |at: usize| lost.iter().any(|&strand| at / 20 == strand - 1);
+                    let outside = (0..whole.files.len()).filter(|&i| !(if i == 0 { 2 } else { ends[i - 1] }..ends[i]).any(is_lost)).count();
+                    assert!(partial.header.files.len() <= outside);
+                    if round % 3 == 0 {
+                        assert_eq!(partial.header.files.len(), outside, "{round}, without {lost:?}");
+                    }
+                    assert_eq!(partial.files, (!is_lost(0)).then_some(whole.files.len()));
+                }
+            }
+            assert_eq!(ArchiveHeader::partly_from_strands(&strands), None);
         }
     }
 
