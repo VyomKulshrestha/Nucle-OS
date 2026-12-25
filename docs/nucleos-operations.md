@@ -112,7 +112,7 @@ constraints; candidates must pass the persisted GC, local-GC, homopolymer,
 palindrome, and length profile both before and after primer tagging. Screening
 budget exhaustion and empty input are errors, never zero/partial-strand files.
 Peeling decode falls back to GF(2) elimination for any full-rank survivor set,
-and droplets that contradict the others are left aside, in files up to 43 KB.
+and droplets that contradict the others are left aside, in files up to 170 KB.
 
 Use `nucle extend-fountain report.bin --droplets 20` to materialize a larger
 batch. Extension is a new immutable version with freshly computed parity; the

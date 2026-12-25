@@ -1658,9 +1658,36 @@ bytes, and that tells which it is, as long as there are a few checks more than
 wrong droplets (`wrong_droplets` in `nucle_codec::droplet_rank`). The decoder
 puts those aside. It needs neither parity nor the file's hash for it: files of
 5 and 20 KB, with 157 and 626 droplets to spare, came back in 40 of 40 trials
-each with up to 39 and 119 droplets wrong. It does so for up to 4,096 droplets,
-43 KB. A larger file is tried without the stripes that stay past correction, or
-without each stripe in turn if none shows that it is wrong.
+each with up to 39 and 119 droplets wrong.
+
+The error of a droplet has 128 bits, so no more wrong ones than that show at
+once. But the droplets come sorted, the likeliest to be right first, and the
+first checks are made of the first droplets, few of which are wrong. So up to 120
+are told from as many checks as they are in, the other checks are added up so
+that none of those is left in them, and it goes on with the next. Four things
+are looked after:
+
+- Two or three droplets with the same bit wrong, such as by the same base read
+  wrong, may not show one by one. They are found as a pair or three that explain
+  what is left.
+- Where few droplets hold a segment, all the checks can say is that one of a
+  group is wrong. The least likely to be right is taken for it. Such a group can
+  also be a third of the file, as long as few checks are there. Then only those of
+  the small groups are told, and with them out of the way the next checks reach
+  further and split the large one.
+- If the file does not have its hash then, each of the others of a group is tried
+  in the place of the one that was taken, and then every two, up to 300 tries
+  and fewer for a large file.
+- What is left out is used only where the rest is not enough, and of the rest the
+  first droplets that are enough.
+
+`nucle restore` and `dna_read` sort the droplets by their votes: for each base the
+chance that it is wrong is taken as 0.2 to the power of the reads by which its
+vote was won, and the sum over the strand is the doubt about it. At 100 KB from 5
+Illumina reads none of the 8,300 droplets with the least doubt was wrong, of 114
+wrong ones among 9,342. It is done for up to 16,384 droplets, 170 KB, where one
+round takes some seconds. A larger file is tried without the stripes that stay
+past correction, or without each stripe in turn if none shows that it is wrong.
 
 The check does not help where the wrong droplets are no minority: in a file of
 under 100 bytes three of its 5 to 15 can be, and the right ones can look wrong

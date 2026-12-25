@@ -46,7 +46,7 @@ EXPECTED = [
     (102400, "illumina", 10, "hedges:7 hedges:10 ternary:10 yin-yang:7 yin-yang:10"),
 ]
 FOUNTAIN_SIZES = [
-    *(("illumina", 5, size) for size in (1024, 5120, 10240, 20480)),
+    *(("illumina", 5, size) for size in (1024, 5120, 10240, 20480, 51200, 102400)),
     *(("nanopore", 10, size) for size in (1024, 2048, 5120, 10240, 20480)),
     *(("nanopore", 20, size) for size in (10240, 20480)),
 ]

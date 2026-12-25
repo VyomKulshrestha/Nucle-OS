@@ -1468,8 +1468,12 @@ fn rebuild_fountain((reads, sorted): (&FileReads, &Sorted), codec: &FountainCode
         let name = |cluster: &Vec<usize>| {
             let group = reads.voters(cluster);
             let consensus = build_consensus_with_length(&group[..group.len().min(NAMING_READS)], len)?;
-            let agreed = consensus.confidence.iter().copied().fold(1.0, f64::min);
-            Some((FountainCodec::seed_of(&consensus.sequence)?, consensus.sequence, cluster.iter().any(|&i| i < reads.certain), group.len(), agreed))
+            // The chance of a wrong base falls with each read that its vote was
+            // won by, to about a fifth.
+            let ahead = |share: f64| (2.0 * share - 1.0).max(0.0) * group.len().min(NAMING_READS) as f64;
+            let doubt: f64 = consensus.confidence.iter().map(|&share| 0.2f64.powf(ahead(share))).sum();
+            let named = (FountainCodec::seed_of(&consensus.sequence)?, consensus.sequence, cluster.iter().any(|&i| i < reads.certain), group.len(), doubt);
+            Some(named).filter(|(_, sequence, ..)| sequence.len() == len)
         };
         parallel_map(clusters, name).into_iter().flatten().collect()
     });
@@ -1477,11 +1481,11 @@ fn rebuild_fountain((reads, sorted): (&FileReads, &Sorted), codec: &FountainCode
     // that give one seed, the one with reads that are certain, or the first.
     let mut droplets: BTreeMap<u64, usize> = BTreeMap::new();
     let mut votes: HashMap<u64, (bool, DnaStrand, f64)> = HashMap::new();
-    for (seed, consensus, certain, group, agreed) in named.iter().filter(|(seed, ..)| seeds.contains(seed)).cloned() {
+    for (seed, consensus, certain, group, doubt) in named.iter().filter(|(seed, ..)| seeds.contains(seed)).cloned() {
         *droplets.entry(seed).or_default() += group;
-        let vote = votes.entry(seed).or_insert((certain, consensus.clone(), agreed));
+        let vote = votes.entry(seed).or_insert((certain, consensus.clone(), doubt));
         if certain && !vote.0 {
-            *vote = (certain, consensus, agreed);
+            *vote = (certain, consensus, doubt);
         }
     }
 
@@ -1517,16 +1521,19 @@ fn rebuild_fountain((reads, sorted): (&FileReads, &Sorted), codec: &FountainCode
     left_out.sort_unstable();
     left_out.dedup();
     // One that was read wrong can have many reads, but they agree less.
-    let mut by_agreement: Vec<&u64> = droplets.keys().collect();
-    by_agreement.sort_by(|a, b| votes[*b].2.total_cmp(&votes[*a].2));
-    let agreeing: Vec<DnaStrand> = by_agreement.iter().map(|seed| votes[*seed].1.clone()).collect();
+    let mut by_doubt: Vec<&u64> = droplets.keys().collect();
+    by_doubt.sort_by(|a, b| votes[*a].2.total_cmp(&votes[*b].2));
+    let surest_first: Vec<DnaStrand> = by_doubt.iter().map(|seed| votes[*seed].1.clone()).collect();
     if strands.len() >= codec.segment_count(size) {
-        for (strands, least) in [(&strands, 0), (&agreeing, 1)] {
+        for (strands, least) in [(&surest_first, 0), (&strands, 1)] {
             for &left_out in left_out.iter().filter(|&&left_out| (least..=most_left_out).contains(&left_out)) {
-                if let Some(bytes) = decode_right(codec, strands[..strands.len() - left_out].to_vec(), left_out > 0, entry) {
+                if let Some(bytes) = decode_right(codec, strands[..strands.len() - left_out].to_vec(), true, entry) {
                     return Ok(bytes);
                 }
             }
+        }
+        if let Some(bytes) = decode_right(codec, surest_first, false, entry) {
+            return Ok(bytes);
         }
     }
     // The parity strands have no seed to be counted by.
@@ -2404,6 +2411,22 @@ mod tests {
         assert!(wrong > 64, "{wrong}");
         let found = PoolReads::find(&reads, &library(1).primers[0], &header.files[0], None, true);
         assert_eq!(found.rebuilt(RETRY_WORK).as_ref(), Ok(&bytes));
+    }
+
+    /// Files of 10 KB from 5 Illumina reads per strand lose some 25 of their 960
+    /// droplets, and ten or twenty are wrong. With half as many to spare as the
+    /// file needs that is little, but the wrong ones have to be told apart: 14
+    /// of 40 files came back, and these three did not.
+    #[test]
+    fn a_fountain_file_comes_back_from_few_reads() {
+        for i in 1..4 {
+            let mut rng = StableRng::seed_from_u64(90_000 + i);
+            let bytes: Vec<u8> = (0..10_240).map(|_| rng.gen_u8()).collect();
+            let noise = SimulationConfig::realistic(HardwareProfile::Illumina, 5, 2_000_000 + i);
+            let mut os = NucleOS::new(4).with_noise(noise);
+            os.dna_write_with_codec("f", &bytes, 4, CodecKind::Fountain).unwrap();
+            assert!(os.dna_read("f").is_ok_and(|read| read == bytes), "file {i}");
+        }
     }
 
     #[test]

@@ -177,7 +177,8 @@ worked:
    bases in common with them.
 2. **As `nucle restore` does it**, with the same code: clusters of reads that are
    alike, each told by its consensus, with strands of the same contents taken
-   apart, and for Fountain with thin and doubtful droplets left out.
+   apart, and for Fountain with the droplets that are thin, doubtful or wrong by
+   the others left out.
 
 Until this channel the pool kept the number of each read's strand and `dna_read`
 sorted by it, which no sequencer lets it do. `NucleOS::with_labelled_reads` still
@@ -206,16 +207,32 @@ stripe for that ternary file, and 27 for the same file with HEDGES.
 
 **A Fountain file cannot use its parity once a droplet is lost.** Nothing says
 which one it was, so the places of the others are unknown, and the parity goes by
-their places. It has its spare droplets, 5% of a large file. From 10 Illumina
-reads per strand that is enough: one file each of 50, 100 and 300 KB came back.
-At fewer or noisier reads more droplets are lost or wrong. Of 20 files of each
-size, with 4 parity strands a stripe:
+their places. What it has are droplets to spare, half as many as it needs: 9,602
+for a file of 100 KB, which needs 6,401. Losing some is no harm, but one that was
+read wrong spoils the file if it is used. From 5 Illumina reads per strand 114 of
+9,342 were. So the spare droplets serve to [tell which are
+wrong](architecture.md#how-far-a-failed-read-goes), with the droplets sorted by how
+clear their votes were. Files that came back without that, and with it, at 4
+parity strands a stripe:
 
-| Reads | Per strand | 1 KB | 2 KB | 5 KB | 10 KB | 20 KB |
+| Reads | Per strand | Copies | 1 KB, of 40 | 10 KB, of 40 | 50 KB, of 10 | 100 KB, of 10 |
 |---|---:|---:|---:|---:|---:|---:|
-| Illumina | 5 | 20 | | 18 | 7 | 1 |
-| Nanopore | 10 | 8 | 2 | 1 | 0 | 0 |
-| Nanopore | 20 | | | | 5 | 0 |
+| Illumina | 5 | 1,000 | 40, 40 | 14, 40 | 0, 10 | 0, 10 |
+| Illumina | 5 | 10 | 40, 40 | 4, 40 | 0, 10 | 0, 4 |
+| Illumina | 10 | 1,000 | 40, 40 | 40, 40 | 10, 10 | 10, 10 |
+| Illumina | 10 | 10 | 40, 40 | 35, 40 | 0, 10 | 0, 10 |
+| Nanopore | 10 | 1,000 | 21, 32 | 0, 9 | 0, 0 | 0, 0 |
+| Nanopore | 10 | 10 | 12, 26 | 0, 0 | | |
+
+From 10 Nanopore reads one droplet in seven comes out wrong, and often too few are
+left: of five files of 10 KB the right droplets alone made up one. Of 20 files of
+each size, with 4 parity strands a stripe and 1,000 copies:
+
+| Reads | Per strand | 1 KB | 2 KB | 5 KB | 10 KB | 20 KB | 50 KB | 100 KB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Illumina | 5 | 20 | | 18 | 7 | 1 | | |
+| Nanopore | 10 | 8 | 2 | 1 | 0 | 0 | | |
+| Nanopore | 20 | | | | 5 | 0 | | |
 
 Use another codec for Nanopore reads. The strands of the others carry their
 numbers, so their parity makes up for lost ones.
