@@ -167,11 +167,16 @@ fn a_channel_that_fountain_does_not_suit_is_said_to_be_one() {
     let file = dir.join("payload.bin");
     std::fs::write(&file, (0..200u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect::<Vec<u8>>()).unwrap();
     let args = ["-c", "fountain", "-p", "nanopore", "--coverage", "2"];
-    let v = json(nucle().arg("--json").arg("parity").arg(&file).args(args));
-    assert!(v["parity"].is_null() && v["suits"] == false && v["codec_that_suits"].is_string(), "{v}");
+    // It ends as a plan does that no parity meets, and says in JSON what is known.
+    let out = nucle().arg("--json").arg("parity").arg(&file).args(args).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(1), "{v}");
+    assert!(v["parity"].is_null() && v["suits"] == false && v["codec_that_suits"].is_string() && v["ok"] == false, "{v}");
     let codec = v["codec_that_suits"].as_str().unwrap();
+    assert!(v["error"]["message"].as_str().unwrap().contains(&format!("try --codec {codec}")), "{v}");
     let text = nucle().arg("parity").arg(&file).args(args).output().unwrap();
-    assert!(String::from_utf8_lossy(&text.stdout).contains(&format!("try --codec {codec}")), "{}", String::from_utf8_lossy(&text.stdout));
+    assert_eq!(text.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&text.stderr).contains(&format!("try --codec {codec}")), "{}", String::from_utf8_lossy(&text.stderr));
     let store = nucle().arg("--pool-dir").arg(dir.join("pool")).arg("store").arg(&file).args(["-c", "fountain", "--channel", "nanopore", "--coverage", "2"]).output().unwrap();
     let why = String::from_utf8_lossy(&store.stderr);
     assert!(!store.status.success() && why.contains("fountain does not suit") && why.contains(&format!("--codec {codec}")), "{why}");

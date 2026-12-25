@@ -130,8 +130,13 @@ fn droplets_for(os: &NucleOS, data: &[u8], args: &ParityArgs, json: bool) {
             "suits": plan.suits(),
             "codec_that_suits": instead.as_ref().map(|(codec, _)| codec),
         });
-        crate::failure::print(&value);
-        return;
+        if plan.suits() {
+            return crate::failure::print(&value);
+        }
+        let why = does_not_suit(&plan, instead);
+        crate::failure::print(&crate::failure::with_failure(value, &why));
+        eprintln!("{why}");
+        std::process::exit(1);
     }
     println!("Plan for {} ({}, {}, {} reads and {} copies per strand)", args.file, args.codec, args.profile, args.coverage, args.copies);
     for (i, count) in plan.counted.iter().enumerate() {
@@ -139,8 +144,7 @@ fn droplets_for(os: &NucleOS, data: &[u8], args: &ParityArgs, json: bool) {
         println!("  {} droplets: {} of {} files counted came back{stored}", count.droplets, count.back, count.tried);
     }
     if !plan.suits() {
-        println!("\n{}", does_not_suit(&plan, instead));
-        return;
+        fail!("{}", does_not_suit(&plan, instead));
     }
     if let Some(count) = plan.last_count() {
         println!("{}", what_that_shows(count, args.max_failure));
