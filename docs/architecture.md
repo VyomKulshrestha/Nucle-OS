@@ -1306,36 +1306,39 @@ instead of the default SipHash, which halved single-read decoding time
 (500 reads of the measured low-fidelity channel: 14.0 s to 6.4 s, the same
 496 decoded).
 
-A 1 KB file with 16 parity strands per stripe, written and read 10 times per
-row through the realistic channels (synthesis, sequencing, dropout and, for
-the measured pools, coverage spread); read time per file on a 24-thread
-machine, when HEDGES used all of them and the consensus path of the other
-codecs one. The ternary times are from before the consensus was made faster
-and parallel (see [Speed of the consensus](#speed-of-the-consensus)):
+Of 100 files of 1 KB with 16 parity strands per stripe, how many come back
+through the [simulated channel](channel.md), with 95% intervals. Ternary writes 58
+strands for such a file and HEDGES 80:
 
-| Channel | Reads per strand | Ternary | HEDGES | Strands (ternary / HEDGES) |
+| Channel | Reads per strand | Copies | Ternary | HEDGES |
 |---|---:|---:|---:|---:|
-| `array-lofi` (measured, 1.5% error) | 6 | 2 / 10, 0.82 s | **9 / 10, 0.19 s** | 58 / 80 |
-| `array-lofi` | 3 | 0 / 10, 0.30 s | 3 / 10, 0.24 s | 58 / 80 |
-| `array-hifi` (measured, 0.11%) | 3 | 10 / 10, 0.08 s | 10 / 10, 0.02 s | 58 / 80 |
-| Illumina | 3 | 10 / 10, 0.14 s | 10 / 10, 0.03 s | 58 / 80 |
-| Nanopore (about 7%) | 3 | 0 / 10, 0.62 s | **10 / 10, 0.59 s** | 58 / 80 |
-| Nanopore | 6 | 3 / 10, 1.83 s | **10 / 10, 0.28 s** | 58 / 80 |
+| `array-lofi` | 6 | 1,000 | 76 (67-83) | 98 (93-99) |
+| `array-lofi` | 6 | 10 | 26 (18-35) | 93 (86-97) |
+| `array-lofi` | 3 | 1,000 | 1 (0-5) | 34 (25-44) |
+| `array-lofi` | 3 | 10 | 0 (0-4) | 15 (9-23) |
+| `array-hifi` | 3 | 1,000 | 100 (96-100) | 96 (90-98) |
+| `array-hifi` | 3 | 10 | 91 (84-95) | 84 (76-90) |
+| Illumina | 3 | 1,000 | 100 (96-100) | 100 (96-100) |
+| Illumina | 3 | 10 | 100 (96-100) | 100 (96-100) |
+| Nanopore | 6 | 1,000 | 65 (55-74) | 100 (96-100) |
+| Nanopore | 6 | 10 | 31 (23-41) | 100 (96-100) |
+| Nanopore | 3 | 1,000 | 0 (0-4) | 36 (27-46) |
+| Nanopore | 3 | 10 | 0 (0-4) | 18 (12-27) |
 
-These rows were re-measured after the Reed-Solomon decoder and the parity
-layout changed (see "Reed-Solomon over strand bases"); before, ternary read
-times were 5 to 10 s and it recovered nothing on the low-fidelity channel at
-6 reads or on Nanopore at 6. HEDGES at 6 low-fidelity reads lost one file in
-ten this time, within the 14% the parity planner predicts at 16 parity.
+HEDGES spends more DNA and wins where insertions and deletions decide the
+outcome. Where few strands are read wrong, as on `array-hifi`, ternary does better:
+it has 42 data strands to HEDGES's 64, so the same 16 parity strands make up for a
+larger share of lost ones. The `array-lofi` rows at 3 reads
+are limited by coverage: that pool's spread leaves more strands with no read at all
+than 16 parity strands can replace. From 3 nanopore reads 8% of the strands have no
+read and up to 22% of the others do not decode. Parity planned for the channel
+brings all 100 files back in each of these cases (see
+[Parity planning](#parity-planning)).
 
 Before the trial ran in parallel and the consensus was length-aware and
-soft-decoded, Nanopore at 3 reads per strand recovered 5 of 10 files at 17.4
-s each. HEDGES spends more DNA (80 strands where ternary uses 58) and wins
-where insertions and deletions decide the outcome. The `array-lofi` row at 3
-reads is limited by coverage, not decoding: that pool's coverage spread
-leaves more strands with no read at all than 16 parity strands can replace.
-Parity planned for the channel brings it to 10 of 10 (see
-[Parity planning](#parity-planning)).
+soft-decoded, 5 of 10 files came back from 3 nanopore reads per strand, at 17.4 s
+each, through the simulator of that day, which lost few strands; with both, 10 of
+10 did, at 0.59 s each.
 
 ### Largest file per codec
 
@@ -1493,10 +1496,11 @@ With strands of one stripe replaced by random bases, 20 files each read back:
 Before, none of 20 ternary files of 1 KB at parity 4 came back with 3 wrong
 strands. Through simulated sequencing, 100 files of 4,000 bytes at each
 coverage, the same ones each time, with the 95% interval of the share that 100
-files leave open. The last column is with the consensus as it is now, which
-leaves fewer strands wrong; the two before it were made with the one before:
+files leave open. The last column is with a later consensus, which leaves fewer
+strands wrong; the two before it were made with the one before. All three are of
+the older channel, `independent-copies`, which hardly ever lost a strand:
 
-| Channel | Codec | Parity | Right before | With this decoder | And with the consensus now |
+| Channel | Codec | Parity | Right before | With this decoder | And with a later consensus |
 |---|---|---:|---:|---:|---:|
 | Nanopore, 6 reads per strand | ternary | 8 | 80 (71 to 87) | 92 (85 to 96) | 97 (92 to 99) |
 | Nanopore, 6 reads per strand | Yin-Yang | 8 | 50 (40 to 60) | 68 (58 to 76) | 100 (96 to 100) |
@@ -1509,7 +1513,22 @@ An independent run of ternary at 6 Nanopore reads and parity 8 gave 79 before
 and 96 with this decoder and the consensus before.
 
 At 4 Nanopore reads and at 1 Illumina read none came back either way, and at 8
-and 3 all did. `nucle_vfs/tests/wrong_strands.rs` measures both tables again.
+and 3 all did.
+
+Through [`molecules-1`](channel.md) hardly any of these files come back from so
+few reads. A strand gets 6 reads on average there and many get fewer, so that from
+6 Nanopore reads 3 strands in 10 come out wrong or not at all, which is more than
+either parity makes up for. From 4 and 6 Nanopore reads and from 1 and 2 Illumina
+reads none of 100 files came back in any codec. From more:
+
+| Reads | Parity | ternary | Yin-Yang | `ternary-screened` | `yin-yang-screened` |
+|---|---:|---:|---:|---:|---:|
+| 8 Nanopore | 8 | 0 | 0 | 0 | 0 |
+| 8 Nanopore | 16 | 6 | 0 | 5 | 1 |
+| 3 Illumina | 8 | 0 | 7 | 0 | 1 |
+
+`nucle_vfs/tests/wrong_strands.rs` measures the first table here and the last
+again.
 HEDGES strands carry a CRC, so a wrong one already counted as lost.
 
 That decoder interpolated the whole stripe at every byte position, damaged
@@ -1586,8 +1605,9 @@ base still spoils one symbol. Files record the layout
 (`DnaFile::rs_bases_per_symbol`); files and pools saved before it read as
 one base per symbol.
 
-The two together, for the same 1 KB ternary file, 10 runs per row (the
-decoder fix alone in the middle column):
+The two together, for the same 1 KB ternary file, 10 runs per row through the
+simulator of that day, which lost few strands (the decoder fix alone in the middle
+column):
 
 | Channel | Reads per strand | Parity | Before | Gao, 648 nt parity | Gao, 164 nt parity |
 |---|---:|---:|---:|---:|---:|
@@ -1596,6 +1616,19 @@ decoder fix alone in the middle column):
 | `array-lofi` | 3 | 48 | 0 / 10 | 0 / 10 | 5 / 10 |
 | Illumina | 3 | 16 | 8 / 10 | 10 / 10 | 10 / 10 |
 | Illumina | 3 | 48 | 6 / 10 | 10 / 10 | 10 / 10 |
+
+Files of 1 KB that come back of 100 now, through the present channel at 1,000 and
+at 10 copies of each strand, with 95% intervals:
+
+| Channel | Reads per strand | Parity | 1,000 copies | 10 copies |
+|---|---:|---:|---:|---:|
+| `array-lofi` | 6 | 32 | 100 (96-100) | 100 (96-100) |
+| `array-lofi` | 6 | 48 | 100 (96-100) | 100 (96-100) |
+| `array-lofi` | 3 | 32 | 57 (47-66) | 21 (14-30) |
+| `array-lofi` | 3 | 48 | 100 (96-100) | 91 (84-95) |
+| Illumina | 3 | 16 | 100 (96-100) | 100 (96-100) |
+| Illumina | 3 | 32 | 100 (96-100) | 100 (96-100) |
+| Illumina | 3 | 48 | 100 (96-100) | 100 (96-100) |
 
 Marking strands that fail a cheap check (wrong length, a homopolymer the
 rotating cipher never writes) as erasures was tried and dropped: most
@@ -1724,10 +1757,10 @@ error says how many stripes failed and how many retries were made of how many.
 
 A fixed parity count either spends DNA a clean channel does not need or loses
 files on a noisy one. Through the measured low-fidelity pool at 3 reads per
-strand, the coverage spread leaves 22.8% of strands with no read at all, and a
-1 KB HEDGES file (64 data strands) with 16 parity strands came back 3 times in
-10. `NucleOS::plan_parity` and `nucle parity <file>` measure what one file
-loses through one channel and plan the parity from that:
+strand, the coverage spread leaves 22.6% of strands with no read at all, and of 100
+HEDGES files of 1 KB (64 data strands) with 16 parity strands 34 came back.
+`NucleOS::plan_parity` and `nucle parity <file>` measure what one file loses
+through one channel and plan the parity from that:
 
 1. **Unread.** The file's own strands, tagged with a primer pair and repeated
    to 4,000, go through the configured noise. A strand is unread when none of
@@ -1757,32 +1790,45 @@ loses through one channel and plan the parity from that:
 
    The plan used to take each wrong strand for two missing ones. For 1 KB in
    ternary from 10 Nanopore reads per strand that gave 46 parity strands, where
-   700 of 700 files came back at 12. It gives 20 now. Of 3,000 files at the
-   planned parity none was lost in any of four cases: that one, the same from 10
-   Illumina reads at 7 parity strands, Yin-Yang from 10 Nanopore reads at 25, and
-   512 bytes in HEDGES from 6 reads of the low-fidelity array at 17.
+   700 of 700 files came back at 12. It gives 19 now. Of 3,000 files none was lost
+   at about the planned parity in any of four cases: that one at 20 parity strands,
+   the same from 10 Illumina reads at 7 (the plan is 8), Yin-Yang from 10 Nanopore
+   reads at 25 (24), and 512 bytes in HEDGES from 6 reads of the low-fidelity array
+   at 17 (19).
 
 The planning noise is seeded apart from the write, so it never shifts the
-noise the archive itself sees. The same 1 KB HEDGES file, written and read 10
-times per row:
+noise the archive itself sees. For one HEDGES file of 1 KB, what the plan finds,
+how often it expects the file to be lost at 16 parity strands, and the parity it
+gives; and of 100 files of that size how many came back at 16 parity strands and at
+the parity planned for each of them, with its average:
 
-| Channel | Reads per strand | Unread | Undecoded / wrong (95% bound) | Predicted loss at 16 parity | Recovered at 16 | Planned parity | Recovered at planned |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| `array-lofi` (measured) | 3 | 22.8% | 1.1% / 1.1% | 84% | 3 / 10 | 43 | **10 / 10** |
-| `array-lofi` | 6 | 12.7% | 2.0% / 0.7% | 14% | 10 / 10 | 27 | 10 / 10 |
-| `array-hifi` (measured) | 3 | 11.7% | 0.7% / 0.7% | 3.5% | 10 / 10 | 23 | 10 / 10 |
-| Nanopore | 3 | 0.03% | 4.3% / 0.7% | 0.02% | 10 / 10 | 14 | 10 / 10 |
+| Channel | Reads per strand | Copies | Unread | Undecoded / wrong (95% bound) | Predicted loss at 16 parity | Back at 16 | Planned parity | Back at planned |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `array-lofi` | 3 | 1,000 | 22.6% | 4.7% / 1.5% | 95.7% | 34 | 48 | 100 at 46 |
+| `array-lofi` | 3 | 10 | 25.4% | 3.9% / 1.5% | 98.3% | 15 | 52 | 100 at 52 |
+| `array-lofi` | 6 | 1,000 | 12.0% | 4.5% / 1.5% | 30.6% | 98 | 30 | 100 at 27 |
+| `array-lofi` | 6 | 10 | 15.7% | 3.6% / 1.5% | 55.2% | 93 | 34 | 100 at 33 |
+| `array-hifi` | 3 | 1,000 | 14.6% | 0.8% / 1.5% | 22.1% | 96 | 28 | 100 at 28 |
+| `array-hifi` | 3 | 10 | 17.2% | 0.7% / 1.5% | 42.4% | 84 | 32 | 100 at 32 |
+| Nanopore | 3 | 1,000 | 8.4% | 21.5% / 1.5% | 98.7% | 36 | 53 | 100 at 64 |
+| Nanopore | 3 | 10 | 11.0% | 25.7% / 1.5% | 100.0% | 18 | 68 | 100 at 68 |
 
-At 16 parity the predicted loss and the observed failures agree (84% against
-7 failures in 10 at 3 reads). The bounds cost DNA: counting unread strands
-alone, the first row needs 36 parity strands, and the trial's bounds add 7,
-the price of measuring decode failures on 512 strands rather than thousands.
-Planning is the slow part: a plan, write and read of that file takes about 3 s
-on the low-fidelity channel and 6.5 s on Nanopore, against 0.25 s and 1.0 s
-for the read alone. For the ternary codec the plan puts a number on the codec
-trade-off: on the low-fidelity channel at 6 reads per strand about a quarter
-of its strands come out of consensus wrong, and the planner asks for 218
-parity strands per stripe where HEDGES needs 27.
+At 16 parity strands fewer files are lost than the plan expects, 66 of 100 against
+95.7% in the first row and 2 against 30.6% in the third. The plan takes the
+shares that its trial finds at the upper ends of their intervals. The strands
+without a read alone, whose share is measured on more strands, lose the file 66% of
+the time in the first row. The bounds cost DNA: counting unread strands alone, that
+row needs 36 parity strands, and the trial's bounds add 12, the price of measuring
+decode failures on 512 strands rather than thousands. It also makes the plan
+differ from file to file: from 3 Nanopore reads of 1,000 copies it is 53 for the
+file here and 64 on average over the 100.
+
+A plan for that file takes about 2 s on the low-fidelity channel and 8 s on
+Nanopore. For the ternary codec it puts a number on the codec trade-off: on the
+low-fidelity channel at 6 reads per strand up to 30% of its strands come out of
+consensus wrong, two thirds of those in a few places, and the planner asks for 42
+parity strands per stripe where HEDGES needs 30. Ternary has fewer data strands, so
+the file still takes 84 strands in ternary and 94 in HEDGES.
 
 `nucle store` and `nucle migrate` take the same channel (`--channel
 array-lofi --coverage 3`) and write the planned parity unless `-r` overrides
@@ -1937,7 +1983,7 @@ Nanopore's full end-to-end recovery still failed at realistic settings even with
 
 **That conclusion was wrong — not because the ablation was reasoned about incorrectly, but because the "~14% combined error rate" it was measured at was never the real rate.** The test (and every CLI command using `--profile nanopore`: `simulate`, `bench`, `benchmark`, `pipeline`) set *both* `synthesis_profile` and `sequencing_profile` to `OxfordNanopore`. `NoiseEngine::simulate` correctly applies both stages in sequence — synthesis and sequencing are genuinely different physical processes with independent error sources — but synthesis and sequencing on the *same* Nanopore device isn't a real pipeline (you don't synthesize DNA on a nanopore sequencer), and handing the noise engine the same high-error profile for both stages silently doubles the effective per-base rate. Measured directly: `nucle simulate --profile nanopore` reported **~13-14%**, not the ~7% (3% substitution + 2% insertion + 2% deletion) this document had been citing as "Nanopore's real per-base rate" the whole time. The correct pairing — `SimulationConfig::twist_nanopore()`, realistic Twist synthesis + noisy Nanopore sequencing — already existed in `nucle_synth`; it just wasn't the one the test or the CLI used.
 
-With the correct pairing, consensus + Reed-Solomon **does** converge reliably at realistic coverage/redundancy, verified directly rather than assumed: 15x coverage / 6 parity strands recovers exactly on 5/5 seeds (`nucle_vfs::tests::test_roundtrip_survives_nanopore_noise_via_consensus`, always-run), and the *exact* original 50x/12 scale this "wall" was first diagnosed at also recovers exactly on 5/5 seeds under the fix (`test_nanopore_recovery_is_reliable_at_the_original_diagnostic_scale_thorough`, `#[ignore]`d for cost, not because the answer is in doubt). `nucle_synth::noise::stages` pairs `Illumina`/`OxfordNanopore` (sequencing-only technologies in this project's catalog) with `TwistBioscience` synthesis everywhere the CLI simulates noise, rather than the same profile for both stages — `nucle benchmark -p nanopore -r 4`/`-r 12` now report ~7% error rate per file (matching the documented rate) and **PASS** for every standard fixture at `-r 12`, a complete reversal from the FAIL this section used to describe. `Twist`/`Pristine` are left paired with themselves in that helper: Twist's own error rate is low enough that doubling it is immaterial, and Pristine doubled is still zero. The pairing now lives in one place, `nucle_synth::noise::realistic_stage_pair` (with `SimulationConfig::realistic` built on it). NucleScript's `simulate store` and the playground's shared demo core had kept applying a sequencer pool's profile to both stages, so `simulate store` into a Nanopore pool ran at the doubled rate the CLI had already stopped using; all three now call the shared helper.
+With the correct pairing, consensus + Reed-Solomon **does** converge reliably at realistic coverage/redundancy, verified directly rather than assumed: 15x coverage / 6 parity strands recovers exactly on 5/5 seeds (`nucle_vfs::tests::test_roundtrip_survives_nanopore_noise_via_consensus`, always-run), and the *exact* original 50x/12 scale this "wall" was first diagnosed at also recovers exactly on 5/5 seeds under the fix (`test_nanopore_recovery_is_reliable_at_the_original_diagnostic_scale_thorough`, `#[ignore]`d for cost, not because the answer is in doubt). `nucle_synth::noise::stages` pairs `Illumina`/`OxfordNanopore` (sequencing-only technologies in this project's catalog) with `TwistBioscience` synthesis everywhere the CLI simulates noise, rather than the same profile for both stages — `nucle benchmark -p nanopore -r 4`/`-r 12` then reported ~7% error rate per file (the rate documented at the time) and **PASS** for every standard fixture at `-r 12`, a complete reversal from the FAIL this section used to describe. With the profile fitted to a real pool since, the two report 4.8 to 5.9% per file, and every fixture passes at both. `Twist`/`Pristine` are left paired with themselves in that helper: Twist's own error rate is low enough that doubling it is immaterial, and Pristine doubled is still zero. The pairing now lives in one place, `nucle_synth::noise::realistic_stage_pair` (with `SimulationConfig::realistic` built on it). NucleScript's `simulate store` and the playground's shared demo core had kept applying a sequencer pool's profile to both stages, so `simulate store` into a Nanopore pool ran at the doubled rate the CLI had already stopped using; all three now call the shared helper.
 
 Two findings of that investigation stayed open. The consensus was the path with the most votes on its edges, which favours an inserted base; that is fixed (see "Choosing the consensus from the votes"). And where a vote is close, three fold orders are compared (`CONTESTED_CONFIDENCE_THRESHOLD`), which shows that the result does not depend on the order the reads were folded in. It does not show that the result is right: three orders can agree on the same wrong base.
 
