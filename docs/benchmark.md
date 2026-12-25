@@ -183,8 +183,14 @@ What that means for a score:
   over to strands designed independently.
 - A model trained on some of these strands and tested on others has seen
   most of the test sequence.
+- Strands that overlap also fail together: two that share half their length
+  or more are both wrong 5.3 times as often as chance would have it for
+  NucleOS, and 3.6 times for BBS. Allowing for that, BBS's lead with all
+  reads is 1.06 to 1.91 points, where the tables below, which take strands as
+  independent, give 1.11 to 1.85. `cnr_cycle.py` works out both. Nothing said
+  below changes with it.
 
-The runner prints this as a warning.
+The runner prints a warning that the strands overlap.
 
 ### What strands share in the other pools
 

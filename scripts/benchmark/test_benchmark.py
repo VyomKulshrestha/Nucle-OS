@@ -351,6 +351,22 @@ class Cycle(unittest.TestCase):
         self.assertEqual(cnr_cycle.turn("AACC", 2), {"A": "C", "C": "A"})
         self.assertIsNone(cnr_cycle.turn("AACC", 1))
 
+    def test_strands_that_overlap_are_told_from_those_that_do_not(self):
+        whole = strand(5, 400)
+        windows = [(whole + whole)[i : i + 60] for i in range(0, 400, 25)]
+        after = lambda by: {(i, (i + step) % 16) for i in range(16) for step in by}
+        self.assertEqual(set(cnr_cycle.overlapping(windows, whole, 35)), after([1]))
+        self.assertEqual(set(cnr_cycle.overlapping(windows, whole, 1)), after([1, 2]))
+
+    def test_neighbours_that_fail_together_widen_the_interval(self):
+        # Strands in pairs: every fifth pair is wrong, both of it.
+        a, b = "1" * 1000, "0011111111" * 100
+        close = [(i, i + 1) for i in range(0, 1000, 2)]
+        self.assertAlmostEqual(cnr_cycle.wrong_together(close, b), 5.0)
+        alone, together = cnr_cycle.lead([], a, b), cnr_cycle.lead(close, a, b)
+        self.assertAlmostEqual((together[1] - together[0]) / (alone[1] - alone[0]), 2**0.5)
+        self.assertAlmostEqual(sum(together) / 2, 0.2)
+
 
 class Pairs(Folder):
     def result(self, **exact):

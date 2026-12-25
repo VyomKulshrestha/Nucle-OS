@@ -14,7 +14,7 @@ import itertools
 import json
 import math
 
-Z = 1.959964
+Z95 = 1.959964
 
 
 def folder(data, dataset, pool):
@@ -51,5 +51,5 @@ def interval(only_a, only_b, strands):
     """
     a, b, n = only_a + 0.5, only_b + 0.5, strands + 2
     middle = (a - b) / n
-    half = Z * math.sqrt(a + b - (a - b) ** 2 / n) / n
+    half = Z95 * math.sqrt(a + b - (a - b) ** 2 / n) / n
     return middle - half, middle + half
