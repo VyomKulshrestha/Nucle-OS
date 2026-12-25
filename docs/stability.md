@@ -69,6 +69,18 @@ program, is logged below and recorded by running the test with
 
 ## Log
 
+- **25 December 2026, NucleOS v0.1.99:** HEDGES files from noisy reads.
+  - **Run-time fix:** more files in HEDGES come back from noisy reads, and
+    text as often as random bytes. Reads that start as no strand does were
+    given to strands by stretches that they share, and strands that hold the
+    same share more: from 10 nanopore reads 5.2% of the strands of a repeated
+    line did not decode, 4.8% of JSON, 3.9% of README.md and 3.5% of random
+    bytes. When strands are missing that the file needs, `dna_read` and
+    `nucle restore` compare every read with the strands that did decode; 2.1
+    to 2.5% are left, whatever the file holds. With 8 parity strands a stripe
+    94 of 100 files of 6,000 random bytes came back so, and 74 of 80 of a
+    repeated line. It can take one to three minutes to say that such a file is
+    lost.
 - **25 December 2026, NucleOS v0.1.99:** `restore` of noisy text, and of two
   pools that begin alike.
   - **Run-time fix:** `nucle restore` rebuilds text stored with
