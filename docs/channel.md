@@ -137,11 +137,11 @@ one). With the molecules counted it is within 0.5 points.
 | high fidelity | 25 | 38.7 (31.6-51.9) | 1.1 (0.9-1.3)% | 1.0 (0.8-1.2)% | 1.7% | 1.6% |
 | high fidelity, not fitted | 10 | 11.2 (9.7-13.2) | 3.2 (2.9-3.5)% | 3.5 (3.2-3.9)% | 2.8% | 4.1% |
 | high fidelity | 5 | 6.8 (5.9-8.0) | 5.8 (5.4-6.3)% | 5.9 (5.5-6.3)% | 5.5% | 8.3% |
-| high fidelity, not fitted | 2 | 3.2 (2.6-3.8) | 13.1 (12.5-13.8)% | 13.1 (12.5-13.7)% | 19.8% | 22.5% |
+| high fidelity, not fitted | 2 | 3.2 (2.6-3.8) | 13.1 (12.5-13.7)% | 13.1 (12.5-13.7)% | 19.8% | 22.5% |
 | low fidelity | 1,000 | taken as 1,000 | 0.6 (0.5-0.8)% | 0.9 (0.7-1.1)% | | |
-| low fidelity | 50 | 20.9 (19.6-22.4) | 3.9 (3.5-4.3)% | 3.5 (3.2-3.8)% | 2.5% | 1.7% |
-| low fidelity, not fitted | 25 | 17.7 (16.8-18.8) | 4.5 (4.2-4.9)% | 4.0 (3.7-4.4)% | 5.2% | 2.8% |
-| low fidelity, not fitted | 10 | 7.5 (7.2-7.9) | 9.5 (8.9-10.0)% | 9.1 (8.6-9.7)% | 8.1% | 7.2% |
+| low fidelity | 50 | 20.9 (19.6-22.4) | 3.9 (3.6-4.3)% | 3.5 (3.2-3.8)% | 2.5% | 1.7% |
+| low fidelity, not fitted | 25 | 17.7 (16.8-18.8) | 4.5 (4.1-4.9)% | 4.0 (3.7-4.4)% | 5.2% | 2.8% |
+| low fidelity, not fitted | 10 | 7.5 (7.2-7.9) | 9.5 (8.9-10.0)% | 9.1 (8.6-9.6)% | 8.1% | 7.2% |
 | low fidelity | 5 | 5.4 (5.0-5.8) | 12.9 (12.3-13.5)% | 12.8 (12.2-13.5)% | 13.6% | 14.2% |
 
 In the rows marked "not fitted" the run took no part in fitting the amounts,
@@ -202,8 +202,8 @@ One file of 100 KB, random bytes, at 10 reads per strand on four cores:
 With enough parity the first way does it. For ternary at that depth that was 56
 parity strands a stripe. With less, the second has to compare the reads with each
 other, which takes several times as long, and it takes the longest to find that
-none is enough. `nucle parity` plans to be safe, for one loss in 1,000: 123 a
-stripe for that ternary file, and 27 for the same file with HEDGES.
+none is enough. `nucle parity` plans for one loss in 1,000: 57 a stripe for that
+ternary file, and 27 for the same file with HEDGES.
 
 **A Fountain file cannot use its parity once a droplet is lost.** Nothing says
 which one it was, so the places of the others are unknown, and the parity goes by
@@ -248,22 +248,24 @@ Files of 1 KB that came back of 60, at 10 reads per strand:
 | Reads | Codec | Parity | Labelled, 1,000 copies | Sorted | Labelled, 10 copies | Sorted |
 |---|---|---:|---:|---:|---:|---:|
 | Illumina | ternary, Yin-Yang | 4, 16 | 60 | 60 | 60 | 60 |
-| Nanopore | ternary | 4 | 33 | 17 | 10 | 4 |
-| Nanopore | ternary | 16 | 60 | 60 | 60 | 57 |
-| Nanopore | Yin-Yang | 4 | 10 | 10 | 3 | 3 |
+| Nanopore | ternary | 4 | 33 | 31 | 12 | 8 |
+| Nanopore | ternary | 16 | 60 | 60 | 60 | 60 |
+| Nanopore | Yin-Yang | 4 | 11 | 12 | 6 | 4 |
 | Nanopore | Yin-Yang | 16 | 60 | 60 | 60 | 60 |
-| Nanopore, super-accurate | ternary | 4 | 58 | 57 | 48 | 45 |
+| Nanopore, super-accurate | ternary | 4 | 58 | 58 | 49 | 49 |
 | Nanopore, super-accurate | ternary | 16 | 60 | 60 | 60 | 60 |
-| Nanopore, super-accurate | Yin-Yang | 4 | 60 | 60 | 59 | 58 |
+| Nanopore, super-accurate | Yin-Yang | 4 | 60 | 60 | 59 | 59 |
 | Nanopore, super-accurate | Yin-Yang | 16 | 60 | 60 | 60 | 60 |
-| `array-lofi` | ternary | 4 | 3 | 2 | 0 | 0 |
-| `array-lofi` | ternary | 16 | 59 | 58 | 45 | 30 |
-| `array-lofi` | Yin-Yang | 4 | 13 | 11 | 0 | 0 |
-| `array-lofi` | Yin-Yang | 16 | 60 | 60 | 60 | 55 |
+| `array-lofi` | ternary | 4 | 3 | 3 | 0 | 0 |
+| `array-lofi` | ternary | 16 | 60 | 60 | 48 | 48 |
+| `array-lofi` | Yin-Yang | 4 | 13 | 12 | 0 | 0 |
+| `array-lofi` | Yin-Yang | 16 | 60 | 60 | 60 | 59 |
 
-Sorting costs files where the parity is close to what the channel needs, or
-below it: at 10 copies and 16 parity strands, 3 more ternary files of 60 are lost
-on Nanopore, and 15 ternary and 5 Yin-Yang files on `array-lofi`.
+Sorting costs a few files where the parity is below what the channel needs: at
+4 parity strands and 10 copies, 4 more ternary and 2 more Yin-Yang files of 60 are
+lost on Nanopore. At 16 parity strands it cost one file of all these, in Yin-Yang
+on `array-lofi` at 10 copies. HEDGES files, measured in the same way, came back as
+often sorted as labelled in every row.
 
 ## Against real pools
 
@@ -274,25 +276,25 @@ base for base from at most that many of its reads, of all strands ordered:
 
 | Pool, and part in the fit | No read | Right from 1 | 3 | 5 | 10 | 30 |
 |---|---:|---:|---:|---:|---:|---:|
-| DNAformer, Illumina; errors, amounts | 0.1 (0.0-0.1) / 0.3 (0.3-0.4) | 89.1 (88.0-90.2) / 86.6 (85.3-87.8) | 99.9 (99.7-100.0) / 99.4 (99.0-99.6) | 100.0 (99.8-100.0) / 99.5 (99.2-99.7) | 100.0 (99.8-100.0) / 99.5 (99.2-99.7) | 100.0 (99.8-100.0) / 99.5 (99.2-99.7) |
-| DNAformer, Illumina, second file; none | 0.1 (0.0-0.1) / 0.3 (0.3-0.4) | 90.1 (89.0-91.1) / 86.6 (85.3-87.8) | 99.9 (99.7-100.0) / 99.3 (99.0-99.6) | 99.9 (99.8-100.0) / 99.5 (99.2-99.7) | 99.9 (99.8-100.0) / 99.5 (99.2-99.7) | 100.0 (99.8-100.0) / 99.5 (99.2-99.7) |
-| LCRC high fidelity, Illumina; none | 0.1 (0.1-0.2) / 0.4 (0.3-0.6) | 86.9 (85.6-88.0) / 84.6 (83.3-85.8) | 99.8 (99.5-99.9) / 99.2 (98.8-99.5) | 99.8 (99.6-99.9) / 99.4 (99.1-99.7) | 99.8 (99.6-99.9) / 99.4 (99.1-99.7) | 99.8 (99.6-99.9) / 99.4 (99.1-99.7) |
-| Clustered Nanopore Reads, MinION; errors, amounts | 0.2 (0.1-0.3) / 0.3 (0.2-0.4) | 2.2 (1.7-2.8) / 1.8 (1.4-2.3) | 31.9 (30.3-33.6) / 31.5 (29.9-33.2) | 71.9 (70.3-73.5) / 68.9 (67.2-70.5) | 90.7 (89.6-91.7) / 88.1 (86.9-89.2) | 94.7 (93.8-95.4) / 94.2 (93.3-95.0) |
-| DNAformer, MinION (a); none | 0.0 (0.0-0.0) / 0.4 (0.4-0.5) | 14.2 (13.0-15.5) / 0.8 (0.6-1.2) | 56.9 (55.1-58.7) / 28.4 (26.9-30.1) | 85.7 (84.4-86.9) / 64.8 (63.1-66.5) | 96.7 (96.0-97.3) / 86.3 (85.0-87.5) | 98.0 (97.4-98.4) / 91.1 (90.1-92.1) |
-| LCRC high fidelity, MinION, fast; none | 0.3 (0.2-0.5) / 0.8 (0.7-1.0) | 0.5 (0.3-0.8) / 0.6 (0.3-0.9) | 12.6 (11.4-13.8) / 18.7 (17.4-20.2) | 41.7 (39.9-43.4) / 55.3 (53.5-57.1) | 66.8 (65.1-68.4) / 75.9 (74.4-77.4) | 70.5 (68.8-72.1) / 78.5 (77.0-79.9) |
-| DNA-MGC+, PromethION, fast (b); none | 0.6 (0.5-0.8) / 0.2 (0.2-0.3) | 0.7 (0.5-1.1) / 0.8 (0.5-1.2) | 17.2 (15.9-18.6) / 25.3 (23.8-26.9) | 54.7 (52.9-56.5) / 62.6 (60.9-64.3) | 86.1 (84.8-87.3) / 83.1 (81.7-84.4) | 93.4 (92.5-94.3) / 92.4 (91.4-93.3) |
-| DNA-MGC+, PromethION, super-accurate (b); errors | 0.4 (0.3-0.5) / 0.2 (0.1-0.2) | 35.6 (33.9-37.3) / 39.0 (37.3-40.8) | 90.7 (89.6-91.7) / 91.4 (90.3-92.3) | 98.2 (97.7-98.7) / 98.6 (98.1-99.0) | 98.9 (98.4-99.2) / 99.5 (99.1-99.7) | 98.9 (98.5-99.2) / 99.5 (99.1-99.7) |
-| LCRC low cost, MinION, super-accurate (b); none | 0.1 (0.1-0.2) / 0.6 (0.5-0.7) | 32.6 (30.9-34.3) / 34.8 (33.1-36.5) | 89.6 (88.5-90.6) / 88.9 (87.7-89.9) | 99.0 (98.6-99.3) / 98.1 (97.5-98.5) | 99.7 (99.5-99.9) / 98.7 (98.2-99.0) | 99.8 (99.5-99.9) / 98.7 (98.2-99.0) |
-| ERP173549, high fidelity, 1,000 copies; errors, amounts | 0.7 (0.6-0.9) / 0.7 (0.6-0.9) | 90.0 (88.9-91.0) / 87.3 (86.0-88.4) | 99.1 (98.7-99.4) / 99.2 (98.8-99.5) | 99.4 (99.0-99.6) / 99.2 (98.8-99.5) | 99.4 (99.0-99.6) / 99.2 (98.8-99.5) | 99.4 (99.1-99.7) / 99.2 (98.8-99.5) |
-| ERP173549, high fidelity, 25 copies; amounts, count, share (c) | 1.1 (0.9-1.3) / 1.0 (0.8-1.2) | 86.7 (85.5-87.9) / 87.6 (86.4-88.8) | 97.9 (97.3-98.4) / 98.3 (97.8-98.7) | 98.8 (98.3-99.1) / 98.9 (98.4-99.2) | 99.0 (98.5-99.3) / 99.0 (98.5-99.3) | 99.0 (98.5-99.3) / 99.0 (98.5-99.3) |
-| ERP173549, high fidelity, 10 copies; count, share (c) | 3.2 (2.9-3.5) / 3.5 (3.2-3.9) | 83.6 (82.2-84.9) / 85.0 (83.7-86.2) | 94.2 (93.3-95.0) / 94.8 (94.0-95.6) | 95.8 (95.1-96.5) / 95.5 (94.7-96.2) | 97.0 (96.3-97.5) / 96.0 (95.2-96.6) | 97.3 (96.7-97.8) / 96.2 (95.4-96.8) |
-| ERP173549, high fidelity, 5 copies; amounts, count, share (c) | 5.8 (5.4-6.3) / 5.9 (5.5-6.3) | 80.4 (79.0-81.8) / 82.4 (81.0-83.7) | 90.0 (88.9-91.0) / 91.0 (90.0-92.0) | 91.5 (90.5-92.5) / 92.1 (91.1-93.0) | 92.9 (92.0-93.8) / 92.6 (91.6-93.5) | 93.7 (92.8-94.5) / 93.1 (92.2-94.0) |
-| ERP173549, high fidelity, 2 copies; count, share (c) | 13.1 (12.5-13.8) / 13.1 (12.5-13.7) | 77.7 (76.2-79.2) / 76.1 (74.5-77.6) | 83.7 (82.4-85.0) / 82.5 (81.1-83.8) | 84.8 (83.4-86.0) / 83.0 (81.6-84.3) | 85.6 (84.3-86.8) / 83.7 (82.3-85.0) | 86.1 (84.8-87.3) / 84.1 (82.7-85.3) |
-| ERP173549, low fidelity, 1,000 copies; errors, amounts | 0.6 (0.5-0.8) / 0.9 (0.7-1.1) | 18.5 (17.1-19.9) / 14.4 (13.2-15.7) | 87.4 (86.2-88.5) / 88.1 (86.9-89.2) | 96.6 (95.8-97.2) / 97.2 (96.5-97.7) | 97.3 (96.7-97.8) / 97.8 (97.2-98.3) | 97.6 (97.0-98.1) / 97.8 (97.2-98.3) |
-| ERP173549, low fidelity, 50 copies; amounts, count, share (c) | 3.9 (3.5-4.3) / 3.5 (3.2-3.8) | 13.8 (12.6-15.1) / 16.0 (14.8-17.4) | 70.3 (68.6-71.9) / 72.7 (71.0-74.2) | 83.3 (81.9-84.6) / 84.9 (83.6-86.2) | 87.4 (86.2-88.5) / 88.8 (87.6-89.8) | 88.8 (87.6-89.9) / 90.4 (89.3-91.4) |
-| ERP173549, low fidelity, 25 copies; count, share (c) | 4.5 (4.2-4.9) / 4.0 (3.7-4.4) | 15.1 (13.8-16.4) / 14.5 (13.3-15.8) | 69.0 (67.3-70.6) / 69.1 (67.4-70.7) | 81.5 (80.1-82.9) / 81.6 (80.2-83.0) | 86.0 (84.8-87.2) / 86.3 (85.1-87.5) | 87.5 (86.3-88.7) / 88.5 (87.3-89.6) |
-| ERP173549, low fidelity, 10 copies; count, share (c) | 9.5 (8.9-10.0) / 9.1 (8.6-9.7) | 13.3 (12.1-14.6) / 12.3 (11.2-13.5) | 53.9 (52.1-55.7) / 55.1 (53.3-56.8) | 66.6 (64.9-68.3) / 65.8 (64.0-67.4) | 72.6 (71.0-74.2) / 71.9 (70.3-73.5) | 77.3 (75.8-78.8) / 76.3 (74.8-77.8) |
-| ERP173549, low fidelity, 5 copies; amounts, count, share (c) | 12.9 (12.3-13.5) / 12.8 (12.2-13.5) | 12.9 (11.8-14.2) / 12.9 (11.8-14.2) | 49.2 (47.5-51.0) / 49.8 (48.0-51.6) | 61.2 (59.5-63.0) / 58.9 (57.2-60.7) | 67.3 (65.6-69.0) / 63.8 (62.1-65.5) | 71.9 (70.3-73.5) / 68.7 (67.0-70.3) |
+| DNAformer, Illumina; errors, amounts | 0.1 (0.0-0.1) / 0.3 (0.3-0.4) | 89.1 (88.0-90.2) / 86.6 (85.3-87.8) | 99.9 (99.7-99.9) / 99.3 (99.0-99.6) | 100.0 (99.8-100.0) / 99.5 (99.2-99.7) | 100.0 (99.8-100.0) / 99.5 (99.2-99.7) | 100.0 (99.8-100.0) / 99.5 (99.2-99.7) |
+| DNAformer, Illumina, second file; none | 0.1 (0.0-0.1) / 0.3 (0.3-0.4) | 90.1 (89.0-91.1) / 86.6 (85.3-87.8) | 99.9 (99.7-100.0) / 99.3 (99.0-99.6) | 99.9 (99.8-100.0) / 99.5 (99.2-99.7) | 99.9 (99.8-100.0) / 99.5 (99.2-99.7) | 99.9 (99.8-100.0) / 99.5 (99.2-99.7) |
+| LCRC high fidelity, Illumina; none | 0.1 (0.1-0.2) / 0.4 (0.3-0.6) | 86.9 (85.6-88.0) / 84.6 (83.3-85.8) | 99.8 (99.5-99.9) / 99.3 (98.9-99.5) | 99.8 (99.6-99.9) / 99.4 (99.1-99.6) | 99.8 (99.6-99.9) / 99.4 (99.1-99.6) | 99.8 (99.6-99.9) / 99.4 (99.1-99.6) |
+| Clustered Nanopore Reads, MinION; errors, amounts | 0.2 (0.1-0.3) / 0.3 (0.2-0.4) | 2.2 (1.7-2.8) / 1.8 (1.4-2.3) | 34.3 (32.6-36.0) / 36.0 (34.3-37.7) | 73.2 (71.6-74.8) / 72.2 (70.6-73.8) | 91.4 (90.4-92.4) / 88.8 (87.6-89.8) | 94.8 (93.9-95.5) / 94.5 (93.7-95.3) |
+| DNAformer, MinION (a); none | 0.0 (0.0-0.0) / 0.4 (0.4-0.5) | 14.2 (13.0-15.5) / 0.8 (0.6-1.2) | 57.7 (56.0-59.5) / 30.0 (28.4-31.7) | 85.5 (84.2-86.7) / 67.3 (65.6-69.0) | 96.8 (96.1-97.4) / 86.5 (85.3-87.7) | 98.0 (97.4-98.4) / 91.3 (90.3-92.3) |
+| LCRC high fidelity, MinION, fast; none | 0.3 (0.2-0.5) / 0.8 (0.7-1.0) | 0.5 (0.3-0.8) / 0.6 (0.4-0.9) | 14.8 (13.6-16.2) / 21.1 (19.7-22.6) | 44.1 (42.3-45.9) / 58.7 (57.0-60.5) | 67.8 (66.1-69.4) / 77.6 (76.1-79.1) | 71.5 (69.8-73.1) / 79.5 (78.0-80.9) |
+| DNA-MGC+, PromethION, fast (b); none | 0.6 (0.5-0.8) / 0.2 (0.2-0.3) | 0.7 (0.5-1.1) / 0.8 (0.5-1.2) | 18.6 (17.2-20.0) / 28.1 (26.5-29.7) | 57.0 (55.2-58.7) / 65.1 (63.4-66.8) | 87.4 (86.2-88.5) / 84.1 (82.7-85.4) | 93.4 (92.5-94.3) / 93.3 (92.3-94.1) |
+| DNA-MGC+, PromethION, super-accurate (b); errors | 0.4 (0.3-0.5) / 0.2 (0.1-0.3) | 35.6 (33.9-37.3) / 39.0 (37.3-40.8) | 90.6 (89.5-91.6) / 92.4 (91.4-93.3) | 98.2 (97.7-98.6) / 98.8 (98.3-99.1) | 98.8 (98.4-99.2) / 99.5 (99.1-99.7) | 98.9 (98.5-99.2) / 99.5 (99.1-99.7) |
+| LCRC low cost, MinION, super-accurate (b); none | 0.1 (0.1-0.2) / 0.6 (0.5-0.7) | 32.6 (30.9-34.3) / 34.8 (33.1-36.5) | 89.7 (88.5-90.7) / 90.4 (89.3-91.4) | 99.0 (98.6-99.3) / 98.1 (97.5-98.5) | 99.7 (99.5-99.9) / 98.7 (98.2-99.0) | 99.8 (99.5-99.9) / 98.7 (98.2-99.0) |
+| ERP173549, high fidelity, 1,000 copies; errors, amounts | 0.7 (0.6-0.9) / 0.7 (0.6-0.9) | 90.0 (88.9-91.0) / 87.3 (86.0-88.4) | 99.1 (98.7-99.4) / 99.2 (98.8-99.5) | 99.4 (99.1-99.6) / 99.2 (98.9-99.5) | 99.4 (99.1-99.6) / 99.2 (98.9-99.5) | 99.4 (99.1-99.6) / 99.2 (98.9-99.5) |
+| ERP173549, high fidelity, 25 copies; amounts, count, share (c) | 1.1 (0.9-1.3) / 1.0 (0.8-1.2) | 86.7 (85.5-87.9) / 87.6 (86.4-88.8) | 98.0 (97.4-98.4) / 98.4 (97.9-98.8) | 98.8 (98.4-99.2) / 98.9 (98.5-99.2) | 99.0 (98.5-99.3) / 99.0 (98.5-99.3) | 99.0 (98.5-99.3) / 99.0 (98.5-99.3) |
+| ERP173549, high fidelity, 10 copies; count, share (c) | 3.2 (2.9-3.5) / 3.5 (3.2-3.9) | 83.6 (82.2-84.9) / 85.0 (83.7-86.2) | 94.5 (93.6-95.2) / 94.8 (94.0-95.6) | 95.9 (95.1-96.6) / 95.5 (94.7-96.2) | 97.0 (96.3-97.6) / 96.0 (95.2-96.6) | 97.3 (96.7-97.8) / 96.2 (95.4-96.8) |
+| ERP173549, high fidelity, 5 copies; amounts, count, share (c) | 5.8 (5.4-6.3) / 5.9 (5.5-6.3) | 80.4 (79.0-81.8) / 82.4 (81.0-83.7) | 89.9 (88.8-91.0) / 91.0 (90.0-92.0) | 91.5 (90.5-92.5) / 92.1 (91.0-93.0) | 92.9 (92.0-93.8) / 92.6 (91.6-93.5) | 93.7 (92.7-94.5) / 93.1 (92.2-94.0) |
+| ERP173549, high fidelity, 2 copies; count, share (c) | 13.1 (12.5-13.7) / 13.1 (12.5-13.7) | 77.7 (76.2-79.2) / 76.1 (74.5-77.6) | 83.7 (82.3-85.0) / 82.6 (81.2-83.9) | 84.8 (83.5-86.0) / 83.0 (81.6-84.3) | 85.6 (84.3-86.8) / 83.8 (82.4-85.0) | 86.1 (84.8-87.3) / 84.1 (82.8-85.4) |
+| ERP173549, low fidelity, 1,000 copies; errors, amounts | 0.6 (0.5-0.8) / 0.9 (0.7-1.1) | 18.5 (17.1-19.9) / 14.4 (13.2-15.7) | 88.2 (87.0-89.3) / 89.7 (88.6-90.8) | 96.4 (95.6-97.0) / 97.4 (96.7-97.9) | 97.4 (96.8-97.9) / 97.8 (97.2-98.3) | 97.6 (97.0-98.1) / 97.8 (97.2-98.3) |
+| ERP173549, low fidelity, 50 copies; amounts, count, share (c) | 3.9 (3.6-4.3) / 3.5 (3.2-3.8) | 13.8 (12.6-15.1) / 16.0 (14.8-17.4) | 71.2 (69.5-72.8) / 73.6 (72.0-75.1) | 83.5 (82.1-84.8) / 85.5 (84.2-86.7) | 87.6 (86.4-88.7) / 88.8 (87.7-89.9) | 88.9 (87.8-90.0) / 90.4 (89.3-91.4) |
+| ERP173549, low fidelity, 25 copies; count, share (c) | 4.5 (4.1-4.9) / 4.0 (3.7-4.4) | 15.1 (13.8-16.4) / 14.5 (13.3-15.8) | 69.9 (68.2-71.5) / 70.1 (68.4-71.7) | 82.0 (80.6-83.3) / 82.0 (80.6-83.4) | 86.2 (84.9-87.4) / 86.5 (85.2-87.7) | 87.7 (86.4-88.8) / 88.6 (87.4-89.7) |
+| ERP173549, low fidelity, 10 copies; count, share (c) | 9.5 (8.9-10.0) / 9.1 (8.6-9.6) | 13.3 (12.1-14.6) / 12.3 (11.2-13.5) | 54.6 (52.8-56.3) / 55.3 (53.5-57.1) | 67.4 (65.7-69.0) / 66.4 (64.7-68.0) | 72.7 (71.1-74.3) / 72.0 (70.4-73.6) | 77.7 (76.1-79.1) / 76.3 (74.7-77.8) |
+| ERP173549, low fidelity, 5 copies; amounts, count, share (c) | 12.9 (12.3-13.5) / 12.8 (12.2-13.5) | 12.9 (11.7-14.1) / 12.9 (11.8-14.2) | 50.3 (48.5-52.1) / 50.2 (48.4-52.0) | 61.7 (59.9-63.4) / 59.3 (57.5-61.0) | 67.4 (65.7-69.1) / 63.6 (61.9-65.3) | 72.0 (70.3-73.5) / 68.6 (66.9-70.2) |
 
 (a) Its publishers kept only reads whose first 12 bases are right, about a third
 of them, which the simulation does not do. (b) The pools are not Twist's, and
@@ -306,7 +308,7 @@ simulation:
 
 - **Nanopore's fast calls differ by pool, and `nanopore` is the kind end.** It was
   fitted to a cleaner run, with 5.8% errors, than LCRC's with 6.4%, and gets 6 to
-  14 points too many of LCRC's strands right. That is not the error rate alone.
+  15 points too many of LCRC's strands right. That is not the error rate alone.
   Simulated at LCRC's own rates (`channel_check --rates 30.6,12.7,21.0`) it still
   gets 74% (72-75) right from 30 reads where the real pool gives 71% (70-73), and
   50% (48-51) against 44% (42-46) from 5. In the real reads a substitution is in
@@ -338,29 +340,28 @@ simulation:
 
 At 10 reads per strand about 1 strand in 110 of a Twist pool has no read, at 5
 reads 1 in 35, and a file without parity needs them all. Files of 1 KB, written
-with the ternary codec, that came back of 100, with 95% intervals (50 files for
-the planned Nanopore row; `cargo run --release -p nucle_vfs --example recovery`).
-The Nanopore rows are for a pool as clean as the one the profile was fitted to;
-LCRC's would give fewer files back:
+with the ternary codec, that came back of 100, with 95% intervals (`cargo run
+--release -p nucle_vfs --example recovery`). The Nanopore rows are for a pool as
+clean as the one the profile was fitted to; LCRC's would give fewer files back:
 
 | Reads | Reads per strand | Parity | 1,000 copies | 10 copies |
 |---|---:|---:|---:|---:|
-| Illumina | 4 | 0 | 3 (1-8) | 1 (0-5) |
-| Illumina | 4 | 4 | 79 (70-86) | 56 (46-65) |
-| Illumina | 10 | 0 | 59 (49-68) | 30 (22-40) |
-| Illumina | 10 | 3 | 100 (96-100) | 96 (90-98) |
+| Illumina | 4 | 0 | 2 (1-7) | 0 (0-4) |
+| Illumina | 4 | 4 | 78 (69-85) | 58 (48-67) |
+| Illumina | 10 | 0 | 59 (49-68) | 38 (29-48) |
+| Illumina | 10 | 3 | 100 (96-100) | 97 (92-99) |
 | Illumina | 10 | 4 | 100 (96-100) | 100 (96-100) |
-| Nanopore | 10 | 4 | 47 (38-57) | 11 (6-19) |
-| Nanopore | 10 | 6 | 70 (60-78) | 25 (18-34) |
-| Nanopore | 10 | 12 | 98 (93-99) | 72 (63-80) |
-| Illumina | 4 | planned | 100 (96-100) at 23 parity | 100 (96-100) at 29 parity |
-| Illumina | 10 | planned | 100 (96-100) at 9 parity | 100 (96-100) at 14 parity |
-| Nanopore | 10 | planned | 100 (93-100) at 39 parity | 100 (93-100) at 54 parity |
+| Nanopore | 10 | 4 | 56 (46-65) | 17 (11-26) |
+| Nanopore | 10 | 6 | 86 (78-91) | 44 (35-54) |
+| Nanopore | 10 | 12 | 100 (96-100) | 99 (95-100) |
+| Illumina | 4 | planned | 100 (96-100) at 13 parity | 100 (96-100) at 15 parity |
+| Illumina | 10 | planned | 100 (96-100) at 7 parity | 100 (96-100) at 9 parity |
+| Nanopore | 10 | planned | 100 (96-100) at 19 parity | 100 (96-100) at 24 parity |
 
 The rows at 10 copies are if anything too kind. An estimate made apart from this
 program, from the share of strands that real pools lack, gives about 80 files of
-100 for Illumina at 4 reads and parity 4, as here, but 27 to 45 at 10 copies,
-where the simulation gives 56.
+100 for Illumina at 4 reads and parity 4, where the simulation gives 78, but 27 to
+45 at 10 copies, where it gives 58.
 
 `nucle parity` plans the parity for a depth and a number of copies.
 
@@ -388,48 +389,47 @@ Files of random bytes that were counted, 100 for each row:
 | File | Reads | Per strand | Codec | Parity | Expected | Came back |
 |---|---|---:|---|---:|---:|---:|
 | 1 KB | Illumina | 3 | HEDGES | 12 | 99% | 100% |
-| 1 KB | Illumina | 3 | ternary | 8 | 85% | 86% |
-| 1 KB | Illumina | 5 | HEDGES | 4 | 95% | 94% |
+| 1 KB | Illumina | 3 | ternary | 8 | 85% | 87% |
+| 1 KB | Illumina | 5 | HEDGES | 4 | 95% | 96% |
 | 1 KB | Illumina | 5 | ternary | 8 | 100% | 100% |
-| 1 KB | Illumina | 5 | Yin-Yang | 4 | 97% | 97% |
-| 1 KB | Illumina | 10 | HEDGES | 2 | 98% | 97% |
-| 1 KB | Illumina | 10 | ternary | 2 | 98% | 97% |
-| 1 KB | Illumina | 10 | Yin-Yang | 2 | 99% | 99% |
-| 1 KB | Nanopore | 10 | HEDGES | 6 | 100% | 100% |
+| 1 KB | Illumina | 5 | Yin-Yang | 4 | 97% | 99% |
+| 1 KB | Illumina | 10 | HEDGES | 2 | 100% | 98% |
+| 1 KB | Illumina | 10 | ternary | 2 | 100% | 98% |
+| 1 KB | Illumina | 10 | Yin-Yang | 2 | 100% | 100% |
+| 1 KB | Nanopore | 10 | HEDGES | 6 | 100% | 99% |
 | 1 KB | Nanopore | 10 | ternary | 12 | 100% | 100% |
 | 1 KB | Nanopore | 10 | Yin-Yang | 14 | 100% | 100% |
 | 1 KB | Nanopore | 15 | ternary | 8 | 100% | 100% |
 | 1 KB | Nanopore | 15 | Yin-Yang | 10 | 100% | 100% |
-| 4 KB | Illumina | 3 | ternary | 16 | 23% | 23% |
-| 4 KB | Illumina | 4 | HEDGES | 20 | 99% | 100% |
-| 4 KB | Illumina | 5 | HEDGES | 12 | 96% | 95% |
-| 4 KB | Illumina | 5 | ternary | 12 | 97% | 98% |
-| 4 KB | Illumina | 5 | Yin-Yang | 9 | 95% | 93% |
-| 4 KB | Illumina | 5 | Yin-Yang | 12 | 100% | 99% |
-| 4 KB | Illumina | 10 | HEDGES | 4 | 91% | 90% |
-| 4 KB | Illumina | 10 | ternary | 4 | 93% | 89% |
-| 4 KB | Illumina | 10 | ternary | 5 | 98% | 97% |
-| 4 KB | Illumina | 10 | Yin-Yang | 4 | 98% | 99% |
+| 4 KB | Illumina | 3 | ternary | 16 | 23% | 22% |
+| 4 KB | Illumina | 4 | HEDGES | 20 | 99% | 99% |
+| 4 KB | Illumina | 5 | HEDGES | 12 | 96% | 96% |
+| 4 KB | Illumina | 5 | ternary | 12 | 97% | 99% |
+| 4 KB | Illumina | 5 | Yin-Yang | 9 | 95% | 97% |
+| 4 KB | Illumina | 5 | Yin-Yang | 12 | 100% | 100% |
+| 4 KB | Illumina | 10 | HEDGES | 4 | 91% | 95% |
+| 4 KB | Illumina | 10 | ternary | 4 | 93% | 98% |
+| 4 KB | Illumina | 10 | ternary | 5 | 98% | 99% |
+| 4 KB | Illumina | 10 | Yin-Yang | 4 | 98% | 100% |
 | 4 KB | Nanopore | 10 | HEDGES | 12 | 98% | 100% |
 | 4 KB | Nanopore | 20 | ternary | 12 | 100% | 100% |
-| 8 KB | Illumina | 10 | ternary | 4 | 77% | 79% |
-| 20 KB | Illumina | 5 | ternary | 16 | 92% | 94% |
+| 8 KB | Illumina | 10 | ternary | 4 | 77% | 85% |
+| 20 KB | Illumina | 5 | ternary | 16 | 92% | 97% |
 | 20 KB | Illumina | 10 | HEDGES | 6 | 95% | 97% |
 | 20 KB | Illumina | 10 | HEDGES | 8 | 100% | 100% |
-| 20 KB | Illumina | 10 | ternary | 4 | 46% | 54% |
-| 20 KB | Illumina | 10 | ternary | 6 | 87% | 89% |
-| 20 KB | Illumina | 10 | ternary | 8 | 98% | 99% |
-| 20 KB | Illumina | 10 | Yin-Yang | 8 | 99% | 99% |
-| 20 KB | Nanopore | 10 | HEDGES | 12 | 90% | 100% |
-| 100 KB | Illumina | 10 | HEDGES | 7 | 93% | 97% |
+| 20 KB | Illumina | 10 | ternary | 4 | 46% | 48% |
+| 20 KB | Illumina | 10 | ternary | 6 | 87% | 94% |
+| 20 KB | Illumina | 10 | ternary | 8 | 98% | 100% |
+| 20 KB | Illumina | 10 | Yin-Yang | 8 | 99% | 100% |
+| 20 KB | Nanopore | 10 | HEDGES | 12 | 90% | 98% |
+| 100 KB | Illumina | 10 | HEDGES | 7 | 93% | 95% |
 | 100 KB | Illumina | 10 | HEDGES | 10 | 100% | 100% |
-| 100 KB | Illumina | 10 | ternary | 10 | 99% | 100% |
-| 100 KB | Illumina | 10 | Yin-Yang | 7 | 81% | 86% |
-| 100 KB | Illumina | 10 | Yin-Yang | 10 | 99% | 99% |
+| 100 KB | Illumina | 10 | ternary | 10 | 99% | 99% |
+| 100 KB | Illumina | 10 | Yin-Yang | 7 | 81% | 83% |
+| 100 KB | Illumina | 10 | Yin-Yang | 10 | 99% | 98% |
 
-In 34 of the 39 rows the two are within 3 of each other, and in 37 within 5. The
-other two are of HEDGES and ternary files of 20 KB, of which more came back than
-expected, by 10 and 8: reading tries further ways to sort the reads, which can
-find a strand that the first did not. Of the rows where fewer than 95 came back
-all have a warning but one, with 93 counted where 95.1 were expected, and three
-have one where 95 or more did.
+In 33 of the 39 rows the two are within 3 of each other, and in 36 within 5. In
+the six that are further apart more files came back than expected, by 4 to 8:
+reading tries further ways to sort the reads, which can find a strand that the
+first did not. All six rows where fewer than 95 came back have a warning, and so
+have seven where 95 or more did.
