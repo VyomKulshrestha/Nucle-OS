@@ -550,6 +550,8 @@ pub struct NucleOS {
     older: Older,
     /// See [`Self::state_is_damaged`].
     state_is_damaged: bool,
+    /// Names that files of the pool had by the audit log, or in this instance.
+    names_before: std::collections::HashSet<String>,
     /// Whether the pool's lock is held for as long as this instance lives
     /// (see [`crate::update`]), so that saving must not wait for it.
     lock_held: bool,
@@ -595,6 +597,7 @@ impl NucleOS {
             recovery_notice: None,
             older: Older::These(Vec::new()),
             state_is_damaged: false,
+            names_before: std::collections::HashSet::new(),
             lock_held: false,
             reads: Vec::new(),
             deleted: false,
@@ -767,6 +770,12 @@ impl NucleOS {
         }
     }
 
+    /// Whether the pool had a file called exactly that and has none now: it was
+    /// deleted, or it has another name.
+    pub(crate) fn is_gone(&self, filename: &str) -> bool {
+        self.names_before.contains(filename) && !self.catalog.contains_name(filename)
+    }
+
     /// Files that the audit log has as stored and neither replaced nor deleted, and
     /// that the pool has nothing of: they were lost with a damaged state.
     pub fn files_lost(&self) -> Vec<&str> {
@@ -924,6 +933,7 @@ impl NucleOS {
             recovery_notice,
             older,
             state_is_damaged,
+            names_before: events.into_iter().filter(|event| event.is_change()).map(|event| event.filename).collect(),
             lock_held,
             reads: Vec::new(),
             deleted: false,
@@ -1898,6 +1908,7 @@ impl NucleOS {
         let versions_moved = self.catalog.history(old_name).len() + 1;
 
         self.catalog.rename(old_name, new_name)?;
+        self.names_before.insert(old_name.to_string());
         if let Older::These(names) = &mut self.older {
             names.iter_mut().filter(|name| *name == old_name).for_each(|name| *name = new_name.to_string());
         }
@@ -2256,6 +2267,7 @@ impl NucleOS {
         // here, since a history entry with no current version to point
         // back to would be an orphan nothing else in this crate expects.
         let versions = self.catalog.take_all_versions(filename);
+        self.names_before.insert(filename.to_string());
         self.deleted = true;
         let mut strands_removed = 0;
         for version in &versions {

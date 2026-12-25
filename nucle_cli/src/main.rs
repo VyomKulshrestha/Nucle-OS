@@ -1182,6 +1182,11 @@ fn stored_as(os: &NucleOS, given: &str) -> String {
     noted(pool_name::named(&os.catalog, given))
 }
 
+/// The same for a command that changes the file or deletes it.
+fn stored_to_change(os: &NucleOS, given: &str) -> Result<String, String> {
+    pool_name::to_change(os, given).map(noted)
+}
+
 fn noted(found: pool_name::Found) -> String {
     if let Some(note) = found.note() {
         eprintln!("Note: {note}.");
@@ -1467,7 +1472,7 @@ fn cmd_history(name: &str, pool_dir: &std::path::Path, passphrase: Option<&str>,
 
 fn cmd_rename(old_name: &str, new_name: &str, pool: &PoolAt, json: bool) {
     let result = change_what_is_there(pool, "Rename failed", "nothing was renamed", |os| {
-        let old_name = stored_as(os, old_name);
+        let old_name = stored_to_change(os, old_name)?;
         let new_name = pool_name::for_rename(&os.catalog, &old_name, new_name)?;
         os.dna_rename(&old_name, &new_name)
     });
@@ -1490,7 +1495,7 @@ fn cmd_delete(name: &str, confirm: bool, pool: &PoolAt, json: bool) {
     }
 
     let result = change_what_is_there(pool, "Delete failed", "nothing was deleted", |os| {
-        let name = stored_as(os, name);
+        let name = stored_to_change(os, name)?;
         os.dna_delete(&name)
     });
     if json {
@@ -1526,7 +1531,7 @@ fn cmd_migrate(
     json: bool,
 ) {
     let (name, manifest, plan, outside) = change_what_is_there(pool, "Migration failed", "nothing was migrated", |os| {
-        let name = stored_as(os, name);
+        let name = stored_to_change(os, name)?;
         // Plan from the file's own bytes under the codec it will be written
         // with: the new one if given, else the one it has now.
         let plan = match channel {
@@ -1566,7 +1571,7 @@ fn cmd_migrate(
 
 fn cmd_extend_fountain(name: &str, droplets: usize, pool: &PoolAt, json: bool) {
     let result = change_what_is_there(pool, "Fountain extension failed", "nothing was added", |os| {
-        let name = stored_as(os, name);
+        let name = stored_to_change(os, name)?;
         os.dna_extend_fountain(&name, droplets)
     });
     if json {

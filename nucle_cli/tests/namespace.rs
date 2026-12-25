@@ -248,6 +248,64 @@ fn a_name_that_is_there_exactly_is_the_one_that_is_meant() {
     let _ = std::fs::remove_dir_all(&place.dir);
 }
 
+/// A pool of an older release can have two files under two spellings of a path.
+/// `delete in/a.txt`, given twice, took the second one away as well.
+#[test]
+fn a_command_that_changes_a_file_does_not_take_another_for_it() {
+    let two = |name: &str| {
+        let place = Place::new(name);
+        for (content, name) in [("one", "other.txt"), ("two", "sub/a.txt")] {
+            place.write(content);
+            place.run(&["store", "sub/a.txt"]);
+            place.run(&["rename", "sub/a.txt", name]);
+        }
+        place.rename_in_the_state(&[("other.txt", "sub//a.txt")]);
+        place
+    };
+    let refused = |place: &Place, args: &[&str], parts: &[&str]| {
+        let before = std::fs::read(place.dir.join("pool").join("state.json")).unwrap();
+        let out = Command::new(nucle_cli_bin()).current_dir(&place.dir).args(["--pool-dir", "pool"]).args(args).output().unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(!out.status.success() && parts.iter().all(|part| said.contains(part)), "{args:?}: {said}");
+        assert!(std::fs::read(place.dir.join("pool").join("state.json")).unwrap() == before, "{args:?}: {said}");
+    };
+    let changes = |name: &'static str| -> Vec<Vec<String>> {
+        let sentence = |text: String| vec!["agent".to_string(), text, "--confirm".to_string()];
+        let words = |words: &[&str]| words.iter().map(ToString::to_string).collect::<Vec<_>>();
+        vec![
+            words(&["delete", name, "--confirm"]),
+            words(&["rename", name, "new.txt"]),
+            words(&["migrate", name, "--codec", "hedges"]),
+            words(&["extend-fountain", name, "--droplets", "5"]),
+            sentence(format!("delete {name}")),
+            sentence(format!("migrate {name} to hedges")),
+        ]
+    };
+
+    // Neither is called that, and both can be meant.
+    let place = two("either");
+    for args in changes("./sub/a.txt") {
+        refused(&place, &args.iter().map(String::as_str).collect::<Vec<_>>(), &["'sub/a.txt'", "'sub//a.txt'", "exact"]);
+    }
+    // The one that was called that is gone.
+    for gone in [&["delete", "sub/a.txt", "--confirm"][..], &["rename", "sub/a.txt", "moved.txt"], &["agent", "delete sub/a.txt", "--confirm"]] {
+        let place = two("gone");
+        place.run(gone);
+        for name in ["sub/a.txt", "./sub/a.txt"] {
+            for args in changes(name) {
+                refused(&place, &args.iter().map(String::as_str).collect::<Vec<_>>(), &["'sub//a.txt'", "exact"]);
+            }
+        }
+        // To read it, any spelling will do. By its own name it can be changed.
+        assert_eq!(place.run(&["retrieve", "sub/a.txt"]).0, "one");
+        place.run(&["migrate", "sub//a.txt", "--codec", "hedges"]);
+        place.run(&["delete", "sub//a.txt", "--confirm"]);
+        assert!(!place.names().contains(&"sub//a.txt".to_string()));
+        let _ = std::fs::remove_dir_all(&place.dir);
+    }
+    let _ = std::fs::remove_dir_all(&place.dir);
+}
+
 /// A path that leaves the folder is called by its last part, like one from the
 /// root. It was kept whole, and `restore` would not write such a file.
 #[test]

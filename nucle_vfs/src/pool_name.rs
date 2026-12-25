@@ -9,12 +9,15 @@
 //! the pool has it, else the usual spelling, else any other that the pool has.
 //!
 //! Older releases kept the path as it was typed. What a pool has under such a
-//! name is found by any spelling of the path, and stays under the name it has.
+//! name is found by any spelling of the path, and stays under the name it has. Only
+//! a command that changes or deletes a file does not guess which of two is meant
+//! ([`to_change`]).
 //!
-//! The functions of [`NucleOS`](crate::syscall::NucleOS) take a name as it is.
+//! The functions of [`NucleOS`] take a name as it is.
 
 use crate::catalog::Catalog;
 use crate::pool_files::stored_name;
+use crate::syscall::NucleOS;
 use nucle_codec::bootstrap::MAX_NAME_BYTES;
 
 /// A name in a pool.
@@ -91,6 +94,29 @@ pub fn named(catalog: &Catalog, given: &str) -> Found {
         let last = stored_name(given);
         let by_last_part = if last == given { None } else { find(catalog, last).map(|found| found.name) };
         Found { by_last_part, ..Found::new(usual(given)) }
+    })
+}
+
+/// The same for a command that changes the file or deletes it, which cannot be taken
+/// back for a wrong one. If the pool has none that is called exactly that, it asks
+/// for the exact name when two are under spellings of the path, and when there was
+/// one that is gone: a `delete` given twice is not for the file that is left.
+pub fn to_change(os: &NucleOS, given: &str) -> Result<Found, String> {
+    // One that was lost with a damaged state is meant by its name too.
+    if os.files_lost().contains(&given) {
+        return Ok(Found::new(given.to_string()));
+    }
+    let in_usual = usual(given);
+    let same: Vec<String> = os.catalog.list().into_iter().filter(|file| usual(&file.filename) == in_usual).map(|file| format!("'{}'", file.filename)).collect();
+    let is_gone = os.is_gone(given) || os.is_gone(&in_usual);
+    if os.catalog.contains_name(given) || same.is_empty() || (same.len() == 1 && !is_gone) {
+        return Ok(named(&os.catalog, given));
+    }
+    let there = same.join(" and ");
+    Err(if same.len() > 1 {
+        format!("the pool has {there}, which are spellings of one path, and no file that is called '{given}'. Give the exact name of the one that is meant")
+    } else {
+        format!("the pool has no '{given}' any more. It has {there}, a file of its own under another spelling of the same path. If that is the one, give its exact name")
     })
 }
 

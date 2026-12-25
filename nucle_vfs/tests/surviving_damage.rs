@@ -436,3 +436,25 @@ fn a_pool_that_is_made_meanwhile_is_not_gone() {
     assert_eq!(opening.join().unwrap(), Ok(1));
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Two files under two spellings of one path, and the damage took one of them.
+/// To delete what is missed is not to delete the other.
+#[test]
+fn a_file_that_was_lost_is_not_taken_for_one_of_another_spelling() {
+    let dir = scratch("spellings");
+    let mut os = NucleOS::open(&dir, 10).unwrap();
+    store(&mut os, &dir, "in//a.txt", b"another file");
+    store(&mut os, &dir, "in/a.txt", b"lost");
+    fs::write(dir.join(STATE_FILE_NAME), b"").unwrap();
+    let mut os = NucleOS::open(&dir, 10).unwrap();
+    assert_eq!(os.files_lost(), ["in/a.txt"]);
+    let found = nucle_vfs::pool_name::to_change(&os, "in/a.txt").unwrap();
+    assert_eq!(found.name, "in/a.txt");
+    os.dna_delete(&found.name).unwrap();
+    os.persist(&dir).unwrap();
+    let mut os = NucleOS::open(&dir, 10).unwrap();
+    assert!(os.files_lost().is_empty() && os.recovery_notice().is_none());
+    assert!(nucle_vfs::pool_name::to_change(&os, "in/a.txt").unwrap_err().contains("'in//a.txt'"));
+    assert_eq!(os.dna_read("in//a.txt").unwrap(), b"another file");
+    let _ = fs::remove_dir_all(&dir);
+}

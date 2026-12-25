@@ -180,7 +180,16 @@ impl Executor {
     /// Execute a single tool call. The stored file it names is the one the pool
     /// has under any spelling of its path, as for the commands.
     fn execute_tool(os: &mut NucleOS, call: &ToolCall, files: &dyn Files) -> ToolResult {
-        let Some(found) = stored_file(os, call) else { return Self::execute_named(os, call, files) };
+        let found = match (call.tool, call.get_arg("filename")) {
+            (ToolName::DeleteFile | ToolName::MigrateFile, Some(name)) => match pool_name::to_change(os, name) {
+                Ok(found) => found,
+                Err(why) => return ToolResult::err(&why),
+            },
+            _ => match stored_file(os, call) {
+                Some(found) => found,
+                None => return Self::execute_named(os, call, files),
+            },
+        };
         let mut call = call.clone();
         call.args.iter_mut().filter(|(name, _)| name.as_str() == "filename").for_each(|(_, value)| value.clone_from(&found.name));
         let mut result = Self::execute_named(os, &call, files);

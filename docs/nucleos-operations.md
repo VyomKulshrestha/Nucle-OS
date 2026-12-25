@@ -241,7 +241,10 @@ does `rename` with the new name, and `.` and `..` are no names. `./docs/a.txt` a
 `nucle agent`. Older releases kept a path as it was typed. Such a file is found by any spelling of its path and keeps
 its name. If a pool has two that differ in the spelling only, a name means the one
 that is called exactly so, else the one in the usual spelling, for every command;
-a note mentions the other, and `rename` tells them apart. Upper and lower case are
+a note mentions the other, and `rename` tells them apart. `delete`, `rename`,
+`migrate` and `extend-fountain` do not choose: if no file is called exactly so and
+two can be meant, or the one that was called so was deleted or renamed, they ask for
+the exact name. Upper and lower case are
 two names on every system. A name has at most 255 bytes, which is what the archive
 header has room for, with the pool's name in front for a file that a program
 stores. `bootstrap export` leaves out a file whose name an older release took and
