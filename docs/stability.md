@@ -69,6 +69,74 @@ program, is logged below and recorded by running the test with
 
 ## Log
 
+- **25 December 2026, NucleOS v0.1.99:** measured numbers. Simulated reads
+  come from a new channel, `molecules-1`, fitted to real pools
+  ([channel.md](channel.md)); the numbers a program's checker works with are
+  the same. What `simulate store`, `nucle simulate`, `benchmark`, `bench`,
+  `pipeline`, `parity`, `store --channel` and the playground give has changed.
+  - Simulated reads are no longer labelled. The pool kept the number of the
+    strand each read is of, and `retrieve` sorted by it, which no sequencer
+    allows. It now sorts reads by primers and contents, with the code of
+    `nucle restore`, says so, and still reads files stored before. What the
+    pool says of its reads is only where it starts; the file's hash decides. A
+    1 KB ternary file from 10 Nanopore reads per strand at 4 parity strands
+    came back 33 times in 60 with labels and 17 without; at 16 parity strands
+    every time both ways.
+  - `nucle benchmark` and `nucle pipeline` plan the parity for the reads when
+    `-r` is not given, and print it. They wrote 4 strands whatever the channel
+    lost.
+  - New warning `E-STORE-UNLIKELY-RECOVERY`: a store may not give its file
+    back as often as it asks for, or 95% of the time if it does not ask. It
+    goes by the file's own size, since a larger file is lost more often: at 10
+    Illumina reads per strand and 4 parity strands about 1 in 5 files of 8 KB
+    is. `check`, `plan` and the editor read the size of a file that lies in
+    the program's folder; otherwise the warning says up to which size one
+    comes back. It names the parity that would do. `nucle run` says it of the
+    file it stores. None of the 33 programs of the 1.0 corpus gets it. Two get
+    `E-STORE-UNSATISFIABLE-RECOVERY`, which they did not before, because
+    strands are lost now: `simulate_store.nsl` and `wet_lab_run.nsl`, which
+    ask for more than 99.5%.
+  - Known: `nucle restore` can say "perhaps another archive" of a single
+    archive that is read often, since several reads can come from one badly
+    made molecule: in 7 of 40 simulated runs at 60 Illumina reads per strand,
+    and in none at 10.
+  - `nucle parity` and `store --channel` take the share of strands without a
+    read from 100,000 draws. They simulated 4,000 strands, which at 10 reads
+    gave anything from 0.6 to 1.2% where it is 0.9%.
+  - A file that is hard to read takes a third of the time it took: reads are
+    compared 64 bases at a time and on every core, with the same clusters as
+    before. `nucle pipeline` says how many files came back so far and how long
+    the rest will take.
+  - `nucle restore` and `dna_read` give back Fountain files of 50 KB and more
+    from pools that lost strands. They were lost, since dozens of their
+    droplets are read once and wrong. From 10 Nanopore reads per strand most
+    still are: 8 of 20 files of 1 KB came back, and none of 10 KB, since a
+    Fountain file cannot use its parity without labels once a droplet is lost.
+  - The saved state has four new fields: the channel, its copies and whether
+    the reads are as sequenced, for each simulated file, and how a read sorted
+    them. A state without them still opens.
+  - Strands are lost. At 10 reads per strand 0.9% of a Twist pool's strands
+    have no read, at 5 reads 2.9%; before, none. A 1 KB ternary file from 4
+    Illumina reads per strand at 4 parity strands, which came back every time,
+    now does 79 times in 100. Without parity, from 10 reads, 59 times.
+  - `--copies` sets the molecules of each strand taken from the tube, 1,000 by
+    default. The output names them, and `nucle benchmark` gives a second row
+    at 10.
+  - `nanopore` has 5.8% errors per base where it had 7%. `--profile
+    nanopore-sup` is new, for super-accurate base calls. A Nanopore pool's
+    rate in NucleScript stays 5%.
+  - Files say which channel they went through; for files stored earlier it is
+    `independent-copies`. They read as before.
+  - Data and parity strands go through one simulation. They used to share
+    their random numbers, so in a HEDGES file a parity strand lost the reads
+    its data strand lost.
+  - The error rate `nucle retrieve` reports is counted from the reads. It was
+    the sequencer's nominal rate, whatever the reads were like.
+  - `nucle shelf-life` and `retain` count the strands that had no molecule to
+    begin with, so a file without parity in 10 copies has no shelf life at
+    99.9%.
+  - The playground compares what it decoded with what was stored before it
+    says "Recovered exactly".
 - **25 December 2026, NucleOS v0.1.99:** headers of formats 1 and 2, written
   up to v0.1.98, are read from noisy reads much more often.
   - Header strands of files with names that are alike differ in as few as 15
