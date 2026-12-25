@@ -176,7 +176,7 @@ impl NucleOS {
         }
         let progress = Progress::new(say);
         let config = FountainConfig::default();
-        let pair = self.primers.assign_next(0).ok_or("the pool has no primer pair to plan with")?;
+        let pair = self.pair_to_plan_with(data, Some(&config))?;
         let codec = FountainCodec::new(config.clone());
         // A file with more droplets starts with those of one with fewer.
         let droplets = |at_least: usize| encode_for_pool(data, &codec, Some(&config), at_least, pair).map(|encoded| encoded.strands);
@@ -258,7 +258,7 @@ impl NucleOS {
     /// pool's channel, and counts how many come back.
     pub fn count_fountain_files(&self, data: &[u8], files: usize) -> Result<FilesCounted, String> {
         let config = FountainConfig::default();
-        let pair = self.primers.assign_next(0).ok_or("the pool has no primer pair to plan with")?;
+        let pair = self.pair_to_plan_with(data, Some(&config))?;
         let droplets = encode_for_pool(data, &FountainCodec::new(config.clone()), Some(&config), 0, pair)?.strands;
         self.count_files(data, &droplets, files, 1.0, &Progress::new(&|_| {}))
     }
@@ -280,7 +280,7 @@ impl NucleOS {
     /// this pool's channel with noise of its own.
     fn files_back(&self, data: &[u8], droplets: &[DnaStrand], runs: Range<usize>) -> Result<usize, String> {
         let config = FountainConfig::default();
-        let pair = self.primers.assign_next(0).ok_or("the pool has no primer pair to plan with")?;
+        let pair = self.pair_to_plan_with(data, Some(&config))?;
         let hash = Sha256::digest(data);
         let entry = FileEntry {
             name: String::new(),

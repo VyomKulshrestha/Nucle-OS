@@ -300,6 +300,90 @@ fn a_primer_pair_does_not_come_back_with_an_older_copy_of_the_state() {
     }
 }
 
+/// The bases of the 86th pair and the 170th leave a small Fountain file too few
+/// droplets. The store failed, and so did every one after it, until a larger file took
+/// the pair.
+#[test]
+fn a_primer_pair_that_does_not_suit_a_file_is_passed_over() {
+    use nucle_vfs::syscall::CodecKind::{Fountain, Ternary};
+    let dir = scratch("passed_over");
+    let small = |i: usize| format!("small file {i}, of some bytes").into_bytes();
+    let large: Vec<u8> = (0..3_000u32).map(|i| (i * i % 251) as u8).collect();
+    let store_as = |os: &mut NucleOS, name: &str, data: &[u8], codec| {
+        os.dna_write_with_codec(name, data, 0, codec).unwrap_or_else(|why| panic!("{name}: {why}"));
+        os.persist(&dir).unwrap();
+        primer(os, name)
+    };
+    let mut os = NucleOS::open(&dir, 10).unwrap();
+    os.skip_primers(85);
+    assert_eq!(store_as(&mut os, "0", &small(0), Fountain), "P0086");
+    assert_eq!((os.primers_used(), store_as(&mut os, "1", &small(1), Fountain).as_str()), (87, "P0087"));
+
+    // Another file is given it, also after the pool was closed: a larger one or one in
+    // another codec. It is given once.
+    let files = |name: &str| fs::read(dir.join(name)).unwrap();
+    let kept = [STATE_FILE_NAME, "state.json.previous", "audit.log", "primers.json"].map(|name| (name, files(name)));
+    let put_back = || kept.iter().for_each(|(name, bytes)| fs::write(dir.join(name), bytes).unwrap());
+    for (data, codec) in [(&large, Fountain), (&small(2), Ternary)] {
+        put_back();
+        let mut os = NucleOS::open(&dir, 10).unwrap();
+        assert_eq!(store_as(&mut os, "2", data, codec), "P0085");
+        assert_eq!(os.dna_read("2").unwrap(), *data);
+        os.dna_delete("2").unwrap();
+        os.persist(&dir).unwrap();
+        for mut os in [os, NucleOS::open(&dir, 10).unwrap()] {
+            os.dna_write_with_codec("3", data, 0, codec).unwrap();
+            assert_eq!(primer(&os, "3"), "P0088");
+        }
+    }
+    // The count beside the state knows it as well, and the log what was given last.
+    for missing in ["", "primers.json", "audit.log"] {
+        put_back();
+        let mut os = NucleOS::open(&dir, 10).unwrap();
+        assert_eq!(store_as(&mut os, "2", &large, Fountain), "P0085");
+        assert_eq!(store_as(&mut os, "3", &large, Fountain), "P0088");
+        // The copy that is opened now has the pair as passed over.
+        fs::write(dir.join(STATE_FILE_NAME), "").unwrap();
+        fs::write(dir.join("state.json.previous"), &kept[0].1).unwrap();
+        let _ = fs::remove_file(dir.join(missing));
+        let mut os = NucleOS::open(&dir, 10).unwrap();
+        assert_eq!(store_as(&mut os, "4", &large, Fountain), "P0089", "without '{missing}'");
+    }
+    // An older count that was put back has pairs in it that were given since.
+    put_back();
+    let mut os = NucleOS::open(&dir, 10).unwrap();
+    store_as(&mut os, "2", &large, Fountain);
+    os.dna_delete("2").unwrap();
+    os.persist(&dir).unwrap();
+    store_as(&mut os, "3", &large, Fountain);
+    fs::write(dir.join("primers.json"), &kept[3].1).unwrap();
+    assert_eq!(store_as(&mut NucleOS::open(&dir, 10).unwrap(), "4", &large, Fountain), "P0089");
+
+    // Every pair of a pool in turn, each once.
+    let mut os = NucleOS::new(10);
+    os.skip_primers(76);
+    let pairs: std::collections::BTreeSet<String> = (0..20)
+        .map(|i| {
+            os.dna_write_with_codec(&i.to_string(), &small(0), 0, Fountain).unwrap();
+            primer(&os, &i.to_string())
+        })
+        .collect();
+    assert!(pairs.len() == 20 && !pairs.contains("P0085"), "{pairs:?}");
+    // A count that cannot be right is none to count on from.
+    let mut os = NucleOS::new(10);
+    os.skip_primers(usize::MAX);
+    assert!(os.dna_write_with_codec("a", &large, 0, Fountain).unwrap_err().contains("primer pairs"));
+    // A plan is made with the first pair, unless that does not suit the file.
+    let mut planned = NucleOS::new(100).with_noise(nucle_synth::noise::SimulationConfig::default());
+    planned.primers.primers.swap(0, 85);
+    planned.try_strands(&small(0), Fountain, 1).unwrap();
+    planned.plan_droplets(&small(0), 0.01, &|_| {}).unwrap();
+    assert!(planned.count_fountain_files(&small(0), 2).unwrap().tried > 0);
+    // What no pair makes good is said at once.
+    assert!(NucleOS::new(10).dna_write_with_codec("empty", b"", 0, Fountain).unwrap_err().contains("empty"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
 fn primer(os: &NucleOS, name: &str) -> String {
     os.catalog.get_by_name(name).unwrap().primer_id.clone()
 }

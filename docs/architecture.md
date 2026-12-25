@@ -2547,9 +2547,17 @@ before the state that uses them. An older copy of the state, a new pool in the
 directory of one whose state is gone, and a copy put back by hand all go on from
 there. The file can be lost or damaged itself, and releases up to v0.1.98 do not
 write it, so the count is also never lower than the number of stores in the
-audit log. After a loss every store the log has since the copy counts as one
+audit log, or than the last pair that it says a store took. After a loss every
+store that the log has since the copy, and no pair of, counts as one
 more pair, too. If both the file and the log are gone, the pairs given out
 since the copy are not known.
+
+The bases of a pair can leave a small Fountain file too few droplets that are within
+the limits: two of the first 200 pairs do. Such a pair is passed over for the next
+one. `primers.json` keeps it, with the size of the file, for a larger file or one in
+another codec. It is taken out before the state is saved that uses it, so what is in
+there has never been given out. If the file is lost, or older than the pool, the pairs
+in it count as given.
 
 ##### After a delete
 

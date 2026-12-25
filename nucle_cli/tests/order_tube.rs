@@ -254,3 +254,19 @@ fn a_sheet_without_its_header_is_refused_as_what_a_tube_holds() {
     let v = json(&order(&dir, &["run4.csv"], "wednesday.fasta", &["--in-tube", "both.fasta"]));
     assert!(v["notes"].to_string().contains("3 primer pairs") && v["notes"].to_string().contains("2 files"), "{}", v["notes"]);
 }
+
+/// A pair that does not suit a file is not on the sheet, and the strands are named after
+/// the one that they carry.
+#[test]
+fn a_file_on_a_sheet_has_the_pair_that_its_strands_carry() {
+    let dir = scratch("passed_over");
+    std::fs::write(dir.join("small.txt"), "small file 0, of some bytes").unwrap();
+    std::fs::write(dir.join("p.nsl"), "pool tube: DnaPool { codec: Fountain, redundancy: 1x, profile: Twist }\nstore \"small.txt\" into tube\n").unwrap();
+    let out = nucle().args(["--json", "hardware", "order", "p.nsl", "--vendor", "twist", "--out", "s.fasta", "--first-primer", "85"]).current_dir(&dir).output().unwrap();
+    let sheet = json(&out);
+    assert_eq!(sheet["primers"][0]["pair"], "P0086", "{sheet}");
+    // The next order goes on after it.
+    let next = json(&order(&dir, &["run.csv"], "next.fasta", &["--in-tube", "s.fasta"]));
+    assert_eq!(next["primers"][0]["pair"], "P0087", "{next}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

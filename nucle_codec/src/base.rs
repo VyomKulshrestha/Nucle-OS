@@ -30,6 +30,11 @@ pub enum DnaError {
     #[error("encoding error: {0}")]
     EncodingError(String),
 
+    /// Too few candidates for a strand were within the limits. Between other
+    /// primers there can be enough.
+    #[error("encoding error: {0}")]
+    TooFewWithinLimits(String),
+
     #[error("decoding error: {0}")]
     DecodingError(String),
 }

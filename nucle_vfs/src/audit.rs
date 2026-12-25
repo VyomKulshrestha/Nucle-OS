@@ -43,6 +43,9 @@ pub struct AuditEvent {
     /// before this was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_as: Option<u64>,
+    /// The number of the primer pair that a stored file took.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair: Option<u32>,
 }
 
 impl AuditEvent {
@@ -58,6 +61,7 @@ impl AuditEvent {
             success,
             detail,
             saved_as: None,
+            pair: None,
         }
     }
 
@@ -257,16 +261,24 @@ pub(crate) fn has_save(events: &[AuditEvent], version: u64) -> bool {
     events.iter().any(|e| e.saved_as.is_some_and(|v| v >= version))
 }
 
-/// The most primer pairs that can have been given out since the pool was
-/// saved as `version`: one for each file or version stored. Some of those can
-/// be in the pool already, and leaving out a pair too many does no harm.
-pub fn pairs_taken_after(events: &[AuditEvent], version: u64) -> usize {
-    pairs_taken(after(events, version))
+/// The stores among `events`: each took a primer pair.
+fn stores(events: &[AuditEvent]) -> impl Iterator<Item = &AuditEvent> {
+    events.iter().filter(|e| e.is_change() && ["write", "extend-fountain"].contains(&e.operation.as_str()))
 }
 
-/// One pair for each file or version that `events` say was stored.
+/// The most primer pairs that can have been given out since the pool was saved as
+/// `version`, besides those that the log names ([`pairs_taken`]): one for each file or
+/// version stored that it has no pair of. Some of those can be in the pool already,
+/// and leaving out a pair too many does no harm.
+pub fn pairs_taken_after(events: &[AuditEvent], version: u64) -> usize {
+    stores(after(events, version)).filter(|e| e.pair.is_none()).count()
+}
+
+/// How many pairs had been given out or passed over by the end of `events`, as far as
+/// they say: one for each file or version that was stored, and all up to the last.
 pub fn pairs_taken(events: &[AuditEvent]) -> usize {
-    events.iter().filter(|e| e.is_change() && ["write", "extend-fountain"].contains(&e.operation.as_str())).count()
+    let last = stores(events).filter_map(|e| e.pair).max().map_or(0, |last| last as usize + 1);
+    stores(events).count().max(last)
 }
 
 /// The files whose newest content the pool does not have, though the log has it as

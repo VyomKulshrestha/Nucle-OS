@@ -1071,7 +1071,7 @@ impl FountainCodec {
         let mut strands = StrandCollection::new(data.len());
         let mut candidates = Candidates::new(&source, self.config.seed);
         let mut seeds = Vec::with_capacity(base);
-        let exhausted = |what: String, attempts: usize| Err(DnaError::EncodingError(format!("{what} after {attempts} attempts")));
+        let exhausted = |what: String, attempts: usize| Err(DnaError::TooFewWithinLimits(format!("{what} after {attempts} attempts")));
 
         // Candidates the codec's own screen refuses in a row, and those
         // `accept` refuses, are counted apart: a primer pair that few

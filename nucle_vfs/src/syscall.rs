@@ -22,7 +22,7 @@ use crate::catalog::Catalog;
 use crate::state::{PersistedState, StateToSave};
 use crate::droplet_plan::PIECE;
 use crate::restore::{PoolReads, StrandReads};
-use nucle_codec::base::{DnaCodec, DnaStrand, StrandCollection};
+use nucle_codec::base::{DnaCodec, DnaError, DnaStrand, StrandCollection};
 use nucle_codec::bootstrap::{codec_id, FileEntry};
 use nucle_codec::fountain::{FountainCodec, FountainConfig};
 use nucle_codec::ternary::{TernaryCodec, TernaryConfig};
@@ -142,15 +142,49 @@ pub(crate) fn encode_for_pool(
     fountain_config: Option<&FountainConfig>,
     at_least: usize,
     pair: &PrimerPair,
-) -> Result<StrandCollection, String> {
+) -> Result<StrandCollection, NotEncoded> {
     match fountain_config {
         Some(config) => {
             FountainCodec::new(config.clone()).encode_between(&pair.forward, &pair.reverse.reverse_complement(), data, at_least, FOUNTAIN_LOSSES_SURVIVED)
         }
         None => codec.encode(data),
     }
-    .map_err(|e| format!("encoding failed: {}", e))
+    .map_err(|e| {
+        let why = format!("encoding failed: {e}");
+        if matches!(e, DnaError::TooFewWithinLimits(_)) { NotEncoded::WithThisPair(why) } else { NotEncoded::AtAll(why) }
+    })
 }
+
+/// Why a file was not encoded.
+#[derive(Debug)]
+pub(crate) enum NotEncoded {
+    /// Its strands do not go with the bases of the primer pair.
+    WithThisPair(String),
+    AtAll(String),
+}
+
+impl From<NotEncoded> for String {
+    fn from(why: NotEncoded) -> Self {
+        match why {
+            NotEncoded::WithThisPair(why) | NotEncoded::AtAll(why) => why,
+        }
+    }
+}
+
+/// A file's data strands, and the primer pair they are for.
+struct Encoded {
+    /// The pair's number.
+    number: usize,
+    pair: PrimerPair,
+    codec: Box<dyn DnaCodec>,
+    strands: Vec<DnaStrand>,
+    /// The numbers of pairs that did not suit the file.
+    passed_over: Vec<usize>,
+}
+
+/// New primer pairs to try for a file. Of 200 pairs two do not suit a small Fountain
+/// file.
+const PAIRS_TRIED: usize = 32;
 
 /// Reads a file's tagged strands back as [`NucleOS::dna_read`] would with
 /// none lost and none damaged, and refuses the write if they do not give
@@ -524,8 +558,12 @@ pub struct NucleOS {
     /// sequencer gives no such number; this is for measuring what sorting
     /// reads by what is in them costs.
     pub labelled_reads: bool,
-    /// Number of primer pairs used so far.
+    /// The number of the next primer pair that no file has been tried with. All before
+    /// it have been given out, but for those in `passed_over`.
     primers_used: usize,
+    /// Pairs that no file has been given, because their bases did not suit the one that
+    /// was to have them, and the size of the largest they did not suit.
+    passed_over: std::collections::BTreeMap<usize, usize>,
     /// The `PersistedState::version` this instance last loaded or wrote --
     /// 0 for an instance that's never touched a pool directory. Used by
     /// `persist()`'s optimistic-concurrency check; irrelevant otherwise.
@@ -592,6 +630,7 @@ impl NucleOS {
             noise_config: SimulationConfig::pristine(),
             labelled_reads: false,
             primers_used: 0,
+            passed_over: std::collections::BTreeMap::new(),
             loaded_version: 0,
             max_nucleotides: None,
             audit: None,
@@ -860,6 +899,7 @@ impl NucleOS {
             }
             let mut os = Self::new(max_files);
             os.primers_used = crate::primers_given::count(pool_dir, &events);
+            os.passed_over = crate::primers_given::passed_over(pool_dir, os.primers_used);
             os.audit = Some(crate::audit::Trail::new(pool_dir));
             os.kept_in = std::path::absolute(pool_dir).ok();
             os.dek = dek;
@@ -908,6 +948,11 @@ impl NucleOS {
         }
         persisted.primers_used = persisted.primers_used.max(crate::primers_given::count(pool_dir, &events));
 
+        let mut passed_over = crate::primers_given::passed_over(pool_dir, persisted.primers_used);
+        for pair in persisted.catalog.versions().filter_map(DnaFile::primer_number) {
+            passed_over.remove(&(pair as usize));
+        }
+
         // A caller may reopen an older pool with a smaller max_files value.
         // Generate enough of the deterministic sequence to resolve every
         // primer that the persisted catalog references, and the next one:
@@ -943,6 +988,7 @@ impl NucleOS {
             noise_config: SimulationConfig::pristine(),
             labelled_reads: false,
             primers_used: persisted.primers_used,
+            passed_over,
             loaded_version: persisted.version,
             max_nucleotides: persisted.max_nucleotides,
             audit: Some(crate::audit::Trail::new(pool_dir)),
@@ -1052,7 +1098,9 @@ impl NucleOS {
     fn record_audit(&mut self, operation: &str, filename: &str, archive_id: Option<String>, success: bool, detail: String) {
         if let Some(trail) = &mut self.audit {
             let changes = success && operation != "read";
-            trail.record(crate::audit::AuditEvent::new(operation, filename, archive_id, success, detail), changes);
+            let is_stored = changes && ["write", "extend-fountain"].contains(&operation);
+            let pair = self.catalog.get_by_name(filename).filter(|_| is_stored).and_then(DnaFile::primer_number);
+            trail.record(crate::audit::AuditEvent { pair, ..crate::audit::AuditEvent::new(operation, filename, archive_id, success, detail) }, changes);
         }
     }
 
@@ -1232,7 +1280,7 @@ impl NucleOS {
         // Before the state, so that no pair in use is ever left uncounted.
         // A count that cannot be right stays out of that file.
         if self.primers_used <= MOST_PRIMER_PAIRS {
-            crate::primers_given::raise(pool_dir, self.primers_used)?;
+            crate::primers_given::raise(pool_dir, self.primers_used, &self.passed_over)?;
         }
         if let (Some(dek), None) = (&self.dek, write_dek) {
             crate::crypto::allow_plain(pool_dir, dek, std::slice::from_ref(&bytes))?;
@@ -1376,7 +1424,7 @@ impl NucleOS {
 
     fn trial(&self, data: &[u8], codec_kind: CodecKind, decoded: usize, decode_reads: bool) -> Result<StrandTrial, String> {
         let fountain_config = (codec_kind == CodecKind::Fountain).then(FountainConfig::default);
-        let pair = self.primers.assign_next(0).ok_or("the pool has no primer pair to plan with")?;
+        let pair = self.pair_to_plan_with(data, fountain_config.as_ref())?;
         let codec = codec_kind.to_boxed(fountain_config.clone(), data.len(), 0, pair);
         let encoded = encode_for_pool(data, codec.as_ref(), fountain_config.as_ref(), 0, pair)?;
         let data_strands = encoded.strands.len();
@@ -1394,86 +1442,85 @@ impl NucleOS {
                 None => Some(strand),
             }
         };
-        let trial = match self.primers.assign_next(0) {
-            Some(pair) if self.simulate_noise && !strands.is_empty() => {
-                let tagged: Vec<DnaStrand> = strands.iter().map(|s| pair.tag_strand(s)).collect();
-                let entry = FileEntry {
-                    name: String::new(),
-                    codec: codec_id(codec.name()),
-                    size: data.len() as u32,
-                    version: 1,
-                    data_strands: strands.len() as u32,
-                    parity_strands: 0,
-                    hash_prefix: [0; 4],
-                    primer: None,
-                    rs_parity: Some(0),
-                };
-                let raw = !self.labelled_reads && self.noise_config.gives_raw_reads();
-                let of = |read: &SynthStrand| [Some(read.source), read.joined_to].into_iter().flatten();
+        let trial = if self.simulate_noise && !strands.is_empty() {
+            let tagged: Vec<DnaStrand> = strands.iter().map(|s| pair.tag_strand(s)).collect();
+            let entry = FileEntry {
+                name: String::new(),
+                codec: codec_id(codec.name()),
+                size: data.len() as u32,
+                version: 1,
+                data_strands: strands.len() as u32,
+                parity_strands: 0,
+                hash_prefix: [0; 4],
+                primer: None,
+                rs_parity: Some(0),
+            };
+            let raw = !self.labelled_reads && self.noise_config.gives_raw_reads();
+            let of = |read: &SynthStrand| [Some(read.source), read.joined_to].into_iter().flatten();
 
-                // A strand whose reads are of no use counts below as one that
-                // did not decode, so here it is only those without one.
-                let unread = share_without_a_read(&self.noise_config, tagged[0].len()).filter(|_| raw).unwrap_or_else(|| {
-                    let samples: Vec<DnaStrand> = tagged.iter().cycle().take(DEFAULT_LOSS_SAMPLES).cloned().collect();
-                    unread_share(&self.noise_config, &samples, |read| pair.untag_strand(read).is_some())
-                });
+            // A strand whose reads are of no use counts below as one that
+            // did not decode, so here it is only those without one.
+            let unread = share_without_a_read(&self.noise_config, tagged[0].len()).filter(|_| raw).unwrap_or_else(|| {
+                let samples: Vec<DnaStrand> = tagged.iter().cycle().take(DEFAULT_LOSS_SAMPLES).cloned().collect();
+                unread_share(&self.noise_config, &samples, |read| pair.untag_strand(read).is_some())
+            });
 
-                // Decode trial: whole noisy copies of the file through the
-                // read path's sorting and per-strand step, each strand
-                // checked against what was written.
-                let expected_rows = (codec_kind == CodecKind::Hedges).then(|| hedges_rows(data, strands.len()));
-                let lengths: Vec<usize> = strands.iter().map(DnaStrand::len).collect();
-                let places = expected_rows.as_ref().map_or_else(|| lengths[0].div_ceil(RS_BASES_PER_SYMBOL), |rows| rows[0].len());
-                let mut trial = StrandTrial { data_strands, unread, places, ..StrandTrial::default() };
-                for run in 0..decoded.div_ceil(strands.len()) {
-                    let mut config = self.noise_config.clone();
-                    config.seed ^= 0xA076_1D64_78BD_642F_u64.wrapping_add(run as u64);
-                    let reads = simulated_reads(&config, raw, &tagged);
-                    let mut had_reads = vec![false; strands.len()];
-                    let mut groups = vec![Vec::new(); strands.len()];
-                    if raw {
-                        // A strand whose reads nothing could place counts as
-                        // one that did not decode.
-                        reads.iter().flat_map(of).for_each(|strand| had_reads[strand] = true);
-                        let reads: Vec<DnaStrand> = reads.into_iter().map(|read| read.sequence).collect();
-                        groups = PoolReads::find(&reads, pair, &entry, fountain_config.as_ref(), true).as_a_read_sorts(strands, decode_reads);
-                    } else {
-                        for read in reads {
-                            if let Some(untagged) = pair.untag_strand(&read.sequence) {
-                                had_reads[read.source] = true;
-                                groups[read.source].push(untagged);
-                            }
-                        }
-                    }
-                    // Of each strand that came back, how many of its
-                    // Reed-Solomon symbols are wrong.
-                    let differing = |got: &[u8], want: &[u8]| got.iter().zip(want).filter(|(got, want)| got != want).count() + got.len().abs_diff(want.len());
-                    let off: Vec<Option<usize>> = match &expected_rows {
-                        Some(rows) => {
-                            let slices: Vec<&[DnaStrand]> = groups.iter().map(Vec::as_slice).collect();
-                            hedges_decode_rows(&hedges_codec(data.len(), 0), &slices).into_iter().zip(rows).map(|(got, want)| got.map(|got| differing(&got, want))).collect()
-                        }
-                        None => vote_groups_of_lengths(&groups, &lengths)
-                            .into_iter()
-                            .zip(strands)
-                            .enumerate()
-                            .map(|(i, (got, want))| {
-                                let symbols = |strand: DnaStrand| Some(pack_bases(held(i, strand)?.bases(), RS_BASES_PER_SYMBOL));
-                                Some(differing(&symbols(got?.sequence)?, &symbols(want.clone())?))
-                            })
-                            .collect(),
-                    };
-                    for (_, off) in had_reads.iter().zip(off).filter(|(had_reads, _)| **had_reads) {
-                        trial.attempts += 1;
-                        match off {
-                            None => trial.undecoded += 1,
-                            Some(off) => trial.count_wrong(off),
+            // Decode trial: whole noisy copies of the file through the
+            // read path's sorting and per-strand step, each strand
+            // checked against what was written.
+            let expected_rows = (codec_kind == CodecKind::Hedges).then(|| hedges_rows(data, strands.len()));
+            let lengths: Vec<usize> = strands.iter().map(DnaStrand::len).collect();
+            let places = expected_rows.as_ref().map_or_else(|| lengths[0].div_ceil(RS_BASES_PER_SYMBOL), |rows| rows[0].len());
+            let mut trial = StrandTrial { data_strands, unread, places, ..StrandTrial::default() };
+            for run in 0..decoded.div_ceil(strands.len()) {
+                let mut config = self.noise_config.clone();
+                config.seed ^= 0xA076_1D64_78BD_642F_u64.wrapping_add(run as u64);
+                let reads = simulated_reads(&config, raw, &tagged);
+                let mut had_reads = vec![false; strands.len()];
+                let mut groups = vec![Vec::new(); strands.len()];
+                if raw {
+                    // A strand whose reads nothing could place counts as
+                    // one that did not decode.
+                    reads.iter().flat_map(of).for_each(|strand| had_reads[strand] = true);
+                    let reads: Vec<DnaStrand> = reads.into_iter().map(|read| read.sequence).collect();
+                    groups = PoolReads::find(&reads, pair, &entry, fountain_config.as_ref(), true).as_a_read_sorts(strands, decode_reads);
+                } else {
+                    for read in reads {
+                        if let Some(untagged) = pair.untag_strand(&read.sequence) {
+                            had_reads[read.source] = true;
+                            groups[read.source].push(untagged);
                         }
                     }
                 }
-                trial
+                // Of each strand that came back, how many of its
+                // Reed-Solomon symbols are wrong.
+                let differing = |got: &[u8], want: &[u8]| got.iter().zip(want).filter(|(got, want)| got != want).count() + got.len().abs_diff(want.len());
+                let off: Vec<Option<usize>> = match &expected_rows {
+                    Some(rows) => {
+                        let slices: Vec<&[DnaStrand]> = groups.iter().map(Vec::as_slice).collect();
+                        hedges_decode_rows(&hedges_codec(data.len(), 0), &slices).into_iter().zip(rows).map(|(got, want)| got.map(|got| differing(&got, want))).collect()
+                    }
+                    None => vote_groups_of_lengths(&groups, &lengths)
+                        .into_iter()
+                        .zip(strands)
+                        .enumerate()
+                        .map(|(i, (got, want))| {
+                            let symbols = |strand: DnaStrand| Some(pack_bases(held(i, strand)?.bases(), RS_BASES_PER_SYMBOL));
+                            Some(differing(&symbols(got?.sequence)?, &symbols(want.clone())?))
+                        })
+                        .collect(),
+                };
+                for (_, off) in had_reads.iter().zip(off).filter(|(had_reads, _)| **had_reads) {
+                    trial.attempts += 1;
+                    match off {
+                        None => trial.undecoded += 1,
+                        Some(off) => trial.count_wrong(off),
+                    }
+                }
             }
-            _ => StrandTrial { data_strands, ..StrandTrial::default() },
+            trial
+        } else {
+            StrandTrial { data_strands, ..StrandTrial::default() }
         };
         Ok(trial)
     }
@@ -1590,16 +1637,6 @@ impl NucleOS {
             format!("the pool's entry for '{filename}' cannot be right: it says version {}, and there is no number after that", u32::MAX)
         })?;
 
-        // Assign a primer pair. The constructor's max_files value is an
-        // initial capacity hint, not a lifetime write limit: versioned writes
-        // and deleted archives still need distinct physical addresses, so the
-        // deterministic library expands before it is exhausted.
-        self.ensure_primer_capacity()?;
-        let primer_pair = self.primers
-            .assign_next(self.primers_used)
-            .ok_or("failed to allocate a primer pair")?
-            .clone();
-
         // ── Layer 1: Codec ── encode binary → DNA strands
         if let Some(screened) = Screened::of(codec_kind) {
             screened.fits(data.len(), redundancy)?;
@@ -1608,17 +1645,17 @@ impl NucleOS {
             Some((config, at_least)) => (Some(config), at_least),
             None => ((codec_kind == CodecKind::Fountain).then(FountainConfig::default), 0),
         };
-        let codec = codec_kind.to_boxed(fountain_config.clone(), data.len(), redundancy, &primer_pair);
-        let encoded = encode_for_pool(data, codec.as_ref(), fountain_config.as_ref(), at_least, &primer_pair)?;
+        let encoded = self.encode_under_a_pair(data, codec_kind, redundancy, fountain_config.as_ref(), at_least)?;
+        let Encoded { number, pair: primer_pair, codec, strands: data_strands, passed_over } = encoded;
 
-        let data_strand_count = encoded.strands.len();
+        let data_strand_count = data_strands.len();
 
         // ── Layer 3: ECC ── compute RS parity strands
         let mut parity_strands: Vec<DnaStrand> = Vec::new();
         if redundancy > 0 && codec_kind == CodecKind::Hedges {
             parity_strands = hedges_parity_strands(data, data_strand_count, redundancy)?;
         } else if let Some(screened) = Screened::of(codec_kind).filter(|_| redundancy > 0) {
-            parity_strands = screened.parity_strands(data, &encoded.strands, redundancy, &primer_pair)?;
+            parity_strands = screened.parity_strands(data, &data_strands, redundancy, &primer_pair)?;
         } else if redundancy > 0 {
             let rs = ReedSolomon::new(RsConfig::new(redundancy));
 
@@ -1630,7 +1667,7 @@ impl NucleOS {
             // out of noisy reads wrong: on the measured low-fidelity array
             // channel, 55% of 648 nt parity strands for 162 nt ternary
             // strands survived consensus.
-            let strand_bytes: Vec<Vec<u8>> = encoded.strands.iter()
+            let strand_bytes: Vec<Vec<u8>> = data_strands.iter()
                 .map(|s| pack_bases(s.bases(), RS_BASES_PER_SYMBOL))
                 .collect();
 
@@ -1646,7 +1683,7 @@ impl NucleOS {
 
         // ── Layer 4: Index ── tag each strand with primer pair. The untagged
         // ones go as they are tagged: a large file has no room for both.
-        let tagged_data: Vec<DnaStrand> = encoded.strands.into_iter()
+        let tagged_data: Vec<DnaStrand> = data_strands.into_iter()
             .map(|s| primer_pair.tag_strand(&s))
             .collect();
         check_strands_hold(data, &tagged_data, &primer_pair, codec.as_ref())?;
@@ -1811,7 +1848,12 @@ impl NucleOS {
             primer_id: primer_pair.id.clone(),
             strand_count: total_strands,
         });
-        self.primers_used += 1;
+        for pair in passed_over {
+            let size = self.passed_over.entry(pair).or_default();
+            *size = data.len().max(*size);
+        }
+        self.passed_over.remove(&number);
+        self.primers_used = self.primers_used.max(number + 1);
 
         Ok(WriteResult {
             file_id,
@@ -1827,19 +1869,58 @@ impl NucleOS {
         })
     }
 
+    /// Encodes a file under a primer pair of its own. The bases of a pair can leave
+    /// too few strands that are within the limits for a small Fountain file: that pair is
+    /// passed over for the next, and is there for a file that it does suit. A larger
+    /// file than the last it did not suit, or one in another codec, is tried with it.
+    ///
+    /// The constructor's `max_files` is an initial capacity hint, not a lifetime write
+    /// limit: versioned writes and deleted archives still need distinct physical
+    /// addresses, so the deterministic library expands before it is exhausted.
+    fn encode_under_a_pair(&mut self, data: &[u8], codec_kind: CodecKind, redundancy: usize, fountain_config: Option<&FountainConfig>, at_least: usize) -> Result<Encoded, String> {
+        let again = self.passed_over.iter().filter(|(_, size)| fountain_config.is_none() || data.len() > **size).map(|(pair, _)| *pair);
+        let pairs: Vec<usize> = again.chain(self.primers_used..=self.primers_used.saturating_add(PAIRS_TRIED - 1)).collect();
+        let (mut passed_over, mut last) = (Vec::new(), String::new());
+        for number in pairs {
+            self.ensure_primer_capacity(number)?;
+            let pair = self.primers.assign_next(number).ok_or("failed to allocate a primer pair")?.clone();
+            let codec = codec_kind.to_boxed(fountain_config.cloned(), data.len(), redundancy, &pair);
+            match encode_for_pool(data, codec.as_ref(), fountain_config, at_least, &pair) {
+                Ok(encoded) => return Ok(Encoded { number, pair, codec, strands: encoded.strands, passed_over }),
+                Err(NotEncoded::WithThisPair(why)) => {
+                    passed_over.push(number);
+                    last = why;
+                }
+                Err(NotEncoded::AtAll(why)) => return Err(why),
+            }
+        }
+        Err(format!("{last}, and so with each of {} primer pairs", passed_over.len()))
+    }
+
+    /// The primer pair that a store of `data` is planned with. Of the larger files every
+    /// pair suits every one, and to choose their droplets twice takes long.
+    pub(crate) fn pair_to_plan_with(&self, data: &[u8], fountain_config: Option<&FountainConfig>) -> Result<&PrimerPair, String> {
+        const SMALL: usize = 1_024;
+        let suits = |pair: &&PrimerPair| match fountain_config.filter(|_| data.len() <= SMALL) {
+            Some(config) => !matches!(encode_for_pool(data, &FountainCodec::new(config.clone()), Some(config), 0, pair), Err(NotEncoded::WithThisPair(_))),
+            None => true,
+        };
+        self.primers.primers.iter().find(suits).ok_or_else(|| "the pool has no primer pair to plan with".to_string())
+    }
+
     /// Expand the deterministic primer sequence without changing any
     /// previously assigned address: the library goes on from where it
     /// stopped. The search engine receives the same expanded library so
     /// physical-address resolution remains consistent across both subsystems.
-    fn ensure_primer_capacity(&mut self) -> Result<(), String> {
-        if self.primers_used < self.primers.len() {
+    fn ensure_primer_capacity(&mut self, number: usize) -> Result<(), String> {
+        if number < self.primers.len() {
             return Ok(());
         }
-        if self.primers_used >= MOST_PRIMER_PAIRS {
+        if number >= MOST_PRIMER_PAIRS {
             return Err(format!(
                 "the pool has given out {} primer pairs, and there are {MOST_PRIMER_PAIRS} for one, so nothing more can be written to it, a new version included. \
                  Store in a new pool, another directory given with `--pool-dir`. The files in this one can still be read: `nucle retrieve` gets one out to store it there",
-                self.primers_used
+                number
             ));
         }
 
@@ -1847,13 +1928,13 @@ impl NucleOS {
             .primers
             .len()
             .saturating_mul(2)
-            .max(self.primers_used.saturating_add(1))
+            .max(number.saturating_add(1))
             .clamp(MIN_PRIMER_CAPACITY, MOST_PRIMER_PAIRS);
         self.primers.grow(target);
-        if self.primers.len() <= self.primers_used {
+        if self.primers.len() <= number {
             return Err(format!(
                 "primer address space exhausted after {} assignments",
-                self.primers_used
+                number
             ));
         }
 

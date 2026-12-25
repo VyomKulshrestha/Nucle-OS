@@ -302,7 +302,8 @@ new encoded version, preserving every earlier version.
 Primer allocation is a lifetime address counter, not a file-count ceiling.
 The deterministic library expands when full and regenerates enough addresses
 to open an existing pool even if the caller supplies a smaller capacity hint.
-Refused writes do not consume an address.
+Refused writes do not consume an address. A pair that does not suit a small Fountain
+file is passed over, and is there for a later file that it does suit.
 
 ## Capacity, integrity, encryption, and observability
 

@@ -527,9 +527,17 @@ fn strands_of(files: &[StoredFile], first: usize, tube: &Tube, fine: &dyn Fn(&Dn
         flanks: None,
     };
     let labels = labels(files);
-    for ((file, label), pair) in files.iter().zip(labels).zip(first..) {
+    for (file, label) in files.iter().zip(labels) {
         let lost = || format!("'{}' did not reach the sheet", file.name);
         let stored = os.catalog.get_by_name(&file.name).ok_or_else(lost)?;
+        // One that did not suit a file was passed over.
+        let pair = stored.primer_number().ok_or_else(lost)? as usize;
+        if let Some(holder) = tube.holder_of_pair(pair) {
+            return Err(format!("'{}' needs primer pair P{pair:04}, because one before it does not suit the file, and that is taken by {holder}. Order from pair {} on with --first-primer", file.name, tube.first_free()));
+        }
+        if pair >= PAIRS_KNOWN {
+            return Err(format!("'{}' would get primer pair {pair}, and {} is the last that can be found on a sheet again", file.name, PAIRS_KNOWN - 1));
+        }
         let start = sheet.oligos.len();
         for entry in os.pool.get_file_strands(&stored.file_id) {
             let kind = if entry.is_parity { "p" } else { "d" };
