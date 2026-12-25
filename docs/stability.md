@@ -69,6 +69,46 @@ program, is logged below and recorded by running the test with
 
 ## Log
 
+- **25 December 2026, NucleOS v0.1.99:** `restore` of text that repeats
+  itself.
+  - **Run-time fix:** `nucle restore` rebuilds text, logs, tables and source
+    code that were stored with `--codec yin-yang`. Yin-Yang writes a line that
+    comes again as the same bases, so the strands of such a file differ in
+    their number alone, and `restore` sorted them by likeness first: of 31
+    kinds of content 24 did not come back from their own clean export. Random
+    bytes did, which is what the tests had. The exports were complete, and can
+    be restored now. Releases up to v0.1.98 restore no Yin-Yang file.
+- **25 December 2026, NucleOS v0.1.99:** files that another program has
+  written, damage after damage, and small Fountain files.
+  - **Run-time fix:** a pool's state, its primer count, its key or a block
+    image that another program has written anew is held to its checksum: with
+    other line ends or blanks, its fields in another order, or characters and
+    numbers written in another way, as `jq`, Python's `json`, JavaScript and
+    PowerShell do. If the values are what was saved, it is opened without a
+    word; if not, it counts as damaged. Such a file was taken for one from
+    before there were checksums and opened without a word, with a damaged
+    strand in it too.
+  - **Run-time fix:** a damaged file that a save keeps never takes the name of
+    an earlier one: after `state.json.damaged` comes `state.json.damaged.2`,
+    and so on. The second replaced the first, with what was only in that. The
+    warning, `delete`, `encrypt-pool` and `decrypt-pool` name each. Block
+    images do the same.
+  - **Run-time fix:** a store of a small Fountain file, up to about 115 bytes,
+    no longer fails for the primer pair it would get ("constraint screening
+    produced only 1/9 droplets"), nor do those after it. A pair that does not
+    suit the file is passed over, and a larger file or one in another codec
+    gets it later. So a file's pair can be lower than that of the file before
+    it. A sheet of `nucle hardware order` names the pair that the strands
+    carry.
+  - `nucle decode` of a strand list without checksums, as earlier releases
+    wrote them, says "Decoded, not checked: this list has no checksum" where
+    it said "✓ Decoded". The exit code is still 0, and `--json` has
+    `"verified": false`, as before.
+  - For programs that use the library: `nucle_durable::as_saved`,
+    `load_rewritten`, `damaged_paths`, `next_damaged_path`, `unfinished` and
+    `finish_damaged`; `leftovers` gives what is there, and `damaged_path` is
+    gone. `DnaError` has the variant `TooFewWithinLimits`, `AuditEvent` a
+    field `pair`.
 - **25 December 2026, NucleOS v0.1.99:** plans for Fountain files.
   - **Run-time fix:** `nucle parity -c fountain`, and `store` and
     `migrate --codec fountain --channel`, planned Reed-Solomon parity for a
