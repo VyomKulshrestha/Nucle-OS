@@ -738,7 +738,7 @@ impl NucleOS {
             .map(|path| format!("'{}'", path.display()))
             .collect();
         if !plain.is_empty() {
-            os.notice(format!("The pool is encrypted, and of its files these are not encrypted: {}. The next save sees to that.", plain.join(", ")));
+            os.notice(format!("The pool is encrypted, and of its files these are not encrypted: {}. The next save encrypts them.", plain.join(", ")));
         }
         // A copy that did not open the state itself may be of an earlier key.
         let put_back = if state_opened { crate::crypto::keep_two_keys(pool_dir, problem.is_some(), lock_held) } else { Err("it did not open the pool's state".into()) };
@@ -1215,12 +1215,12 @@ impl NucleOS {
             _ => nucle_durable::write_atomic(&nucle_durable::previous_path(&state_path), &bytes).map_err(failed),
         };
         let beside = copied.and_then(|()| match (previous, write_dek) {
-            (Previous::Rewrite, _) => remove_all(&nucle_durable::leftovers(&state_path)),
+            (Previous::Rewrite, _) => remove_all(&nucle_durable::leftovers(&state_path)[..2]).and_then(|()| crate::crypto::rewrite_the_damaged(&state_path, self.dek.as_ref(), write_dek)),
             (_, None) => {
                 crate::crypto::forget_the_copy(pool_dir);
                 Ok(())
             }
-            (_, Some(_)) => crate::crypto::encrypt_what_is_beside(&state_path, &bytes),
+            (_, Some(dek)) => crate::crypto::encrypt_what_is_beside(&state_path, &bytes, dek),
         });
         if previous == Previous::WithoutDeleted {
             // What a save that was cut off had written. Not the damaged state.

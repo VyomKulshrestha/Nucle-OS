@@ -206,7 +206,9 @@ fn encrypting_a_pool_clears_every_plain_leftover() {
             let path = entry.unwrap().path();
             let leaks = fs::read(&path).unwrap().windows(8).any(|w| w == b"kept.txt");
             assert!(!leaks || path.ends_with("audit.log"), "{} holds a file name", path.display());
+            assert!(path.extension().is_none_or(|extension| extension != "tmp"), "{} is left", path.display());
         }
+        assert!(dir.join("state.json.damaged").exists(), "what can be all that is left of a file was removed");
         let _ = fs::remove_dir_all(&dir);
     }
 }

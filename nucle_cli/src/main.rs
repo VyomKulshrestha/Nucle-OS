@@ -1740,10 +1740,19 @@ fn cmd_encrypt_pool(pool: &PoolAt, finish: bool, json: bool) {
             Ok(os.catalog.len())
         })
     };
+    note_damaged_state(pool.dir, "It is encrypted with the pool's key now, and `nucle decrypt-pool` gives it back as it was");
     if json {
         failure::print_line(serde_json::json!({"status": "encrypted", "files": files}));
     } else {
         println!("✓ Pool at '{}' is now encrypted at rest, with {files} file(s) in it.", pool.dir.display());
+    }
+}
+
+/// Says that a damaged state of the pool is still there, and in which form.
+fn note_damaged_state(pool_dir: &std::path::Path, form: &str) {
+    let kept = nucle_durable::damaged_path(&pool_dir.join(nucle_vfs::syscall::STATE_FILE_NAME));
+    if kept.exists() {
+        eprintln!("Note: '{}', a damaged state of the pool, is kept, since it can be all that is left of a file. {form}. Remove it if you do not need it.", kept.display());
     }
 }
 
@@ -1753,6 +1762,7 @@ fn cmd_decrypt_pool(pool: &PoolAt, json: bool) {
     }
 
     change_what_is_there(pool, "Failed to decrypt pool", "it was not decrypted", |os| os.disable_encryption(pool.dir));
+    note_damaged_state(pool.dir, "It is in plain text again, unless it was damaged when it was encrypted");
     if json {
         failure::print_line(serde_json::json!({"status": "decrypted"}));
     } else {

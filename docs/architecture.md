@@ -2446,7 +2446,9 @@ and the warning says that by the audit log no file is missing.
 ##### The key and its copy
 
 Turning encryption on or off rewrites the previous copy as well and removes
-damaged and unfinished files, so that no plain text stays behind; if one cannot
+unfinished files. `state.json.damaged` is encrypted or decrypted with the rest and
+stays, since it can be all that is left of a file; it used to be removed without a
+word. So no plain text stays behind; if a file cannot
 be cleared, `encrypt-pool` fails and names it. The key never changes and is
 kept twice, as `key.json` and `key.json.previous`. A `key.json` that is missing
 or damaged is put back from the copy, with a warning, once the copy has opened

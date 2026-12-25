@@ -254,7 +254,8 @@ A deleted file's strands are in none of the pool's files afterwards: the state
 from before, which is kept as `state.json.previous` after any other command, is
 replaced by the new one too, so there is no way back. If a damaged state was kept
 as `state.json.damaged`, it stays, since it can be all that is left of other
-files, and `delete` names it. The audit log keeps the name.
+files, and `delete` names it. So do `encrypt-pool` and `decrypt-pool`, which encrypt
+and decrypt it with the pool. The audit log keeps the name.
 
 Rename is metadata-only and moves the complete version chain; archive IDs,
 primers, and DNA strands do not change. Rename refuses collisions. Delete

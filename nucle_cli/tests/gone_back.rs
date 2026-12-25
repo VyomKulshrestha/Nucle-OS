@@ -342,3 +342,35 @@ fn what_an_older_log_says_is_lost_stays_so_after_a_change() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&other);
 }
+
+/// The warning says that the damaged state is kept. `encrypt-pool` removed it,
+/// and it can be all that is left of a file.
+#[test]
+fn a_damaged_state_is_kept_when_the_pool_is_encrypted() {
+    let dir = scratch("kept");
+    let kept = dir.join("p").join("state.json.damaged");
+    let state = dir.join("p").join("state.json");
+    let key = &["--pool-dir", "p", "--pool-key", "k"][..];
+    for name in ["one-file.txt", "another-file.txt"] {
+        store_as(&dir, name, name);
+    }
+    let damaged = damage(&state);
+    let is_plain = || std::fs::read(&kept).unwrap().windows(12).any(|w| w == b"another-file");
+    for first in [true, false] {
+        let (ok, _, said) = nucle(&dir, &[key, &["encrypt-pool"]].concat());
+        assert!(ok && said.contains("state.json.damaged") && said.contains("encrypted"), "{first}: {said}");
+        assert!(kept.exists() && !is_plain(), "{first}");
+        // No save of the encrypted pool takes it away, and one that finds it in
+        // plain text, as a release before this one left it, encrypts it.
+        std::fs::write(&kept, &damaged).unwrap();
+        let (_, _, said) = nucle(&dir, &[key, &["list"]].concat());
+        assert!(said.contains("state.json.damaged") && said.contains("encrypts"), "{first}: {said}");
+        done(&dir, &[key, &["capacity", "9000000"]].concat());
+        assert!(!is_plain(), "{first}");
+        assert!(nucle(&dir, &[key, &["list"]].concat()).2.lines().all(|line| !line.contains("not encrypted")));
+        let (ok, _, said) = nucle(&dir, &[key, &["decrypt-pool"]].concat());
+        assert!(ok && said.contains("state.json.damaged") && said.contains("kept"), "{first}: {said}");
+        assert!(std::fs::read(&kept).unwrap() == damaged, "{first}: it is not what it was");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

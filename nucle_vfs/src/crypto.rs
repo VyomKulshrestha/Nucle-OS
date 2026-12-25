@@ -140,19 +140,46 @@ pub fn key_is_gone(pool_dir: &Path) -> Option<String> {
 
 /// Leaves nothing in plain text beside the state of a pool that was encrypted
 /// and saved as `saved`: a copy of the save before it is replaced by that one,
-/// and what is left of damaged files and interrupted saves is removed.
-pub(crate) fn encrypt_what_is_beside(state: &Path, saved: &[u8]) -> Result<(), String> {
+/// what is left of interrupted saves is removed, and a damaged state is encrypted.
+pub(crate) fn encrypt_what_is_beside(state: &Path, saved: &[u8], dek: &Dek) -> Result<(), String> {
     let previous = nucle_durable::previous_path(state);
     let left = |path: &Path, e: std::io::Error| format!("'{}' still holds plain text and could not be cleared: {e}", path.display());
     if is_plain_file(&previous) {
         nucle_durable::write_atomic(&previous, saved).map_err(|e| left(&previous, e))?;
     }
-    for path in nucle_durable::leftovers(state) {
-        if is_plain_file(&path) {
-            std::fs::remove_file(&path).map_err(|e| left(&path, e))?;
-        }
+    let leftovers = nucle_durable::leftovers(state);
+    let (unfinished, damaged) = leftovers.split_at(2);
+    for path in unfinished.iter().filter(|path| is_plain_file(path)) {
+        std::fs::remove_file(path).map_err(|e| left(path, e))?;
+    }
+    if damaged.iter().any(|path| is_plain_file(path)) {
+        rewrite_the_damaged(state, Some(dek), Some(dek))?;
     }
     Ok(())
+}
+
+/// Puts a damaged state that a save has kept into the form that the pool has now,
+/// encrypted with `new` or in plain text, from that under `old`. It can be all that
+/// is left of a file, so it is not removed. One that does not decrypt is damaged
+/// as it was encrypted, and stays what it is.
+pub(crate) fn rewrite_the_damaged(state: &Path, old: Option<&Dek>, new: Option<&Dek>) -> Result<(), String> {
+    let [_, _, unfinished, kept] = nucle_durable::leftovers(state);
+    let failed = |e: std::io::Error| format!("'{}', a damaged state that was kept, could not be rewritten: {e}", kept.display());
+    // A save that was cut off had not given it its name yet.
+    if unfinished.is_file() {
+        std::fs::rename(&unfinished, &kept).map_err(failed)?;
+    }
+    let raw = match std::fs::read(&kept) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        raw => raw.map_err(failed)?,
+    };
+    let opened = old.and_then(|dek| decrypt_bytes(dek, &raw).ok());
+    let bytes = match (new, opened) {
+        (Some(dek), None) => encrypt_bytes(dek, &raw)?,
+        (None, Some(plain)) => plain,
+        _ => return Ok(()),
+    };
+    nucle_durable::write_atomic(&kept, &bytes).map_err(failed)
 }
 
 fn derive_wrapping_key(passphrase: &str, salt: &[u8]) -> Result<Key, String> {
