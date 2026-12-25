@@ -69,6 +69,17 @@ program, is logged below and recorded by running the test with
 
 ## Log
 
+- **25 December 2026, NucleOS v0.1.99:** less parity for the same safety.
+  - `nucle parity`, `store --channel`, `benchmark`, `pipeline` and the warning
+    of a store reckon with what the decoder needs: one parity strand for a
+    strand that is wrong all along, and one more for all of them, where they
+    took two for each. The plan for 1 KB in ternary from 10 nanopore reads per
+    strand was 46 parity strands and is 20. At the planned parity none of
+    12,000 files was lost in four cases, where at most 1 in 1,000 may be.
+  - **Run-time fix:** a file is read back in which some strands are wrong all
+    along and two others have an error in the same place. Of 700 files of 1 KB
+    from 10 nanopore reads one was lost so at 16 parity strands, though 12
+    were enough for the others.
 - **25 December 2026, NucleOS v0.1.99:** what is said after damage, orders
   whose state is not known, and requests without end.
   - **Run-time fix:** a block-device image or a pool whose file is damaged is
