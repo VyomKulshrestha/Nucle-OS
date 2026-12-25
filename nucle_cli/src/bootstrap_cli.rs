@@ -109,7 +109,11 @@ pub fn cmd_export(out: &str, force: bool, all_versions: bool, pool_dir: &Path, p
     let lost = os.files_lost();
     if !lost.is_empty() {
         let named: Vec<String> = lost.iter().map(|name| format!("'{name}'")).collect();
-        let why = format!("not in the export, because the pool lost it with a damaged state, though the audit log has it as stored: {}. Store it again, or delete it", named.join(", "));
+        let why = format!(
+            "not in the export, though the audit log has it as stored and not deleted: {}. It was lost with a damaged state of the pool, unless its deletion could not be logged. Store it \
+             again, or delete it",
+            named.join(", ")
+        );
         eprintln!("Missing: {why}.");
         wrong.push(why);
     }

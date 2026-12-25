@@ -1216,7 +1216,7 @@ fn try_change_pool_if<T>(pool: &PoolAt, failed: &str, nothing: &str, change: imp
     };
     let why = match nucle_vfs::update::update_if(*pool, change) {
         Ok(done) => {
-            if let Some(notice) = done.recovery_notice {
+            if let Some(notice) = [done.recovery_notice, done.not_logged].into_iter().flatten().reduce(|a, b| format!("{a} {b}")) {
                 failure::warn(&notice);
             }
             if pool.passphrase.is_some() && !done.encrypted {
@@ -1326,7 +1326,7 @@ fn older(os: &NucleOS, name: &str) -> Option<String> {
         if os.catalog.contains_name(name) {
             format!("'{name}' is older than what was stored last under that name, or can be: that was lost with a damaged state of the pool. To settle it, store it again")
         } else {
-            "it can have been stored, and was then lost with a damaged state of the pool".to_string()
+            "it can have been stored by the audit log, and was then lost with a damaged state of the pool, unless its deletion could not be logged".to_string()
         }
     })
 }
@@ -1501,7 +1501,7 @@ fn cmd_delete(name: &str, confirm: bool, pool: &PoolAt, json: bool) {
     if json {
         failure::print(&result);
     } else if result.versions_removed == 0 {
-        println!("✓ '{}' was lost with a damaged state of the pool before, and is not missed any more", result.filename);
+        println!("✓ Nothing was left of '{}', and now it counts as deleted", result.filename);
     } else {
         println!(
             "✓ Deleted '{}' ({} strands across {} version(s))",

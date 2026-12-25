@@ -42,6 +42,8 @@ pub struct Updated<T> {
     pub value: T,
     /// See [`NucleOS::recovery_notice`].
     pub recovery_notice: Option<String>,
+    /// See [`NucleOS::not_logged`].
+    pub not_logged: Option<String>,
     /// See [`NucleOS::may_hold_deleted`].
     pub may_hold_deleted: Vec<std::path::PathBuf>,
     /// Whether the pool was encrypted before the change.
@@ -108,7 +110,7 @@ fn apply<T>(at: PoolAt, seen: Option<&BTreeMap<String, Vec<String>>>, change: im
         UpdateError::Refused(e)
     })?;
     if !changed {
-        return Ok(Updated { value, recovery_notice, may_hold_deleted: Vec::new(), encrypted });
+        return Ok(Updated { value, recovery_notice, not_logged: None, may_hold_deleted: Vec::new(), encrypted });
     }
     if let Some(seen) = seen {
         let after = os.catalog.ids();
@@ -119,5 +121,5 @@ fn apply<T>(at: PoolAt, seen: Option<&BTreeMap<String, Vec<String>>>, change: im
         }
     }
     os.persist(at.dir).map_err(UpdateError::NotSaved)?;
-    Ok(Updated { value, recovery_notice, may_hold_deleted: os.may_hold_deleted().to_vec(), encrypted })
+    Ok(Updated { value, recovery_notice, not_logged: os.not_logged().map(str::to_string), may_hold_deleted: os.may_hold_deleted().to_vec(), encrypted })
 }

@@ -45,7 +45,7 @@ pub struct PoolMetrics {
     /// Files that are older than what was stored last under their names, or can be.
     #[serde(default)]
     pub files_older: usize,
-    /// Files that were lost with a damaged state.
+    /// See [`NucleOS::files_lost`](crate::syscall::NucleOS::files_lost).
     #[serde(default)]
     pub files_lost: usize,
     pub max_nucleotides: Option<usize>,
@@ -115,7 +115,7 @@ impl PoolMetrics {
             if self.state_damaged { 1.0 } else { 0.0 },
         );
         push_gauge(&mut out, "nucleos_pool_files_older", "Files that are older than what was stored last under their names, or can be, since a damaged state.", self.files_older as f64);
-        push_gauge(&mut out, "nucleos_pool_files_lost", "Files that were lost with a damaged state, and neither stored again nor deleted since.", self.files_lost as f64);
+        push_gauge(&mut out, "nucleos_pool_files_lost", "Files that the audit log has as stored and not deleted, and that are not there.", self.files_lost as f64);
 
         if let Some(max) = self.max_nucleotides {
             push_gauge(&mut out, "nucleos_pool_capacity_max_nucleotides", "Configured capacity limit in nucleotides, if one is set.", max as f64);

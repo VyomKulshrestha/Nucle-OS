@@ -550,6 +550,8 @@ pub struct NucleOS {
     older: Older,
     /// See [`Self::state_is_damaged`].
     state_is_damaged: bool,
+    /// See [`Self::not_logged`].
+    not_logged: Option<String>,
     /// Names that files of the pool had by the audit log, or in this instance.
     names_before: std::collections::HashSet<String>,
     /// Whether the pool's lock is held for as long as this instance lives
@@ -597,6 +599,7 @@ impl NucleOS {
             recovery_notice: None,
             older: Older::These(Vec::new()),
             state_is_damaged: false,
+            not_logged: None,
             names_before: std::collections::HashSet::new(),
             lock_held: false,
             reads: Vec::new(),
@@ -777,7 +780,8 @@ impl NucleOS {
     }
 
     /// Files that the audit log has as stored and neither replaced nor deleted, and
-    /// that the pool has nothing of: they were lost with a damaged state.
+    /// that the pool has nothing of: they were lost with a damaged state, or their
+    /// deletion could not be logged.
     pub fn files_lost(&self) -> Vec<&str> {
         match &self.older {
             Older::These(names) => names.iter().map(String::as_str).filter(|name| !self.catalog.contains_name(name)).collect(),
@@ -807,6 +811,12 @@ impl NucleOS {
         let names: std::collections::BTreeSet<&String> = missed.iter().collect();
         let entries: Vec<_> = names.into_iter().map(|name| crate::audit::missed(&events, name, version)).collect();
         let _ = crate::audit::append_all(pool_dir, &entries);
+    }
+
+    /// What to say if the audit log could not be written, and lacks what the last
+    /// saves changed. The pool has it.
+    pub fn not_logged(&self) -> Option<&str> {
+        self.not_logged.as_deref()
     }
 
     /// After a write or a delete nothing newer is missing under a name.
@@ -878,8 +888,14 @@ impl NucleOS {
             (!gone.is_empty()).then(|| format!("what was stored as {} is not there any more", named(&gone))),
         ];
         let lost_before = what.into_iter().flatten().reduce(|a, b| format!("{a}, and {b}")).map(|what| {
-            let or = if crate::audit::has_save(&events, persisted.version) { "" } else { ", unless a command that was cut off before it could log it deleted it" };
-            format!("The pool was damaged once and goes on from an older copy of it: by the audit log {what}{or}. To settle it, store it again or delete it")
+            // A file that is there is older only if something newer was lost.
+            let was_damaged = !still_there.is_empty() || gone.iter().any(|name| crate::audit::is_missed(&events, name));
+            let settle = "To settle it, store it again or delete it";
+            if was_damaged {
+                format!("The pool was damaged once and goes on from an older copy of it: by the audit log {what}. {settle}")
+            } else {
+                format!("By the audit log {what}. A damaged state took it, or it was deleted by a command that could not log that or was cut off before it did. {settle}")
+            }
         });
         if let Older::These(names) = &mut older {
             names.extend(if state_is_damaged { lost_by(&events, u64::MAX) } else { before });
@@ -933,6 +949,7 @@ impl NucleOS {
             recovery_notice,
             older,
             state_is_damaged,
+            not_logged: None,
             names_before: events.into_iter().filter(|event| event.is_change()).map(|event| event.filename).collect(),
             lock_held,
             reads: Vec::new(),
@@ -1123,7 +1140,9 @@ impl NucleOS {
                     let saved = self.save_state(pool_dir, write_dek, previous)?;
                     // No one else gets the lock before the log has it, so whoever
                     // does can go by the log (`log_of_save`).
-                    self.audit.iter_mut().for_each(|trail| trail.saved(saved.0));
+                    if let Some(said) = self.audit.as_mut().and_then(|trail| trail.saved(saved.0)) {
+                        self.not_logged = Some(said);
+                    }
                     if self.state_is_damaged {
                         self.log_what_is_missed(pool_dir, saved.0);
                     }

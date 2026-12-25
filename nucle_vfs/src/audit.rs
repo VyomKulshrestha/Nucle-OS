@@ -95,19 +95,37 @@ impl Trail {
     pub fn record(&mut self, event: AuditEvent, changes: bool) {
         self.waiting.push(Waiting { event, changes });
         if !self.waiting.iter().any(|w| w.changes) {
-            self.write(|event, _| event);
+            let _ = self.write(|event, _| event);
         }
     }
 
-    /// Everything waiting is in the pool state of this version.
-    pub fn saved(&mut self, version: u64) {
-        self.write(|event, changes| AuditEvent { saved_as: changes.then_some(version), ..event });
+    /// Everything waiting is in the pool state of this version. If a change among it
+    /// cannot be logged, this gives what to say of that: the log is what later
+    /// commands go by when they look for files that were lost.
+    pub fn saved(&mut self, version: u64) -> Option<String> {
+        let changes: Vec<AuditEvent> = self.waiting.iter().filter(|w| w.changes).map(|w| w.event.clone()).collect();
+        let why = self.write(|event, changes| AuditEvent { saved_as: changes.then_some(version), ..event }).err()?;
+        if changes.is_empty() {
+            return None;
+        }
+        let mut said = format!("The audit log could not be written: {why}. What this command did is saved, and the log does not have it.");
+        for event in &changes {
+            let name = &event.filename;
+            let argument = if name.contains(char::is_whitespace) { format!("\"{name}\"") } else { name.clone() };
+            let will_say = format!("ater commands will say that '{name}' is not there any more, as if it had been lost. Once the log can be written again, `nucle delete {argument} --confirm` settles that.");
+            match (event.operation.as_str(), renamed_to(event)) {
+                ("delete", _) => said += &format!(" L{will_say}"),
+                (_, Some(to)) => said += &format!(" If '{to}' is deleted, l{will_say}"),
+                _ => {}
+            }
+        }
+        Some(said)
     }
 
     /// The pool could not be saved, so the changes waiting did not happen as
     /// far as anyone else can see.
     pub fn not_saved(&mut self, why: &str) {
-        self.write(|event, changes| {
+        let _ = self.write(|event, changes| {
             if !changes {
                 return event;
             }
@@ -116,9 +134,9 @@ impl Trail {
         });
     }
 
-    fn write(&mut self, as_logged: impl Fn(AuditEvent, bool) -> AuditEvent) {
+    fn write(&mut self, as_logged: impl Fn(AuditEvent, bool) -> AuditEvent) -> Result<(), String> {
         let events: Vec<AuditEvent> = self.waiting.drain(..).map(|w| as_logged(w.event, w.changes)).collect();
-        let _ = append_all(&self.pool_dir, &events);
+        append_all(&self.pool_dir, &events)
     }
 }
 
@@ -208,6 +226,19 @@ fn after(events: &[AuditEvent], version: u64) -> &[AuditEvent] {
     &events[since..]
 }
 
+/// The new name in "renamed to 'b.txt' with 2 version(s)".
+fn renamed_to(event: &AuditEvent) -> Option<&str> {
+    let rest = event.detail.strip_prefix("renamed to '").filter(|_| event.operation == "rename")?;
+    rest.rsplit_once("' with ").map(|(to, _)| to)
+}
+
+/// Whether the log says of this file that a damaged state took it, and nothing
+/// after that.
+pub(crate) fn is_missed(events: &[AuditEvent], filename: &str) -> bool {
+    let is_of_it = |e: &&AuditEvent| e.filename == filename && (e.is_change() || e.operation == MISSED);
+    events.iter().rev().find(is_of_it).is_some_and(|e| e.operation == MISSED)
+}
+
 /// What an entry is called that says that a file is missed: something newer was
 /// stored under the name, and lost with a damaged state. It is no change.
 const MISSED: &str = "missed";
@@ -252,11 +283,7 @@ pub fn lost_writes(events: &[AuditEvent], version: u64, has: impl Fn(&str) -> bo
         let before = newest.remove(event.filename.as_str());
         match (event.operation.as_str(), event.archive_id.as_deref(), event.saved_as) {
             ("delete", ..) => {}
-            // "renamed to 'b.txt' with 2 version(s)"
-            ("rename", ..) => {
-                let to = event.detail.strip_prefix("renamed to '").and_then(|rest| rest.rsplit_once("' with "));
-                newest.extend(to.zip(before).map(|((to, _), id)| (to, id)));
-            }
+            ("rename", ..) => newest.extend(renamed_to(event).zip(before)),
             (MISSED, id, Some(saved_as)) if saved_as <= version => drop(newest.insert(&event.filename, id.unwrap_or_default())),
             (_, Some(id), Some(saved_as)) if saved_as <= version => drop(newest.insert(&event.filename, id)),
             _ => {}

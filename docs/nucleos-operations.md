@@ -287,7 +287,9 @@ manifests. Encryption protects `state.json` with a random ChaCha20-Poly1305
 data key wrapped by an Argon2id-derived passphrase key; audit/config metadata
 remains plaintext. The audit log records a store, rename or delete once the
 pool is saved, with the pool version it is in, and as failed when saving was
-refused. The metrics exporter binds to localhost by default and
+refused. If it cannot be written, on a full disk for one, a command that changed the
+pool says so. A file that it deleted is said to be missing then, until `delete` is
+given again and can be logged. The metrics exporter binds to localhost by default and
 reopens the pool on every scrape. `nucleos_pool_state_damaged`,
 `nucleos_pool_files_older` and `nucleos_pool_files_lost` are 0 for a pool that has
 what was stored in it.

@@ -374,3 +374,62 @@ fn a_damaged_state_is_kept_when_the_pool_is_encrypted() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `delete` with a log that cannot be written said that it was done, and from then
+/// on every command said that the pool had been damaged.
+#[test]
+fn a_command_that_cannot_log_what_it_did_says_so() {
+    let dir = scratch("log");
+    let at = |args: &[&'static str]| -> Vec<&str> { [&["--pool-dir", "p"], args].concat() };
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        store_as(&dir, name, name);
+    }
+    let log = dir.join("p").join("audit.log");
+    let writable = std::fs::metadata(&log).unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&log, read_only).unwrap();
+    if std::fs::OpenOptions::new().append(true).open(&log).is_ok() {
+        // Nothing is read-only for root.
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+
+    let missed = |name: &str| {
+        let (answer, ok, said) = json(&dir, &at(&["list"]));
+        let notice = answer[NOTICE].as_str().unwrap_or_default().to_string();
+        assert!(ok && notice.contains(&format!("'{name}' is not there any more")) && said.contains(&notice), "{answer}{said}");
+        assert!(!notice.contains("was damaged once") && notice.contains("could not log"), "{notice}");
+    };
+    // Also when it is given again, as long as the log cannot be written.
+    for _ in 0..2 {
+        let (answer, ok, said) = json(&dir, &at(&["delete", "a.txt", "--confirm"]));
+        let notice = answer[NOTICE].as_str().unwrap();
+        for part in ["audit log", "could not be written", "is saved", "Later commands will say", "'a.txt' is not there any more", "`nucle delete a.txt --confirm`"] {
+            assert!(ok && notice.contains(part) && said.contains(part), "{part}: {answer}{said}");
+        }
+        missed("a.txt");
+    }
+    let (_, _, said) = nucle(&dir, &at(&["rename", "b.txt", "d.txt"]));
+    assert!(said.contains("could not be written") && said.contains("'b.txt'") && said.contains("'d.txt'"), "{said}");
+    std::fs::write(dir.join("e.txt"), "e").unwrap();
+    for args in [&["store", "e.txt"][..], &["migrate", "c.txt", "--codec", "ternary"], &["agent", "store e.txt"]] {
+        let (ok, _, said) = nucle(&dir, &at(args));
+        assert!(ok && said.contains("could not be written") && !said.contains("Later commands"), "{args:?}: {said}");
+    }
+    // What only reads has nothing to log that anyone goes by.
+    assert!(!nucle(&dir, &at(&["retrieve", "c.txt"])).2.contains("could not be written"));
+
+    std::fs::set_permissions(&log, writable).unwrap();
+    missed("a.txt");
+    let (ok, _, said) = nucle(&dir, &at(&["delete", "a.txt", "--confirm"]));
+    assert!(ok && !said.contains("could not be written"), "{said}");
+    assert!(json(&dir, &at(&["list"])).0.is_array());
+    assert!(!nucle(&dir, &at(&["delete", "a.txt", "--confirm"])).0);
+    // Renamed without a word in the log, and deleted under the new name.
+    done(&dir, &at(&["delete", "d.txt", "--confirm"]));
+    missed("b.txt");
+    done(&dir, &at(&["delete", "b.txt", "--confirm"]));
+    assert!(json(&dir, &at(&["scan"])).0.get(NOTICE).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
