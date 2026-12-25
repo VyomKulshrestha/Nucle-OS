@@ -2411,7 +2411,9 @@ never comes, because the process was killed or the disk was full.
 The save that goes on from the copy gives each of these files an entry of its own,
 `missed`. So the log of a release up to v0.1.98, which has no version numbers, is
 enough after that save too. If such a log shows no change that the copy lacks, any
-file can be older, until the next save.
+file can be older, until the next save. It is the same if the log is gone together
+with the state: after the next save nothing tells an older file from a new one, and
+`retrieve` gives it with exit code 0. Store the files again that changed last.
 
 No new version is made of older bytes: it would pass for what was stored last.
 `migrate` and `extend-fountain` refuse such a file, for `nucle agent` too, and

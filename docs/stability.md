@@ -69,6 +69,62 @@ program, is logged below and recorded by running the test with
 
 ## Log
 
+- **25 December 2026, NucleOS v0.1.99:** `plan`, `hardware export` and
+  `hardware order` on a kept pool, and what a plan says of deletes.
+  - **`plan`, `hardware export` and `hardware order` take `--pool-dir`,** as
+    `run` does. They worked on empty pools in memory and did not say so: for a
+    program that moves the files of a kept pool in
+    `for g in files of p { ... }` the export was a batch of 0 requests and the
+    plan was empty, though `run` stored and deleted every file. They read the
+    pool now and leave it as it is. They ask for the key of an encrypted pool
+    as `run` does. An order leaves out what the pool had before. Without
+    `--pool-dir` a note names each such loop; `NUCLEOS_POOL_DIR` does not
+    count.
+  - An export for a pool that is named fails where a run would, at a `delete`
+    of a file that is not in the pool. Without `--pool-dir` it asks for the
+    file to be destroyed, as before, since the lab may hold it.
+  - `delete "report.txt"` after `store "2025/report.txt"` is a delete of that
+    file in a batch and in a plan, as it is in a run. The batch asked the lab
+    to make that file, and to destroy one that is not there. If the name can
+    mean more than one file, the export stops, as the run does.
+  - After `let f: File = "a.txt"` and `store f into p` at the top level the
+    export asked for a file called `p/f`. It works the program out first now,
+    so the program's files must be readable.
+  - A plan says `hardware_free=false` of a delete, and
+    `"hardware_free": false` in JSON. It said true, where `explain` calls the
+    delete Destructive.
+  - A plan leaves out a `store` with `retain` into a pool without storage
+    conditions, which the run refuses, and what comes after the point where
+    the run ends. A note says so. The plan in JSON has `pool_dir`.
+  - **Checker:** a pool of another profile that reaches a `Pool` parameter
+    through a `Void` inside `for f in files of p { ... }` is refused
+    (`E-ARG-TYPE-MISMATCH`), as it is outside of a loop. It was accepted. On a
+    pool with files the run stopped at it, and on an empty one it ran, since
+    the loop did nothing.
+  - For programs that use the library: `compile_for_simulation_on`,
+    `compile_simulation_on`, `hardware::requests_of_program_on`,
+    `hardware::loops_not_read`, `RunTrace::loops` and `NucleOS::apart`.
+    `RunTrace::attempts` names a deleted file as the pool does.
+- **25 December 2026, NucleOS v0.1.99:** exports that cannot be read back,
+  names with two spellings, and a log that cannot be written.
+  - **Run-time fix:** `nucle bootstrap export` reads every file from its
+    strands first. One that cannot be read is written as far as it is there
+    and named (`unreadable` in `--json`), with exit code 1. It was exported
+    with exit code 0, and `restore` of the export failed. An export takes as
+    long as a `scan` now.
+  - **Run-time fix:** `delete`, `rename`, `migrate` and `extend-fountain`, and
+    the agent, ask for the exact name if the pool has no file that is called
+    so and two under other spellings of the path, or one where the file that
+    was called so is gone. In a pool of an older release with `in/a.txt` and
+    `in//a.txt`, a `delete in/a.txt` given twice took both.
+  - A command that changed a pool and could not write the audit log says so,
+    with what later commands will say and how that is settled. `delete` takes
+    the name of a file that only the log has.
+  - `exported_file` in the answer of `hardware export` is null for `mock` and
+    `mock-delayed`, which write no file.
+  - For programs that use the library: `pool_name::to_change`,
+    `NucleOS::not_logged`, `Updated::not_logged`, `audit::Trail::saved`, and
+    `state_damaged`, `files_older` and `files_lost` in `PoolMetrics`.
 - **25 December 2026, NucleOS v0.1.99:** less parity for the same safety.
   - `nucle parity`, `store --channel`, `benchmark`, `pipeline` and the warning
     of a store reckon with what the decoder needs: one parity strand for a
@@ -98,6 +154,21 @@ program, is logged below and recorded by running the test with
       included, until it is stored again or deleted, which `delete` takes the
       name for. `bootstrap export` (`files_lost` in `--json`) and `scan` exit
       with 1 for it. The export had exit code 0 and a header without the file.
+    - `migrate`, `extend-fountain` and the agent's migration refuse a file
+      that is older than what was stored last. They made a new version of the
+      older bytes, and `retrieve` gave that with exit code 0 from then on.
+      `rename` keeps what is said of a file, and gives no other file the name
+      of one that is missed.
+    - The save that goes on from an older copy writes an entry `missed` into
+      the audit log for each such file, so what the log of a release up to
+      v0.1.98 says was lost is said after that save too. If the audit log is
+      gone as well, nothing can tell which files are older: every file is
+      taken for one that can be, and only until the next save.
+    - `encrypt-pool` and `decrypt-pool` encrypt and decrypt
+      `state.json.damaged` with the pool and name it. They removed it, though
+      the warning says that it is kept.
+    - `nucle serve` has the gauges `nucleos_pool_state_damaged`,
+      `nucleos_pool_files_older` and `nucleos_pool_files_lost`.
     - With `--json` the warning is in the answer of every command, as
       `recovery_notice`; an answer that is a list is under `results` then.
   - **Run-time fix:** `nucle hardware status` reads what Twist and IDT say of
