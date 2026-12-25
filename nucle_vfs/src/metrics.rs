@@ -39,6 +39,15 @@ pub struct PoolMetrics {
     pub total_nucleotides: usize,
     pub redundancy_ratio: f64,
     pub encrypted: bool,
+    /// See [`NucleOS::state_is_damaged`](crate::syscall::NucleOS::state_is_damaged).
+    #[serde(default)]
+    pub state_damaged: bool,
+    /// Files that are older than what was stored last under their names, or can be.
+    #[serde(default)]
+    pub files_older: usize,
+    /// Files that were lost with a damaged state.
+    #[serde(default)]
+    pub files_lost: usize,
     pub max_nucleotides: Option<usize>,
     pub audit_event_counts: Vec<AuditEventCount>,
 }
@@ -71,6 +80,9 @@ pub fn collect(os: &crate::syscall::NucleOS, pool_dir: &Path) -> Result<PoolMetr
         total_nucleotides: status.total_nucleotides,
         redundancy_ratio: status.redundancy,
         encrypted: status.encrypted,
+        state_damaged: os.state_is_damaged(),
+        files_older: os.catalog.list().into_iter().filter(|file| os.may_be_older(&file.filename)).count(),
+        files_lost: os.files_lost().len(),
         max_nucleotides: os.max_nucleotides(),
         audit_event_counts,
     })
@@ -95,6 +107,15 @@ impl PoolMetrics {
         push_gauge(&mut out, "nucleos_pool_nucleotides_total", "Total nucleotides currently stored.", self.total_nucleotides as f64);
         push_gauge(&mut out, "nucleos_pool_redundancy_ratio", "Average redundancy ratio across all stored files.", self.redundancy_ratio);
         push_gauge(&mut out, "nucleos_pool_encrypted", "Whether this pool is encrypted at rest (1) or not (0).", if self.encrypted { 1.0 } else { 0.0 });
+
+        push_gauge(
+            &mut out,
+            "nucleos_pool_state_damaged",
+            "Whether the pool's state file is damaged or missing, so that an older copy of it was opened (1) or not (0).",
+            if self.state_damaged { 1.0 } else { 0.0 },
+        );
+        push_gauge(&mut out, "nucleos_pool_files_older", "Files that are older than what was stored last under their names, or can be, since a damaged state.", self.files_older as f64);
+        push_gauge(&mut out, "nucleos_pool_files_lost", "Files that were lost with a damaged state, and neither stored again nor deleted since.", self.files_lost as f64);
 
         if let Some(max) = self.max_nucleotides {
             push_gauge(&mut out, "nucleos_pool_capacity_max_nucleotides", "Configured capacity limit in nucleotides, if one is set.", max as f64);

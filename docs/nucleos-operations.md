@@ -288,7 +288,9 @@ data key wrapped by an Argon2id-derived passphrase key; audit/config metadata
 remains plaintext. The audit log records a store, rename or delete once the
 pool is saved, with the pool version it is in, and as failed when saving was
 refused. The metrics exporter binds to localhost by default and
-reopens the pool on every scrape.
+reopens the pool on every scrape. `nucleos_pool_state_damaged`,
+`nucleos_pool_files_older` and `nucleos_pool_files_lost` are 0 for a pool that has
+what was stored in it.
 
 `--pool-key` is for a pool that is encrypted. For any other it is refused before
 anything is read or written, since someone may have put a plain pool in the place

@@ -164,3 +164,53 @@ fn root_and_unknown_paths_and_wrong_methods_respond_sensibly() {
 
     let _ = std::fs::remove_dir_all(&pool_dir);
 }
+
+/// Whoever watches the numbers of a pool sees that it is not what it was.
+#[test]
+fn metrics_say_that_a_pool_is_damaged_and_what_it_lost() {
+    let dir = scratch_dir("damaged");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let pool = dir.join("pool");
+    let run = |args: &[&str]| {
+        let out = Command::new(nucle_cli_bin()).current_dir(&dir).args(["--pool-dir", "pool"]).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    for name in ["a.txt", "b.txt", "last.txt"] {
+        std::fs::write(dir.join(name), name).unwrap();
+    }
+    for name in ["a.txt", "b.txt", "a.txt"] {
+        run(&["store", name]);
+    }
+    let port = 19906;
+    let _server = start_server(&pool, port);
+    let expect = |state: u8, older: u8, lost: u8, when: &str| {
+        let (status, body) = http_get(port, "/metrics", "GET");
+        assert_eq!(status, 200, "{when}: {body}");
+        for (metric, value) in [("nucleos_pool_state_damaged", state), ("nucleos_pool_files_older", older), ("nucleos_pool_files_lost", lost)] {
+            assert!(body.contains(&format!("# TYPE {metric} gauge\n{metric} {value}\n")), "{when}: {metric} {value}: {body}");
+        }
+    };
+    let damage = || {
+        let state = pool.join("state.json");
+        let mut bytes = std::fs::read(&state).unwrap();
+        let at = bytes.len() / 2;
+        bytes[at] ^= 1;
+        std::fs::write(&state, bytes).unwrap();
+    };
+    expect(0, 0, 0, "whole");
+    damage();
+    expect(1, 1, 0, "one is older");
+    run(&["store", "b.txt"]);
+    expect(0, 1, 0, "after a change");
+    run(&["store", "a.txt"]);
+    expect(0, 0, 0, "stored again");
+    run(&["store", "last.txt"]);
+    damage();
+    expect(1, 0, 1, "one is lost");
+    run(&["store", "b.txt"]);
+    expect(0, 0, 1, "after a change");
+    run(&["delete", "last.txt", "--confirm"]);
+    expect(0, 0, 0, "not missed any more");
+    let _ = std::fs::remove_dir_all(&dir);
+}
