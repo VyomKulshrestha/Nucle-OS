@@ -5,6 +5,8 @@ on:
     branches: ["main"]
   pull_request:
     branches: ["main"]
+  # Run by hand on a branch before it is merged.
+  workflow_dispatch:
 
 jobs:
   test:
@@ -21,7 +23,7 @@ jobs:
       - name: Build workspace
         run: cargo build --workspace
       - name: Run workspace tests
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
 
   quality:
     runs-on: ubuntu-latest
