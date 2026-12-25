@@ -165,3 +165,67 @@ fn every_command_that_succeeds_prints_one_json_value() {
     assert!(printed(&["tools"])["commands"].as_array().unwrap().len() > 40);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A script that reads the answer got nothing where a command failed: why was
+/// on standard error only, as text.
+#[test]
+fn every_command_that_fails_prints_one_json_value_that_says_so() {
+    let dir = scratch("failures");
+    let source = program(&dir, "p.nsl", "store \"a.txt\" into hot\n");
+    std::fs::write(dir.join("one.txt"), "one").unwrap();
+    for args in [&["store", "a.txt", "-c", "hedges"][..], &["store", "one.txt", "-c", "hedges"], &["encode", "a.txt", "-o", "a.dna"], &["bootstrap", "export", "a.fasta"]] {
+        assert!(nucle(&dir, &[&["--pool-dir", "pool"], args].concat()).status.success(), "{args:?}");
+    }
+    assert!(nucle(&dir, &["block", "create", "d.img", "--backend", "synthesis-array", "--block-size", "16", "--capacity-blocks", "4"]).status.success());
+    std::fs::write(dir.join("other.lock"), "").unwrap();
+    // A file that lost too many strands, for `scan` and for `restore`.
+    let fasta = std::fs::read_to_string(dir.join("a.fasta")).unwrap();
+    let kept: Vec<&str> = fasta.split('>').filter(|record| !record.contains(" data one.txt ")).collect();
+    std::fs::write(dir.join("lost.fasta"), kept.join(">")).unwrap();
+    std::fs::write(dir.join("nothing.nsl"), "store \"none.txt\" into nowhere\n").unwrap();
+
+    let failing: &[&[&str]] = &[
+        &["store", "none.txt"], &["store", "a.txt", "-c", "morse"], &["store", "."], &["retrieve", "none.txt"], &["retrieve", "a.txt", "-o", "a.txt"], &["retrieve", "a.txt", "--version", "9"],
+        &["history", "none.txt"], &["rename", "none.txt", "x"], &["rename", "a.txt", ".."], &["delete", "none.txt", "--confirm"], &["delete", "a.txt"], &["migrate", "none.txt", "-r", "3"],
+        &["extend-fountain", "a.txt", "--droplets", "2"], &["decrypt-pool"], &["encrypt-pool"], &["encode", "none.txt"], &["encode", "a.txt", "-o", "a.dna"], &["decode", "a.txt", "--size", "5"],
+        &["decode", "a.dna", "--size", "5", "-o", "pool/state.json"], &["bootstrap", "export", "a.fasta"], &["bootstrap", "inspect", "a.txt"], &["restore", "a.txt", "--out", "r"],
+        &["restore", "lost.fasta", "--out", "r"], &["block", "info", "none.img"], &["block", "write", "d.img", "0", "none.txt"], &["block", "read", "d.img", "0", "-o", "x"],
+        &["block", "create", "d.img", "--backend", "synthesis-array"], &["simulate", "none.txt"], &["simulate", "a.txt", "--profile", "morse"], &["cost", "none.txt"], &["parity", "none.txt"],
+        &["reads", "none", "none"], &["shelf-life", "--stored", "none.txt"], &["shelf-life", "--medium", "paper"], &["bench", "none.txt"], &["benchmark", "none.txt"], &["check", "none.nsl"],
+        &["check", "nothing.nsl"], &["explain", "none.nsl"], &["fmt", "none.nsl"], &["test", "none.nsl"], &["run", "nothing.nsl"], &["doc", "none.nsl"], &["new", "pool"], &["plan", "none.nsl"],
+        &["package", "install", "none"], &["package", "verify", "none"], &["package", "inspect", "none"], &["hardware", "capabilities", "none"], &["hardware", "export", "p.nsl"],
+        &["hardware", "export", "p.nsl", "--provider", "none"], &["hardware", "order", "p.nsl", "--vendor", "none", "-o", "x.csv"], &["hardware", "status", "none", "--config", "none"],
+        &["agent", "juggle"], &["agent", "retrieve", "none.txt"], &["--pool-key", "k", "list"], &["--tenant", "..", "list"],
+        // Which the command line is refused for.
+        &["store"], &["juggle"], &["capacity", "many"],
+    ];
+    let mut wrong = Vec::new();
+    for args in failing {
+        let place: &[&str] = if args.contains(&"--pool-dir") { &[] } else { &["--pool-dir", "pool"] };
+        let out = nucle(&dir, &[&["--json"], place, args].concat());
+        let (printed, said) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let value: Value = serde_json::from_str(&printed).unwrap_or_default();
+        let message = value["error"]["message"].as_str().unwrap_or_default();
+        // `check` and `test` have their errors as diagnostics.
+        let has_why = !message.is_empty() || ["diagnostics", "compile_errors"].iter().any(|key| value[*key].as_array().is_some_and(|errors| !errors.is_empty()));
+        if out.status.success() || value["ok"] != false || !has_why {
+            wrong.push(format!("{args:?}: exit {:?}, {printed}{said}", out.status.code()));
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {}:\n{}", wrong.len(), failing.len(), wrong.join("\n"));
+
+    // One that has more to say has it beside that.
+    let restored: Value = serde_json::from_slice(&nucle(&dir, &["--json", "restore", "lost.fasta", "--out", "r", "--force"]).stdout).unwrap();
+    assert!(restored["ok"] == false && restored["files"].as_array().unwrap().len() == 2, "{restored}");
+    // A lock file that says something else of a package.
+    let locked = nucle(&dir, &["--json", "package", "lock"]);
+    assert!(locked.status.success());
+    let lock = std::fs::read_to_string(dir.join("nucle.lock")).unwrap();
+    let checksum = lock.split('"').find(|part| part.len() == 64).unwrap().to_string();
+    std::fs::write(dir.join("nucle.lock"), lock.replace(&checksum, &"0".repeat(64))).unwrap();
+    let out = nucle(&dir, &["--json", "package", "verify", "@nuclescript/presets"]);
+    let verified: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(!out.status.success() && verified["ok"] == false && verified["verified"] == false, "{verified}");
+    let _ = source;
+    std::fs::remove_dir_all(dir).unwrap();
+}

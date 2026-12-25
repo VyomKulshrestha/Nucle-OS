@@ -45,14 +45,12 @@ fn hard_to_make<'a>(os: &NucleOS, pool_dir: &Path, files: &'a [ExportedFile]) ->
 pub fn cmd_export(out: &str, force: bool, all_versions: bool, pool_dir: &Path, passphrase: Option<&str>, json: bool) {
     let to = OutputFile::new(out, force);
     let failed = |why: String| -> ! {
-        eprintln!("Export failed: {why}");
-        std::process::exit(1);
+        fail!("Export failed: {why}");
     };
     to.check().unwrap_or_else(|e| failed(e));
     let os = crate::open_pool(pool_dir, passphrase);
     let export = export(&os, all_versions).unwrap_or_else(|e| {
-        eprintln!("Could not build the archive header: {e}");
-        std::process::exit(1);
+        fail!("Could not build the archive header: {e}");
     });
     // Each strand's name says what it is. Readers go by the strands alone.
     let mut names: Vec<String> = vec!["header".to_string(); export.header_strands.len()];
@@ -96,7 +94,9 @@ pub fn cmd_export(out: &str, force: bool, all_versions: bool, pool_dir: &Path, p
             .collect();
         let left_out: Vec<serde_json::Value> = export.left_out.iter().map(|(name, version)| serde_json::json!({ "name": name, "version": version })).collect();
         let hard_to_make: Vec<serde_json::Value> = hard.iter().map(|file| serde_json::json!({ "name": file.name, "strands": file.strands, "command": file.command })).collect();
-        println!("{}", serde_json::json!({ "out": out, "header_strands": header_strands, "total_strands": total, "files": files, "older_versions_left_out": left_out, "hard_to_make": hard_to_make, "names_too_long": export.names_too_long }));
+        let value = serde_json::json!({ "out": out, "header_strands": header_strands, "total_strands": total, "files": files, "older_versions_left_out": left_out, "hard_to_make": hard_to_make, "names_too_long": export.names_too_long });
+        let too_long = format!("{} file(s) are not exported, because their names are too long for the header", export.names_too_long.len());
+        println!("{}", if export.names_too_long.is_empty() { value } else { crate::failure::with_failure(value, &too_long) });
     } else {
         println!("Wrote {total} strands to {out} ({header_strands} header + {} data).", total - header_strands);
         for f in &export.files {
@@ -111,12 +111,10 @@ pub fn cmd_export(out: &str, force: bool, all_versions: bool, pool_dir: &Path, p
 
 pub fn cmd_inspect(file: &str, flank: Option<&str>, json: bool) {
     let text = std::fs::read_to_string(file).unwrap_or_else(|e| {
-        eprintln!("Error reading '{file}': {e}");
-        std::process::exit(1);
+        fail!("Error reading '{file}': {e}");
     });
     let fail = |message: String| -> ! {
-        eprintln!("{message}");
-        std::process::exit(1);
+        fail!("{message}");
     };
     // Lines with anything but A, C, G and T are left out.
     let (reads, _) = parse_sequences(&text, true).unwrap_or_else(|e| fail(format!("Error parsing '{file}': {e}")));
@@ -133,8 +131,7 @@ pub fn cmd_inspect(file: &str, flank: Option<&str>, json: bool) {
     let header = match header.ok_or_else(|| problems.first().cloned().unwrap_or_default()) {
         Ok(h) => h,
         Err(e) => {
-            eprintln!("No usable archive header in {} strands: {e}", strands.len());
-            std::process::exit(1);
+            fail!("No usable archive header in {} strands: {e}", strands.len());
         }
     };
     for why in &problems {

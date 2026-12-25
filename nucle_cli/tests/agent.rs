@@ -340,7 +340,7 @@ fn a_question_changes_nothing() {
     assert!(why.contains("another process") && why.contains("nothing was changed"), "{why}");
     let out = nucle(&dir, &["--wait", "0", "--json", "agent", "store one.txt"]);
     let value: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert!(value["ok"] == false && value["error"].as_str().unwrap().contains("another process"), "{value}");
+    assert!(value["ok"] == false && value["error"]["message"].as_str().unwrap().contains("another process"), "{value}");
     drop(lock);
     assert_eq!(std::fs::read(dir.join(".nucleos/state.json")).unwrap(), state);
     std::fs::remove_dir_all(dir).unwrap();
@@ -390,7 +390,7 @@ fn json_is_json_whatever_becomes_of_the_sentence() {
     }
     for sentence in ["", "juggle bananas", "store none.txt", "retrieve missing.txt", "delete readme.txt", "store readme.txt and one.txt", "migrate missing.txt to yin-yang", "retrieve readme.txt to out.txt", "store \"readme.txt"] {
         let value = json(&[sentence]);
-        assert!(!value["error"].as_str().unwrap().is_empty(), "{value}");
+        assert!(!value["error"]["message"].as_str().unwrap().is_empty(), "{value}");
     }
     assert_eq!(json(&[])["ok"], false);
     // A step that failed is told apart from a sentence that was not understood.
@@ -400,7 +400,7 @@ fn json_is_json_whatever_becomes_of_the_sentence() {
     // Nor does a pool that cannot be opened or saved end in plain text.
     done(&dir, &["--pool-key", "secret", "encrypt-pool"]);
     for sentence in ["pool status", "store readme.txt", "retrieve readme.txt"] {
-        assert!(json(&[sentence])["error"].as_str().unwrap().contains("encrypted"), "{sentence}");
+        assert!(json(&[sentence])["error"]["message"].as_str().unwrap().contains("encrypted"), "{sentence}");
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

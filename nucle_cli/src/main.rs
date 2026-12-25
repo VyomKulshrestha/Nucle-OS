@@ -2,6 +2,8 @@
 //!
 //! Unified command-line tool tying all layers together.
 
+#[macro_use]
+mod failure;
 mod agent_cli;
 mod bootstrap_cli;
 mod cost_cli;
@@ -775,16 +777,22 @@ fn main() {
         .spawn(run)
         .expect("failed to start the nucle-cli thread");
     if worker.join().is_err() {
+        failure::answer("nucle stopped at an error of its own, which it gives on standard error");
         std::process::exit(101);
     }
 }
 
 fn run() {
-    let cli = Cli::parse();
+    let cli = Cli::try_parse().unwrap_or_else(|refused| {
+        // Help and the version come this way too, and are no failure.
+        failure::answers_in_json(refused.use_stderr() && std::env::args().any(|arg| arg == "--json"));
+        failure::answer(refused.render().to_string().trim());
+        refused.exit()
+    });
+    failure::answers_in_json(cli.json);
     let tenant = resolve_tenant(cli.tenant.as_deref());
     let pool_dir = resolve_pool_dir(cli.pool_dir.as_deref(), tenant.as_deref()).unwrap_or_else(|e| {
-        eprintln!("Invalid --tenant/NUCLEOS_TENANT value: {e}");
-        std::process::exit(1);
+        fail!("Invalid --tenant/NUCLEOS_TENANT value: {e}");
     });
     let passphrase = resolve_passphrase(cli.pool_key.as_deref());
     KEY_BY_FLAG.store(cli.pool_key.is_some(), std::sync::atomic::Ordering::Relaxed);
@@ -920,8 +928,7 @@ fn print_made(mut value: serde_json::Value, content: &str, output: Option<Output
 
 fn cmd_encode(file: &str, output: Option<OutputFile>, json: bool) {
     let failed = |why: String| -> ! {
-        eprintln!("Encoding failed: {why}");
-        std::process::exit(1);
+        fail!("Encoding failed: {why}");
     };
     if let Some(out) = output {
         out.check().unwrap_or_else(|e| failed(e));
@@ -929,8 +936,7 @@ fn cmd_encode(file: &str, output: Option<OutputFile>, json: bool) {
     let data = match fs::read(file) {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("Error reading '{}': {}", file, e);
-            std::process::exit(1);
+            fail!("Error reading '{}': {}", file, e);
         }
     };
 
@@ -948,8 +954,7 @@ fn cmd_encode(file: &str, output: Option<OutputFile>, json: bool) {
 
 fn cmd_decode(file: &str, output: Option<OutputFile>, size: usize, json: bool) {
     let failed = |why: String| -> ! {
-        eprintln!("Decoding failed: {why}");
-        std::process::exit(1);
+        fail!("Decoding failed: {why}");
     };
     if let Some(out) = output {
         out.check().unwrap_or_else(|e| failed(e));
@@ -957,8 +962,7 @@ fn cmd_decode(file: &str, output: Option<OutputFile>, size: usize, json: bool) {
     let content = match fs::read_to_string(file) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("Error reading '{}': {}", file, e);
-            std::process::exit(1);
+            fail!("Error reading '{}': {}", file, e);
         }
     };
 
@@ -972,14 +976,13 @@ fn cmd_decode(file: &str, output: Option<OutputFile>, size: usize, json: bool) {
                 eprintln!("Warning: --size says {} bytes, and the file is {}", size, data.len());
             } else if data.len() != size {
                 // Here the size is the only thing the result can be held to.
-                eprintln!(
+                fail!(
                     "Decoding failed: the strands hold {} bytes and --size says {}. This file carries no checksum, so its size is all \
                      there is to check it by; pass --size {} if that is what it should be",
                     data.len(),
                     size,
                     data.len()
                 );
-                std::process::exit(1);
             }
             if let Some(out) = output {
                 out.write(&data).unwrap_or_else(|e| failed(e));
@@ -1064,8 +1067,7 @@ fn resolve_passphrase(explicit: Option<&str>) -> Option<String> {
 /// an error if it came with `--pool-key` (see [`check_the_key_is_for`]).
 fn open_pool(pool_dir: &std::path::Path, passphrase: Option<&str>) -> NucleOS {
     try_open_pool(pool_dir, passphrase).unwrap_or_else(|why| {
-        eprintln!("{why}");
-        std::process::exit(1);
+        fail!("{why}");
     })
 }
 
@@ -1122,11 +1124,10 @@ fn not_encrypted(pool_dir: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The same for a command that exits when it fails.
+/// [`check_the_key_is_for`] for a command that exits when it fails.
 fn check_the_key(pool_dir: &std::path::Path, passphrase: Option<&str>) {
     check_the_key_is_for(pool_dir, passphrase).unwrap_or_else(|why| {
-        eprintln!("{why}");
-        std::process::exit(1);
+        fail!("{why}");
     });
 }
 
@@ -1153,8 +1154,7 @@ fn change_pool<T>(pool: &PoolAt, failed: &str, nothing: &str, change: impl FnOnc
 /// The same for a command that may change nothing, and says so.
 fn change_pool_if<T>(pool: &PoolAt, failed: &str, nothing: &str, change: impl FnOnce(&mut NucleOS) -> Result<(T, bool), String>) -> T {
     try_change_pool_if(pool, failed, nothing, change).unwrap_or_else(|why| {
-        eprintln!("{why}");
-        std::process::exit(1);
+        fail!("{why}");
     })
 }
 
@@ -1226,19 +1226,17 @@ fn cmd_store(
     let data = match fs::read(file) {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("Error reading '{}': {}", file, e);
-            std::process::exit(1);
+            fail!("Error reading '{}': {}", file, e);
         }
     };
 
     let codec_kind = match nucle_vfs::syscall::CodecKind::from_codec_name(codec) {
         Some(kind) => kind,
         None => {
-            eprintln!(
+            fail!(
                 "Store failed: unknown codec '{codec}'; expected {}",
                 nucle_vfs::syscall::CODECS
             );
-            std::process::exit(1);
         }
     };
 
@@ -1268,8 +1266,7 @@ fn cmd_store(
 
 fn cmd_retrieve(name: &str, version: Option<u32>, to: Option<OutputFile>, pool: &PoolAt, json: bool) {
     let failed = |why: String| -> ! {
-        eprintln!("Retrieve failed: {why}");
-        std::process::exit(1);
+        fail!("Retrieve failed: {why}");
     };
     if let Some(to) = to {
         to.check().unwrap_or_else(|e| failed(e));
@@ -1350,13 +1347,11 @@ fn print_retrieved(data: &[u8]) {
         match std::str::from_utf8(data) {
             Ok(text) => println!("{}", text),
             Err(_) => {
-                eprintln!("Retrieve failed: the file is {} bytes that are not text; use --output FILE to write them to a file", data.len());
-                std::process::exit(1);
+                fail!("Retrieve failed: the file is {} bytes that are not text; use --output FILE to write them to a file", data.len());
             }
         }
     } else if let Err(e) = stdout.write_all(data).and_then(|()| stdout.flush()) {
-        eprintln!("Retrieve failed: could not write the file to standard output: {}", e);
-        std::process::exit(1);
+        fail!("Retrieve failed: could not write the file to standard output: {}", e);
     }
 }
 
@@ -1365,8 +1360,7 @@ fn cmd_history(name: &str, pool_dir: &std::path::Path, passphrase: Option<&str>,
     let name = &stored_as(&os, name);
     let versions = os.dna_history(name);
     if versions.is_empty() {
-        eprintln!("History failed: file '{}' not found", name);
-        std::process::exit(1);
+        fail!("History failed: file '{}' not found", name);
     }
 
     if json {
@@ -1406,11 +1400,10 @@ fn cmd_rename(old_name: &str, new_name: &str, pool: &PoolAt, json: bool) {
 
 fn cmd_delete(name: &str, confirm: bool, pool: &PoolAt, json: bool) {
     if !confirm {
-        eprintln!(
+        fail!(
             "Delete refused: this removes '{}' and every stored version, and there is no way back; rerun with --confirm",
             name
         );
-        std::process::exit(1);
     }
 
     let result = change_pool(pool, "Delete failed", "nothing was deleted", |os| {
@@ -1580,8 +1573,7 @@ fn cmd_audit(tail: Option<usize>, pool_dir: &std::path::Path, json: bool) {
     let events = match nucle_vfs::audit::read_events(pool_dir) {
         Ok(events) => events,
         Err(e) => {
-            eprintln!("Failed to read audit log at '{}': {}", pool_dir.display(), e);
-            std::process::exit(1);
+            fail!("Failed to read audit log at '{}': {}", pool_dir.display(), e);
         }
     };
 
@@ -1621,8 +1613,7 @@ fn cmd_confirm_users(add: Option<String>, remove: Option<String>, pool_dir: &std
         nucle_vfs::confirm_policy::load(pool_dir)
     };
     let policy = policy.unwrap_or_else(|e| {
-        eprintln!("Failed to read or change the pool config at '{}': {e}", pool_dir.display());
-        std::process::exit(1);
+        fail!("Failed to read or change the pool config at '{}': {e}", pool_dir.display());
     });
 
     if json {
@@ -1636,8 +1627,7 @@ fn cmd_confirm_users(add: Option<String>, remove: Option<String>, pool_dir: &std
 
 fn cmd_encrypt_pool(pool: &PoolAt, finish: bool, json: bool) {
     let Some(passphrase) = pool.passphrase else {
-        eprintln!("Encrypting a pool requires a passphrase: pass --pool-key <passphrase> or set NUCLEOS_POOL_PASSPHRASE.");
-        std::process::exit(1);
+        fail!("Encrypting a pool requires a passphrase: pass --pool-key <passphrase> or set NUCLEOS_POOL_PASSPHRASE.");
     };
 
     // Opened with no passphrase: if the pool is already encrypted, this
@@ -1645,8 +1635,7 @@ fn cmd_encrypt_pool(pool: &PoolAt, finish: bool, json: bool) {
     // exactly the right refusal here too.
     let files = if finish {
         NucleOS::finish_encryption(pool.dir, MAX_FILES, passphrase).unwrap_or_else(|e| {
-            eprintln!("Failed to encrypt pool: {e}");
-            std::process::exit(1);
+            fail!("Failed to encrypt pool: {e}");
         })
     } else {
         change_pool(&PoolAt { passphrase: None, only_encrypted: false, ..*pool }, "Failed to encrypt pool", "it was not encrypted", |os| {
@@ -1663,8 +1652,7 @@ fn cmd_encrypt_pool(pool: &PoolAt, finish: bool, json: bool) {
 
 fn cmd_decrypt_pool(pool: &PoolAt, json: bool) {
     if pool.passphrase.is_none() {
-        eprintln!("Decrypting a pool requires its current passphrase: pass --pool-key <passphrase> or set NUCLEOS_POOL_PASSPHRASE.");
-        std::process::exit(1);
+        fail!("Decrypting a pool requires its current passphrase: pass --pool-key <passphrase> or set NUCLEOS_POOL_PASSPHRASE.");
     }
 
     change_pool(pool, "Failed to decrypt pool", "it was not decrypted", |os| os.disable_encryption(pool.dir));
@@ -1678,8 +1666,11 @@ fn cmd_decrypt_pool(pool: &PoolAt, json: bool) {
 fn cmd_scan(prefix: &str, pool: &PoolAt, json: bool) {
     let mut os = open_pool(pool.dir, pool.passphrase);
     let report = os.dna_scan_files(&pool_name::under(&os.catalog, prefix));
+    let wrong = format!("{} of {} files cannot be read", report.corrupted, report.total_files);
     if json {
-        println!("{}", serde_json::to_string_pretty(&report).unwrap());
+        let value = serde_json::to_value(&report).unwrap();
+        let value = if report.corrupted > 0 { failure::with_failure(value, &wrong) } else { value };
+        println!("{}", serde_json::to_string_pretty(&value).unwrap());
     } else {
         print!("{}", report);
     }
@@ -1698,8 +1689,7 @@ fn cmd_serve(bind: &str, port: u16, pool_dir: &std::path::Path, passphrase: Opti
     let server = match tiny_http::Server::http(&addr) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("Failed to start metrics server on '{}': {}", addr, e);
-            std::process::exit(1);
+            fail!("Failed to start metrics server on '{}': {}", addr, e);
         }
     };
     if json {
@@ -1766,8 +1756,7 @@ fn metrics_response(
 /// zero tenants so far, not an error.
 fn cmd_tenants(base_pool_dir: &std::path::Path, json: bool) {
     let names = tenant::names(base_pool_dir).unwrap_or_else(|e| {
-        eprintln!("{e}");
-        std::process::exit(1);
+        fail!("{e}");
     });
 
     if json {
@@ -1782,8 +1771,7 @@ fn cmd_tenants(base_pool_dir: &std::path::Path, json: bool) {
 }
 
 fn block_failure(message: impl std::fmt::Display) -> ! {
-    eprintln!("Block-device operation failed: {}", message);
-    std::process::exit(1);
+    fail!("Block-device operation failed: {}", message);
 }
 
 fn cmd_block(action: BlockAction, json: bool) {
@@ -1950,8 +1938,7 @@ fn cmd_simulate(file: &str, profile: &str, coverage: usize, storage: Option<(f64
     let data = match fs::read(file) {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("Error reading '{}': {}", file, e);
-            std::process::exit(1);
+            fail!("Error reading '{}': {}", file, e);
         }
     };
 
@@ -1959,8 +1946,7 @@ fn cmd_simulate(file: &str, profile: &str, coverage: usize, storage: Option<(f64
     let encoded = match codec.encode(&data) {
         Ok(e) => e,
         Err(e) => {
-            eprintln!("Encoding failed: {}", e);
-            std::process::exit(1);
+            fail!("Encoding failed: {}", e);
         }
     };
 
@@ -1969,8 +1955,7 @@ fn cmd_simulate(file: &str, profile: &str, coverage: usize, storage: Option<(f64
     let mut config = SimulationConfig::realistic(hw_profile, coverage as u32, 42);
     if let Some((years, celsius, medium_name)) = &storage {
         let Some(medium) = nucle_synth::decay::StorageMedium::parse(medium_name) else {
-            eprintln!("Unknown storage medium '{}'. Use: encapsulated, bone, silica", medium_name);
-            std::process::exit(1);
+            fail!("Unknown storage medium '{}'. Use: encapsulated, bone, silica", medium_name);
         };
         config = config.with_storage(medium, *celsius, *years);
     }
@@ -2024,8 +2009,7 @@ fn parse_hw_profile(profile: &str) -> HardwareProfile {
         "array-hifi" => HardwareProfile::ArrayHighFidelity,
         "array-lofi" => HardwareProfile::ArrayLowFidelity,
         _ => {
-            eprintln!("Unknown profile: {}. Use: illumina, nanopore, twist, idt, column-synthesis, pristine, array-hifi, array-lofi", profile);
-            std::process::exit(1);
+            fail!("Unknown profile: {}. Use: illumina, nanopore, twist, idt, column-synthesis, pristine, array-hifi, array-lofi", profile);
         }
     }
 }
@@ -2095,8 +2079,7 @@ fn cmd_bench(file: Option<&str>, profile: &str, json: bool) {
         match fs::read(f) {
             Ok(d) => d,
             Err(e) => {
-                eprintln!("Error reading '{}': {}", f, e);
-                std::process::exit(1);
+                fail!("Error reading '{}': {}", f, e);
             }
         }
     } else {
@@ -2152,8 +2135,7 @@ fn cmd_benchmark(file: Option<&str>, profile: &str, redundancy: usize, json: boo
         match fs::read(f) {
             Ok(d) => vec![(f.to_string(), d)],
             Err(e) => {
-                eprintln!("Error reading '{}': {}", f, e);
-                std::process::exit(1);
+                fail!("Error reading '{}': {}", f, e);
             }
         }
     } else {
@@ -2307,7 +2289,8 @@ fn cmd_check(source: &str, json: bool) {
                     "diagnostics": [{
                         "level": "error",
                         "message": e.to_string(),
-                    }]
+                    }],
+                    "error": { "message": e.to_string(), "line": null },
                 });
                 println!("{}", serde_json::to_string_pretty(&err_report).unwrap());
             } else {
@@ -2322,7 +2305,7 @@ fn cmd_check(source: &str, json: bool) {
         value["language"] = nucle_lang::LANGUAGE_VERSION.into();
         println!("{}", serde_json::to_string_pretty(&value).unwrap());
     } else {
-        let source_text = std::fs::read_to_string(source).unwrap_or_default();
+        let source_text = fs::read_to_string(source).unwrap_or_default();
         for diagnostic in &report.diagnostics {
             println!("{}", nucle_lang::diagnostics::render_snippet(source, &source_text, diagnostic));
         }
@@ -2341,12 +2324,11 @@ fn cmd_check(source: &str, json: bool) {
 }
 
 fn cmd_explain(source: &str, json: bool) {
-    let source_content = match std::fs::read_to_string(source) {
+    let source_content = match fs::read_to_string(source) {
         Ok(content) => content,
         Err(e) if json => did_not_compile(source, &nucle_lang::CompileError::Io { path: source.to_string(), source: e }, true),
         Err(e) => {
-            eprintln!("Error reading file '{}': {}", source, e);
-            std::process::exit(1);
+            fail!("Error reading file '{}': {}", source, e);
         }
     };
 
@@ -2354,8 +2336,7 @@ fn cmd_explain(source: &str, json: bool) {
         Ok(t) => t,
         Err(e) if json => did_not_compile(source, &e.into(), true),
         Err(e) => {
-            eprintln!("Lex error: {}", e);
-            std::process::exit(1);
+            fail!("Lex error: {}", e);
         }
     };
 
@@ -2363,8 +2344,7 @@ fn cmd_explain(source: &str, json: bool) {
         Ok(p) => p,
         Err(e) if json => did_not_compile(source, &e.into(), true),
         Err(e) => {
-            eprintln!("Parse error: {}", e);
-            std::process::exit(1);
+            fail!("Parse error: {}", e);
         }
     };
 
@@ -2412,24 +2392,21 @@ fn cmd_fmt(source: &str, check: bool, write: bool, json: bool) {
     // to in that mode.
     let is_stdin = source == "-";
     if is_stdin && write {
-        eprintln!("--write cannot be used when formatting stdin ('-'): there is no file to write to");
-        std::process::exit(1);
+        fail!("--write cannot be used when formatting stdin ('-'): there is no file to write to");
     }
 
     let source_content = if is_stdin {
         let mut buffer = String::new();
         if let Err(e) = std::io::Read::read_to_string(&mut std::io::stdin(), &mut buffer) {
-            eprintln!("Error reading stdin: {}", e);
-            std::process::exit(1);
+            fail!("Error reading stdin: {}", e);
         }
         buffer
     } else {
-        match std::fs::read_to_string(source) {
+        match fs::read_to_string(source) {
             Ok(content) => content,
             Err(e) if json => did_not_compile(source, &nucle_lang::CompileError::Io { path: source.to_string(), source: e }, true),
             Err(e) => {
-                eprintln!("Error reading file '{}': {}", source, e);
-                std::process::exit(1);
+                fail!("Error reading file '{}': {}", source, e);
             }
         }
     };
@@ -2443,8 +2420,7 @@ fn cmd_fmt(source: &str, check: bool, write: bool, json: bool) {
             did_not_compile(source, &parsed.err().unwrap_or_else(|| nucle_lang::CompileError::Execution(e.to_string())), true)
         }
         Err(e) => {
-            eprintln!("Format failed: {}", e);
-            std::process::exit(1);
+            fail!("Format failed: {}", e);
         }
     };
 
@@ -2455,8 +2431,7 @@ fn cmd_fmt(source: &str, check: bool, write: bool, json: bool) {
         if write {
             if !already {
                 if let Err(e) = nucle_durable::replace(source.as_ref(), formatted.as_bytes()) {
-                    eprintln!("Error writing file '{source}': {e}");
-                    std::process::exit(1);
+                    fail!("Error writing file '{source}': {e}");
                 }
             }
             value["written"] = (!already).into();
@@ -2479,8 +2454,7 @@ fn cmd_fmt(source: &str, check: bool, write: bool, json: bool) {
         if formatted == source_content {
             println!("{} is already formatted", source);
         } else {
-            eprintln!("{} is not formatted; run `nucle fmt --write {}` to fix", source, source);
-            std::process::exit(1);
+            fail!("{} is not formatted; run `nucle fmt --write {}` to fix", source, source);
         }
         return;
     }
@@ -2489,8 +2463,7 @@ fn cmd_fmt(source: &str, check: bool, write: bool, json: bool) {
         if formatted == source_content {
             println!("{} is already formatted", source);
         } else if let Err(e) = nucle_durable::replace(source.as_ref(), formatted.as_bytes()) {
-            eprintln!("Error writing file '{}': {}", source, e);
-            std::process::exit(1);
+            fail!("Error writing file '{}': {}", source, e);
         } else {
             println!("Formatted {}", source);
         }
@@ -2511,12 +2484,11 @@ fn cmd_test(source: &str, json: bool) {
         println!("{}", serde_json::to_string_pretty(&value).unwrap());
         std::process::exit(1);
     };
-    let source_content = match std::fs::read_to_string(source) {
+    let source_content = match fs::read_to_string(source) {
         Ok(content) => content,
         Err(e) if json => wrong(nucle_lang::CompileError::Io { path: source.to_string(), source: e }),
         Err(e) => {
-            eprintln!("Error reading file '{}': {}", source, e);
-            std::process::exit(1);
+            fail!("Error reading file '{}': {}", source, e);
         }
     };
 
@@ -2524,16 +2496,14 @@ fn cmd_test(source: &str, json: bool) {
         Ok(t) => t,
         Err(e) if json => wrong(e.into()),
         Err(e) => {
-            eprintln!("Lex error: {}", e);
-            std::process::exit(1);
+            fail!("Lex error: {}", e);
         }
     };
     let program = match nucle_lang::Parser::new(tokens).parse_program() {
         Ok(p) => p,
         Err(e) if json => wrong(e.into()),
         Err(e) => {
-            eprintln!("Parse error: {}", e);
-            std::process::exit(1);
+            fail!("Parse error: {}", e);
         }
     };
 
@@ -2726,32 +2696,28 @@ fn cmd_doc(source: &str, output: Option<OutputFile>, json: bool) {
         Ok(content) => content,
         Err(e) if json => did_not_compile(source, &nucle_lang::CompileError::Io { path: source.to_string(), source: e }, true),
         Err(e) => {
-            eprintln!("Error reading file '{}': {}", source, e);
-            std::process::exit(1);
+            fail!("Error reading file '{}': {}", source, e);
         }
     };
     let tokens = match nucle_lang::Lexer::new(&source_content).tokenize() {
         Ok(t) => t,
         Err(e) if json => did_not_compile(source, &nucle_lang::CompileError::Lex(e), true),
         Err(e) => {
-            eprintln!("Lex error: {}", e);
-            std::process::exit(1);
+            fail!("Lex error: {}", e);
         }
     };
     let program = match nucle_lang::Parser::new(tokens).parse_program() {
         Ok(p) => p,
         Err(e) if json => did_not_compile(source, &nucle_lang::CompileError::Parse(e), true),
         Err(e) => {
-            eprintln!("Parse error: {}", e);
-            std::process::exit(1);
+            fail!("Parse error: {}", e);
         }
     };
 
     let docs = nucle_lang::generate_docs(&program);
     if let Some(out) = output {
         if let Err(e) = out.write(docs.as_bytes()) {
-            eprintln!("Writing the documentation failed: {}", e);
-            std::process::exit(1);
+            fail!("Writing the documentation failed: {}", e);
         }
     }
     match output {
@@ -2768,12 +2734,10 @@ fn cmd_doc(source: &str, output: Option<OutputFile>, json: bool) {
 fn cmd_new(name: &str, json: bool) {
     let dir = std::path::Path::new(name);
     if dir.exists() {
-        eprintln!("Error: '{}' already exists", name);
-        std::process::exit(1);
+        fail!("Error: '{}' already exists", name);
     }
     if let Err(e) = fs::create_dir_all(dir) {
-        eprintln!("Error creating directory '{}': {}", name, e);
-        std::process::exit(1);
+        fail!("Error creating directory '{}': {}", name, e);
     }
 
     let project_name = dir.file_name().and_then(|n| n.to_str()).unwrap_or(name);
@@ -2819,8 +2783,7 @@ package install <name>` -- see the main NucleOS repository's
     ];
     for (path, content) in &files {
         if let Err(e) = fs::write(path, content) {
-            eprintln!("Error writing '{}': {}", path.display(), e);
-            std::process::exit(1);
+            fail!("Error writing '{}': {}", path.display(), e);
         }
     }
 
@@ -2841,8 +2804,7 @@ fn cmd_plan(source: &str, json: bool) {
         Ok(text) => text,
         Err(e) if json => did_not_compile(source, &nucle_lang::CompileError::Io { path: source.to_string(), source: e }, true),
         Err(e) => {
-            eprintln!("Error reading '{}': {}", source, e);
-            std::process::exit(1);
+            fail!("Error reading '{}': {}", source, e);
         }
     };
     let plan = nucle_lang::compile_for_simulation(&text).unwrap_or_else(|e| did_not_compile(source, &e, json));
@@ -2911,8 +2873,7 @@ fn cmd_package(action: PackageAction, json: bool) {
         }
         PackageAction::Install { name } => {
             let Some(manifest) = nucle_lang::package::find_package(&name) else {
-                eprintln!("Package '{}' not found in {}.", name, nucle_lang::package::REGISTRY_INDEX_PATH);
-                std::process::exit(1);
+                fail!("Package '{}' not found in {}.", name, nucle_lang::package::REGISTRY_INDEX_PATH);
             };
             let resolved_name = manifest.name.clone();
             nucle_lang::package::register_package(manifest);
@@ -2929,8 +2890,7 @@ fn cmd_package(action: PackageAction, json: bool) {
         }
         PackageAction::Verify { name } => {
             let Some(manifest) = nucle_lang::package::find_package(&name) else {
-                eprintln!("Package '{}' not found in {}.", name, nucle_lang::package::REGISTRY_INDEX_PATH);
-                std::process::exit(1);
+                fail!("Package '{}' not found in {}.", name, nucle_lang::package::REGISTRY_INDEX_PATH);
             };
 
             let mut errors = nucle_lang::package::validate_manifest(&manifest);
@@ -2964,6 +2924,7 @@ fn cmd_package(action: PackageAction, json: bool) {
                     "package": manifest.name,
                     "checksum_status": checksum_status,
                 });
+                let json_val = if verified { json_val } else { failure::with_failure(json_val, &errors.join("; ")) };
                 println!("{}", serde_json::to_string_pretty(&json_val).unwrap());
             } else {
                 println!("Checksum: {}", checksum_status);
@@ -2974,14 +2935,15 @@ fn cmd_package(action: PackageAction, json: bool) {
                     for e in &errors {
                         println!("  - {}", e);
                     }
-                    std::process::exit(1);
                 }
+            }
+            if !verified {
+                std::process::exit(1);
             }
         }
         PackageAction::Inspect { name } => {
             let Some(manifest) = nucle_lang::package::find_package(&name) else {
-                eprintln!("Package '{}' not found in {}.", name, nucle_lang::package::REGISTRY_INDEX_PATH);
-                std::process::exit(1);
+                fail!("Package '{}' not found in {}.", name, nucle_lang::package::REGISTRY_INDEX_PATH);
             };
             let errors = nucle_lang::package::validate_manifest(&manifest);
             if json {
@@ -3026,8 +2988,7 @@ fn cmd_package(action: PackageAction, json: bool) {
             }
             let content = lock.to_json().unwrap();
             if let Err(e) = nucle_durable::replace(nucle_lang::lockfile::LOCK_FILE_NAME.as_ref(), content.as_bytes()) {
-                eprintln!("Failed to write {}: {}", nucle_lang::lockfile::LOCK_FILE_NAME, e);
-                std::process::exit(1);
+                fail!("Failed to write {}: {}", nucle_lang::lockfile::LOCK_FILE_NAME, e);
             }
             if json {
                 println!("{}", content);
@@ -3109,8 +3070,7 @@ fn indexed_output_path(base: &str, index: usize) -> String {
 /// file that a pool or an image is kept in.
 fn file_export_to(path: &str) -> nucle_hardware::FileExportProvider {
     if let Err(e) = OutputFile::new(path, true).check() {
-        eprintln!("Export failed: {e}");
-        std::process::exit(1);
+        fail!("Export failed: {e}");
     }
     nucle_hardware::FileExportProvider::new(path.into())
 }
@@ -3134,18 +3094,15 @@ fn cmd_hardware(subcommand: HardwareSubcommand, pool_dir: &std::path::Path, pass
             let compile = |source: &str| compile_source(source, &pool, passphrase);
             let to = ExportTo { compile: &compile, output: &output, provider: &provider, confirm, simulated_delay_ms, pool_dir, json };
             if let Err(error) = validate_cli_provider(&provider) {
-                eprintln!("{}", error);
-                std::process::exit(1);
+                fail!("{}", error);
             }
             if hardware_cli::is_vendor_provider(&provider) {
                 let Some(config) = config else {
-                    eprintln!("provider '{}' requires --config <vendor-config.json>", provider);
-                    std::process::exit(1);
+                    fail!("provider '{}' requires --config <vendor-config.json>", provider);
                 };
                 export_vendor(&source, std::path::Path::new(&config), std::path::Path::new(&job_file), to);
             } else if config.is_some() {
-                eprintln!("--config is only valid with twist, idt, illumina, or nanopore");
-                std::process::exit(1);
+                fail!("--config is only valid with twist, idt, illumina, or nanopore");
             } else if source.len() == 1 {
                 export_single(&source[0], to);
             } else {
@@ -3166,8 +3123,7 @@ fn cmd_hardware_capabilities(provider: Option<&str>, json: bool) {
         .filter(|capabilities| provider.is_none_or(|name| capabilities.name == name))
         .collect();
     if capabilities.is_empty() {
-        eprintln!("unknown vendor '{}'; expected twist, idt, illumina, or nanopore", provider.unwrap_or_default());
-        std::process::exit(1);
+        fail!("unknown vendor '{}'; expected twist, idt, illumina, or nanopore", provider.unwrap_or_default());
     }
 
     if json {
@@ -3213,8 +3169,7 @@ fn export_vendor(sources: &[String], config_path: &std::path::Path, job_file: &s
         let Compiled { requests, strands } = match compile(source) {
             Ok(compiled) => compiled,
             Err(error) => {
-                eprintln!("Failed to compile '{}': {}", source, error);
-                std::process::exit(1);
+                fail!("Failed to compile '{}': {}", source, error);
             }
         };
         submissions.push(PendingSource {
@@ -3229,41 +3184,33 @@ fn export_vendor(sources: &[String], config_path: &std::path::Path, job_file: &s
         .iter()
         .any(|submission| nucle_hardware::count_effectful(&submission.requests) > 0);
     if any_effectful && !confirm {
-        eprintln!("Refusing to submit: vendor batch contains cost-bearing/destructive requests without --confirm.");
-        std::process::exit(1);
+        fail!("Refusing to submit: vendor batch contains cost-bearing/destructive requests without --confirm.");
     }
     if any_effectful && confirm {
         if let Err(error) = nucle_vfs::confirm_policy::check(pool_dir) {
-            eprintln!("Refusing to submit: {}", error);
-            std::process::exit(1);
+            fail!("Refusing to submit: {}", error);
         }
     }
 
     let provider = match hardware_cli::load_vendor_config(config_path, provider_name) {
         Ok(provider) => provider,
         Err(error) => {
-            eprintln!("Vendor configuration error: {}", error);
-            std::process::exit(1);
+            fail!("Vendor configuration error: {}", error);
         }
     };
     for submission in &submissions {
         if let Err(error) = provider.validate_batch(&submission.requests) {
-            eprintln!("Refusing to submit '{}': {}", submission.source, error);
-            if let Some(why) = &submission.strands.missing {
-                eprintln!("  {why}");
-            }
-            std::process::exit(1);
+            let missing = submission.strands.missing.as_ref().map_or_else(String::new, |why| format!("\n  {why}"));
+            fail!("Refusing to submit '{}': {}{missing}", submission.source, error);
         }
     }
     if let Err(error) = hardware_cli::check_order_format(config_path) {
-        eprintln!("Refusing to submit: {}", error);
-        std::process::exit(1);
+        fail!("Refusing to submit: {}", error);
     }
     let mut job_writer = match hardware_cli::JobWriter::create(job_file, provider_name) {
         Ok(writer) => writer,
         Err(error) => {
-            eprintln!("{}", error);
-            std::process::exit(1);
+            fail!("{}", error);
         }
     };
 
@@ -3283,13 +3230,11 @@ fn export_vendor(sources: &[String], config_path: &std::path::Path, job_file: &s
         let resume_token = match accepted {
             Ok(token) => token,
             Err(error) => {
-                eprintln!("{error}");
                 if submitted.is_empty() {
                     job_writer.discard();
-                } else {
-                    eprintln!("The jobs accepted before it are in '{}': {}", job_file.display(), submitted.len());
+                    fail!("{error}");
                 }
-                std::process::exit(1);
+                fail!("{error}\nThe jobs accepted before it are in '{}': {}", job_file.display(), submitted.len());
             }
         };
         let entry = hardware_cli::JobEntry {
@@ -3301,11 +3246,10 @@ fn export_vendor(sources: &[String], config_path: &std::path::Path, job_file: &s
             strands_sha256: export_strands::sha256(&submission.requests),
         };
         if let Err(error) = job_writer.append(&entry) {
-            eprintln!(
+            fail!(
                 "CRITICAL: '{}' was accepted by provider '{}' but its resume token could not be persisted: {}",
                 submission.source, provider_name, error
             );
-            std::process::exit(1);
         }
         submitted.push(entry);
     }
@@ -3352,8 +3296,7 @@ fn vendor_status(job_file: &std::path::Path, config_path: &std::path::Path, json
     let hardware_cli::JobFile { provider: provider_name, entries, cut_short } = match hardware_cli::load_job_file(job_file) {
         Ok(contents) => contents,
         Err(error) => {
-            eprintln!("{}", error);
-            std::process::exit(1);
+            fail!("{}", error);
         }
     };
     if let Some(cut_short) = cut_short {
@@ -3362,8 +3305,7 @@ fn vendor_status(job_file: &std::path::Path, config_path: &std::path::Path, json
     let provider = match hardware_cli::load_vendor_config(config_path, &provider_name) {
         Ok(provider) => provider,
         Err(error) => {
-            eprintln!("Vendor configuration error: {}", error);
-            std::process::exit(1);
+            fail!("Vendor configuration error: {}", error);
         }
     };
 
@@ -3400,11 +3342,14 @@ fn vendor_status(job_file: &std::path::Path, config_path: &std::path::Path, json
                 })
             })
             .collect();
-        if values.len() == 1 {
-            println!("{}", serde_json::to_string_pretty(&values[0]).unwrap());
-        } else {
-            println!("{}", serde_json::to_string_pretty(&values).unwrap());
-        }
+        let value = if values.len() == 1 { values[0].clone() } else { values.into() };
+        let failed = statuses.iter().filter_map(|(entry, status)| match status {
+            nucle_hardware::JobStatus::Failed(why) => Some(format!("{}: {why}", entry.source)),
+            _ => None,
+        });
+        let failed: Vec<String> = failed.collect();
+        let value = if failed.is_empty() { value } else { failure::with_failure(value, &failed.join("; ")) };
+        println!("{}", serde_json::to_string_pretty(&value).unwrap());
     } else {
         for (entry, status) in &statuses {
             match status {
@@ -3428,8 +3373,7 @@ fn export_single(source: &str, to: ExportTo) {
     let Compiled { requests, strands } = match compile(source) {
         Ok(compiled) => compiled,
         Err(e) => {
-            eprintln!("{}", e);
-            std::process::exit(1);
+            fail!("{}", e);
         }
     };
     note_missing_strands(source, &strands);
@@ -3444,8 +3388,7 @@ fn export_single(source: &str, to: ExportTo) {
     // one layer earlier. A no-op for every pool that hasn't configured one.
     if effectful_count > 0 && confirm {
         if let Err(e) = nucle_vfs::confirm_policy::check(pool_dir) {
-            eprintln!("Refusing to submit: {}", e);
-            std::process::exit(1);
+            fail!("Refusing to submit: {}", e);
         }
     }
 
@@ -3484,8 +3427,7 @@ fn export_single(source: &str, to: ExportTo) {
             }
         }
         Err(e) => {
-            eprintln!("Export failed: {}", e);
-            std::process::exit(1);
+            fail!("Export failed: {}", e);
         }
     }
 }
@@ -3513,8 +3455,7 @@ fn export_multiple(sources: &[String], to: ExportTo) {
         let Compiled { requests, strands } = match compile(src) {
             Ok(compiled) => compiled,
             Err(e) => {
-                eprintln!("Failed to compile '{}': {}", src, e);
-                std::process::exit(1);
+                fail!("Failed to compile '{}': {}", src, e);
             }
         };
         note_missing_strands(src, &strands);
@@ -3532,11 +3473,10 @@ fn export_multiple(sources: &[String], to: ExportTo) {
         if effectful > 0 {
             any_effectful = true;
             if !confirm {
-                eprintln!(
+                fail!(
                     "Refusing to submit: '{}' contains {} cost-bearing/destructive request(s) without confirmation.",
                     sub.source, effectful
                 );
-                std::process::exit(1);
             }
         }
     }
@@ -3546,8 +3486,7 @@ fn export_multiple(sources: &[String], to: ExportTo) {
     // same invoking user and the same pool_dir for all of them).
     if any_effectful && confirm {
         if let Err(e) = nucle_vfs::confirm_policy::check(pool_dir) {
-            eprintln!("Refusing to submit: {}", e);
-            std::process::exit(1);
+            fail!("Refusing to submit: {}", e);
         }
     }
 
@@ -3578,8 +3517,7 @@ fn export_multiple(sources: &[String], to: ExportTo) {
         match handle_result {
             Ok(handle) => pending.push((sub, used_provider, handle)),
             Err(e) => {
-                eprintln!("Export failed for '{}': {}", sub.source, e);
-                std::process::exit(1);
+                fail!("Export failed for '{}': {}", sub.source, e);
             }
         }
     }
@@ -3617,7 +3555,9 @@ fn export_multiple(sources: &[String], to: ExportTo) {
                 }),
             })
             .collect();
-        println!("{}", serde_json::to_string_pretty(&arr).unwrap());
+        let failed: Vec<String> = results.iter().filter_map(|(sub, _, res)| Some(format!("{}: {}", sub.source, res.as_ref().err()?))).collect();
+        let value = if failed.is_empty() { arr.into() } else { failure::with_failure(arr.into(), &failed.join("; ")) };
+        println!("{}", serde_json::to_string_pretty(&value).unwrap());
     } else {
         for (sub, _used_provider, res) in &results {
             match res {
@@ -4220,6 +4160,7 @@ fn cmd_pipeline(files: usize, size: usize, profile: &str, coverage: usize, redun
                 })
             }).collect::<Vec<_>>()
         });
+        let json_val = if failed > 0 { failure::with_failure(json_val, &format!("{failed} of {files} files were not recovered")) } else { json_val };
         println!("{}", serde_json::to_string_pretty(&json_val).unwrap());
     } else {
         // Results

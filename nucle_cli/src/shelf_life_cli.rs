@@ -23,24 +23,20 @@ pub struct ShelfLifeArgs {
 
 pub fn cmd_shelf_life(args: ShelfLifeArgs, pool_dir: &std::path::Path, passphrase: Option<&str>, json: bool) {
     let Some(medium) = StorageMedium::parse(&args.medium) else {
-        eprintln!("Unknown storage medium '{}'. Use: encapsulated, bone, silica", args.medium);
-        std::process::exit(1);
+        fail!("Unknown storage medium '{}'. Use: encapsulated, bone, silica", args.medium);
     };
     if !(0.0..100.0).contains(&args.target_percent) || args.target_percent <= 0.0 {
-        eprintln!("--target must be a percentage between 0 and 100 (exclusive), got {}", args.target_percent);
-        std::process::exit(1);
+        fail!("--target must be a percentage between 0 and 100 (exclusive), got {}", args.target_percent);
     }
     if args.copies == 0 || args.length == 0 || args.data == 0 {
-        eprintln!("--copies, --length and --data must all be at least 1");
-        std::process::exit(1);
+        fail!("--copies, --length and --data must all be at least 1");
     }
 
     let (data, parity, length, source) = match &args.stored {
         Some(name) => {
             let os = crate::open_pool(pool_dir, passphrase);
             let Some(file) = os.catalog.get_by_name(&crate::stored_as(&os, name)) else {
-                eprintln!("No stored file named '{}' in {}", name, pool_dir.display());
-                std::process::exit(1);
+                fail!("No stored file named '{}' in {}", name, pool_dir.display());
             };
             let avg_len = os.dna_stat().avg_strand_length.round() as usize;
             // A multi-stripe file is treated as one stripe with its

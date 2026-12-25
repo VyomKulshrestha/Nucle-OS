@@ -26,17 +26,14 @@ pub fn cmd_parity(args: ParityArgs, json: bool) {
     let data = match std::fs::read(&args.file) {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("Error reading '{}': {}", args.file, e);
-            std::process::exit(1);
+            fail!("Error reading '{}': {}", args.file, e);
         }
     };
     let Some(codec_kind) = CodecKind::from_codec_name(&args.codec) else {
-        eprintln!("Unknown codec '{}'; expected {CODECS}", args.codec);
-        std::process::exit(1);
+        fail!("Unknown codec '{}'; expected {CODECS}", args.codec);
     };
     if args.coverage == 0 {
-        eprintln!("--coverage must be at least 1");
-        std::process::exit(1);
+        fail!("--coverage must be at least 1");
     }
 
     let profile = crate::parse_hw_profile(&args.profile);
@@ -44,8 +41,7 @@ pub fn cmd_parity(args: ParityArgs, json: bool) {
     let plan = match os.plan_parity(&data, codec_kind, args.max_failure) {
         Ok(plan) => plan,
         Err(e) => {
-            eprintln!("Parity plan failed: {}", e);
-            std::process::exit(1);
+            fail!("Parity plan failed: {}", e);
         }
     };
     let default_failure = failure_probability(plan.data_strands, STORE_DEFAULT_PARITY, &plan.outcomes);
@@ -100,8 +96,7 @@ pub struct Channel {
 impl Channel {
     fn planner(&self) -> NucleOS {
         if self.coverage == 0 {
-            eprintln!("--coverage must be at least 1");
-            std::process::exit(1);
+            fail!("--coverage must be at least 1");
         }
         let profile = crate::parse_hw_profile(&self.profile);
         NucleOS::new(10).with_noise(SimulationConfig::realistic(profile, self.coverage, 42))
@@ -121,11 +116,8 @@ impl Channel {
         let plan = match planner.plan_parity(data, codec, self.max_failure) {
             Ok(plan) => plan,
             Err(e) => {
-                eprintln!("Parity plan failed: {} ({} through {} at {} reads per strand)", e, codec_name, self.profile, self.coverage);
-                if let Some(h) = hedges() {
-                    eprintln!("hedges would need {} parity strands per stripe for {} data strands: try --codec hedges", h.parity, h.data_strands);
-                }
-                std::process::exit(1);
+                let instead = hedges().map_or_else(String::new, |h| format!("\nhedges would need {} parity strands per stripe for {} data strands: try --codec hedges", h.parity, h.data_strands));
+                fail!("Parity plan failed: {} ({} through {} at {} reads per strand){instead}", e, codec_name, self.profile, self.coverage);
             }
         };
         if plan.parity > plan.data_strands {

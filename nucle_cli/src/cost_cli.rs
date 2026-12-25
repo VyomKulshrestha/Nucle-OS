@@ -20,22 +20,18 @@ pub struct CostArgs {
 
 pub fn cmd_cost(args: CostArgs, json: bool) {
     let data = std::fs::read(&args.file).unwrap_or_else(|e| {
-        eprintln!("Error reading '{}': {}", args.file, e);
-        std::process::exit(1);
+        fail!("Error reading '{}': {}", args.file, e);
     });
     let Some(codec) = CodecKind::from_codec_name(&args.codec) else {
-        eprintln!("Unknown codec '{}'; expected {CODECS}", args.codec);
-        std::process::exit(1);
+        fail!("Unknown codec '{}'; expected {CODECS}", args.codec);
     };
     let Some(sequencer) = Sequencer::parse(&args.sequencer) else {
         let known: Vec<&str> = Sequencer::ALL.iter().map(|s| s.name()).collect();
-        eprintln!("Unknown sequencer '{}'; expected one of {}", args.sequencer, known.join(", "));
-        std::process::exit(1);
+        fail!("Unknown sequencer '{}'; expected one of {}", args.sequencer, known.join(", "));
     };
     let Some(chemistry) = Chemistry::parse(&args.chemistry) else {
         let known: Vec<&str> = Chemistry::ALL.iter().map(|c| c.name()).collect();
-        eprintln!("Unknown synthesis chemistry '{}'; expected one of {}", args.chemistry, known.join(", "));
-        std::process::exit(1);
+        fail!("Unknown synthesis chemistry '{}'; expected one of {}", args.chemistry, known.join(", "));
     };
     for (name, value) in [
         ("--synthesis-usd-per-nt", args.synthesis_usd_per_nt),
@@ -45,8 +41,7 @@ pub fn cmd_cost(args: CostArgs, json: bool) {
         ("--synthesis-kg-co2e-per-nt", args.synthesis_kg_co2e_per_nt.unwrap_or(0.0)),
     ] {
         if !(value.is_finite() && value >= 0.0) {
-            eprintln!("{name} must be a non-negative number, got {value}");
-            std::process::exit(1);
+            fail!("{name} must be a non-negative number, got {value}");
         }
     }
 
@@ -54,8 +49,7 @@ pub fn cmd_cost(args: CostArgs, json: bool) {
     let mut os = NucleOS::new(4);
     let name = std::path::Path::new(&args.file).file_name().and_then(|n| n.to_str()).unwrap_or("payload");
     let written = os.dna_write_with_codec(name, &data, args.redundancy, codec).unwrap_or_else(|e| {
-        eprintln!("Encoding failed: {e}");
-        std::process::exit(1);
+        fail!("Encoding failed: {e}");
     });
     let status = os.dna_stat();
     let shape = ArchiveShape {

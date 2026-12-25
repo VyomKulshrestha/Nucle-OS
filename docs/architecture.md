@@ -917,9 +917,12 @@ just a failed assertion. `nucle_cli`'s `Test` command reports `cargo
 test`-style pass/fail output (or `--json`).
 
 With `--json`, a command prints one JSON value on standard output and nothing
-else there. One that fails and has no value to give says why on standard error, as
-without `--json`, and exits with 1. A command that reads a NucleScript file always
-prints a value, with `ok`, which is what the exit status says, and `language`. `check` adds
+else there. One that fails exits with 1 and prints `"ok": false` and an `error` with
+a `message`, which is on standard error too, and beside them whatever it has: the
+files that `restore` did write, for one. An answer that is a list otherwise is under
+`results` then. The same goes for a command line that is refused, with exit code 2.
+Only `check` and `test` have what is wrong with a program as diagnostics. A command that
+reads a NucleScript file always prints a value, with `ok`, which is what the exit status says, and `language`. `check` adds
 `diagnostics`, and so do the others but `test`, which has them as
 `compile_errors`:
 
@@ -2913,7 +2916,7 @@ nucle agent "delete todo.txt" --confirm
   their extensions, or those with the words in their names. If there are none it
   says so, and ranks all files by the look of name, type and size.
 - **`--json`** gives one JSON value for every sentence: `ok`, `command`, `plan`,
-  `steps` and `error`.
+  `steps` and `error`, which has a `message`, or is `null`.
 
 A step that fails leaves the pool as it was. The pool's status, its files and a
 search do not wait for others that change the pool, and make none where there is

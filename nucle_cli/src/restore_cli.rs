@@ -7,13 +7,13 @@ use nucle_ecc::realdata::parse_sequences;
 use nucle_hardware::order_sheet::Flanks;
 use nucle_index::primer::PrimerPair;
 use nucle_vfs::restore::{restore_and_say, RestoredFile};
+use crate::failure::with_failure;
 use crate::output_dir::{is_called, OutputDir};
 use std::path::{Path, PathBuf};
 
 pub fn cmd_restore(reads_path: &str, out: &str, force: bool, flank: Option<&str>, json: bool) {
     let fail = |message: String| -> ! {
-        eprintln!("{message}");
-        std::process::exit(1);
+        fail!("{message}");
     };
     let text = std::fs::read_to_string(reads_path).unwrap_or_else(|e| fail(format!("Error reading '{reads_path}': {e}")));
     let (reads, skipped) = parse_sequences(&text, true).unwrap_or_else(|e| fail(format!("Error parsing '{reads_path}': {e}")));
@@ -55,6 +55,15 @@ pub fn cmd_restore(reads_path: &str, out: &str, force: bool, flank: Option<&str>
         eprintln!("Note: {} file(s) are written under another name than the archive has for them, because of where it leads or what a disk takes: {}", renamed.len(), renamed.join(", "));
     }
 
+    // A second archive whose files cannot be listed is missing as much as a
+    // file that does not come back.
+    let mut wrong: Vec<String> = Vec::new();
+    if restored < report.files.len() {
+        wrong.push(format!("{} of {} files are not written", report.files.len() - restored, report.files.len()));
+    }
+    wrong.extend(report.header_problems.iter().map(|why| format!("the reads hold another archive header, whose files are not listed: {why}")));
+    wrong.extend(others.iter().filter(|_| report.others.a_file).cloned());
+
     if json {
         let files: Vec<serde_json::Value> = report
             .files
@@ -74,18 +83,16 @@ pub fn cmd_restore(reads_path: &str, out: &str, force: bool, flank: Option<&str>
                 })
             })
             .collect();
-        println!(
-            "{}",
-            serde_json::json!({
-                "reads": report.reads,
-                "reads_skipped": skipped,
-                "reads_inside_flanks": report.reads_inside_flanks,
-                "header_problems": report.header_problems,
-                "other_reads": others,
-                "unlisted_files": report.others.a_file,
-                "files": files,
-            })
-        );
+        let value = serde_json::json!({
+            "reads": report.reads,
+            "reads_skipped": skipped,
+            "reads_inside_flanks": report.reads_inside_flanks,
+            "header_problems": report.header_problems,
+            "other_reads": others,
+            "unlisted_files": report.others.a_file,
+            "files": files,
+        });
+        println!("{}", if wrong.is_empty() { value } else { with_failure(value, &wrong.join("; ")) });
     } else {
         println!("Read {} reads ({} with other bases left out).", report.reads, skipped);
         if flanks.is_some() {
@@ -99,9 +106,7 @@ pub fn cmd_restore(reads_path: &str, out: &str, force: bool, flank: Option<&str>
             }
         }
     }
-    // A second archive whose files cannot be listed is missing as much as a
-    // file that does not come back.
-    if restored < report.files.len() || !report.header_problems.is_empty() || report.others.a_file {
+    if !wrong.is_empty() {
         std::process::exit(1);
     }
 }

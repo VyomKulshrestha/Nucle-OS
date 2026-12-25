@@ -12,13 +12,11 @@ use nucle_ecc::realdata::{evaluate_blind_fitted, evaluate_published, parse_cnr};
 pub fn cmd_reads(centers: &str, clusters: &str, limit: Option<usize>, blind: bool, json: bool) {
     let read = |path: &str| {
         std::fs::read_to_string(path).unwrap_or_else(|e| {
-            eprintln!("Error reading '{}': {}", path, e);
-            std::process::exit(1);
+            fail!("Error reading '{}': {}", path, e);
         })
     };
     let mut data = parse_cnr(&read(centers), &read(clusters)).unwrap_or_else(|e| {
-        eprintln!("Not a clustered-reads dataset: {}", e);
-        std::process::exit(1);
+        fail!("Not a clustered-reads dataset: {}", e);
     });
     if let Some(n) = limit {
         data.truncate(n);

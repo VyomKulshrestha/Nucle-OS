@@ -55,8 +55,7 @@ pub fn cmd_order(args: OrderArgs, passphrase: Option<&str>, json: bool) {
     match order(&args, passphrase) {
         Ok(order) => order.print(&args.out, json),
         Err(message) => {
-            eprintln!("{message}");
-            std::process::exit(1);
+            fail!("{message}");
         }
     }
 }
