@@ -155,10 +155,18 @@ pub fn analyze(source: &str) -> Analysis {
     }
 }
 
+/// The text of a program's file.
+fn read_to_string(path: &Path) -> std::io::Result<String> {
+    #[cfg(feature = "runtime")]
+    return nucle_vfs::input::read_to_string(path);
+    #[cfg(not(feature = "runtime"))]
+    std::fs::read_to_string(path)
+}
+
 /// Run check on a source file.
 pub fn check_source_file(path: impl AsRef<Path>) -> Result<CheckReport, CompileError> {
     let path = path.as_ref();
-    let source = std::fs::read_to_string(path).map_err(|source| CompileError::Io {
+    let source = read_to_string(path).map_err(|source| CompileError::Io {
         path: path.display().to_string(),
         source,
     })?;
@@ -202,7 +210,7 @@ pub fn load_source_file(
     path: impl AsRef<Path>,
 ) -> Result<impl FnOnce(&mut nucle_vfs::syscall::NucleOS) -> Result<ExecutionReport, CompileError>, CompileError> {
     let path = path.as_ref();
-    let source = std::fs::read_to_string(path).map_err(|source| CompileError::Io {
+    let source = read_to_string(path).map_err(|source| CompileError::Io {
         path: path.display().to_string(),
         source,
     })?;

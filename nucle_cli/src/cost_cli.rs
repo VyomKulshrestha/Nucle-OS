@@ -19,7 +19,7 @@ pub struct CostArgs {
 }
 
 pub fn cmd_cost(args: CostArgs, json: bool) {
-    let data = std::fs::read(&args.file).unwrap_or_else(|e| {
+    let data = nucle_vfs::input::read(&args.file).unwrap_or_else(|e| {
         fail!("Error reading '{}': {}", args.file, e);
     });
     let Some(codec) = CodecKind::from_codec_name(&args.codec) else {

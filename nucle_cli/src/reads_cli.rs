@@ -11,7 +11,7 @@ use nucle_ecc::realdata::{evaluate_blind_fitted, evaluate_published, parse_cnr};
 
 pub fn cmd_reads(centers: &str, clusters: &str, limit: Option<usize>, blind: bool, json: bool) {
     let read = |path: &str| {
-        std::fs::read_to_string(path).unwrap_or_else(|e| {
+        nucle_vfs::input::read_to_string(path).unwrap_or_else(|e| {
             fail!("Error reading '{}': {}", path, e);
         })
     };

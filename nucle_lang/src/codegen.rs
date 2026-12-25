@@ -689,7 +689,7 @@ impl Source {
         match self {
             Source::Disk(file) => {
                 let path = resolve_source_path(base_dir, file);
-                std::fs::read(&path).map_err(|err| format!("failed to read '{}': {}", path.display(), err))
+                nucle_vfs::input::read(&path).map_err(|err| format!("failed to read '{}': {}", path.display(), err))
             }
             Source::Stored(path, simulated) => {
                 let read = if simulated::is_meant(path, Some(*simulated), os) { simulated::read(path, os) } else { os.dna_read(path) };
@@ -1367,7 +1367,7 @@ fn exec_decode_reads(op: &DecodeReadsOp, base_dir: &Path, steps: &mut Vec<String
     let label = format!("decode reads {}", op.reads);
     let read = |file: &str| {
         let path = resolve_source_path(base_dir, file);
-        std::fs::read_to_string(&path).map_err(|err| format!("{}: failed to read '{}': {}", label, path.display(), err))
+        nucle_vfs::input::read_to_string(&path).map_err(|err| format!("{}: failed to read '{}': {}", label, path.display(), err))
     };
     let (reads_text, references_text) = (read(&op.reads)?, read(&op.references)?);
     let recovery = if reads_text.lines().any(|l| l.trim_start().starts_with('=')) {

@@ -120,7 +120,7 @@ pub fn add_strands(requests: &mut Vec<HardwareRequest>, source: &str, args: &Poo
 /// would have them made again. One for a pool with no file has nothing to
 /// make.
 fn drop_pools_already_asked_for(requests: &mut Vec<HardwareRequest>, source: &str, result: &mut Strands) -> Result<(), String> {
-    let text = std::fs::read_to_string(source).map_err(|e| format!("Error reading source file '{source}': {e}"))?;
+    let text = nucle_vfs::input::read_to_string(source).map_err(|e| format!("Error reading source file '{source}': {e}"))?;
     let plan = nucle_lang::compile(&text).map_err(|e| e.to_string())?;
     let pool_of = |binding: &str| {
         plan.program.declarations.iter().find_map(|d| match d {

@@ -110,7 +110,7 @@ pub fn cmd_export(out: &str, force: bool, all_versions: bool, pool_dir: &Path, p
 }
 
 pub fn cmd_inspect(file: &str, flank: Option<&str>, json: bool) {
-    let text = std::fs::read_to_string(file).unwrap_or_else(|e| {
+    let text = nucle_vfs::input::read_to_string(file).unwrap_or_else(|e| {
         fail!("Error reading '{file}': {e}");
     });
     let fail = |message: String| -> ! {

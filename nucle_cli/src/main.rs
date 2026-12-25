@@ -933,7 +933,7 @@ fn cmd_encode(file: &str, output: Option<OutputFile>, json: bool) {
     if let Some(out) = output {
         out.check().unwrap_or_else(|e| failed(e));
     }
-    let data = match fs::read(file) {
+    let data = match nucle_vfs::input::read(file) {
         Ok(d) => d,
         Err(e) => {
             fail!("Error reading '{}': {}", file, e);
@@ -959,7 +959,7 @@ fn cmd_decode(file: &str, output: Option<OutputFile>, size: usize, json: bool) {
     if let Some(out) = output {
         out.check().unwrap_or_else(|e| failed(e));
     }
-    let content = match fs::read_to_string(file) {
+    let content = match nucle_vfs::input::read_to_string(file) {
         Ok(c) => c,
         Err(e) => {
             fail!("Error reading '{}': {}", file, e);
@@ -1223,7 +1223,7 @@ fn cmd_store(
     pool: &PoolAt,
     json: bool,
 ) {
-    let data = match fs::read(file) {
+    let data = match nucle_vfs::input::read(file) {
         Ok(d) => d,
         Err(e) => {
             fail!("Error reading '{}': {}", file, e);
@@ -1876,7 +1876,7 @@ fn cmd_block(action: BlockAction, json: bool) {
         }
         BlockAction::Write { image, lba, file } => {
             let path = std::path::Path::new(&image);
-            let data = fs::read(&file).unwrap_or_else(|e| block_failure(format!("failed to read '{}': {e}", file)));
+            let data = nucle_vfs::input::read(&file).unwrap_or_else(|e| block_failure(format!("failed to read '{}': {e}", file)));
             nucle_blockdev::update_image(path, |device| {
                 warn(device);
                 device.write_block(lba, &data).map_err(|e| e.to_string())
@@ -1935,7 +1935,7 @@ fn realistic_synth_seq_pair(profile: HardwareProfile) -> (HardwareProfile, Hardw
 }
 
 fn cmd_simulate(file: &str, profile: &str, coverage: usize, storage: Option<(f64, f64, String)>, json: bool) {
-    let data = match fs::read(file) {
+    let data = match nucle_vfs::input::read(file) {
         Ok(d) => d,
         Err(e) => {
             fail!("Error reading '{}': {}", file, e);
@@ -2076,7 +2076,7 @@ fn enrich_benchmark_result(result: &mut BenchmarkResult, codec: &dyn DnaCodec, d
 
 fn cmd_bench(file: Option<&str>, profile: &str, json: bool) {
     let data = if let Some(f) = file {
-        match fs::read(f) {
+        match nucle_vfs::input::read(f) {
             Ok(d) => d,
             Err(e) => {
                 fail!("Error reading '{}': {}", f, e);
@@ -2132,7 +2132,7 @@ fn cmd_benchmark(file: Option<&str>, profile: &str, redundancy: usize, json: boo
     let hw_profile = parse_hw_profile(profile);
 
     let files_to_bench: Vec<(String, Vec<u8>)> = if let Some(f) = file {
-        match fs::read(f) {
+        match nucle_vfs::input::read(f) {
             Ok(d) => vec![(f.to_string(), d)],
             Err(e) => {
                 fail!("Error reading '{}': {}", f, e);
@@ -2242,7 +2242,7 @@ fn warn_on_lock_mismatch(source_path: &str) {
     let Some(lock) = load_lock_file() else {
         return;
     };
-    let Ok(content) = fs::read_to_string(source_path) else {
+    let Ok(content) = nucle_vfs::input::read_to_string(source_path) else {
         return;
     };
     let Ok(tokens) = nucle_lang::Lexer::new(&content).tokenize() else {
@@ -2305,7 +2305,7 @@ fn cmd_check(source: &str, json: bool) {
         value["language"] = nucle_lang::LANGUAGE_VERSION.into();
         println!("{}", serde_json::to_string_pretty(&value).unwrap());
     } else {
-        let source_text = fs::read_to_string(source).unwrap_or_default();
+        let source_text = nucle_vfs::input::read_to_string(source).unwrap_or_default();
         for diagnostic in &report.diagnostics {
             println!("{}", nucle_lang::diagnostics::render_snippet(source, &source_text, diagnostic));
         }
@@ -2324,7 +2324,7 @@ fn cmd_check(source: &str, json: bool) {
 }
 
 fn cmd_explain(source: &str, json: bool) {
-    let source_content = match fs::read_to_string(source) {
+    let source_content = match nucle_vfs::input::read_to_string(source) {
         Ok(content) => content,
         Err(e) if json => did_not_compile(source, &nucle_lang::CompileError::Io { path: source.to_string(), source: e }, true),
         Err(e) => {
@@ -2402,7 +2402,7 @@ fn cmd_fmt(source: &str, check: bool, write: bool, json: bool) {
         }
         buffer
     } else {
-        match fs::read_to_string(source) {
+        match nucle_vfs::input::read_to_string(source) {
             Ok(content) => content,
             Err(e) if json => did_not_compile(source, &nucle_lang::CompileError::Io { path: source.to_string(), source: e }, true),
             Err(e) => {
@@ -2484,7 +2484,7 @@ fn cmd_test(source: &str, json: bool) {
         println!("{}", serde_json::to_string_pretty(&value).unwrap());
         std::process::exit(1);
     };
-    let source_content = match fs::read_to_string(source) {
+    let source_content = match nucle_vfs::input::read_to_string(source) {
         Ok(content) => content,
         Err(e) if json => wrong(nucle_lang::CompileError::Io { path: source.to_string(), source: e }),
         Err(e) => {
@@ -2692,7 +2692,7 @@ fn did_not_compile(source: &str, error: &nucle_lang::CompileError, json: bool) -
 }
 
 fn cmd_doc(source: &str, output: Option<OutputFile>, json: bool) {
-    let source_content = match fs::read_to_string(source) {
+    let source_content = match nucle_vfs::input::read_to_string(source) {
         Ok(content) => content,
         Err(e) if json => did_not_compile(source, &nucle_lang::CompileError::Io { path: source.to_string(), source: e }, true),
         Err(e) => {
@@ -2800,7 +2800,7 @@ package install <name>` -- see the main NucleOS repository's
 }
 
 fn cmd_plan(source: &str, json: bool) {
-    let text = match fs::read_to_string(source) {
+    let text = match nucle_vfs::input::read_to_string(source) {
         Ok(text) => text,
         Err(e) if json => did_not_compile(source, &nucle_lang::CompileError::Io { path: source.to_string(), source: e }, true),
         Err(e) => {
@@ -3027,7 +3027,7 @@ struct Compiled {
 /// never reach the export step) can't silently diverge between them. What
 /// the batch leaves out goes to stderr.
 fn compile_source(source: &str, pool: &order_cli::PoolArgs, passphrase: Option<&str>) -> Result<Compiled, String> {
-    let content = fs::read_to_string(source).map_err(|e| format!("Error reading source file '{}': {}", source, e))?;
+    let content = nucle_vfs::input::read_to_string(source).map_err(|e| format!("Error reading source file '{}': {}", source, e))?;
     let mut plan = nucle_lang::compile(&content).map_err(|e| format!("NucleScript {}", e))?;
     let base_dir = std::path::Path::new(source).parent().unwrap_or_else(|| std::path::Path::new("."));
     let batch = nucle_lang::hardware::requests_of_program(&mut plan, base_dir)?;
@@ -3637,7 +3637,7 @@ fn check_workspace_versions() -> DoctorCheck {
     let mut detail = Vec::new();
     let mut found_any = false;
     for path in WORKSPACE_CRATE_MANIFESTS {
-        match fs::read_to_string(path) {
+        match nucle_vfs::input::read_to_string(path) {
             Ok(content) => {
                 found_any = true;
                 if !content.contains("version.workspace = true") {

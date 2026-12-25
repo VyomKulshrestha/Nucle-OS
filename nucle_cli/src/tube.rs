@@ -148,7 +148,7 @@ fn read_pool(path: &str, passphrase: Option<&str>) -> Result<Part, String> {
 }
 
 fn read_sheet(path: &str) -> Result<Part, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("Error reading '{path}': {e}"))?;
+    let text = nucle_vfs::input::read_to_string(path).map_err(|e| format!("Error reading '{path}': {e}"))?;
     let (strands, _) = parse_sequences(&text, false).map_err(|e| format!("'{path}' is not an order sheet: {e}"))?;
     if strands.is_empty() {
         return Err(format!("'{path}' holds no strands"));

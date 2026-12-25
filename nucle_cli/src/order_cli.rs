@@ -391,7 +391,7 @@ pub struct Stored {
 /// there (a statement, a `let`, a function, a closure, a loop, a pipeline)
 /// and whatever happened to it afterwards, the pools have it or they do not.
 pub fn files_left_stored(path: &str) -> Result<Stored, String> {
-    let source = std::fs::read_to_string(path).map_err(|e| format!("Error reading source file '{path}': {e}"))?;
+    let source = nucle_vfs::input::read_to_string(path).map_err(|e| format!("Error reading source file '{path}': {e}"))?;
     let mut plan = nucle_lang::compile(&source).map_err(|e| e.to_string())?;
     let mut notes = Vec::new();
     let left_out = nucle_lang::hardware::without_reads(&mut plan.program);

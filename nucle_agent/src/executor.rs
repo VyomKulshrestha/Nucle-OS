@@ -60,7 +60,7 @@ impl Files for Folder {
         if at.is_dir() {
             return Err(format!("'{path}' is a folder; name one file in it"));
         }
-        std::fs::read(at).map_err(|e| format!("could not read the file '{path}': {e}"))
+        nucle_vfs::input::read(at).map_err(|e| format!("could not read the file '{path}': {e}"))
     }
 
     fn check(&self, path: &str, replace: bool) -> Result<(), String> {

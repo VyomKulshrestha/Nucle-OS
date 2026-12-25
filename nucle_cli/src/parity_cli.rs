@@ -23,7 +23,7 @@ pub struct ParityArgs {
 }
 
 pub fn cmd_parity(args: ParityArgs, json: bool) {
-    let data = match std::fs::read(&args.file) {
+    let data = match nucle_vfs::input::read(&args.file) {
         Ok(d) => d,
         Err(e) => {
             fail!("Error reading '{}': {}", args.file, e);
