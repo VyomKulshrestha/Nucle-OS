@@ -139,8 +139,16 @@ fn an_exported_batch_replaces_a_file_only_when_told_to() {
         assert!(outputs[..outputs.len() - 1].iter().all(|name| !dir.join(name).exists()), "part of it was exported");
         assert!(export(&["--force"]).status.success());
         assert!(outputs.iter().all(|name| std::fs::read_to_string(dir.join(name)).unwrap().starts_with('[')));
-        // Another provider writes no file.
-        assert!(export(&["--provider", "mock"]).status.success());
+        // Another provider writes no file, and names none.
+        for (provider, files) in [("mock", false), ("mock-delayed", false), ("file-export", true)] {
+            outputs.iter().for_each(|name| std::fs::remove_file(dir.join(name)).unwrap_or_default());
+            let out = export(&["--provider", provider, "--json"]);
+            let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{provider}: {e}: {}", said(&out)));
+            let named: Vec<&serde_json::Value> = answer.as_array().map_or_else(|| vec![&answer["exported_file"]], |of| of.iter().map(|one| &one["exported_file"]).collect());
+            let expected: Vec<serde_json::Value> = outputs.iter().map(|name| if files { (*name).into() } else { serde_json::Value::Null }).collect();
+            assert!(out.status.success() && named == expected.iter().collect::<Vec<_>>(), "{provider}: {answer}");
+            assert!(outputs.iter().all(|name| dir.join(name).exists() == files), "{provider}");
+        }
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

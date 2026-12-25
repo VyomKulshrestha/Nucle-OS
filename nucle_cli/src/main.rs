@@ -3570,7 +3570,8 @@ fn export_single(source: &str, to: ExportTo) {
                 let json_val = serde_json::json!({
                     "status": "Success",
                     "provider": used_provider,
-                    "exported_file": output,
+                    // The others write none.
+                    "exported_file": (used_provider == "file-export").then_some(output),
                     "requests_count": requests.len(),
                     "effectful_requests_confirmed": effectful_count > 0,
                     "oligos": strands.oligos,
@@ -3699,7 +3700,7 @@ fn export_multiple(sources: &[String], to: ExportTo) {
                     "status": "Success",
                     "provider": used_provider,
                     "message": msg,
-                    "exported_file": sub.output_path,
+                    "exported_file": (*used_provider == "file-export").then_some(&sub.output_path),
                     "requests_count": sub.requests.len(),
                     "effectful_requests_confirmed": nucle_hardware::count_effectful(&sub.requests) > 0,
                     "oligos": sub.strands.oligos,
