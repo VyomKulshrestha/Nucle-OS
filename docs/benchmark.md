@@ -11,8 +11,8 @@ checksum and downloaded by a script; none of them is in the repository.
   equals its reference base for base. Clustering is not part of this
   benchmark; `nucle reads --blind` measures it (see
   [architecture.md](architecture.md#measured-on-real-nanopore-reads)). On
-  all of `cnr` it finds 10,823 clusters, 100.00% pure, and recovers 93.84% of
-  the strands, against 94.10% with the clusters given.
+  all of `cnr` it recovers 94.35% of the strands, against 94.48% with the
+  clusters given.
 - **Two denominators.** Papers divide by the strands that have at least one
   read. Whoever wants the file back has to divide by every strand designed.
   Both are given. A strand with no read is called missing.
@@ -25,10 +25,10 @@ checksum and downloaded by a script; none of them is in the repository.
   kept at 5 are among those kept at 10.
 - **What the decoder is told.** The strand length, as every codec here fixes
   it, and nothing else. It never sees a reference or another cluster.
-- **Two decoders.** `vote` is the partial-order vote. `vote + length-aware
-  polish` adds the median polish to the known length, and is what `nucle
-  reads` runs. Both are as described in architecture.md, with no setting
-  changed for any dataset.
+- **Two decoders.** `vote` is the likeliest path through the graph of the
+  aligned reads. `vote + length-aware polish` fits it to the known length, and
+  is what `nucle reads` runs. Both are as described in architecture.md, with
+  no setting changed for any dataset.
 - **Time** is thread-seconds spent decoding. It is shown only for results
   taken with `run.py --idle` on a machine with nothing else running; the
   other pools are marked to be re-measured.
@@ -100,8 +100,8 @@ and were run on 16 of them, at least one from every dataset, with all reads
 and with at most 10, 5 and 3 per strand. The others are further dilutions,
 ageing times and base calls of strands that are in the tables, or Illumina
 reads of which NucleOS and BBS both rebuild over 98%, and were not thought
-worth the time. Trellis BMA needs half an hour for 1,000 strands and was run on that
-many of `cnr`.
+worth the time. Trellis BMA needs half an hour for 1,000 strands and was run
+on that many of `cnr`.
 
 #### Do they reproduce their published figures?
 
@@ -220,35 +220,85 @@ reads harder to assign: one that fits two strands equally well is left out.
 - In `erp173549`, `ageing`, `mgcplus` and `lcrc` we gave reads to strands
   with the references at hand. Real reads have to be clustered first, which
   loses strands these tables do not show.
-- Our polish was written with the first 2,000 strands of `cnr` in view and
-  checked on the two `erp173549` runs with 1,000 copies per strand. It had
-  not seen the other pools, and nothing was changed after they were scored.
+- Our decoder has seen some of these reads before. The polish was written
+  with the first 2,000 strands of `cnr` in view. The consensus under it was
+  worked out on all of `cnr` and on up to 2,000 strands of each of eleven
+  pools of `mgcplus`, `lcrc` and `erp173549`, scored more than once on the
+  way. So our figures there are not a test on unseen reads. `dnaformer` and
+  the ageing series were not used.
 - These are strands, not files. A codec's outer code repairs some wrong and
   missing strands, and how many differs from codec to codec.
 
 ## Results
 
-**Where NucleOS loses.** On noisy nanopore reads. With all reads BBS is ahead
-by 1.5 to 2.2 points on `cnr`, 0.6 to 0.7 on `dnaformer`, 0.9 to 1.6 on the
-fast calls of `mgcplus` and 3.6 to 5.0 on those of `lcrc`, and at three reads
-per strand by up to 10. ACOR and CPL are ahead there as well, by less, except
-ACOR on `cnr` and CPL on `lcrc`, where the difference may be chance; at five
-reads and fewer CPL falls behind. BBS is also ahead on the high-fidelity
-`erp173549` runs with few copies, by 0.04 to 0.4 points.
+Points are percentage points of the strands read, given as 95% intervals.
+"Level" means that the interval holds zero.
 
-**Where it is ahead.** On Illumina reads of strands that were made with many
-deletions. In the ageing series it recovers more than BBS on every pool from
-GenScript, by 0.3 to 1.2 points with all reads and 4.5 to 10 points at three
-reads per strand, and by less on most from Twist. The low-fidelity
-`erp173549` runs go the same way at three and five reads. On R10.4.1 reads
-with super-accurate calls the two are within 0.3 points of each other. ACOR
-loses 2 to 5 points on `erp173549` to short repeats: it follows 9-mers, and
-of the 560 strands it gets wrong in the high-fidelity run with 1,000 copies,
-at ten reads each, 459 are among the 1,025 the Goldman codec wrote.
+**Where NucleOS is ahead.** On Illumina reads of strands made with many
+deletions. In the ageing series it recovers more than BBS on all ten pools
+from GenScript at every number of reads from two up: 0.30 to 1.29 points with
+all reads, 6.18 to 11.37 at three per strand. On those from Twist it is ahead
+on nine of ten with all reads, by 0.05 to 0.42, and level at ten reads on
+nine. On the low-fidelity `erp173549` runs it is ahead on all five at three
+and at five reads per strand, by 0.52 to 4.78, and with all reads on the two
+with the fewest copies; the other three are level. Of the PromethION R10.4.1
+reads with super-accurate calls it recovers 99.10%, 0.07 to 0.33 more than
+BBS, CPL and ACOR. With all reads it is ahead of BBS on 24 of the 43 pools,
+behind on 11 and level on 8, but 20 of the 43 are the ageing series.
+
+**Where others are ahead.**
+
+- Noisy nanopore reads. With all reads BBS leads by 1.11 to 1.85 points on
+  `cnr`, 0.52 to 0.64 on `dnaformer`, 0.60 to 1.28 on the fast calls of
+  `mgcplus` and 2.79 to 4.18 on those of `lcrc`. At three reads per strand
+  its lead is 9.00 to 9.49 on `dnaformer` and 2.32 to 3.70 on the
+  high-accuracy calls of `mgcplus`. ACOR leads on `dnaformer` by 0.38 to 0.50,
+  and by 7.03 to 7.53 at three reads, and on the fast calls of `lcrc` by 0.54
+  to 1.98; it is level on `cnr` and the fast calls of `mgcplus`. CPL leads on `cnr` by 0.11 to 0.69
+  and on `dnaformer` by 0.07 to 0.16; at five reads and fewer it is behind on
+  every pool.
+- One or two reads per strand. With one read BBS leads on 24 pools, by up to
+  2.32 points, and is behind on none: it fits a single read to the length of
+  the strand, where ours hands it back as it is. With two it leads on 25, by
+  up to 10.53 points, and is behind on 15.
+- High-fidelity Illumina reads. BBS leads on the `erp173549` runs with 25
+  copies per strand or fewer, by 0.04 to 0.33 points with all reads, and at
+  five reads and fewer on the run with 1,000 copies too.
+- The low-cost pool of `lcrc`. After ageing BBS leads by 0.24 to 0.94 points
+  with all reads and ACOR by 0.02 to 0.73. On its super-accurate nanopore
+  calls BBS leads by 0.01 to 0.14 with all reads and by 2.68 to 3.64 at
+  three, ACOR by 1.73 to 2.75 at three.
+- At ten reads per strand CPL leads on the low-fidelity `erp173549` run with
+  5 copies, by 0.66 to 1.44 points.
+
+ACOR loses 1.55 to 4.69 points on `erp173549` with all reads, to short
+repeats: it follows 9-mers, and of the 560 strands it gets wrong in the
+high-fidelity run with 1,000 copies, at ten reads each, 459 are among the
+1,025 the Goldman codec wrote.
+
+**What the newest consensus changed.** These rows are from commit 4bef455,
+which was moved before it reached the main branch; its vote and polish are
+those of dbd1ddf there. The rows before them were those of v0.1.98. Strand by
+strand on the same reads, 12 of the 45 pools are better with all reads and
+none is worse. At two reads per strand 20 are better and 19 worse, the
+super-accurate calls of `lcrc` the most, by 1.76 to 2.48 points. Next to the
+other decoders:
+
+- With all reads we were behind CPL and ACOR on the fast calls of `mgcplus`,
+  and behind BBS on the low-fidelity `erp173549` run with 25 copies, and are
+  now level. We were level with CPL on the fast calls of `lcrc` and are now
+  ahead.
+- With all reads and with ten we were level with BBS on the super-accurate
+  calls of `lcrc`, and with ACOR on its aged pool, and are now behind. With
+  fewer reads we also fell behind ACOR on those super-accurate calls (ten
+  reads) and on the high-accuracy calls of `mgcplus` (three), and behind BBS
+  on the Illumina reads of the low-cost `lcrc` pool (two).
+- At five reads per strand we were behind BBS on `cnr` and are now level, and
+  so on the fast calls of `mgcplus` at three.
 
 **What no decoder can mend.** Of the low-fidelity `erp173549` strands diluted
 to 5 nominal copies, 1,457 of 11,293 have no read, and of the rest the best
-decoder gets 80% right with a hundred reads each. Those reads are copies of
+decoder gets 80.30% right with a hundred reads each. Those reads are copies of
 a few molecules and repeat their errors. The two `erp173549` runs quoted in
 the README and in architecture.md are the ones with 1,000 copies, the
 easiest of the ten.
