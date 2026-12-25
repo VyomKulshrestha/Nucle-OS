@@ -29,12 +29,13 @@ mod shapes;
 
 use nucle_codec::stable_rng::StableRng;
 use nucle_lang::effects::{effect_summary, explained, written_in};
+use nucle_lang::hardware::requests_of_program_on;
 use nucle_lang::{
-    compile, compile_for_simulation, execute_program, execute_test, pool_path, take_run_trace, CompileError, Declaration, Effect, Lexer, Parser, RunTrace,
+    compile, compile_for_simulation_on, execute_program, execute_test, pool_path, take_run_trace, CompileError, Declaration, Effect, Lexer, Parser, RunTrace,
     SimulationStep, When,
 };
 use nucle_vfs::syscall::NucleOS;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 fn rank(effect: Effect) -> u8 {
@@ -57,8 +58,39 @@ struct Outcome {
     planned_exactly: bool,
 }
 
-/// `None` when the checker rejects `source`.
-fn run_monitored(source: &str, base_dir: &Path, spare: &NucleOS) -> Option<Outcome> {
+/// What the pools hold before some of the runs: files that a loop finds, two of
+/// them in folders, whose last part a program can delete them by.
+const KEPT: [&str; 4] = ["p0/f3.txt", "p0/old/f0.txt", "p1/old/f1.txt", "p1/f2.txt"];
+
+/// A pool with the files `kept`.
+fn pool_with(kept: &[&str], spare: &NucleOS) -> NucleOS {
+    let mut os = NucleOS::new(1);
+    os.primers = spare.primers.clone();
+    for name in kept {
+        os.dna_write(name, name.as_bytes(), 1).unwrap();
+    }
+    os
+}
+
+/// Holds the batch for a lab against the run, if that came to its end: it asks
+/// for the files that the run made and left there, and for the end of all that
+/// it deleted, by the names they have in their pools. `before` are the IDs of
+/// what was there.
+fn compare_with_export(source: &str, base_dir: &Path, kept: &[&str], before: &BTreeSet<String>, spare: &NucleOS, os: &NucleOS, trace: &RunTrace) -> Option<String> {
+    let batch = match requests_of_program_on(&mut compile(source).unwrap(), base_dir, Some(pool_with(kept, spare))) {
+        Ok(batch) => batch.requests,
+        Err(why) => return Some(format!("the program ran, and has no batch: {why}")),
+    };
+    let asked = |effect: Effect| -> BTreeSet<String> { batch.iter().filter(|r| r.effect == effect && r.target.contains('/')).map(|r| r.target.clone()).collect() };
+    let made: BTreeSet<String> = os.catalog.list().iter().filter(|file| !before.contains(&file.file_id)).map(|file| file.filename.clone()).collect();
+    let deleted: BTreeSet<String> = trace.effects.iter().filter(|seen| seen.effect == Effect::Destructive).map(|seen| seen.target.clone()).collect();
+    let (to_make, to_destroy) = (asked(Effect::Synthesis), asked(Effect::Destructive));
+    (to_make != made || to_destroy != deleted).then(|| format!("the run made {made:?} and deleted {deleted:?}, and the batch asks for {to_make:?} and the end of {to_destroy:?}"))
+}
+
+/// `None` when the checker rejects `source`. `kept` is what the pools hold before.
+/// With `export`, the batch for a lab is held against the run too.
+fn run_monitored(source: &str, base_dir: &Path, spare: &NucleOS, kept: &[&str], export: bool) -> Option<Outcome> {
     let mut plan = match compile(source) {
         Ok(plan) => plan,
         Err(CompileError::Type(_)) | Err(CompileError::Parse(_)) | Err(CompileError::Lex(_)) => return None,
@@ -68,13 +100,14 @@ fn run_monitored(source: &str, base_dir: &Path, spare: &NucleOS) -> Option<Outco
     // As the program is written, with its `if`s and loops unresolved.
     let written = Parser::new(Lexer::new(source).tokenize().unwrap()).parse_program().unwrap();
     let (as_written, explained) = (effect_summary(&written), explained(&written));
-    let mut os = NucleOS::new(1);
-    os.primers = spare.primers.clone();
+    let mut os = pool_with(kept, spare);
+    let before: BTreeSet<String> = os.catalog.list().iter().map(|file| file.file_id.clone()).collect();
     // A run may stop early (a delete of a file an earlier delete already
     // removed); what it did up to there must still keep every promise.
     let finished = execute_program(&mut os, &mut plan, base_dir).is_ok();
     let mut trace = take_run_trace();
-    let (planned_exactly, unplanned) = compare_with_plan(source, &trace, finished);
+    let (planned_exactly, unplanned) = compare_with_plan(source, &trace, finished, kept);
+    let not_asked = if finished && export { compare_with_export(source, base_dir, kept, &before, spare, &os, &trace) } else { None };
     for at in 0..plan.program.declarations.len() {
         if matches!(plan.program.declarations[at], Declaration::Test(_)) {
             let mut os = NucleOS::new(1);
@@ -90,6 +123,7 @@ fn run_monitored(source: &str, base_dir: &Path, spare: &NucleOS) -> Option<Outco
 
     let mut violations = Vec::new();
     violations.extend(unplanned);
+    violations.extend(not_asked);
     for warning in plan.type_report.diagnostics.iter().filter(|d| d.level == nucle_lang::DiagnosticLevel::Warning) {
         if !shapes::warnings::WARNED.iter().any(|warned| warned.code == warning.code) {
             violations.push(format!("{} is a warning here, and has no program in shapes/warnings.rs: {}", warning.code, warning.message));
@@ -140,8 +174,9 @@ fn run_monitored(source: &str, base_dir: &Path, spare: &NucleOS) -> Option<Outco
 /// in the plan, in order, and never in a step whose condition was not met. If
 /// all of it worked, the steps whose conditions were met are exactly what ran.
 /// Gives back whether that last comparison was made, and what is wrong.
-fn compare_with_plan(source: &str, trace: &RunTrace, finished: bool) -> (bool, Option<String>) {
-    let plan = compile_for_simulation(source).expect("it compiled before");
+fn compare_with_plan(source: &str, trace: &RunTrace, finished: bool, kept: &[&str]) -> (bool, Option<String>) {
+    let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
+    let plan = compile_for_simulation_on(source, None, Some(&kept)).expect("it compiled before");
     // By number in the plan, which is what a condition goes by.
     let steps: Vec<(usize, String, Vec<&When>)> = plan
         .steps
@@ -217,7 +252,7 @@ fn shipped_examples_keep_their_effect_and_type_promises_when_run() {
     let mut violations = Vec::new();
     for path in &files {
         let source = std::fs::read_to_string(path).unwrap();
-        let Some(outcome) = run_monitored(&source, &examples, &spare) else { continue };
+        let Some(outcome) = run_monitored(&source, &examples, &spare, &[], true) else { continue };
         ran += 1;
         operations += outcome.trace.effects.len();
         violations.extend(outcome.violations.into_iter().map(|v| format!("{}: {v}", path.file_name().unwrap().to_string_lossy())));
@@ -1542,7 +1577,10 @@ fn every_shape_stands_in_every_place() {
                 let source = shapes::program(kind, place, n, round * 10_000_000 + ((k * 100 + p) * 1000 + n) as u64);
                 written += 1;
                 let has_it = parsed(&source).is_ok_and(|program| shapes::cells(&program).contains(&(kind, place)));
-                let Some(outcome) = run_monitored(&source, &dir, &spare) else {
+                // A loop over files has something to go over: every other time in
+                // a pool that is kept, and not only what the program stores.
+                let kept = if (n + k + p) % 2 == 0 && (source.contains("files of") || source.contains("delete ")) { &KEPT[..] } else { &[] };
+                let Some(outcome) = run_monitored(&source, &dir, &spare, kept, !kept.is_empty()) else {
                     for error in nucle_lang::check_source(&source).diagnostics.into_iter().filter(|d| d.level == nucle_lang::DiagnosticLevel::Error) {
                         *refused.entry(format!("{}: {}", error.code, error.message)).or_insert(0) += 1;
                     }
@@ -1593,7 +1631,8 @@ fn generated_programs_keep_their_effect_and_type_promises_when_run() {
             3 => Gen::new(seed).enums_program(),
             _ => Gen::new(seed).program(),
         };
-        let Some(outcome) = run_monitored(&source, &dir, &spare) else { continue };
+        let kept = if seed / 6 % 2 == 0 { &KEPT[..] } else { &[] };
+        let Some(outcome) = run_monitored(&source, &dir, &spare, kept, true) else { continue };
         accepted += 1;
         deletes += outcome.trace.effects.iter().filter(|e| e.effect == Effect::Destructive).count();
         stores += outcome.trace.effects.iter().filter(|e| e.effect == Effect::Synthesis).count();

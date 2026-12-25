@@ -15,6 +15,7 @@ use nucle_vfs::file::DnaFile;
 use nucle_vfs::header;
 use nucle_vfs::restore::restore_from_reads;
 use nucle_vfs::syscall::{CodecKind, NucleOS};
+use nucle_vfs::update::PoolAt;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
@@ -51,8 +52,8 @@ pub struct PoolArgs {
     pub allow_difficult: bool,
 }
 
-pub fn cmd_order(args: OrderArgs, passphrase: Option<&str>, json: bool) {
-    match order(&args, passphrase) {
+pub fn cmd_order(args: OrderArgs, kept: Option<&PoolAt>, passphrase: Option<&str>, json: bool) {
+    match order(&args, kept, passphrase) {
         Ok(order) => order.print(&args.out, json),
         Err(message) => {
             fail!("{message}");
@@ -92,7 +93,7 @@ pub struct OrderedFile {
     pub oligos: Range<usize>,
 }
 
-fn order(args: &OrderArgs, passphrase: Option<&str>) -> Result<Order, String> {
+fn order(args: &OrderArgs, kept: Option<&PoolAt>, passphrase: Option<&str>) -> Result<Order, String> {
     let vendor = Vendor::parse(&args.vendor).ok_or_else(|| format!("unknown vendor '{}'; expected twist or idt", args.vendor))?;
     let format = vendor.format_for(&args.out)?;
     if args.pool.in_tube.iter().any(|path| same_file(path, &args.out)) {
@@ -101,7 +102,7 @@ fn order(args: &OrderArgs, passphrase: Option<&str>) -> Result<Order, String> {
     let sheet = OutputFile::new(&args.out, args.force);
     sheet.check()?;
     let tube = Tube::read(&args.pool.in_tube, passphrase)?;
-    let Stored { files, mut notes, besides } = files_left_stored(&args.source)?;
+    let Stored { files, mut notes, besides } = files_left_stored(&args.source, crate::kept_pool(kept)?)?;
     notes.extend(besides);
     let mut named = HashSet::new();
     for file in &files {
@@ -386,11 +387,13 @@ pub struct Stored {
     pub besides: Vec<String>,
 }
 
-/// Runs the program at `path` as `nucle run` does, against pools in memory,
-/// and gives back the files stored for real when it ends. However a file got
+/// Runs the program at `path` as `nucle run` does, against pools in memory or on
+/// `kept`, which was read and is not saved again, and gives back the files that it
+/// stored for real and that are there when it ends. What `kept` has from before
+/// has been made. However a file got
 /// there (a statement, a `let`, a function, a closure, a loop, a pipeline)
 /// and whatever happened to it afterwards, the pools have it or they do not.
-pub fn files_left_stored(path: &str) -> Result<Stored, String> {
+pub fn files_left_stored(path: &str, kept: Option<NucleOS>) -> Result<Stored, String> {
     let source = nucle_vfs::input::read_to_string(path).map_err(|e| format!("Error reading source file '{path}': {e}"))?;
     let mut plan = nucle_lang::compile(&source).map_err(|e| e.to_string())?;
     let mut notes = Vec::new();
@@ -400,12 +403,18 @@ pub fn files_left_stored(path: &str) -> Result<Stored, String> {
     }
 
     let base = Path::new(path).parent().unwrap_or_else(|| Path::new("."));
-    let mut os = NucleOS::new(100);
+    let read = kept.is_some();
+    let mut os = kept.unwrap_or_else(|| NucleOS::new(100));
+    let versions = |os: &NucleOS| -> Vec<DnaFile> { os.catalog.list().into_iter().flat_map(|file| os.catalog.history(&file.filename).iter().chain([file])).cloned().collect() };
+    let before: HashSet<String> = versions(&os).into_iter().map(|file| file.file_id).collect();
     let run = nucle_lang::execute_program(&mut os, &mut plan, base).map_err(|e| format!("the program stops before its end, so what it would store is not known: {e}"))?;
     notes.extend(run.steps.iter().filter(|step| step.starts_with('✗')).map(|step| format!("failed in the run: {}", step.trim_start_matches('✗').trim())));
 
     // A real store must be on the sheet, deleted, or named above.
     let trace = nucle_lang::take_run_trace();
+    if !read {
+        notes.extend(nucle_lang::hardware::loops_not_read(&trace));
+    }
     let mut last_effect = std::collections::BTreeMap::new();
     let mut stored = std::collections::BTreeSet::new();
     for effect in trace.effects {
@@ -428,7 +437,10 @@ pub fn files_left_stored(path: &str) -> Result<Stored, String> {
             }
             continue;
         };
-        let versions = os.catalog.history(&file.filename).iter().chain([file]).filter(|v| is_real(v)).count();
+        if before.contains(&real.file_id) {
+            continue;
+        }
+        let versions = os.catalog.history(&file.filename).iter().chain([file]).filter(|v| is_real(v) && !before.contains(&v.file_id)).count();
         if versions > 1 {
             notes.push(format!("{} was stored {versions} times; only the last is on the sheet", file.filename));
         }
@@ -458,7 +470,7 @@ pub fn files_left_stored(path: &str) -> Result<Stored, String> {
     for asked in trace.asked {
         let note = match asked.effect {
             Effect::Synthesis if on_the_sheet(&asked.pool) => continue,
-            Effect::Synthesis => format!("the `synthesise` of '{}' on line {} is not on the sheet: the pool holds no file when the program ends", asked.pool, asked.line),
+            Effect::Synthesis => format!("the `synthesise` of '{}' on line {} is not on the sheet: the pool holds no file that the program stored when it ends", asked.pool, asked.line),
             _ => format!("the `sequence` of '{}' on line {} is left out: there is nothing to sequence before the order", asked.pool, asked.line),
         };
         if !besides.contains(&note) {

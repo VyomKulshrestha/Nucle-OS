@@ -1,6 +1,6 @@
 //! `nucle plan` lists what `nucle run` does, in the order it does it.
 
-use nucle_lang::{compile_for_simulation, SimulationStep, When};
+use nucle_lang::{compile_for_simulation, compile_for_simulation_on, SimulationStep, When};
 
 const POOLS: &str = "pool hot: DnaPool { codec: Ternary, redundancy: 4x, profile: Illumina }
 pool cold: DnaPool { codec: Ternary, redundancy: 4x, profile: Twist }
@@ -8,9 +8,15 @@ fn note(s: Str) returns Void { }
 ";
 
 fn plan(source: &str) -> Vec<String> {
+    plan_on(source, None).0
+}
+
+/// The steps of a plan, and its notes, for a run on a pool with the files `held`.
+fn plan_on(source: &str, held: Option<&[&str]>) -> (Vec<String>, Vec<String>) {
     let source = format!("{POOLS}{source}");
-    let plan = compile_for_simulation(&source).unwrap_or_else(|e| panic!("{e}\n{source}"));
-    plan.steps
+    let held: Option<Vec<String>> = held.map(|held| held.iter().map(ToString::to_string).collect());
+    let plan = compile_for_simulation_on(&source, None, held.as_deref()).unwrap_or_else(|e| panic!("{e}\n{source}"));
+    let steps = plan.steps
         .iter()
         .filter_map(|step| {
             let does = match step.operation() {
@@ -29,7 +35,8 @@ fn plan(source: &str) -> Vec<String> {
             }
             Some(format!("{conditions}{does}"))
         })
-        .collect()
+        .collect();
+    (steps, plan.optimiser_notes)
 }
 
 fn lists(source: &str, steps: &[&str]) {
@@ -129,6 +136,37 @@ fn a_loop_over_files_lists_those_the_pool_will_have() {
         "let r: Result<DnaFile, Str> = store \"a.txt\" into hot\nlet s: Result<DnaFile, Str> = match r {\n    Ok(f) => Ok(f),\n    Err(why) => store \"b.txt\" into hot,\n}\nfor f in files of hot {\n    delete f from hot confirm physical_key\n}\n",
         &["store a.txt into hot", "if `store a.txt into hot` fails: store b.txt into hot", "delete (each file in hot) from hot"],
     );
+}
+
+/// Nobody told it what is in the pool, and it said nothing of that.
+#[test]
+fn a_loop_over_files_goes_over_those_a_pool_has_before() {
+    let moves = "store \"b.txt\" into hot\nfor f in files of hot {\n    store f into cold\n    delete f from hot confirm physical_key\n}\n";
+    let (steps, notes) = plan_on(moves, Some(&["hot/2025/a.txt", "cold/c.txt", "from another command.txt"]));
+    assert_eq!(steps, ["store b.txt into hot", "store 2025/a.txt into cold", "delete 2025/a.txt from hot", "store b.txt into cold", "delete b.txt from hot"]);
+    assert!(notes.is_empty(), "{notes:?}");
+    let (steps, notes) = plan_on(moves, None);
+    assert_eq!(steps, ["store b.txt into hot", "store b.txt into cold", "delete b.txt from hot"]);
+    assert!(notes.len() == 1 && notes[0].contains("`for f in files of hot` on line 5"), "{notes:?}");
+}
+
+/// `report.txt` can be the end of a longer name, by the rule a run has.
+#[test]
+fn a_delete_is_listed_as_the_file_it_means() {
+    let gone = "delete \"report.txt\" from hot confirm physical_key\n";
+    let after = "for f in files of hot {\n    store f into cold\n}\n";
+    lists(&format!("store \"2025/report.txt\" into hot\n{gone}{after}"), &["store 2025/report.txt into hot", "delete 2025/report.txt from hot"]);
+    lists(&format!("store \"2025/report.txt\" into hot\nstore \"report.txt\" into hot\n{gone}{after}"), &["store 2025/report.txt into hot", "store report.txt into hot", "delete report.txt from hot", "store 2025/report.txt into cold"]);
+    let kept = |held: &[&str]| plan_on(&format!("{gone}{after}"), Some(held));
+    assert_eq!(kept(&["hot/2025/report.txt", "cold/2024/report.txt"]), (vec!["delete 2025/report.txt from hot".to_string()], vec![]));
+    // A run stops at these two.
+    for (held, why) in [(&["hot/2025/report.txt", "hot/2024/report.txt"][..], "more than one file"), (&["cold/report.txt"], "has no such file")] {
+        let (steps, notes) = kept(held);
+        assert_eq!(steps, ["delete report.txt from hot"]);
+        assert!(notes[0].contains(why) && notes[1].contains("stops there, on line 4"), "{notes:?}");
+    }
+    // Nobody read this pool, so it can have one.
+    lists(&format!("{gone}{after}"), &["delete report.txt from hot", "store (each file in hot) into cold"]);
 }
 
 /// Recursion that is sure to happen is followed as far as a run goes, and one

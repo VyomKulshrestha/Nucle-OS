@@ -56,7 +56,7 @@ pub use playground::{analyze_source, PlaygroundDiagnostic, PlaygroundReport};
 pub use stored_name::pool_path;
 #[cfg(feature = "runtime")]
 pub use simulated::take_simulated_files;
-pub use sim_backend::{compile_simulation, SimulationPlan, SimulationStep, When};
+pub use sim_backend::{compile_simulation, compile_simulation_on, SimulationPlan, SimulationStep, When};
 #[cfg(feature = "runtime")]
 pub use test_runner::{run_tests, TestFailure, TestResult, TestRunReport};
 pub use typeck::{Diagnostic, DiagnosticLevel, SymbolTable, TypeReport};
@@ -209,13 +209,19 @@ pub fn compile_for_simulation(source: &str) -> Result<SimulationPlan, CompileErr
 
 /// The same for a program in `folder` (see [`check_source_in`]).
 pub fn compile_for_simulation_in(source: &str, folder: Option<&Path>) -> Result<SimulationPlan, CompileError> {
+    compile_for_simulation_on(source, folder, None)
+}
+
+/// The same for a run on a pool that was read and has files with these names,
+/// `<pool>/<file>`, before it starts.
+pub fn compile_for_simulation_on(source: &str, folder: Option<&Path>, held: Option<&[String]>) -> Result<SimulationPlan, CompileError> {
     let tokens = Lexer::new(source).tokenize()?;
     let program = Parser::new(tokens).parse_program()?;
     let (report, desugared) = typeck::check_and_desugar_in(&program, folder);
     if report.has_errors() {
         return Err(CompileError::Type(report));
     }
-    Ok(sim_backend::compile_simulation(desugared, report))
+    Ok(sim_backend::compile_simulation_on(desugared, report, held))
 }
 
 /// Compile and execute a NucleScript source file against a fresh in-memory NucleOS instance.

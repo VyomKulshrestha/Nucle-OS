@@ -39,9 +39,21 @@ replace any of these gates.
 
 A program that stores and deletes only in statements of its own is read as it
 is written; its files need not be at hand. One that does so in a `let`, a
-function, a closure or a loop is run first, against pools in memory, because
-only a run shows what it does there; its files must then be readable, and an
-error in the run stops the export.
+function, a closure or a loop, or by a name that a `let` gave, is run first,
+against pools in memory, because only a run shows what it does there; its files
+must then be readable, and an error in the run stops the export.
+
+With `--pool-dir DIR` the program is one for the pool in that directory, as it is
+for `nucle run`: a `for f in files of p` goes over the files that `p` has there, a
+`delete` is of the file that a run would find, and one that is not there stops the
+export. The pool is read, under the rules for its key that `run` has, and not
+changed. Without `--pool-dir` nobody knows what is in it, and a note names each
+such loop. `nucle hardware order` and `nucle plan` take `--pool-dir` in the same
+way, and `NUCLEOS_POOL_DIR` does not count for any of them.
+
+A name without its folder (`delete "report.txt"` for `2025/report.txt`) means the
+one file it can be the end of, to a batch, an order and a plan as it does to a run.
+If it can be more than one, the run stops, and so does the export.
 
 A request names its file as `<pool>/<file>`, in `target` and in
 `detail.file_name`. Done in order, the batch leaves a lab with the files the
@@ -152,9 +164,11 @@ nucle hardware order archive.nsl --vendor idt --out order.csv
 
 A sheet that is there is replaced only with `--force`.
 
-It runs the program as `nucle run` does, against pools in memory, and
-orders the files that are stored when the program ends: one stored by a
-statement, a `let`, a function, a closure, a loop or a pipeline alike. A
+It runs the program as `nucle run` does, against pools in memory or on a copy
+of the one that `--pool-dir` names, and orders the files that the program stored
+and that are there when it ends: one stored by a statement, a `let`, a function, a
+closure, a loop or a pipeline alike. What the pool had before has been made, and is
+not ordered again. A
 file the program deletes is not ordered, nor is one it only simulates
 storing. Of a file stored more than once the last version is ordered, and
 the command says so. A program that stops with an error writes no sheet; a

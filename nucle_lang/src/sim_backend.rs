@@ -5,7 +5,7 @@ use crate::effects::{closure_type, effect_summary, Bound, EffectSet, EffectSumma
 use crate::middle::{lower_pipeline, lower_program, query_to_mir_search, redundancy_written, MirOp};
 use crate::names::{self, first_name, BuiltIn, Callee, Names, MAX_CALL_DEPTH};
 use crate::recovery::MOST_READS_SIMULATED;
-use crate::stored_name::stored_name;
+use crate::stored_name::{meant_in_pool, of_a_pool_not_read, stored_name};
 use crate::tables::Tables;
 use crate::typeck::TypeReport;
 use crate::voids::{Role, Use, What};
@@ -97,18 +97,34 @@ impl SimulationStep {
 /// system or hardware: every pool, simulated pool, store, retrieve and delete,
 /// wherever in the program it is written.
 pub fn compile_simulation(program: Program, type_report: TypeReport) -> SimulationPlan {
+    compile_simulation_on(program, type_report, None)
+}
+
+/// The same for a run on a pool that was read and has the files `held`,
+/// `<pool>/<file>`, before it starts. Without one the plan is of a run that
+/// starts with empty pools, and a note names each loop over the files of one.
+pub fn compile_simulation_on(program: Program, type_report: TypeReport, held: Option<&[String]>) -> SimulationPlan {
     let mir = lower_program(&program);
     let tables = Tables::of(&program);
     let mut planner = Planner::of(&program, &tables);
+    planner.read = held.is_some();
+    let in_pools = held.unwrap_or_default().iter().filter_map(|file| file.split_once('/'));
+    planner.files = Some(in_pools.map(|(pool, name)| ((pool.to_string(), name.to_string()), InPool { real: true, simulated: false })).collect());
     let mut simulated = mir.ops.into_iter().filter(|op| matches!(op, MirOp::ProbabilisticBind { .. })).peekable();
     let mut scope = Names::new();
     for (at, declaration) in program.declarations.iter().enumerate() {
         planner.at = at;
+        let had_ended = planner.ended;
         if let Declaration::Pool(pool) = declaration {
             planner.step(SimulationStep::Pool { name: pool.name.clone(), profile: pool.profile.to_string(), redundancy: pool.redundancy });
+        } else if had_ended {
+            continue;
         }
         planner.declaration(declaration, &mut scope);
         planner.look_at_left_out();
+        if planner.ended && !had_ended {
+            planner.notes.push(format!("the run stops there, on line {}, so nothing after it is done", declaration.span().line));
+        }
         let Declaration::Let(binding) = declaration else { continue };
         if let Some(MirOp::ProbabilisticBind { name, state, error_rate_percent, effect }) =
             simulated.next_if(|op| matches!(op, MirOp::ProbabilisticBind { name, .. } if *name == binding.name))
@@ -204,6 +220,12 @@ struct Planner<'p> {
     pools: HashMap<&'p str, &'p PoolDecl>,
     steps: Vec<SimulationStep>,
     notes: Vec<String>,
+    /// Whether the pool the program is to run on was read, so that `files` has
+    /// what it holds before.
+    read: bool,
+    /// Whether the run is known to have failed by here: what comes next in the
+    /// function, or in the program, is not done (see [`Self::fails`]).
+    ended: bool,
     /// The calls being followed, outermost first.
     calls: Vec<Call<'p>>,
     followed: usize,
@@ -218,6 +240,8 @@ struct Planner<'p> {
     /// The files stored so far, as `(pool, name)`, for loops over them. `None`
     /// once that hangs on something unknown.
     files: Option<BTreeMap<(String, String), InPool>>,
+    /// The names that the program has used for files of its own.
+    used: HashSet<(String, String)>,
     /// The names that are asked about, and what each stood for.
     asked: &'p [Use],
     named: Vec<(Use, What)>,
@@ -514,6 +538,8 @@ impl<'p> Planner<'p> {
             pools: tables.pools.iter().map(|(name, pool)| (name.as_str(), &**pool)).collect(),
             steps: Vec::new(),
             notes: Vec::new(),
+            read: false,
+            ended: false,
             calls: Vec::new(),
             followed: 0,
             depth: 0,
@@ -521,6 +547,7 @@ impl<'p> Planner<'p> {
             within: Vec::new(),
             attempts: 0,
             files: Some(BTreeMap::new()),
+            used: HashSet::new(),
             asked: &[],
             named: Vec::new(),
             binding: Span::default(),
@@ -703,8 +730,17 @@ impl<'p> Planner<'p> {
                 Some(held) if names::gives_back(&given, decl) => gives = held,
                 _ => {}
             }
+            if self.ended {
+                break;
+            }
         }
         gives
+    }
+
+    /// Goes past what is sure to fail as a run does: up to a function that gives
+    /// back a `Result`. The checker asks what else could be done, and goes on.
+    fn fails(&mut self) {
+        self.ended = self.asked.is_empty();
     }
 
     fn declaration(&mut self, decl: &'p Declaration, scope: &mut Names<Held<'p>>) -> Option<Held<'p>> {
@@ -757,10 +793,14 @@ impl<'p> Planner<'p> {
     fn statement(&mut self, decl: &'p Declaration, scope: &mut Names<Held<'p>>) {
         match decl {
             Declaration::Operation(Operation::Store(op)) => {
-                self.store(op, scope);
+                if matches!(self.store(op, scope), Held::Variant("Err", _)) {
+                    self.fails();
+                }
             }
             Declaration::Operation(Operation::Delete(op)) => {
-                self.delete(op, scope);
+                if matches!(self.delete(op, scope), Held::Variant("Err", _)) {
+                    self.fails();
+                }
             }
             Declaration::Operation(Operation::Retrieve(op)) => self.retrieve(op, scope),
             Declaration::Pipeline(pipeline) => {
@@ -808,17 +848,25 @@ impl<'p> Planner<'p> {
         if pool.is_none() && scope.get(of).is_some_and(|held| !matches!(held, Held::Unknown | Held::Lost(_) | Held::Either(_))) {
             return;
         }
-        if let (Some(pool), Some(files)) = (&pool, &self.files) {
-            let names: Vec<String> = files.keys().filter(|(of, _)| of == pool).map(|(_, name)| name.clone()).collect();
+        let names = pool.as_ref().zip(self.files.as_ref()).map(|(pool, files)| files.keys().filter(|(of, _)| of == pool).map(|(_, name)| name.clone()).collect::<Vec<String>>());
+        if let (Some(pool), Some(names)) = (&pool, names) {
+            let note = of_a_pool_not_read(&for_decl.binding, pool, for_decl.span.line);
+            if !self.read && !self.notes.contains(&note) {
+                self.notes.push(note);
+            }
             for name in names {
                 self.block(&for_decl.body, &mut names::in_pass(scope, &for_decl.binding, Held::Stored(name, false)));
+                if self.ended {
+                    break;
+                }
             }
         } else {
             // Once, for files that only the run knows.
             let around = std::mem::replace(&mut self.unsure, true);
-            let each = Held::Stored(format!("(each file in {})", pool.unwrap_or_else(|| "the pool".to_string())), false);
+            let each = Held::Stored(format!("{EACH_FILE_IN}{})", pool.unwrap_or_else(|| "the pool".to_string())), false);
             self.block(&for_decl.body, &mut names::in_pass(scope, &for_decl.binding, each));
             self.unsure = around;
+            self.ended = false;
         }
     }
 
@@ -851,6 +899,8 @@ impl<'p> Planner<'p> {
         let given = then(self);
         self.within.pop();
         self.unsure = around;
+        // The run goes on, on the other side.
+        self.ended = false;
         given
     }
 
@@ -922,6 +972,9 @@ impl<'p> Planner<'p> {
     #[inline(never)]
     fn matched(&mut self, scrutinee: &'p Expr, arms: &'p [MatchArm], scope: &Names<Held<'p>>) -> Held<'p> {
         let looked_at = self.expr(scrutinee, scope);
+        if self.ended {
+            return Held::Other;
+        }
         self.arms(&looked_at, arms, scope)
     }
 
@@ -935,6 +988,9 @@ impl<'p> Planner<'p> {
         let mut passed: Vec<Held> = Vec::with_capacity(args.len());
         for arg in args {
             passed.push(self.expr(arg, scope));
+            if self.ended {
+                return Held::Other;
+            }
         }
         self.call(name, passed, scope)
     }
@@ -944,7 +1000,10 @@ impl<'p> Planner<'p> {
         match expr {
             Expr::Try(inner) => {
                 let held = self.expr(inner, scope);
-                self.settled(&held).unwrapped().unwrap_or(Held::Other)
+                self.settled(&held).unwrapped().unwrap_or_else(|| {
+                    self.fails();
+                    Held::Other
+                })
             }
             Expr::Ok(inner) => Held::Variant("Ok", Some(Rc::new(self.expr(inner, scope)))),
             Expr::Err(inner) => Held::Variant("Err", Some(Rc::new(self.expr(inner, scope)))),
@@ -1082,6 +1141,13 @@ impl<'p> Planner<'p> {
         };
         let last = self.block(called.body, &mut called.inside);
         self.calls.pop();
+        if self.ended {
+            if !matches!(called.returns, TypeExpr::Result(..)) {
+                return Held::Other;
+            }
+            self.ended = false;
+            return Held::Variant("Err", Some(Rc::new(Held::Other)));
+        }
         match called.returns {
             TypeExpr::Result(..) => self.as_result(last, name),
             // Whatever the body ends on is lost.
@@ -1219,6 +1285,7 @@ impl<'p> Planner<'p> {
         }
         let step = self.step(SimulationStep::Store { file: file_name(file), pool: pool.to_string(), redundancy, coverage, profile: profile.to_string(), hardware_free: simulate });
         let name = kept_as(file);
+        self.used.insert((pool.to_string(), name.clone()));
         if self.unsure {
             self.files = None;
         } else if let Some(files) = &mut self.files {
@@ -1233,23 +1300,41 @@ impl<'p> Planner<'p> {
     }
 
     fn delete(&mut self, op: &'p DeleteOp, scope: &Names<Held<'p>>) -> Held<'p> {
-        self.sides_of(&operands(&op.file, &op.pool), scope, &mut |planner, scope| {
-            let step = planner.delete_here(op, scope);
-            Held::Attempt(Cause::Step(step), Rc::new(Held::Other))
-        })
+        self.sides_of(&operands(&op.file, &op.pool), scope, &mut |planner, scope| planner.delete_here(op, scope))
     }
 
-    fn delete_here(&mut self, op: &'p DeleteOp, scope: &Names<Held<'p>>) -> usize {
+    fn delete_here(&mut self, op: &'p DeleteOp, scope: &Names<Held<'p>>) -> Held<'p> {
         self.names(op.span, &op.file, &op.pool, scope);
         let file = self.file(&op.file, scope);
         let pool = self.pool(&op.pool, scope).map_or_else(|| first_name(&op.pool).to_string(), |pool| pool.name.clone());
-        let step = self.step(SimulationStep::Delete { file: file_name(&file), pool: pool.clone(), hardware_free: true });
-        // One it does not find may be the end of a longer name, or fail.
-        let key = (pool, kept_as(&file));
+        let mut key = (pool, kept_as(&file));
+        let mut shown = file_name(&file);
+        // A name can be the end of a longer one, if it is known what is there.
+        let mut one_of_many = false;
+        if let (Held::Text(_), Some(files)) = (&file, &self.files) {
+            let is_there = |_: &str| files.contains_key(&key) || self.used.contains(&key);
+            let held = || files.keys().filter(|(pool, _)| *pool == key.0).map(|(_, name)| name.clone()).collect();
+            match meant_in_pool(&key.1, is_there, held) {
+                Ok(meant) if meant != key.1 => {
+                    shown = meant.clone();
+                    key.1 = meant;
+                }
+                Ok(_) => {}
+                Err(_) => one_of_many = true,
+            }
+        }
+        let step = self.step(SimulationStep::Delete { file: shown, pool: key.0.clone(), hardware_free: true });
+        self.used.insert(key.clone());
+        let tried = Held::Attempt(Cause::Step(step), Rc::new(Held::Other));
         let found = self.files.as_mut().and_then(|files| files.remove(&key));
         let Some(found) = found.filter(|_| !self.unsure) else {
-            self.files = None;
-            return step;
+            if self.unsure || self.files.is_none() || !(self.read || one_of_many) {
+                self.files = None;
+                return tried;
+            }
+            let why = if one_of_many { format!("more than one file in '{}' ends in that name", key.0) } else { format!("'{}' has no such file", key.0) };
+            self.notes.push(format!("`delete {} from {}` on line {} fails: {why}", key.1, key.0, op.span.line));
+            return Held::Variant("Err", Some(Rc::new(Held::Other)));
         };
         // The file a simulated store gave leaves a real one where it is.
         if matches!(file, Held::Stored(_, true)) && found.simulated && found.real {
@@ -1257,7 +1342,7 @@ impl<'p> Planner<'p> {
                 files.insert(key, InPool { real: true, simulated: false });
             }
         }
-        step
+        tried
     }
 
     fn retrieve(&mut self, op: &'p RetrieveOp, scope: &Names<Held<'p>>) {
@@ -1336,6 +1421,9 @@ fn file_name(file: &Held) -> String {
         _ => "an unknown file".to_string(),
     }
 }
+
+/// How a plan names the files of a loop that only the run knows.
+const EACH_FILE_IN: &str = "(each file in ";
 
 /// The name a pool gives it.
 fn kept_as(file: &Held) -> String {

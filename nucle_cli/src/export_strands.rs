@@ -6,6 +6,7 @@ use crate::tube::Tube;
 use nucle_hardware::order_sheet::Vendor;
 use nucle_lang::hardware::{HardwareRequest, RequestType};
 use nucle_lang::{Declaration, Effect, Expr};
+use nucle_vfs::syscall::NucleOS;
 use sha2::{Digest, Sha256};
 
 /// Target of the request for an archive header's strands.
@@ -51,18 +52,19 @@ pub fn sha256(requests: &[HardwareRequest]) -> Option<String> {
 
 /// Puts into `requests`, which `source` makes, the strands of each file they
 /// ask for, and adds one for the strands of the archive header that
-/// describes them. Files for different vendors go into different tubes, each
+/// describes them. `kept` gives the pool the program is to run on, if one was
+/// named. Files for different vendors go into different tubes, each
 /// with a header of its own, and still share no primers.
 ///
 /// An error means the strands are known and should not be ordered. That they
 /// cannot be known, because the program does not run here, is left in
 /// [`Strands::missing`].
-pub fn add_strands(requests: &mut Vec<HardwareRequest>, source: &str, args: &PoolArgs, passphrase: Option<&str>) -> Result<Strands, String> {
+pub fn add_strands(requests: &mut Vec<HardwareRequest>, source: &str, kept: impl FnOnce() -> Result<Option<NucleOS>, String>, args: &PoolArgs, passphrase: Option<&str>) -> Result<Strands, String> {
     let mut result = Strands::default();
     if !requests.iter().any(|r| matches!(r.detail, RequestType::Synthesis { .. })) {
         return Ok(result);
     }
-    let files = match files_left_stored(source) {
+    let files = match files_left_stored(source, kept()?) {
         Ok(stored) => {
             result.notes = stored.notes;
             stored.files
@@ -138,7 +140,7 @@ fn drop_pools_already_asked_for(requests: &mut Vec<HardwareRequest>, source: &st
     };
     requests.retain(|r| !(has_no_strands(r) && pool_of(&r.target).is_some_and(|pool| holds_strands(&pool, &r.profile))));
     if let Some(request) = requests.iter().find(|r| has_no_strands(r)) {
-        let pool = pool_of(&request.target).map_or(String::new(), |pool| format!(" pool '{pool}', which holds no file for {} when the program ends", request.profile.as_deref().unwrap_or("it")));
+        let pool = pool_of(&request.target).map_or(String::new(), |pool| format!(" pool '{pool}', which holds no file for {} that the program stored when it ends", request.profile.as_deref().unwrap_or("it")));
         result.missing = Some(format!("'{}' asks to synthesize{pool}", request.target));
     }
     Ok(())

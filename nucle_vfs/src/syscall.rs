@@ -1059,6 +1059,15 @@ impl NucleOS {
         self.audit.iter_mut().for_each(|trail| trail.not_saved(why));
     }
 
+    /// This instance as one to try something on: it has no part in the pool it was
+    /// opened from any more. Reads are not logged there, and nothing can be saved.
+    pub fn apart(mut self) -> Self {
+        self.audit = None;
+        // No directory is this one.
+        self.kept_in = Some(std::path::PathBuf::new());
+        self
+    }
+
     /// What this instance has learned from reading files and nobody has
     /// saved: the recovery manifests that differ from the ones in the pool.
     /// [`Self::record_reads`] puts them into another instance of it.

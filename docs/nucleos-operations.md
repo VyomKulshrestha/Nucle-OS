@@ -158,6 +158,11 @@ earlier runs and commands stored, and a file stored again becomes its next
 version. `NUCLEOS_POOL_DIR` and the default `.nucleos/` do not count: a run is
 kept only if the command says where.
 
+To see first what a run would do there, name the pool for `nucle plan`,
+`nucle hardware export` and `nucle hardware order` too. They read it and leave it as it
+is. Without `--pool-dir` they go by empty pools, and a note names each loop over the
+files of one.
+
 What a program only simulates (`simulate store`) is not kept: no strand, no
 version, no primer pair and no line in the audit log. The run's last lines name
 those files. A program that neither stores nor deletes for real leaves the pool

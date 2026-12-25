@@ -5,7 +5,8 @@ use crate::ast::{Effect, PoolState, Program};
 use crate::ast::{Declaration, Expr, Operation};
 use crate::middle::{lower_program, MirOp};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use crate::stored_name::{could_be_any, meant_in_pool, stored_name};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// One oligo to synthesize.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -72,13 +73,19 @@ pub struct HardwareRequest {
 /// [`requests_of_program`] finds what is not written at the top level.
 pub fn collect_hardware_requests(program: &Program) -> Vec<HardwareRequest> {
     let ops = lower_program(program).ops;
-    let steps: Vec<Option<Step>> = ops.iter().map(Step::of).collect();
-    let needed = to_carry_out(&steps);
+    let steps = steps_of(&ops, &[]).0;
+    requests_for(ops, &steps)
+}
+
+/// The requests of `ops`, of which `steps` are the stores and the deletes.
+fn requests_for(ops: Vec<MirOp>, steps: &[Option<Step>]) -> Vec<HardwareRequest> {
+    let needed = to_carry_out(steps);
     let requests = ops
         .into_iter()
+        .zip(steps)
         .zip(needed)
         .filter(|(_, needed)| *needed)
-        .flat_map(|(op, _)| -> Vec<HardwareRequest> {
+        .flat_map(|((op, step), _)| -> Vec<HardwareRequest> {
             match op {
                 MirOp::ProbabilisticBind {
                     name,
@@ -137,12 +144,7 @@ pub fn collect_hardware_requests(program: &Program) -> Vec<HardwareRequest> {
                 // read-only QC check on top of the synthesis request before
                 // it -- again `Effect::Pure`, no `--confirm` needed.
                 MirOp::VerifyRoundtrip { file, pool } => vec![check_of(crate::pool_path(&pool, &file))],
-                MirOp::Delete {
-                    file,
-                    pool,
-                    effect: Effect::Destructive,
-                    ..
-                } => vec![destruction_of(crate::pool_path(&pool, &file))],
+                MirOp::Delete { effect: Effect::Destructive, .. } => step.iter().map(|step| destruction_of(step.file.clone())).collect(),
                 _ => Vec::new(),
             }
         })
@@ -205,14 +207,57 @@ struct Step {
     file: String,
 }
 
-impl Step {
-    fn of(op: &MirOp) -> Option<Step> {
-        match op {
-            MirOp::Store { file, pool, simulate: false, .. } => Some(Step { deletes: false, file: crate::pool_path(pool, file) }),
-            MirOp::Delete { file, pool, .. } => Some(Step { deletes: true, file: crate::pool_path(pool, file) }),
+/// The stores and deletes among `ops`, done in order on a pool that holds `held`
+/// (`<pool>/<file>`): a delete is of the file it means there, as it is in a run
+/// (`meant_in_pool`). With them, why a run stops at one of them, if it does.
+fn steps_of(ops: &[MirOp], held: &[String]) -> (Vec<Option<Step>>, Option<Stop>) {
+    let (mut real, mut simulated): (BTreeSet<String>, BTreeSet<String>) = (held.iter().cloned().collect(), BTreeSet::new());
+    let mut used: HashSet<String> = HashSet::new();
+    let mut stop = None;
+    let mut steps = Vec::with_capacity(ops.len());
+    for op in ops {
+        steps.push(match op {
+            MirOp::Store { file, pool, simulate, .. } => {
+                let file = crate::pool_path(pool, file);
+                used.insert(file.clone());
+                if *simulate {
+                    simulated.insert(file);
+                    None
+                } else {
+                    simulated.remove(&file);
+                    real.insert(file.clone());
+                    Some(Step { deletes: false, file })
+                }
+            }
+            MirOp::Delete { file, pool, .. } => {
+                let start = format!("{pool}/");
+                let name = stored_name(file);
+                let is_there = |name: &str| [&real, &simulated].iter().any(|files| files.contains(&format!("{start}{name}"))) || used.contains(&format!("{start}{name}"));
+                let in_pool = || real.union(&simulated).filter_map(|file| Some(file.strip_prefix(&start)?.to_string())).collect();
+                let meant = meant_in_pool(&name, is_there, in_pool).unwrap_or_else(|files| {
+                    stop.get_or_insert(Stop::OneOfMany(format!("delete from {pool}: {}", could_be_any(&name, pool, &files))));
+                    name
+                });
+                let file = format!("{start}{meant}");
+                used.insert(file.clone());
+                if !simulated.remove(&file) && !real.remove(&file) {
+                    stop.get_or_insert(Stop::NotThere(format!("delete from {pool}: file '{file}' not found")));
+                }
+                Some(Step { deletes: true, file })
+            }
             _ => None,
-        }
+        });
     }
+    (steps, stop)
+}
+
+/// Why a run stops at a delete.
+#[cfg_attr(not(feature = "runtime"), allow(dead_code))]
+enum Stop {
+    /// Whatever else there is in the pool.
+    OneOfMany(String),
+    /// Unless the pool has such a file from before.
+    NotThere(String),
 }
 
 /// Which of a program's stores and deletes a lab has to carry out, in the
@@ -274,6 +319,15 @@ pub struct Batch {
 /// then the ones that happened.
 #[cfg(feature = "runtime")]
 pub fn requests_of_program(plan: &mut crate::codegen::CompiledPlan, base_dir: &std::path::Path) -> Result<Batch, String> {
+    requests_of_program_on(plan, base_dir, None)
+}
+
+/// The same for a program that is to run on `kept`, a pool that was read. What
+/// the run changes in it is not saved, and is lost with it. Without one, a loop
+/// over the files of a pool goes over those the program stores itself, and a
+/// note says so.
+#[cfg(feature = "runtime")]
+pub fn requests_of_program_on(plan: &mut crate::codegen::CompiledPlan, base_dir: &std::path::Path, kept: Option<nucle_vfs::syscall::NucleOS>) -> Result<Batch, String> {
     use crate::effects::{effect_summary, EffectSet};
     let summary = effect_summary(&plan.program).declarations;
     let hidden: Vec<(String, EffectSet)> = plan
@@ -289,21 +343,39 @@ pub fn requests_of_program(plan: &mut crate::codegen::CompiledPlan, base_dir: &s
         .map(|(_, does)| (does.name, does.effects))
         .collect();
     let has = |effects: EffectSet, effect: Effect| effects.union(EffectSet::of(effect)) == effects;
+    // `let f: File = "a.txt"` and `store f into p`: what a name holds, only a run
+    // shows.
+    let bound: HashSet<&str> = plan.program.declarations.iter().filter_map(|d| if let Declaration::Let(binding) = d { Some(binding.name.as_str()) } else { None }).collect();
+    let by_name = plan.program.declarations.iter().any(|declaration| match declaration {
+        Declaration::Operation(Operation::Store(op)) => is_bound(&bound, &op.file, &op.pool),
+        Declaration::Operation(Operation::Delete(op)) => is_bound(&bound, &op.file, &op.pool),
+        _ => false,
+    });
 
-    let mut batch = Batch { requests: collect_hardware_requests(&plan.program), notes: Vec::new() };
+    let held: Vec<String> = kept.iter().flat_map(|os| os.catalog.list()).map(|file| file.filename.clone()).collect();
+    let ops = lower_program(&plan.program).ops;
+    let (written, stop) = steps_of(&ops, &held);
+    let mut batch = Batch { requests: requests_for(ops, &written), notes: Vec::new() };
     for (name, _) in hidden.iter().filter(|(_, effects)| has(*effects, Effect::Sequencing)) {
         batch.notes.push(format!("'{name}' has the effect Sequencing through a function or closure, which is not in the batch; write the `sequence` at the top level to export it"));
     }
     batch.notes.extend(of_tests(&plan.program).into_iter().map(|test| format!("{test} is not in the batch")));
-    if !hidden.iter().any(|(_, effects)| has(*effects, Effect::Synthesis) || has(*effects, Effect::Destructive)) {
-        let steps: Vec<Option<Step>> = lower_program(&plan.program).ops.iter().map(Step::of).collect();
-        batch.notes.extend(made_for_nothing(&steps));
+    if !by_name && !hidden.iter().any(|(_, effects)| has(*effects, Effect::Synthesis) || has(*effects, Effect::Destructive)) {
+        match stop {
+            Some(Stop::OneOfMany(why)) => return Err(format!("a run of the program stops: {why}")),
+            Some(Stop::NotThere(why)) if kept.is_some() => return Err(format!("a run of the program on that pool stops: {why}")),
+            // The lab can hold what the program did not store.
+            Some(Stop::NotThere(_)) | None => {}
+        }
+        batch.notes.extend(made_for_nothing(&written));
         return Ok(batch);
     }
-    let why = "the program stores or deletes in a `let`, a function or a loop";
+    let why = "the program stores or deletes in a `let`, a function or a loop, or by a name that a `let` gave";
 
     without_reads(&mut plan.program);
-    let mut os = nucle_vfs::syscall::NucleOS::new(100);
+    let read = kept.is_some();
+    let mut os = kept.unwrap_or_else(|| nucle_vfs::syscall::NucleOS::new(100));
+    let before: HashSet<String> = os.catalog.list().iter().map(|file| file.file_id.clone()).collect();
     let report = crate::codegen::execute_program(&mut os, plan, base_dir)
         .map_err(|e| format!("{why}; what becomes of that only a run of the program shows, and the run failed: {e}"))?;
     batch.notes.extend(report.steps.iter().filter(|step| step.starts_with('✗')).map(|step| format!("failed in the run: {}", step.trim_start_matches('✗').trim())));
@@ -311,6 +383,9 @@ pub fn requests_of_program(plan: &mut crate::codegen::CompiledPlan, base_dir: &s
     let written = |declaration: &Declaration| matches!(declaration, Declaration::Operation(_) | Declaration::Pipeline(_));
     let bindings = Program { declarations: plan.program.declarations.iter().filter(|d| !written(d)).cloned().collect() };
     let trace = crate::codegen::take_run_trace();
+    if !read {
+        batch.notes.extend(loops_not_read(&trace));
+    }
     let mut requests = collect_hardware_requests(&bindings);
     let done = trace.effects;
     let steps: Vec<Option<Step>> = done
@@ -332,7 +407,7 @@ pub fn requests_of_program(plan: &mut crate::codegen::CompiledPlan, base_dir: &s
             continue;
         }
         // One that failed left nothing.
-        if !os.catalog.contains_name(file) {
+        if os.catalog.get_by_name(file).is_none_or(|file| before.contains(&file.file_id)) {
             continue;
         }
         let pool_name = file.split_once('/').map(|(pool, _)| pool);
@@ -360,6 +435,26 @@ pub fn requests_of_program(plan: &mut crate::codegen::CompiledPlan, base_dir: &s
     }
     batch.requests = requests;
     Ok(batch)
+}
+
+/// Whether a statement has its file or its pool by a name that is `bound`.
+#[cfg(feature = "runtime")]
+fn is_bound(bound: &HashSet<&str>, file: &crate::ast::FileArg, pool: &str) -> bool {
+    bound.contains(pool) || matches!(file, crate::ast::FileArg::Name(name) if bound.contains(name.as_str()))
+}
+
+/// The loops over the files of a pool that a run on empty pools came to: what
+/// they would find in one that is kept is not known.
+#[cfg(feature = "runtime")]
+pub fn loops_not_read(trace: &crate::codegen::RunTrace) -> Vec<String> {
+    let mut notes: Vec<String> = Vec::new();
+    for (line, item, pool) in &trace.loops {
+        let note = crate::stored_name::of_a_pool_not_read(item, pool, *line);
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
+    notes
 }
 
 /// What each `test` of `program` asks for that has something to: `nucle test`

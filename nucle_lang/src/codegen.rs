@@ -22,7 +22,7 @@ use crate::names::{self, BuiltIn, Callee, Held, Names, MAX_CALL_DEPTH};
 use crate::query::{self, StoredFile};
 use crate::recovery;
 use crate::simulated::{self, Channel};
-use crate::stored_name::{pool_path, stored_name};
+use crate::stored_name::{could_be_any, meant_in_pool, pool_path, stored_name};
 use crate::tables::{Sight, Tables};
 use crate::typeck::TypeReport;
 use crate::value::{same_kind, Closure, EvalOutcome, Failure, Value};
@@ -93,6 +93,9 @@ pub struct RunTrace {
     /// The files a pipeline's `verify roundtrip` read back, by `<pool>/<name>`,
     /// each with how many of `effects` came before that.
     pub checked: Vec<(usize, String)>,
+    /// Every loop over the files of a pool the run came to: the line it is on,
+    /// its variable and its pool.
+    pub loops: Vec<(usize, String, String)>,
     /// The statement that failed, if the run did: the one furthest in, in the
     /// function or closure it is in.
     pub failed_at: Option<Span>,
@@ -707,24 +710,16 @@ impl Source {
     }
 
     /// Where the file is in `pool`, for a `delete`: under the name `store`
-    /// gives it. A file name with no folder can also be the end of a longer
-    /// name (`report.txt` for `2025/report.txt`), since pools kept only the
-    /// file name in 1.0 and programs written for it delete by that; but only
-    /// when it can mean just one file, and never a name this run has used
-    /// for a file of its own.
+    /// gives it, or the longer one that it is the end of ([`meant_in_pool`]).
     fn find_in(&self, pool: &str, os: &NucleOS) -> Result<String, String> {
         let path = self.path_in(pool);
         let Source::Disk(file) = self else { return Ok(path) };
         let name = stored_name(file);
-        if name.contains('/') || os.catalog.contains_name(&path) || simulated::holds(&path) || NAMES_USED.with(|n| n.borrow().contains(&path)) {
-            return Ok(path);
-        }
-        let suffix = format!("/{name}");
-        let same: Vec<String> = files_in(pool, os).into_iter().map(|f| f.filename).filter(|f| f.ends_with(&suffix)).collect();
-        match same.len() {
-            0 => Ok(path),
-            1 => Ok(same[0].clone()),
-            _ => Err(format!("'{name}' could be any of these files in {pool}: {}; write its folder too", same.join(", "))),
+        let is_there = |_: &str| os.catalog.contains_name(&path) || simulated::holds(&path) || NAMES_USED.with(|n| n.borrow().contains(&path));
+        let held = || files_in(pool, os).into_iter().filter_map(|file| Some(file.filename.split_once('/')?.1.to_string())).collect();
+        match meant_in_pool(&name, is_there, held) {
+            Ok(meant) => Ok(format!("{pool}/{meant}")),
+            Err(files) => Err(could_be_any(&name, pool, &files)),
         }
     }
 }
@@ -760,7 +755,10 @@ struct StoreSettings {
 /// Keeps for the trace that a store or delete was tried, by the name its file
 /// would have in `pool`.
 fn tried(what: &str, source: &Source, pool: &str, worked: bool) {
-    let path = source.path_in(names::first_name(pool));
+    tried_at(what, &source.path_in(names::first_name(pool)), worked);
+}
+
+fn tried_at(what: &str, path: &str, worked: bool) {
     RUN_TRACE.with(|t| t.borrow_mut().attempts.push((format!("{what} {path}"), worked)));
 }
 
@@ -876,8 +874,11 @@ fn exec_store(op: &StoreOp, env: &Names<Value>, sight: Sight<'_>, os: &mut Nucle
 fn exec_delete(op: &DeleteOp, env: &Names<Value>, os: &mut NucleOS, steps: &mut Vec<String>) -> Result<Value, Failure> {
     let source = Source::resolve(&op.file, env);
     let pool = resolve_pool(&op.pool, env);
+    // The file it is for, which can have a longer name than is written.
+    let mut meant = None;
     let deleted = pool.ok_or_else(|| Failure::Err(holds_no_files(&op.pool))).and_then(|pool| {
         let path = source.find_in(pool, os)?;
+        meant = Some(path.clone());
         observe(Effect::Destructive, op.confirmed, path.clone())?;
         // A file from another pool stands for the one of its name in this one.
         let by_file = if let Source::Stored(from, simulated) = &source { Some(*simulated && *from == path) } else { None };
@@ -896,7 +897,10 @@ fn exec_delete(op: &DeleteOp, env: &Names<Value>, os: &mut NucleOS, steps: &mut 
         }))
     });
     let pool = pool.unwrap_or(&op.pool);
-    tried("delete", &source, pool, deleted.is_ok());
+    match &meant {
+        Some(path) => tried_at("delete", path, deleted.is_ok()),
+        None => tried("delete", &source, pool, false),
+    }
     match deleted {
         Ok((result, really_held)) => {
             NAMES_USED.with(|n| n.borrow_mut().insert(result.filename.clone()));
@@ -1358,6 +1362,9 @@ fn run_files_loop(
 ) -> Result<(), Failure> {
     let named = for_decl.files_of.as_deref().unwrap_or_default();
     let pool = resolve_pool(named, env);
+    if let Some(pool) = pool {
+        RUN_TRACE.with(|t| t.borrow_mut().loops.push((for_decl.span.line, for_decl.binding.clone(), pool.to_string())));
+    }
     let names: Vec<String> = pool.map_or_else(Vec::new, |pool| files_in(pool, os)).into_iter().map(|file| file.filename).collect();
     let pool = pool.unwrap_or(named).to_string();
     steps.push(format!("for {} in files of {pool}: {} file(s)", for_decl.binding, names.len()));

@@ -821,6 +821,9 @@ fn run() {
     let wait = std::time::Duration::from_secs(cli.wait);
     let pool = PoolAt { dir: &pool_dir, passphrase: passphrase.as_deref(), only_encrypted: cli.pool_key.is_some(), max_files: MAX_FILES, wait };
 
+    // The one a program runs on. `NUCLEOS_POOL_DIR` does not count for that.
+    let named = cli.pool_dir.is_some().then_some(&pool);
+
     match cli.command {
         Commands::Encode { file, output, force } => cmd_encode(&file, output.as_deref().map(|path| OutputFile::new(path, force)), cli.json),
         Commands::Decode { file, output, size } => {
@@ -929,13 +932,13 @@ fn run() {
         Commands::Explain { source } => cmd_explain(&source, cli.json),
         Commands::Fmt { source, check, write } => cmd_fmt(&source, check, write, cli.json),
         Commands::Test { source, json } => cmd_test(&source, cli.json || json),
-        Commands::Run { source } => cmd_run(&source, cli.pool_dir.is_some().then_some(&pool), cli.json),
+        Commands::Run { source } => cmd_run(&source, named, cli.json),
         Commands::Doc { source, output, force } => cmd_doc(&source, output.as_deref().map(|path| OutputFile::new(path, force)), cli.json),
         Commands::New { name } => cmd_new(&name, cli.json),
-        Commands::Plan { source } => cmd_plan(&source, cli.json),
+        Commands::Plan { source } => cmd_plan(&source, named, cli.json),
         Commands::Packages => cmd_packages(cli.json),
         Commands::Package { action } => cmd_package(action, cli.json),
-        Commands::Hardware { subcommand } => cmd_hardware(subcommand, &pool_dir, passphrase.as_deref(), cli.json),
+        Commands::Hardware { subcommand } => cmd_hardware(subcommand, &pool_dir, named, passphrase.as_deref(), cli.json),
         Commands::Doctor => cmd_doctor(cli.json),
         Commands::Agent { command, confirm } => agent_cli::cmd_agent(&command, confirm, &pool, cli.json),
         Commands::Tools => cmd_help(cli.json),
@@ -2946,7 +2949,18 @@ package install <name>` -- see the main NucleOS repository's
     println!("  nucle run main.nsl");
 }
 
-fn cmd_plan(source: &str, json: bool) {
+/// The pool that a program is to run on, to try what it does there: nothing of
+/// that is saved. None if `run` would keep nothing, or would make a new pool.
+fn kept_pool(pool: Option<&PoolAt>) -> Result<Option<NucleOS>, String> {
+    let Some(pool) = pool else { return Ok(None) };
+    check_the_key_is_for(pool.dir, pool.passphrase)?;
+    if !nucle_vfs::pool_files::is_there(pool.dir) {
+        return Ok(None);
+    }
+    try_open_pool(pool.dir, pool.passphrase).map(|os| Some(os.apart()))
+}
+
+fn cmd_plan(source: &str, pool: Option<&PoolAt>, json: bool) {
     let text = match nucle_vfs::input::read_to_string(source) {
         Ok(text) => text,
         Err(e) if json => did_not_compile(source, &nucle_lang::CompileError::Io { path: source.to_string(), source: e }, true),
@@ -2954,7 +2968,9 @@ fn cmd_plan(source: &str, json: bool) {
             fail!("Error reading '{}': {}", source, e);
         }
     };
-    let plan = nucle_lang::compile_for_simulation_in(&text, std::path::Path::new(source).parent()).unwrap_or_else(|e| did_not_compile(source, &e, json));
+    let kept = kept_pool(pool).unwrap_or_else(|why| fail!("{why}"));
+    let held: Option<Vec<String>> = kept.map(|os| os.catalog.list().iter().map(|file| file.filename.clone()).collect());
+    let plan = nucle_lang::compile_for_simulation_on(&text, std::path::Path::new(source).parent(), held.as_deref()).unwrap_or_else(|e| did_not_compile(source, &e, json));
     if !json {
         println!("{plan}");
         return;
@@ -2975,6 +2991,7 @@ fn cmd_plan(source: &str, json: bool) {
         "diagnostics": plan.type_report.diagnostics,
         "notes": plan.optimiser_notes,
         "steps": steps,
+        "pool_dir": pool.filter(|_| held.is_some()).map(|pool| pool.dir),
     });
     failure::print(&value);
 }
@@ -3174,13 +3191,13 @@ struct Compiled {
 /// program missing `confirm hardware`/`confirm physical_key` in source must
 /// never reach the export step) can't silently diverge between them. What
 /// the batch leaves out goes to stderr.
-fn compile_source(source: &str, pool: &order_cli::PoolArgs, passphrase: Option<&str>) -> Result<Compiled, String> {
+fn compile_source(source: &str, kept: Option<&PoolAt>, pool: &order_cli::PoolArgs, passphrase: Option<&str>) -> Result<Compiled, String> {
     let content = nucle_vfs::input::read_to_string(source).map_err(|e| format!("Error reading source file '{}': {}", source, e))?;
     let base_dir = std::path::Path::new(source).parent().unwrap_or_else(|| std::path::Path::new("."));
     let mut plan = nucle_lang::compile_in(&content, Some(base_dir)).map_err(|e| format!("NucleScript {}", e))?;
-    let batch = nucle_lang::hardware::requests_of_program(&mut plan, base_dir)?;
+    let batch = nucle_lang::hardware::requests_of_program_on(&mut plan, base_dir, kept_pool(kept)?)?;
     let mut requests = batch.requests;
-    let strands = export_strands::add_strands(&mut requests, source, pool, passphrase)?;
+    let strands = export_strands::add_strands(&mut requests, source, || kept_pool(kept), pool, passphrase)?;
     let mut notes = batch.notes;
     notes.extend(strands.notes.iter().filter(|note| !notes.contains(note)).cloned().collect::<Vec<_>>());
     for note in &notes {
@@ -3221,11 +3238,11 @@ fn check_outputs<'a>(provider: &str, paths: impl IntoIterator<Item = &'a str>, f
     }
 }
 
-fn cmd_hardware(subcommand: HardwareSubcommand, pool_dir: &std::path::Path, passphrase: Option<&str>, json: bool) {
+fn cmd_hardware(subcommand: HardwareSubcommand, pool_dir: &std::path::Path, named: Option<&PoolAt>, passphrase: Option<&str>, json: bool) {
     match subcommand {
         HardwareSubcommand::Capabilities { provider } => cmd_hardware_capabilities(provider.as_deref(), json),
         HardwareSubcommand::Order { source, vendor, out, force, pool } => {
-            order_cli::cmd_order(order_cli::OrderArgs { source, vendor, out, force, pool }, passphrase, json)
+            order_cli::cmd_order(order_cli::OrderArgs { source, vendor, out, force, pool }, named, passphrase, json)
         }
         HardwareSubcommand::Export {
             source,
@@ -3238,7 +3255,7 @@ fn cmd_hardware(subcommand: HardwareSubcommand, pool_dir: &std::path::Path, pass
             simulated_delay_ms,
             pool,
         } => {
-            let compile = |source: &str| compile_source(source, &pool, passphrase);
+            let compile = |source: &str| compile_source(source, named, &pool, passphrase);
             let to = ExportTo { compile: &compile, output: &output, force, provider: &provider, confirm, simulated_delay_ms, pool_dir, json };
             if let Err(error) = validate_cli_provider(&provider) {
                 fail!("{}", error);

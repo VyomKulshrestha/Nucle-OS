@@ -33,6 +33,38 @@ pub fn pool_path(pool: &str, path: &str) -> String {
     format!("{pool}/{}", stored_name(path))
 }
 
+/// Which file of a pool a `delete` of `name` is for: the one that the pool has
+/// by that name, or that the program itself has used it for (`is_there`). A name
+/// with no folder can also be the end of a longer one (`report.txt` for
+/// `2025/report.txt`), since pools kept only the file name in 1.0 and programs
+/// written for it delete by that; but only when it can mean just one of the files
+/// the pool has (`held`). `Err` has the ones it could mean.
+///
+/// A run, a plan and a batch for a lab all go by this.
+pub(crate) fn meant_in_pool(name: &str, is_there: impl FnOnce(&str) -> bool, held: impl FnOnce() -> Vec<String>) -> Result<String, Vec<String>> {
+    if name.contains('/') || is_there(name) {
+        return Ok(name.to_string());
+    }
+    let end = format!("/{name}");
+    let mut longer: Vec<String> = held().into_iter().filter(|held| held.ends_with(&end)).collect();
+    match longer.len() {
+        0 => Ok(name.to_string()),
+        1 => Ok(longer.remove(0)),
+        _ => Err(longer),
+    }
+}
+
+/// What a `delete` that could be of any of these files says.
+pub(crate) fn could_be_any(name: &str, pool: &str, files: &[String]) -> String {
+    let files: Vec<String> = files.iter().map(|file| format!("{pool}/{file}")).collect();
+    format!("'{name}' could be any of these files in {pool}: {}; write its folder too", files.join(", "))
+}
+
+/// What there is to say of a `for ... in files of` whose pool nobody has read.
+pub(crate) fn of_a_pool_not_read(item: &str, pool: &str, line: usize) -> String {
+    format!("`for {item} in files of {pool}` on line {line} goes over the files that the program itself has stored by then, since no pool was read; with `--pool-dir DIR` those that the pool there holds in '{pool}' count too")
+}
+
 /// The name a pool gives the file at `path`; see the module docs.
 pub fn stored_name(path: &str) -> String {
     let separator = |c: char| c == '/' || c == '\\';
