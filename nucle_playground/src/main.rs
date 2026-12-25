@@ -1,5 +1,6 @@
 use tiny_http::{Server, Response, Header, Method};
 use serde::{Deserialize, Serialize};
+use std::io::Read;
 
 use nucle_demo_core::{run_benchmark, run_pipeline_demo, run_shelf_life};
 
@@ -41,6 +42,19 @@ fn main() {
     }
 }
 
+/// The largest body that is read: more than any program is.
+const MOST_BYTES: u64 = 1 << 20;
+
+/// The body of a request, or a status and why it is not taken.
+fn read_body(body: &mut dyn Read) -> Result<String, (u16, String)> {
+    let mut bytes = Vec::new();
+    body.take(MOST_BYTES + 1).read_to_end(&mut bytes).map_err(|e| (400, format!("Error reading body: {e}")))?;
+    if bytes.len() as u64 > MOST_BYTES {
+        return Err((413, format!("The body is larger than {MOST_BYTES} bytes")));
+    }
+    String::from_utf8(bytes).map_err(|e| (400, format!("Error reading body: {e}")))
+}
+
 /// Read a JSON request body, deserialize it, run `handler`, and write back
 /// a JSON response — shared by every endpoint so each handler only
 /// deals with its own request/response shape.
@@ -51,12 +65,13 @@ fn handle_json<Req, Res>(
     Req: for<'de> Deserialize<'de>,
     Res: Serialize,
 {
-    let mut body = String::new();
-    if let Err(e) = request.as_reader().read_to_string(&mut body) {
-        let response = Response::from_string(format!("Error reading body: {}", e)).with_status_code(400);
-        let _ = request.respond(response);
-        return;
-    }
+    let body = match read_body(request.as_reader()) {
+        Ok(body) => body,
+        Err((status, why)) => {
+            let _ = request.respond(Response::from_string(why).with_status_code(status));
+            return;
+        }
+    };
 
     let parsed: Req = match serde_json::from_str(&body) {
         Ok(r) => r,
@@ -87,4 +102,21 @@ fn handle_json<Req, Res>(
 #[derive(Deserialize)]
 struct AnalyzeRequest {
     source: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A body that never ends was read until the memory was full.
+    #[test]
+    fn a_body_of_any_size_is_not_read() {
+        assert_eq!(read_body(&mut &b"{\"source\": \"\"}"[..]).unwrap(), "{\"source\": \"\"}");
+        let full = vec![b' '; MOST_BYTES as usize];
+        assert_eq!(read_body(&mut &full[..]).unwrap().len(), full.len());
+        for (status, mut endless) in [(413, std::io::repeat(b' ')), (413, std::io::repeat(0xff))] {
+            assert_eq!(read_body(&mut endless).unwrap_err().0, status);
+        }
+        assert_eq!(read_body(&mut &[0xffu8][..]).unwrap_err().0, 400);
+    }
 }

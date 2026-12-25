@@ -987,7 +987,7 @@ start populating once the project actually depends on something.
 The interactive playground has four tabs, each backed by the real engine rather than reimplemented or mocked logic, and ships two ways from the same source:
 
 - **`nucle_wasm`** compiles the compiler frontend/codec/ECC/noise engine to `wasm32-unknown-unknown` via `wasm-bindgen` and runs it entirely client-side — no server at all. It disables `nucle_lang`'s default desktop `runtime` feature, so browser analysis does not pull `nucle_vfs`'s file locking and at-rest encryption dependencies into WASM. Live at [nuclescript.github.io/playground](https://nuclescript.github.io/playground/), rebuilt and redeployed to GitHub Pages by `Nuclescript/playground`'s `.github/workflows/pages.yml` on every push.
-- **`nucle_playground`** is a thin `tiny_http` HTTP server exposing the same operations over `POST /analyze`, `/benchmark`, `/pipeline-demo`, `/shelf-life`, for anyone who wants a native binary instead of a browser tab.
+- **`nucle_playground`** is a thin `tiny_http` HTTP server exposing the same operations over `POST /analyze`, `/benchmark`, `/pipeline-demo`, `/shelf-life`, for anyone who wants a native binary instead of a browser tab. It reads at most 1,048,576 bytes of a request.
 
 Both frontends call into the exact same logic — `nucle_wasm` and `nucle_playground` both depend on `nucle_demo_core` (a pure, I/O-free crate holding the benchmark and pipeline-visualizer implementations) plus `nucle_lang::playground::analyze_source` for the Write & Run tab, so there is one implementation to keep correct, not two that can drift.
 
