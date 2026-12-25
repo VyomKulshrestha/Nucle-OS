@@ -26,7 +26,7 @@ use crate::stored_name::{could_be_any, meant_in_pool, pool_path, stored_name};
 use crate::tables::{Sight, Tables};
 use crate::typeck::TypeReport;
 use crate::value::{same_kind, Closure, EvalOutcome, Failure, Value};
-use nucle_vfs::droplet_plan::CountedBefore;
+use nucle_synth::fountain_counts::CountedBefore;
 use nucle_vfs::file::DnaFile;
 use nucle_vfs::syscall::{CodecKind, NucleOS, PoolStatus};
 use std::collections::{HashMap, HashSet};

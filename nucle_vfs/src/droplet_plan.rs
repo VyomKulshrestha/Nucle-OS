@@ -18,9 +18,9 @@ use nucle_codec::bootstrap::{FileEntry, CODEC_FOUNTAIN};
 use nucle_codec::fountain::{FountainCodec, FountainConfig};
 use nucle_ecc::parallel::parallel_map;
 use nucle_ecc::pipeline::RETRY_WORK;
+use nucle_synth::fountain_counts::{counted_before, CountedBefore};
 use nucle_synth::molecules::DEFAULT_COPIES;
 use nucle_synth::planning::StrandOutcomes;
-use nucle_synth::profiles::HardwareProfile;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
@@ -64,80 +64,6 @@ impl FilesCounted {
             if so_few(middle) > 0.05 { low = middle } else { high = middle }
         }
         high
-    }
-}
-
-/// Files of one size that were counted, each of other bytes, with as many
-/// droplets as a store writes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct SizeCounted {
-    pub bytes: usize,
-    pub tried: usize,
-    pub back: usize,
-}
-
-impl SizeCounted {
-    pub fn percent(&self) -> f64 {
-        100.0 * self.back as f64 / self.tried.max(1) as f64
-    }
-}
-
-/// The files that were counted at one depth.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct CountedBefore {
-    /// Reads per strand.
-    pub coverage: usize,
-    /// Smallest first. A larger file is lost more often, so where none of a size
-    /// came back, larger ones were not counted.
-    pub files: Vec<SizeCounted>,
-}
-
-/// Fountain files that were counted, by profile and reads per strand, at 1,000
-/// copies: how large they were, how many went through the channel and how many
-/// came back.
-const COUNTED_BEFORE: &str = include_str!("fountain_files.txt");
-
-/// What the table calls a profile. A Twist pool is read by Illumina, as
-/// Illumina's is made by Twist.
-fn in_the_table(profile: HardwareProfile) -> Option<&'static str> {
-    match profile {
-        HardwareProfile::Illumina | HardwareProfile::TwistBioscience => Some("Illumina"),
-        HardwareProfile::OxfordNanopore => Some("Nanopore"),
-        HardwareProfile::Idt => Some("IDT"),
-        _ => None,
-    }
-}
-
-/// The files counted at `coverage` reads per strand, or at the next lower number
-/// that was. Below all of them, those of the lowest: no more come back from fewer
-/// reads.
-pub fn counted_before(profile: HardwareProfile, coverage: usize) -> Option<CountedBefore> {
-    let name = in_the_table(profile)?;
-    let mut found: Option<CountedBefore> = None;
-    for line in COUNTED_BEFORE.lines() {
-        let mut words = line.split_whitespace();
-        if words.next() != Some(name) {
-            continue;
-        }
-        let numbers: Vec<usize> = words.filter_map(|word| word.parse().ok()).collect();
-        let [depth, bytes, tried, back] = numbers[..] else { continue };
-        if found.as_ref().is_some_and(|found| found.coverage != depth) {
-            // In the order of the depths.
-            if depth > coverage {
-                break;
-            }
-            found = None;
-        }
-        found.get_or_insert(CountedBefore { coverage: depth, files: Vec::new() }).files.push(SizeCounted { bytes, tried, back });
-    }
-    found
-}
-
-impl CountedBefore {
-    /// What stands for a file of `bytes`: the smallest that was counted and is no
-    /// smaller, or the largest.
-    pub fn like(&self, bytes: usize) -> Option<SizeCounted> {
-        self.files.iter().find(|counted| counted.bytes >= bytes).or(self.files.last()).copied()
     }
 }
 
@@ -375,7 +301,9 @@ impl NucleOS {
 mod tests {
     use super::*;
     use nucle_codec::stable_rng::StableRng;
+    use nucle_synth::fountain_counts::{in_the_table, SizeCounted, FOUNTAIN_FILES};
     use nucle_synth::noise::SimulationConfig;
+    use nucle_synth::profiles::HardwareProfile;
 
     fn bytes(count: usize) -> Vec<u8> {
         let mut rng = StableRng::seed_from_u64(3);
@@ -431,7 +359,7 @@ mod tests {
         assert!(NucleOS::new(4).plan_parity(&bytes(500), CodecKind::Fountain, 1e-3).unwrap_err().contains("droplet"));
     }
 
-    /// The files of one line of `fountain_files.txt`. Each is another file, since
+    /// The files of one line of `fountain_files.txt` in nucle_synth. Each is another file, since
     /// it hangs on which droplets a file has how well it does without some.
     fn count_fountain(profile: HardwareProfile, coverage: usize, bytes: usize, files: usize) -> SizeCounted {
         let comes_back = |&i: &u64| {
@@ -462,7 +390,7 @@ mod tests {
                 for coverage in DEPTHS {
                     for (bytes, files) in SIZES {
                         let key = format!("{} {coverage} {bytes} ", in_the_table(profile).unwrap());
-                        let kept = COUNTED_BEFORE.lines().find(|line| line.starts_with(&key)).filter(|_| which != "1" && !which.split(',').any(|start| key.starts_with(start)));
+                        let kept = FOUNTAIN_FILES.lines().find(|line| line.starts_with(&key)).filter(|_| which != "1" && !which.split(',').any(|start| key.starts_with(start)));
                         let line = kept.map_or_else(|| format!("{key}{files} {}", count_fountain(profile, coverage, bytes, files).back), str::to_string);
                         rows += &format!("{line}\n");
                         if line.ends_with(" 0") {
@@ -471,21 +399,13 @@ mod tests {
                     }
                 }
             }
-            std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/src/fountain_files.txt"), rows).unwrap();
+            std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/../nucle_synth/src/fountain_files.txt"), rows).unwrap();
             return;
         }
         for (profile, coverage) in [(HardwareProfile::Illumina, 2), (HardwareProfile::Idt, 3)] {
             let row = counted_before(profile, coverage).unwrap().files[0];
             assert_eq!(count_fountain(profile, coverage, row.bytes, row.tried), row, "{profile:?} {coverage}");
         }
-        let at = |profile, coverage| counted_before(profile, coverage).unwrap();
-        assert_eq!(at(HardwareProfile::TwistBioscience, 10), at(HardwareProfile::Illumina, 12));
-        // Below the least depth, those of the least, and above the most of the most.
-        assert_eq!((at(HardwareProfile::Idt, 1), at(HardwareProfile::OxfordNanopore, 500)), (at(HardwareProfile::Idt, 2), at(HardwareProfile::OxfordNanopore, 20)));
-        assert_eq!((at(HardwareProfile::OxfordNanopore, 1).coverage, at(HardwareProfile::Illumina, 7).coverage), (2, 6));
-        assert_eq!(counted_before(HardwareProfile::ArrayLowFidelity, 10), None);
-        let nanopore = at(HardwareProfile::OxfordNanopore, 10);
-        assert_eq!([500, 1_024, 5_000, 900_000].map(|bytes| nanopore.like(bytes).unwrap().bytes), [1_024, 1_024, 10_240, 51_200]);
     }
 
     #[test]

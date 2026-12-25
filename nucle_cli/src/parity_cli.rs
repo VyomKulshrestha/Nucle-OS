@@ -11,9 +11,10 @@
 //! `NucleOS::plan_droplets` counts whole files that come back, as they are
 //! stored and with more droplets.
 
+use nucle_synth::fountain_counts::CountedBefore;
 use nucle_synth::noise::SimulationConfig;
 use nucle_synth::planning::{failure_probability, ParityPlan, RS_MAX_SYMBOLS};
-use nucle_vfs::droplet_plan::{CountedBefore, DropletPlan};
+use nucle_vfs::droplet_plan::DropletPlan;
 use nucle_vfs::syscall::{CodecKind, CODECS, NucleOS};
 use serde::Serialize;
 

@@ -62,3 +62,17 @@ where
 fn error_json(message: &str) -> String {
     serde_json::json!({ "error": message }).to_string()
 }
+
+#[cfg(test)]
+mod tests {
+    /// The checker looks up what was counted and measured before, since nothing
+    /// is simulated in a browser: it says the same there as on the command line.
+    #[test]
+    fn the_browser_warns_of_a_store_that_is_not_expected_back() {
+        for (codec, says) in [("Fountain", "when they were counted at 10x coverage"), ("Ternary", "of the strands are lost or read wrong")] {
+            let source = format!("pool p: DnaPool {{ codec: {codec}, redundancy: 2x, profile: Nanopore }}\nsimulate store \"a.bin\" into p {{ coverage: 10x }}\n");
+            let report = super::analyze(&serde_json::json!({ "source": source }).to_string());
+            assert!(report.contains("E-STORE-UNLIKELY-RECOVERY") && report.contains(says), "{codec}: {report}");
+        }
+    }
+}

@@ -4,10 +4,10 @@
 
 use crate::ast::{Codec, Profile};
 use nucle_codec::bootstrap::{FileEntry, CODEC_FOUNTAIN, CODEC_HEDGES, CODEC_TERNARY, CODEC_TERNARY_SCREENED, CODEC_YINYANG, CODEC_YINYANG_SCREENED};
+use nucle_synth::fountain_counts::{counted_before, CountedBefore};
 use nucle_synth::noise::SimulationConfig;
 use nucle_synth::planning::{failure_probability, parity_for, strand_loss_probability, StrandOutcomes, StrandTrial, DEFAULT_LOSS_SAMPLES, RS_MAX_SYMBOLS};
 use nucle_synth::profiles::HardwareProfile;
-use nucle_vfs::droplet_plan::{counted_before, CountedBefore};
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 
@@ -179,7 +179,7 @@ fn strand_table() -> &'static Trials {
 }
 
 /// The Fountain files counted at `coverage` reads per strand
-/// (`nucle_vfs::droplet_plan`). Such a file has no use of its parity once a
+/// (`nucle_synth::fountain_counts`). Such a file has no use of its parity once a
 /// droplet is lost, and what its spare droplets make up for follows from no
 /// formula.
 pub(crate) fn fountain_files(profile: Profile, coverage: usize) -> Option<CountedBefore> {

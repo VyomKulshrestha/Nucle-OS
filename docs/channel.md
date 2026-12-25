@@ -389,7 +389,7 @@ is wrong in the same place, and not one for each.
 
 For a Fountain file none of that says anything, since it cannot use its parity once a
 droplet is lost. The two look up files that were counted at that depth, 20 each of 1
-and 10 KB and 5 of 50 KB, each of other bytes (`nucle_vfs/src/fountain_files.txt`), and say how many came
+and 10 KB and 5 of 50 KB, each of other bytes (`nucle_synth/src/fountain_files.txt`), and say how many came
 back, and at which depth: the table has 2 to 20 reads per strand. They warn if fewer
 did than are asked for, of the smallest that is no smaller than the file.
 

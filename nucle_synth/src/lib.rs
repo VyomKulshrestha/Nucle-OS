@@ -27,4 +27,5 @@ pub mod noise;
 pub mod decay;
 pub mod cost;
 pub mod procedural;
+pub mod fountain_counts;
 pub mod planning;
