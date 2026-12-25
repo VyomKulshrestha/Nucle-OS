@@ -210,6 +210,29 @@ fn test_migrate_preserves_history() {
 
 /// Fountain migration is additive in both directions: each representation
 /// keeps its own codec metadata and remains independently readable.
+/// A Fountain file is stored with more droplets than usual so that it comes back
+/// from few reads. A migration that only changed its parity wrote the usual
+/// number again.
+#[test]
+fn a_migration_keeps_the_droplets_a_fountain_file_has() {
+    let data: Vec<u8> = (0..2_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    let mut os = NucleOS::new(4);
+    let usual = os.dna_write_with_codec("usual", &data, 2, CodecKind::Fountain).unwrap().data_strand_count;
+    let planned = usual * 4 / 3;
+    assert_eq!(os.dna_write_of_droplets("f", &data, 2, CodecKind::Fountain, planned).unwrap().data_strand_count, planned);
+    let droplets = |os: &NucleOS, name: &str| os.catalog.get_by_name(name).unwrap().data_strand_count;
+    nucle_vfs::migrate::migrate_object(&mut os, "f", Some(0), None).unwrap();
+    assert_eq!(droplets(&os, "f"), planned);
+    os.dna_extend_fountain("f", 7).unwrap();
+    nucle_vfs::migrate::migrate_object(&mut os, "f", None, Some("fountain")).unwrap();
+    assert_eq!(droplets(&os, "f"), planned + 7);
+    // Another codec writes what a file takes, and Fountain after it as usual.
+    nucle_vfs::migrate::migrate_object(&mut os, "f", None, Some("ternary")).unwrap();
+    nucle_vfs::migrate::migrate_object(&mut os, "f", None, Some("fountain")).unwrap();
+    assert_eq!(droplets(&os, "f"), usual);
+    assert_eq!(os.dna_read("f").unwrap(), data);
+}
+
 #[test]
 fn test_migrate_to_and_from_fountain_preserves_codec_history() {
     let mut os = NucleOS::new(10);

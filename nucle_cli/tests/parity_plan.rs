@@ -177,6 +177,29 @@ fn a_channel_that_fountain_does_not_suit_is_said_to_be_one() {
     assert!(!store.status.success() && why.contains("fountain does not suit") && why.contains(&format!("--codec {codec}")), "{why}");
 }
 
+/// The advice of a refused order, `migrate --redundancy 0`, took the planned
+/// droplets away, and a plan for a better channel takes some and says so.
+#[test]
+fn a_migration_says_when_it_writes_fewer_droplets() {
+    let dir = scratch("fewer");
+    let pool = dir.join("pool");
+    let file = dir.join("payload.bin");
+    std::fs::write(&file, (0..600u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect::<Vec<u8>>()).unwrap();
+    let run = |args: &[&str]| {
+        let out = nucle().arg("--pool-dir").arg(&pool).arg("--json").args(args).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        (serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let droplets = || run(&["list"]).0.as_array().unwrap()[0]["data_strands"].as_u64().unwrap();
+    let usual = run(&["store", file.to_str().unwrap(), "-c", "fountain"]).0["data_strand_count"].as_u64().unwrap();
+    run(&["extend-fountain", "payload.bin", "--droplets", "30"]);
+    let (_, said) = run(&["migrate", "payload.bin", "--redundancy", "0"]);
+    assert_eq!((droplets(), said.contains("fewer")), (usual + 30, false), "{said}");
+    let (_, said) = run(&["migrate", "payload.bin", "--channel", "illumina"]);
+    assert_eq!(droplets(), usual, "{said}");
+    assert!(said.contains(&format!("{usual} droplets")) && said.contains(&format!("{}", usual + 30)) && said.contains("fewer"), "{said}");
+}
+
 /// Fewer molecules lose more strands at the same number of reads, so the
 /// plan asks for more parity, and says for how many it is.
 #[test]

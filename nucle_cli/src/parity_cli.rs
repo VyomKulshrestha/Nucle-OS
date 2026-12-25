@@ -199,11 +199,11 @@ impl Plan {
         }
     }
 
-    /// The droplets to write, or 0 for as many as the codec does by itself.
-    pub fn droplets(&self) -> usize {
+    /// The droplets to write, of a Fountain file.
+    pub fn droplets(&self) -> Option<usize> {
         match self {
-            Self::Droplets(plan) if plan.more_droplets > 0 => plan.data_strands,
-            _ => 0,
+            Self::Droplets(plan) => Some(plan.data_strands),
+            Self::Parity(_) => None,
         }
     }
 }

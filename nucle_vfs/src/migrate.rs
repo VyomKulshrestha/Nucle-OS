@@ -34,12 +34,14 @@ pub fn migrate_object(
     new_redundancy: Option<usize>,
     new_codec: Option<&str>,
 ) -> Result<StorageManifest, String> {
-    migrate_object_of_droplets(os, filename, new_redundancy, new_codec, 0)
+    migrate_object_of_droplets(os, filename, new_redundancy, new_codec, None)
 }
 
-/// [`migrate_object`], with at least `droplets` data strands if the file is
-/// Fountain's then ([`NucleOS::plan_droplets`]).
-pub fn migrate_object_of_droplets(os: &mut NucleOS, filename: &str, new_redundancy: Option<usize>, new_codec: Option<&str>, droplets: usize) -> Result<StorageManifest, String> {
+/// [`migrate_object`], with so many droplets if the file is Fountain's then
+/// ([`NucleOS::plan_droplets`]), or as many as it takes if that is more. Without a
+/// number, a file that stays with Fountain keeps those it has: they were planned,
+/// or added ([`NucleOS::dna_extend_fountain`]), to bring it back.
+pub fn migrate_object_of_droplets(os: &mut NucleOS, filename: &str, new_redundancy: Option<usize>, new_codec: Option<&str>, droplets: Option<usize>) -> Result<StorageManifest, String> {
     // 1. Read old file data and metadata
     let old_file = os.catalog.get_by_name(filename)
         .ok_or_else(|| format!("file '{}' not found", filename))?.clone();
@@ -69,6 +71,9 @@ pub fn migrate_object_of_droplets(os: &mut NucleOS, filename: &str, new_redundan
     // 3. Determine new redundancy (per-stripe RS parity count, not the
     // possibly-larger total parity strand count on multi-stripe files)
     let redundancy_val = new_redundancy.unwrap_or(old_file.rs_parity_per_stripe);
+
+    let stays_with_fountain = codec_kind == CodecKind::Fountain && CodecKind::from_codec_name(&old_file.codec) == Some(CodecKind::Fountain);
+    let droplets = droplets.unwrap_or(if stays_with_fountain { old_file.data_strand_count } else { 0 });
 
     // 4. Write the migrated representation as the next version. Do not
     // delete first: deletion removes the entire content-version chain,

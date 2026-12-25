@@ -1300,7 +1300,7 @@ fn cmd_store(
 
     let plan = channel.map(|channel| channel.plan(&data, codec_kind, codec, redundancy));
     let redundancy = redundancy.or(plan.as_ref().map(|plan| plan.parity())).unwrap_or(2);
-    let droplets = plan.as_ref().map_or(0, |plan| plan.droplets());
+    let droplets = plan.as_ref().and_then(|plan| plan.droplets()).unwrap_or(0);
 
     let (result, status, outside) = change_pool(pool, "Store failed", "nothing was stored", |os| {
         let filename = noted(pool_name::for_store(&os.catalog, file));
@@ -1526,6 +1526,24 @@ fn note_strands_outside_practice(name: &str, strands: &[String]) {
     }
 }
 
+/// The plan for a stored file through a channel, from its own bytes and under
+/// the codec it will be written with, and the id of the version it is for. The
+/// pool is only read.
+fn plan_migration(name: &str, redundancy: Option<usize>, codec: Option<&str>, channel: &parity_cli::Channel, pool: &PoolAt) -> Result<(String, parity_cli::Plan), String> {
+    let mut os = try_open_pool(pool.dir, pool.passphrase)?;
+    let name = pool_name::to_change(&os, name)?.name;
+    let file = os.catalog.get_by_name(&name).cloned().ok_or_else(|| format!("file '{name}' not found"))?;
+    let kind = |codec: &str| nucle_vfs::syscall::CodecKind::from_codec_name(codec).ok_or_else(|| format!("unknown codec '{codec}'; expected {}", nucle_vfs::syscall::CODECS));
+    let codec = codec.unwrap_or(&file.codec);
+    let data = os.dna_read(&name)?;
+    drop(os);
+    let plan = channel.plan(&data, kind(codec)?, codec, redundancy);
+    if let Some(droplets) = plan.droplets().filter(|&droplets| kind(&file.codec) == kind("fountain") && droplets < file.data_strand_count) {
+        eprintln!("Note: the plan for this channel writes {droplets} droplets, fewer than the {} that '{name}' has.", file.data_strand_count);
+    }
+    Ok((file.file_id, plan))
+}
+
 fn cmd_migrate(
     name: &str,
     redundancy: Option<usize>,
@@ -1534,26 +1552,20 @@ fn cmd_migrate(
     pool: &PoolAt,
     json: bool,
 ) {
-    let (name, manifest, plan, outside) = change_what_is_there(pool, "Migration failed", "nothing was migrated", |os| {
+    // Planning takes seconds to minutes, and other commands can have the pool
+    // meanwhile.
+    let planned = channel.map(|channel| plan_migration(name, redundancy, codec, channel, pool).unwrap_or_else(|why| fail!("Migration failed: {}", why)));
+    let (planned_for, plan) = planned.unzip();
+    let (name, manifest, outside) = change_what_is_there(pool, "Migration failed", "nothing was migrated", |os| {
         let name = stored_to_change(os, name)?;
-        // Plan from the file's own bytes under the codec it will be written
-        // with: the new one if given, else the one it has now.
-        let plan = match channel {
-            Some(channel) => {
-                let current = os.catalog.get_by_name(&name).map(|file| file.codec.clone()).ok_or_else(|| format!("file '{name}' not found"))?;
-                let codec_name = codec.unwrap_or(&current);
-                let codec_kind = nucle_vfs::syscall::CodecKind::from_codec_name(codec_name)
-                    .ok_or_else(|| format!("unknown codec '{codec_name}'; expected {}", nucle_vfs::syscall::CODECS))?;
-                let data = os.dna_read(&name)?;
-                Some(channel.plan(&data, codec_kind, codec_name, redundancy))
-            }
-            None => None,
-        };
+        if planned_for.as_ref().is_some_and(|planned_for| os.catalog.get_by_name(&name).is_none_or(|file| file.file_id != *planned_for)) {
+            return Err(format!("another command changed '{name}' while this one planned for it. Run it again"));
+        }
         let redundancy = redundancy.or(plan.as_ref().map(|plan| plan.parity()));
-        let droplets = plan.as_ref().map_or(0, |plan| plan.droplets());
+        let droplets = plan.as_ref().and_then(|plan| plan.droplets());
         let manifest = nucle_vfs::migrate::migrate_object_of_droplets(os, &name, redundancy, codec, droplets)?;
         let outside = os.strands_outside_practice(&name);
-        Ok((name, manifest, plan, outside))
+        Ok((name, manifest, outside))
     });
     note_strands_outside_practice(&name, &outside);
     if json {
