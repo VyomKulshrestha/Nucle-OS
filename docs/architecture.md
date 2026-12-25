@@ -2606,6 +2606,11 @@ Beside one read 100 times through nanopore, of 24 whose strands were read once,
 1 was listed, 14 were said to be incomplete and 9 left such a note; of 24 read
 twice, 17 were listed and 7 were said to be incomplete.
 
+These runs used the older channel, in which each read has errors of its own.
+Through [`molecules-1`](channel.md), where several reads can be of one badly made
+molecule, 7 of 40 runs of one archive at 60 Illumina reads per strand had the
+note, for 3 or 4 reads, and 1 of 40 at 60 Nanopore reads. At 10 and 30 none had.
+
 **Versions 1 and 2** are still read. They follow the two-level layout the DNA
 Data Storage Alliance described in its 2024 specifications, though not its
 byte layout: a sector zero in a code simple enough to re-implement from its

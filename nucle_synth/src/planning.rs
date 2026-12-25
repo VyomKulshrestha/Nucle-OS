@@ -128,6 +128,12 @@ pub struct StrandTrial {
     pub attempts: usize,
     pub undecoded: usize,
     pub wrong: usize,
+    /// How many of the wrong ones are so in a quarter of their Reed-Solomon
+    /// symbols or fewer, mostly in one, and in how many of them together.
+    pub slightly: usize,
+    pub slight_places: usize,
+    /// Symbols of a strand.
+    pub places: usize,
 }
 
 impl StrandTrial {
@@ -141,6 +147,51 @@ impl StrandTrial {
     pub fn as_found(&self) -> StrandOutcomes {
         let of_all = |count: usize| (1.0 - self.unread) * count as f64 / self.attempts.max(1) as f64;
         StrandOutcomes { unread: self.unread, undecoded: of_all(self.undecoded), wrong: of_all(self.wrong) }
+    }
+
+    /// Counts a strand that came back with `off` of its symbols wrong.
+    pub fn count_wrong(&mut self, off: usize) {
+        self.wrong += usize::from(off > 0);
+        if off > 0 && 4 * off <= self.places {
+            self.slightly += 1;
+            self.slight_places += off;
+        }
+    }
+
+    /// The chance that a file of `data_strands` with `parity` parity strands per
+    /// stripe comes back, for saying so and not for planning with:
+    /// [`failure_probability`] is for being safe.
+    ///
+    /// A strand that is lost costs one parity strand. So does one that is wrong
+    /// all over, since reading tries again without the strands that seem wrong,
+    /// against the file's hash. Those with a wrong symbol or two cost less.
+    /// Reed-Solomon corrects each place along the strands by itself, so all of
+    /// them together take two for each of them that is wrong in one place, at
+    /// the place where most are. Files that were counted are beside it in
+    /// `docs/channel.md`.
+    pub fn recovery_probability(&self, data_strands: usize, parity: usize) -> f64 {
+        let found = self.as_found();
+        let slight = found.wrong * self.slightly as f64 / self.wrong.max(1) as f64;
+        let off = self.slight_places as f64 / (self.slightly * self.places).max(1) as f64;
+        let lost = ((found.missing() + found.wrong - slight) / (1.0 - slight).max(f64::MIN_POSITIVE)).min(1.0);
+        all_stripes(data_strands, parity, |n| {
+            let with_slight = |few: usize| -> f64 {
+                let (mut comes, mut before) = (0.0, 0.0);
+                // Each is wrong somewhere, so in some place at least one is.
+                for together in few.min(1)..=few {
+                    let cost = few.min(2 * together);
+                    let no_more = if cost == few { 1.0 } else { binomial_cdf(few, together, off).powf(self.places as f64) };
+                    comes += parity.checked_sub(cost).map_or(0.0, |left| (no_more - before) * binomial_cdf(n - few, left, lost));
+                    before = no_more;
+                    if cost == few {
+                        break;
+                    }
+                }
+                comes
+            };
+            let of = |few: usize| Some(binomial_pmf(n, few, slight)).filter(|&chance| chance > 1e-12).map_or(0.0, |chance| chance * with_slight(few));
+            (0..=n).map(of).sum::<f64>().min(1.0)
+        })
     }
 }
 
@@ -203,16 +254,6 @@ pub fn failure_probability(data_strands: usize, parity: usize, outcomes: &Strand
     (1.0 - survive).max(0.0)
 }
 
-/// The chance that a file comes back, for saying so and not for planning with.
-/// Reading a file whose hash is known tries again without the strands that seem
-/// wrong, so a wrong one mostly costs one parity strand, as a lost one does.
-/// [`failure_probability`] counts two, which holds for certain. Files that were
-/// counted are beside it in `docs/channel.md`.
-pub fn recovery_probability(data_strands: usize, parity: usize, outcomes: &StrandOutcomes) -> f64 {
-    let lost = (outcomes.missing() + outcomes.wrong).min(1.0);
-    all_stripes(data_strands, parity, |n| binomial_cdf(n, parity, lost))
-}
-
 /// The smallest parity per stripe that keeps [`failure_probability`] at or
 /// below `max_failure`, or `None` if no parity a stripe can hold does.
 pub fn parity_for(data_strands: usize, outcomes: &StrandOutcomes, max_failure: f64) -> Option<usize> {
@@ -255,14 +296,30 @@ mod tests {
     use crate::profiles::HardwareProfile;
 
     #[test]
-    fn a_wrong_strand_costs_as_much_as_a_lost_one_in_what_is_expected() {
-        let of = |unread: f64, wrong: f64| StrandOutcomes { unread, wrong, ..StrandOutcomes::default() };
-        assert_eq!(recovery_probability(40, 0, &of(0.0, 0.0)), 1.0);
-        // Lost strands alone are as `failure_probability` has them.
-        assert!((recovery_probability(600, 8, &of(0.05, 0.0)) + failure_probability(600, 8, &of(0.05, 0.0)) - 1.0).abs() < 1e-9);
-        assert!((recovery_probability(40, 8, &of(0.02, 0.03)) - recovery_probability(40, 8, &of(0.05, 0.0))).abs() < 1e-12);
-        // Planning counts two for a wrong one.
-        assert!(1.0 - failure_probability(40, 8, &of(0.02, 0.03)) < recovery_probability(40, 8, &of(0.02, 0.03)));
+    fn a_strand_with_one_wrong_symbol_costs_less_than_a_lost_one() {
+        let trial = |unread: f64, off: &[(usize, usize)]| {
+            let mut trial = StrandTrial { unread, attempts: 1_000, places: 40, ..StrandTrial::default() };
+            off.iter().for_each(|&(strands, off)| (0..strands).for_each(|_| trial.count_wrong(off)));
+            trial
+        };
+        assert_eq!(trial(0.0, &[]).recovery_probability(40, 0), 1.0);
+        // Lost strands alone are as `failure_probability` has them, and those
+        // that are wrong all over count as lost.
+        let lost = StrandOutcomes::unread_only(0.05);
+        for trial in [trial(0.05, &[]), trial(0.0, &[(50, 30)])] {
+            assert!((trial.recovery_probability(600, 8) + failure_probability(600, 8, &lost) - 1.0).abs() < 1e-9);
+        }
+        // One in five wrong in one symbol: of 48 strands some ten, and hardly
+        // ever three of them in one place.
+        let slight = trial(0.0, &[(200, 1)]);
+        assert_eq!((slight.wrong, slight.slightly, slight.slight_places), (200, 200, 200));
+        assert!(slight.recovery_probability(40, 8) > 0.99 && trial(0.2, &[]).recovery_probability(40, 8) < 0.4);
+        // Without parity any wrong strand is one too many, and of one parity
+        // strand one is not.
+        assert!((slight.recovery_probability(4, 0) - 0.8f64.powi(4)).abs() < 1e-12);
+        assert!((slight.recovery_probability(4, 1) - 0.8f64.powi(5) - 5.0 * 0.2 * 0.8f64.powi(4)).abs() < 1e-12);
+        // Planning counts two for each.
+        assert!(1.0 - failure_probability(40, 8, &slight.as_found()) < slight.recovery_probability(40, 8));
     }
 
     #[test]

@@ -1,183 +1,184 @@
 # codec, profile, reads per strand, strands of data in 1 KB, share of strands with
-# no read, strands decoded, of these with nothing, of these wrong.
+# no read, strands decoded, of these with nothing, of these wrong, of the wrong ones
+# those with few wrong symbols, how many symbols that is, symbols of a strand.
 # Written by the test the_strand_table_is_what_a_trial_finds.
-Ternary Illumina 1 42 0.3904 10058 73 1024
-Ternary Illumina 2 42 0.1712 13589 50 948
-Ternary Illumina 3 42 0.0842 15023 37 710
-Ternary Illumina 4 42 0.0468 15628 27 482
-Ternary Illumina 5 42 0.0288 15935 17 310
-Ternary Illumina 6 42 0.0199 16079 10 198
-Ternary Illumina 8 42 0.0123 16211 5 86
-Ternary Illumina 10 42 0.0092 16267 5 53
-Ternary Illumina 12 42 0.0073 16307 4 33
-Ternary Illumina 15 42 0.0058 16330 4 24
-Ternary Illumina 20 42 0.0042 16361 2 20
-Ternary Illumina 30 42 0.0029 16386 1 9
-Ternary Nanopore 1 42 0.3904 1270 469 745
-Ternary Nanopore 2 42 0.1712 1734 432 1017
-Ternary Nanopore 3 42 0.0842 1897 326 988
-Ternary Nanopore 4 42 0.0468 1969 233 822
-Ternary Nanopore 5 42 0.0288 2003 156 675
-Ternary Nanopore 6 42 0.0199 2020 108 522
-Ternary Nanopore 8 42 0.0123 2033 67 304
-Ternary Nanopore 10 42 0.0092 2040 43 175
-Ternary Nanopore 12 42 0.0073 2042 26 114
-Ternary Nanopore 15 42 0.0058 2044 21 67
-Ternary Nanopore 20 42 0.0042 2049 16 31
-Ternary Nanopore 30 42 0.0029 2054 10 21
-Ternary IDT 1 42 0.4322 9428 93 902
-Ternary IDT 2 42 0.2271 12775 80 929
-Ternary IDT 3 42 0.1328 14288 68 758
-Ternary IDT 4 42 0.0850 15072 49 552
-Ternary IDT 5 42 0.0566 15497 30 425
-Ternary IDT 6 42 0.0398 15753 24 329
-Ternary IDT 8 42 0.0222 16043 8 197
-Ternary IDT 10 42 0.0139 16177 6 137
-Ternary IDT 12 42 0.0097 16260 3 98
-Ternary IDT 15 42 0.0064 16311 3 63
-Ternary IDT 20 42 0.0043 16364 0 36
-Ternary IDT 30 42 0.0026 16392 0 13
-YinYang Illumina 1 29 0.3904 10056 59 1014
-YinYang Illumina 2 29 0.1712 13564 42 968
-YinYang Illumina 3 29 0.0842 14994 34 689
-YinYang Illumina 4 29 0.0468 15600 16 435
-YinYang Illumina 5 29 0.0288 15880 10 306
-YinYang Illumina 6 29 0.0199 16026 4 218
-YinYang Illumina 8 29 0.0123 16160 3 106
-YinYang Illumina 10 29 0.0092 16214 4 55
-YinYang Illumina 12 29 0.0073 16254 2 36
-YinYang Illumina 15 29 0.0058 16277 1 25
-YinYang Illumina 20 29 0.0042 16308 1 20
-YinYang Illumina 30 29 0.0029 16339 0 16
-YinYang Nanopore 1 29 0.3904 1270 364 846
-YinYang Nanopore 2 29 0.1712 1734 325 1195
-YinYang Nanopore 3 29 0.0842 1892 237 1172
-YinYang Nanopore 4 29 0.0468 1968 188 1066
-YinYang Nanopore 5 29 0.0288 2002 124 919
-YinYang Nanopore 6 29 0.0199 2023 92 789
-YinYang Nanopore 8 29 0.0123 2039 49 519
-YinYang Nanopore 10 29 0.0092 2045 25 362
-YinYang Nanopore 12 29 0.0073 2046 17 252
-YinYang Nanopore 15 29 0.0058 2048 10 154
-YinYang Nanopore 20 29 0.0042 2051 9 86
-YinYang Nanopore 30 29 0.0029 2055 6 45
-YinYang IDT 1 29 0.4322 9360 87 919
-YinYang IDT 2 29 0.2271 12757 57 924
-YinYang IDT 3 29 0.1328 14253 41 708
-YinYang IDT 4 29 0.0850 15036 28 547
-YinYang IDT 5 29 0.0566 15448 17 429
-YinYang IDT 6 29 0.0398 15717 13 323
-YinYang IDT 8 29 0.0222 15989 6 201
-YinYang IDT 10 29 0.0139 16119 1 117
-YinYang IDT 12 29 0.0097 16206 1 89
-YinYang IDT 15 29 0.0064 16271 0 60
-YinYang IDT 20 29 0.0043 16318 0 35
-YinYang IDT 30 29 0.0026 16346 0 14
-Hedges Illumina 1 64 0.3904 10012 53 0
-Hedges Illumina 2 64 0.1712 13602 37 0
-Hedges Illumina 3 64 0.0842 15004 30 0
-Hedges Illumina 4 64 0.0468 15606 21 0
-Hedges Illumina 5 64 0.0288 15913 12 0
-Hedges Illumina 6 64 0.0199 16045 10 0
-Hedges Illumina 8 64 0.0123 16184 2 0
-Hedges Illumina 10 64 0.0092 16237 2 0
-Hedges Illumina 12 64 0.0073 16271 0 0
-Hedges Illumina 15 64 0.0058 16297 1 0
-Hedges Illumina 20 64 0.0042 16320 1 0
-Hedges Illumina 30 64 0.0029 16348 0 0
-Hedges Nanopore 1 64 0.3904 1257 628 0
-Hedges Nanopore 2 64 0.1712 1715 554 0
-Hedges Nanopore 3 64 0.0842 1879 381 0
-Hedges Nanopore 4 64 0.0468 1954 230 0
-Hedges Nanopore 5 64 0.0288 1989 145 0
-Hedges Nanopore 6 64 0.0199 2007 105 1
-Hedges Nanopore 8 64 0.0123 2025 49 0
-Hedges Nanopore 10 64 0.0092 2032 36 0
-Hedges Nanopore 12 64 0.0073 2034 26 0
-Hedges Nanopore 15 64 0.0058 2035 15 0
-Hedges Nanopore 20 64 0.0042 2038 8 0
-Hedges Nanopore 30 64 0.0029 2043 9 0
-Hedges IDT 1 64 0.4322 9334 46 1
-Hedges IDT 2 64 0.2271 12718 38 1
-Hedges IDT 3 64 0.1328 14211 40 1
-Hedges IDT 4 64 0.0850 15017 19 1
-Hedges IDT 5 64 0.0566 15439 15 0
-Hedges IDT 6 64 0.0398 15717 12 0
-Hedges IDT 8 64 0.0222 16028 10 0
-Hedges IDT 10 64 0.0139 16156 6 0
-Hedges IDT 12 64 0.0097 16230 3 0
-Hedges IDT 15 64 0.0064 16279 1 0
-Hedges IDT 20 64 0.0043 16323 0 0
-Hedges IDT 30 64 0.0026 16349 2 0
-YinYangScreened Illumina 1 31 0.3904 10087 273 755
-YinYangScreened Illumina 2 31 0.1712 13586 203 762
-YinYangScreened Illumina 3 31 0.0842 15010 172 562
-YinYangScreened Illumina 4 31 0.0468 15622 101 379
-YinYangScreened Illumina 5 31 0.0288 15903 55 257
-YinYangScreened Illumina 6 31 0.0199 16046 31 179
-YinYangScreened Illumina 8 31 0.0123 16175 14 88
-YinYangScreened Illumina 10 31 0.0092 16229 8 50
-YinYangScreened Illumina 12 31 0.0073 16268 6 30
-YinYangScreened Illumina 15 31 0.0058 16291 7 18
-YinYangScreened Illumina 20 31 0.0042 16323 8 12
-YinYangScreened Illumina 30 31 0.0029 16358 5 12
-YinYangScreened Nanopore 1 31 0.3904 1286 765 474
-YinYangScreened Nanopore 2 31 0.1712 1749 826 687
-YinYangScreened Nanopore 3 31 0.0842 1908 717 726
-YinYangScreened Nanopore 4 31 0.0468 1985 565 705
-YinYangScreened Nanopore 5 31 0.0288 2019 438 632
-YinYangScreened Nanopore 6 31 0.0199 2040 336 569
-YinYangScreened Nanopore 8 31 0.0123 2056 215 409
-YinYangScreened Nanopore 10 31 0.0092 2062 133 309
-YinYangScreened Nanopore 12 31 0.0073 2063 81 272
-YinYangScreened Nanopore 15 31 0.0058 2065 61 199
-YinYangScreened Nanopore 20 31 0.0042 2068 35 138
-YinYangScreened Nanopore 30 31 0.0029 2073 19 87
-YinYangScreened IDT 1 31 0.4322 9378 433 528
-YinYangScreened IDT 2 31 0.2271 12750 421 528
-YinYangScreened IDT 3 31 0.1328 14256 315 434
-YinYangScreened IDT 4 31 0.0850 15042 211 359
-YinYangScreened IDT 5 31 0.0566 15463 168 270
-YinYangScreened IDT 6 31 0.0398 15728 131 202
-YinYangScreened IDT 8 31 0.0222 16004 69 128
-YinYangScreened IDT 10 31 0.0139 16132 47 86
-YinYangScreened IDT 12 31 0.0097 16219 41 58
-YinYangScreened IDT 15 31 0.0064 16285 33 37
-YinYangScreened IDT 20 31 0.0043 16335 15 20
-YinYangScreened IDT 30 31 0.0026 16364 8 12
-TernaryScreened Illumina 1 42 0.3904 10025 220 894
-TernaryScreened Illumina 2 42 0.1712 13626 179 802
-TernaryScreened Illumina 3 42 0.0842 15031 131 624
-TernaryScreened Illumina 4 42 0.0468 15656 90 438
-TernaryScreened Illumina 5 42 0.0288 15949 47 269
-TernaryScreened Illumina 6 42 0.0199 16074 36 196
-TernaryScreened Illumina 8 42 0.0123 16205 21 72
-TernaryScreened Illumina 10 42 0.0092 16263 13 34
-TernaryScreened Illumina 12 42 0.0073 16300 9 27
-TernaryScreened Illumina 15 42 0.0058 16327 9 21
-TernaryScreened Illumina 20 42 0.0042 16351 6 12
-TernaryScreened Illumina 30 42 0.0029 16378 0 9
-TernaryScreened Nanopore 1 42 0.3904 1266 918 280
-TernaryScreened Nanopore 2 42 0.1712 1750 1047 377
-TernaryScreened Nanopore 3 42 0.0842 1916 826 433
-TernaryScreened Nanopore 4 42 0.0468 1996 644 416
-TernaryScreened Nanopore 5 42 0.0288 2029 484 345
-TernaryScreened Nanopore 6 42 0.0199 2046 351 301
-TernaryScreened Nanopore 8 42 0.0123 2063 204 206
-TernaryScreened Nanopore 10 42 0.0092 2070 130 163
-TernaryScreened Nanopore 12 42 0.0073 2072 104 106
-TernaryScreened Nanopore 15 42 0.0058 2073 68 85
-TernaryScreened Nanopore 20 42 0.0042 2076 49 57
-TernaryScreened Nanopore 30 42 0.0029 2082 27 42
-TernaryScreened IDT 1 42 0.4322 9336 247 785
-TernaryScreened IDT 2 42 0.2271 12748 223 785
-TernaryScreened IDT 3 42 0.1328 14232 194 611
-TernaryScreened IDT 4 42 0.0850 15043 146 452
-TernaryScreened IDT 5 42 0.0566 15470 106 343
-TernaryScreened IDT 6 42 0.0398 15741 87 261
-TernaryScreened IDT 8 42 0.0222 16050 53 165
-TernaryScreened IDT 10 42 0.0139 16174 32 116
-TernaryScreened IDT 12 42 0.0097 16252 22 77
-TernaryScreened IDT 15 42 0.0064 16309 10 53
-TernaryScreened IDT 20 42 0.0043 16355 6 23
-TernaryScreened IDT 30 42 0.0026 16379 0 7
+Ternary Illumina 1 42 0.3904 10058 73 1021 819 1354 41
+Ternary Illumina 2 42 0.1712 13589 50 945 808 1275 41
+Ternary Illumina 3 42 0.0842 15023 37 707 601 1006 41
+Ternary Illumina 4 42 0.0468 15628 27 481 411 698 41
+Ternary Illumina 5 42 0.0288 15935 17 309 267 421 41
+Ternary Illumina 6 42 0.0199 16079 10 198 173 273 41
+Ternary Illumina 8 42 0.0123 16211 5 86 77 116 41
+Ternary Illumina 10 42 0.0092 16267 5 53 50 71 41
+Ternary Illumina 12 42 0.0073 16307 4 33 32 70 41
+Ternary Illumina 15 42 0.0058 16330 4 24 20 34 41
+Ternary Illumina 20 42 0.0042 16361 2 20 15 25 41
+Ternary Illumina 30 42 0.0029 16386 1 9 6 14 41
+Ternary Nanopore 1 42 0.3904 1270 469 745 104 480 41
+Ternary Nanopore 2 42 0.1712 1734 432 1017 207 775 41
+Ternary Nanopore 3 42 0.0842 1897 326 988 274 895 41
+Ternary Nanopore 4 42 0.0468 1969 233 822 264 823 41
+Ternary Nanopore 5 42 0.0288 2003 156 675 238 685 41
+Ternary Nanopore 6 42 0.0199 2020 108 522 191 519 41
+Ternary Nanopore 8 42 0.0123 2033 67 304 119 290 41
+Ternary Nanopore 10 42 0.0092 2040 43 175 82 216 41
+Ternary Nanopore 12 42 0.0073 2042 26 114 46 93 41
+Ternary Nanopore 15 42 0.0058 2044 21 67 30 66 41
+Ternary Nanopore 20 42 0.0042 2049 16 31 11 34 41
+Ternary Nanopore 30 42 0.0029 2054 10 21 7 17 41
+Ternary IDT 1 42 0.4322 9428 93 901 547 1341 41
+Ternary IDT 2 42 0.2271 12775 80 928 605 1346 41
+Ternary IDT 3 42 0.1328 14288 68 758 482 1092 41
+Ternary IDT 4 42 0.0850 15072 49 551 371 863 41
+Ternary IDT 5 42 0.0566 15497 30 424 284 628 41
+Ternary IDT 6 42 0.0398 15753 24 328 228 513 41
+Ternary IDT 8 42 0.0222 16043 8 196 129 252 41
+Ternary IDT 10 42 0.0139 16177 6 136 83 187 41
+Ternary IDT 12 42 0.0097 16260 3 98 61 147 41
+Ternary IDT 15 42 0.0064 16311 3 63 35 97 41
+Ternary IDT 20 42 0.0043 16364 0 36 24 66 41
+Ternary IDT 30 42 0.0026 16392 0 13 6 13 41
+YinYang Illumina 1 29 0.3904 10056 59 1012 804 1359 38
+YinYang Illumina 2 29 0.1712 13564 42 966 801 1353 38
+YinYang Illumina 3 29 0.0842 14994 34 688 571 935 38
+YinYang Illumina 4 29 0.0468 15600 16 435 362 541 38
+YinYang Illumina 5 29 0.0288 15880 10 306 257 422 38
+YinYang Illumina 6 29 0.0199 16026 4 218 185 277 38
+YinYang Illumina 8 29 0.0123 16160 3 106 85 140 38
+YinYang Illumina 10 29 0.0092 16214 4 54 47 82 38
+YinYang Illumina 12 29 0.0073 16254 2 35 30 52 38
+YinYang Illumina 15 29 0.0058 16277 1 24 20 32 38
+YinYang Illumina 20 29 0.0042 16308 1 20 16 28 38
+YinYang Illumina 30 29 0.0029 16339 0 16 11 31 38
+YinYang Nanopore 1 29 0.3904 1270 364 846 121 508 38
+YinYang Nanopore 2 29 0.1712 1734 325 1195 203 861 38
+YinYang Nanopore 3 29 0.0842 1892 237 1172 280 973 38
+YinYang Nanopore 4 29 0.0468 1968 188 1066 308 969 38
+YinYang Nanopore 5 29 0.0288 2002 124 919 302 919 38
+YinYang Nanopore 6 29 0.0199 2023 92 789 283 813 38
+YinYang Nanopore 8 29 0.0123 2039 49 519 211 627 38
+YinYang Nanopore 10 29 0.0092 2045 25 362 164 365 38
+YinYang Nanopore 12 29 0.0073 2046 17 252 116 301 38
+YinYang Nanopore 15 29 0.0058 2048 10 154 74 159 38
+YinYang Nanopore 20 29 0.0042 2051 9 86 45 70 38
+YinYang Nanopore 30 29 0.0029 2055 6 45 27 37 38
+YinYang IDT 1 29 0.4322 9360 87 919 563 1226 38
+YinYang IDT 2 29 0.2271 12757 57 924 585 1235 38
+YinYang IDT 3 29 0.1328 14253 41 708 454 929 38
+YinYang IDT 4 29 0.0850 15036 28 547 370 705 38
+YinYang IDT 5 29 0.0566 15448 17 429 287 607 38
+YinYang IDT 6 29 0.0398 15717 13 322 208 454 38
+YinYang IDT 8 29 0.0222 15989 6 201 132 291 38
+YinYang IDT 10 29 0.0139 16119 1 117 69 135 38
+YinYang IDT 12 29 0.0097 16206 1 89 51 114 38
+YinYang IDT 15 29 0.0064 16271 0 60 38 101 38
+YinYang IDT 20 29 0.0043 16318 0 35 20 45 38
+YinYang IDT 30 29 0.0026 16346 0 14 8 18 38
+Hedges Illumina 1 64 0.3904 10012 53 0 0 0 16
+Hedges Illumina 2 64 0.1712 13602 37 0 0 0 16
+Hedges Illumina 3 64 0.0842 15004 30 0 0 0 16
+Hedges Illumina 4 64 0.0468 15606 21 0 0 0 16
+Hedges Illumina 5 64 0.0288 15913 12 0 0 0 16
+Hedges Illumina 6 64 0.0199 16045 10 0 0 0 16
+Hedges Illumina 8 64 0.0123 16184 2 0 0 0 16
+Hedges Illumina 10 64 0.0092 16237 2 0 0 0 16
+Hedges Illumina 12 64 0.0073 16271 0 0 0 0 16
+Hedges Illumina 15 64 0.0058 16297 1 0 0 0 16
+Hedges Illumina 20 64 0.0042 16320 1 0 0 0 16
+Hedges Illumina 30 64 0.0029 16348 0 0 0 0 16
+Hedges Nanopore 1 64 0.3904 1257 628 0 0 0 16
+Hedges Nanopore 2 64 0.1712 1715 554 0 0 0 16
+Hedges Nanopore 3 64 0.0842 1879 381 0 0 0 16
+Hedges Nanopore 4 64 0.0468 1954 230 0 0 0 16
+Hedges Nanopore 5 64 0.0288 1989 145 0 0 0 16
+Hedges Nanopore 6 64 0.0199 2007 105 1 1 1 16
+Hedges Nanopore 8 64 0.0123 2025 49 0 0 0 16
+Hedges Nanopore 10 64 0.0092 2032 36 0 0 0 16
+Hedges Nanopore 12 64 0.0073 2034 26 0 0 0 16
+Hedges Nanopore 15 64 0.0058 2035 15 0 0 0 16
+Hedges Nanopore 20 64 0.0042 2038 8 0 0 0 16
+Hedges Nanopore 30 64 0.0029 2043 9 0 0 0 16
+Hedges IDT 1 64 0.4322 9334 46 1 1 1 16
+Hedges IDT 2 64 0.2271 12718 38 1 1 1 16
+Hedges IDT 3 64 0.1328 14211 40 1 1 1 16
+Hedges IDT 4 64 0.0850 15017 19 1 1 1 16
+Hedges IDT 5 64 0.0566 15439 15 0 0 0 16
+Hedges IDT 6 64 0.0398 15717 12 0 0 0 16
+Hedges IDT 8 64 0.0222 16028 10 0 0 0 16
+Hedges IDT 10 64 0.0139 16156 6 0 0 0 16
+Hedges IDT 12 64 0.0097 16230 3 0 0 0 16
+Hedges IDT 15 64 0.0064 16279 1 0 0 0 16
+Hedges IDT 20 64 0.0043 16323 0 0 0 0 16
+Hedges IDT 30 64 0.0026 16349 2 0 0 0 16
+YinYangScreened Illumina 1 31 0.3904 10087 273 755 705 1139 37
+YinYangScreened Illumina 2 31 0.1712 13586 203 762 713 1084 37
+YinYangScreened Illumina 3 31 0.0842 15010 172 562 536 786 37
+YinYangScreened Illumina 4 31 0.0468 15622 101 379 361 586 37
+YinYangScreened Illumina 5 31 0.0288 15903 55 257 245 401 37
+YinYangScreened Illumina 6 31 0.0199 16046 31 179 169 262 37
+YinYangScreened Illumina 8 31 0.0123 16175 14 88 81 137 37
+YinYangScreened Illumina 10 31 0.0092 16229 8 50 46 75 37
+YinYangScreened Illumina 12 31 0.0073 16268 6 30 30 52 37
+YinYangScreened Illumina 15 31 0.0058 16291 7 18 17 22 37
+YinYangScreened Illumina 20 31 0.0042 16323 8 12 11 12 37
+YinYangScreened Illumina 30 31 0.0029 16358 5 12 11 16 37
+YinYangScreened Nanopore 1 31 0.3904 1286 765 474 98 397 37
+YinYangScreened Nanopore 2 31 0.1712 1749 826 687 189 729 37
+YinYangScreened Nanopore 3 31 0.0842 1908 717 726 253 902 37
+YinYangScreened Nanopore 4 31 0.0468 1985 565 705 309 985 37
+YinYangScreened Nanopore 5 31 0.0288 2019 438 632 288 905 37
+YinYangScreened Nanopore 6 31 0.0199 2040 336 569 265 749 37
+YinYangScreened Nanopore 8 31 0.0123 2056 215 409 221 659 37
+YinYangScreened Nanopore 10 31 0.0092 2062 133 309 172 495 37
+YinYangScreened Nanopore 12 31 0.0073 2063 81 272 155 428 37
+YinYangScreened Nanopore 15 31 0.0058 2065 61 199 110 268 37
+YinYangScreened Nanopore 20 31 0.0042 2068 35 138 80 181 37
+YinYangScreened Nanopore 30 31 0.0029 2073 19 87 52 108 37
+YinYangScreened IDT 1 31 0.4322 9378 433 528 458 834 37
+YinYangScreened IDT 2 31 0.2271 12750 421 528 452 843 37
+YinYangScreened IDT 3 31 0.1328 14256 315 434 380 646 37
+YinYangScreened IDT 4 31 0.0850 15042 211 359 316 500 37
+YinYangScreened IDT 5 31 0.0566 15463 168 270 234 390 37
+YinYangScreened IDT 6 31 0.0398 15728 131 202 174 331 37
+YinYangScreened IDT 8 31 0.0222 16004 69 128 109 206 37
+YinYangScreened IDT 10 31 0.0139 16132 47 86 74 155 37
+YinYangScreened IDT 12 31 0.0097 16219 41 58 48 94 37
+YinYangScreened IDT 15 31 0.0064 16285 33 37 30 48 37
+YinYangScreened IDT 20 31 0.0043 16335 15 20 17 32 37
+YinYangScreened IDT 30 31 0.0026 16364 8 12 9 16 37
+TernaryScreened Illumina 1 42 0.3904 10025 220 892 738 1188 41
+TernaryScreened Illumina 2 42 0.1712 13626 179 799 686 1039 41
+TernaryScreened Illumina 3 42 0.0842 15031 131 621 547 855 41
+TernaryScreened Illumina 4 42 0.0468 15656 90 437 395 622 41
+TernaryScreened Illumina 5 42 0.0288 15949 47 268 232 337 41
+TernaryScreened Illumina 6 42 0.0199 16074 36 196 171 239 41
+TernaryScreened Illumina 8 42 0.0123 16205 21 72 63 76 41
+TernaryScreened Illumina 10 42 0.0092 16263 13 34 29 31 41
+TernaryScreened Illumina 12 42 0.0073 16300 9 27 23 37 41
+TernaryScreened Illumina 15 42 0.0058 16327 9 21 18 41 41
+TernaryScreened Illumina 20 42 0.0042 16351 6 12 9 16 41
+TernaryScreened Illumina 30 42 0.0029 16378 0 9 6 13 41
+TernaryScreened Nanopore 1 42 0.3904 1266 918 280 71 338 41
+TernaryScreened Nanopore 2 42 0.1712 1750 1047 377 160 600 41
+TernaryScreened Nanopore 3 42 0.0842 1916 826 433 222 616 41
+TernaryScreened Nanopore 4 42 0.0468 1996 644 416 240 677 41
+TernaryScreened Nanopore 5 42 0.0288 2029 484 345 213 659 41
+TernaryScreened Nanopore 6 42 0.0199 2046 351 301 193 568 41
+TernaryScreened Nanopore 8 42 0.0123 2063 204 206 140 376 41
+TernaryScreened Nanopore 10 42 0.0092 2070 130 163 127 390 41
+TernaryScreened Nanopore 12 42 0.0073 2072 104 106 71 207 41
+TernaryScreened Nanopore 15 42 0.0058 2073 68 85 61 153 41
+TernaryScreened Nanopore 20 42 0.0042 2076 49 57 42 78 41
+TernaryScreened Nanopore 30 42 0.0029 2082 27 42 32 97 41
+TernaryScreened IDT 1 42 0.4322 9336 247 785 491 1094 41
+TernaryScreened IDT 2 42 0.2271 12748 223 785 521 1167 41
+TernaryScreened IDT 3 42 0.1328 14232 194 611 413 900 41
+TernaryScreened IDT 4 42 0.0850 15043 146 450 321 689 41
+TernaryScreened IDT 5 42 0.0566 15470 106 341 250 519 41
+TernaryScreened IDT 6 42 0.0398 15741 87 259 188 373 41
+TernaryScreened IDT 8 42 0.0222 16050 53 164 120 232 41
+TernaryScreened IDT 10 42 0.0139 16174 32 115 89 186 41
+TernaryScreened IDT 12 42 0.0097 16252 22 77 58 134 41
+TernaryScreened IDT 15 42 0.0064 16309 10 53 36 98 41
+TernaryScreened IDT 20 42 0.0043 16355 6 23 20 62 41
+TernaryScreened IDT 30 42 0.0026 16379 0 7 6 14 41

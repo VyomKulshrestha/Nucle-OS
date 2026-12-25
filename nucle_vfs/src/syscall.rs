@@ -1181,7 +1181,8 @@ impl NucleOS {
                 // checked against what was written.
                 let expected_rows = (codec_kind == CodecKind::Hedges).then(|| hedges_rows(data, strands.len()));
                 let lengths: Vec<usize> = strands.iter().map(DnaStrand::len).collect();
-                let (mut attempts, mut undecoded, mut wrong) = (0, 0, 0);
+                let places = expected_rows.as_ref().map_or_else(|| lengths[0].div_ceil(RS_BASES_PER_SYMBOL), |rows| rows[0].len());
+                let mut trial = StrandTrial { data_strands, unread, places, ..StrandTrial::default() };
                 for run in 0..decoded.div_ceil(strands.len()) {
                     let mut config = self.noise_config.clone();
                     config.seed ^= 0xA076_1D64_78BD_642F_u64.wrapping_add(run as u64);
@@ -1202,28 +1203,33 @@ impl NucleOS {
                             }
                         }
                     }
-                    let right: Vec<Option<bool>> = match &expected_rows {
+                    // Of each strand that came back, how many of its
+                    // Reed-Solomon symbols are wrong.
+                    let differing = |got: &[u8], want: &[u8]| got.iter().zip(want).filter(|(got, want)| got != want).count() + got.len().abs_diff(want.len());
+                    let off: Vec<Option<usize>> = match &expected_rows {
                         Some(rows) => {
                             let slices: Vec<&[DnaStrand]> = groups.iter().map(Vec::as_slice).collect();
-                            hedges_decode_rows(&hedges_codec(data.len(), 0), &slices).into_iter().zip(rows).map(|(got, want)| got.map(|g| g == *want)).collect()
+                            hedges_decode_rows(&hedges_codec(data.len(), 0), &slices).into_iter().zip(rows).map(|(got, want)| got.map(|got| differing(&got, want))).collect()
                         }
                         None => vote_groups_of_lengths(&groups, &lengths)
                             .into_iter()
                             .zip(strands)
                             .enumerate()
-                            .map(|(i, (got, want))| Some(held(i, got?.sequence)? == held(i, want.clone())?))
+                            .map(|(i, (got, want))| {
+                                let symbols = |strand: DnaStrand| Some(pack_bases(held(i, strand)?.bases(), RS_BASES_PER_SYMBOL));
+                                Some(differing(&symbols(got?.sequence)?, &symbols(want.clone())?))
+                            })
                             .collect(),
                     };
-                    for (_, right) in had_reads.iter().zip(right).filter(|(had_reads, _)| **had_reads) {
-                        attempts += 1;
-                        match right {
-                            None => undecoded += 1,
-                            Some(false) => wrong += 1,
-                            Some(true) => {}
+                    for (_, off) in had_reads.iter().zip(off).filter(|(had_reads, _)| **had_reads) {
+                        trial.attempts += 1;
+                        match off {
+                            None => trial.undecoded += 1,
+                            Some(off) => trial.count_wrong(off),
                         }
                     }
                 }
-                StrandTrial { data_strands, unread, attempts, undecoded, wrong }
+                trial
             }
             _ => StrandTrial { data_strands, ..StrandTrial::default() },
         };

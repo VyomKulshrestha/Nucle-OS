@@ -4862,11 +4862,11 @@ impl TypeChecker {
             return;
         }
         let back = match size {
-            Some(_) => format!("A file of its size, {}, comes back about {} of the time", recovery::size_text(bytes), recovery::percent_text(expected.percent)),
+            Some(_) => format!("A file of its size, {}, comes back {}", recovery::size_text(bytes), recovery::how_often(expected.percent)),
             None => {
                 let most = recovery::most_bytes(target, |bytes| Some(of(bytes)?.percent));
                 let up_to = if most == 0 { format!("none comes back {target}% of the time") } else { format!("up to about {} it comes back {target}% of the time", recovery::size_text(most)) };
-                format!("The file is not here to see how large it is: {up_to}, and at {} about {}", recovery::size_text(bytes), recovery::percent_text(expected.percent))
+                format!("The file is not here to see how large it is: {up_to}, and at {} {}", recovery::size_text(bytes), recovery::how_often(expected.percent))
             }
         };
         self.report.warning(store.span, "E-STORE-UNLIKELY-RECOVERY", format!(

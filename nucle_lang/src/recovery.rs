@@ -5,7 +5,7 @@
 use crate::ast::{Codec, Profile};
 use nucle_codec::bootstrap::{FileEntry, CODEC_FOUNTAIN, CODEC_HEDGES, CODEC_TERNARY, CODEC_TERNARY_SCREENED, CODEC_YINYANG, CODEC_YINYANG_SCREENED};
 use nucle_synth::noise::SimulationConfig;
-use nucle_synth::planning::{failure_probability, parity_for, recovery_probability, strand_loss_probability, StrandOutcomes, StrandTrial, DEFAULT_LOSS_SAMPLES, RS_MAX_SYMBOLS};
+use nucle_synth::planning::{failure_probability, parity_for, strand_loss_probability, StrandOutcomes, StrandTrial, DEFAULT_LOSS_SAMPLES, RS_MAX_SYMBOLS};
 use nucle_synth::profiles::HardwareProfile;
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
@@ -88,7 +88,8 @@ const PLANNED_LOSS: f64 = 0.001;
 
 /// How the strands of a file of 1 KB fare, by codec, profile and reads per
 /// strand: its strands of data, the share with no usable read, and of the
-/// strands decoded in the trial how many came back with nothing and wrong
+/// strands decoded in the trial how many came back with nothing and wrong, and
+/// in how many of their symbols the wrong ones are so if those are few
 /// (`NucleOS::try_strands`). The trial takes seconds, and the checker runs
 /// while a program is typed. `the_strand_table_is_what_a_trial_finds` says how
 /// the table is made. A Twist pool is read by Illumina, as Illumina's is made
@@ -140,10 +141,14 @@ pub(crate) fn most_bytes(target: f64, percent: impl Fn(usize) -> Option<f64>) ->
     comes
 }
 
-/// A chance in a message. Close to one that a file should come back with, the
-/// first decimal says on which side of it this is.
-pub(crate) fn percent_text(percent: f64) -> String {
-    if percent < 90.0 { format!("{percent:.0}%") } else { format!("{:.1}%", (percent * 10.0).floor() / 10.0) }
+/// How often something happens, in a message. Close to how often a file should
+/// come back, the first decimal says on which side of it this is.
+pub(crate) fn how_often(percent: f64) -> String {
+    match percent {
+        ..0.5 => "hardly ever".to_string(),
+        0.5..90.0 => format!("about {percent:.0}% of the time"),
+        _ => format!("about {:.1}% of the time", (percent * 10.0).floor() / 10.0),
+    }
 }
 
 /// A size in a message.
@@ -166,7 +171,7 @@ fn strand_table() -> &'static Trials {
             let key = (words.next()?.to_string(), words.next()?.to_string(), words.next()?.parse().ok()?);
             let (data_strands, unread) = (words.next()?.parse().ok()?, words.next()?.parse().ok()?);
             let mut count = || words.next()?.parse().ok();
-            Some((key, StrandTrial { data_strands, unread, attempts: count()?, undecoded: count()?, wrong: count()? }))
+            Some((key, StrandTrial { data_strands, unread, attempts: count()?, undecoded: count()?, wrong: count()?, slightly: count()?, slight_places: count()?, places: count()? }))
         };
         STRANDS.lines().filter(|line| !line.starts_with('#')).filter_map(entry).collect()
     })
@@ -183,7 +188,7 @@ pub(crate) fn expected(codec: Codec, profile: Profile, coverage: usize, parity: 
     let (_, trial) = strand_table().range(key(0)..=key(coverage)).next_back()?;
     let found = trial.as_found();
     Some(Expected {
-        percent: 100.0 * recovery_probability(data_strands, parity, &found),
+        percent: 100.0 * trial.recovery_probability(data_strands, parity),
         missing: 100.0 * (found.missing() + found.wrong),
         parity: parity_for(data_strands, &trial.at_worst(), PLANNED_LOSS),
     })
@@ -248,13 +253,17 @@ mod tests {
         let os = NucleOS::new(4).with_noise(SimulationConfig::realistic(profile_to_hardware(profile), coverage as u32, 42));
         // Of Illumina reads few strands are wrong, so it takes more to count.
         let trial = os.try_strands(&file, kind, if profile == Profile::Nanopore { 2_048 } else { 16_384 }).unwrap();
-        format!("{codec} {profile} {coverage} {} {:.4} {} {} {}", trial.data_strands, trial.unread, trial.attempts, trial.undecoded, trial.wrong)
+        format!(
+            "{codec} {profile} {coverage} {} {:.4} {} {} {} {} {} {}",
+            trial.data_strands, trial.unread, trial.attempts, trial.undecoded, trial.wrong, trial.slightly, trial.slight_places, trial.places
+        )
     }
 
     /// The table is written by this test, in about half an hour on four cores:
     /// `NUCLE_WRITE_STRAND_TABLE=1 cargo test --release -p nucle_lang --lib strand_table`.
-    /// With how some lines start in place of the 1, such as `"Hedges Nanopore"`,
-    /// it writes those again and leaves the others.
+    /// With how some lines start in place of the 1, such as `"Ternary,Hedges IDT"`,
+    /// it writes those again and leaves the others. Those for HEDGES reads from
+    /// Nanopore take most of the time.
     /// It is stale if the channel, the consensus or the sorting of reads
     /// changes what a trial finds.
     #[test]
@@ -268,10 +277,10 @@ mod tests {
                 }
             }
             let rows = parallel_map(&cells, |(key, codec, profile, depth)| match STRANDS.lines().find(|line| line.starts_with(key.as_str())) {
-                Some(line) if which != "1" && !key.starts_with(&which) => line.to_string(),
+                Some(line) if which != "1" && !which.split(',').any(|start| key.starts_with(start)) => line.to_string(),
                 _ => tried(*codec, *profile, *depth),
             });
-            let head = "# codec, profile, reads per strand, strands of data in 1 KB, share of strands with\n# no read, strands decoded, of these with nothing, of these wrong.\n# Written by the test the_strand_table_is_what_a_trial_finds.\n";
+            let head = "# codec, profile, reads per strand, strands of data in 1 KB, share of strands with\n# no read, strands decoded, of these with nothing, of these wrong, of the wrong ones\n# those with few wrong symbols, how many symbols that is, symbols of a strand.\n# Written by the test the_strand_table_is_what_a_trial_finds.\n";
             std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/src/strand_outcomes.txt"), format!("{head}{}\n", rows.join("\n"))).unwrap();
             return;
         }

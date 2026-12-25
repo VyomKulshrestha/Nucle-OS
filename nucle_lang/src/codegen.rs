@@ -818,10 +818,10 @@ fn store_file_here(source: &Source, pool: &str, settings: &StoreSettings, os: &m
         ));
     } else if let Some(expected) = expected.filter(|expected| expected.falls_short(settings.expect)) {
         steps.push(format!(
-            "⚠ {path}: may not come back: at {}x coverage about {:.0}% of the strands are lost or read wrong, and it has {redundancy} parity strands a stripe. A file of its size does about {} of the time; {}",
+            "⚠ {path}: may not come back: at {}x coverage about {:.0}% of the strands are lost or read wrong, and it has {redundancy} parity strands a stripe. A file of its size does {}; {}",
             settings.coverage,
             expected.missing,
-            recovery::percent_text(expected.percent),
+            recovery::how_often(expected.percent),
             expected.advice(None)
         ));
     }

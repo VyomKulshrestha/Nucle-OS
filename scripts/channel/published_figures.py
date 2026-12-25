@@ -1,6 +1,6 @@
 """Measure every published figure that comes from the simulated channel.
 
-    python scripts/channel/published_figures.py --out FOLDER [--data DIR] [--only NAME ...]
+    python scripts/channel/published_figures.py --out FOLDER [--data DIR] [--bin DIR] [--jobs N] [--only NAME ...]
 
 Runs each command below, writes what it printed to FOLDER/<name>.txt with the
 places that quote it, and lists the figures that failed. `--data` is where the
@@ -13,6 +13,7 @@ numpy).
 """
 
 import argparse
+import concurrent.futures
 import os
 import pathlib
 import subprocess
@@ -111,6 +112,7 @@ def main():
     parser.add_argument("--data", type=pathlib.Path, default=os.environ.get("NUCLE_BENCH_DATA"))
     parser.add_argument("--bin", type=pathlib.Path, help="folder with nucle-cli, recovery and channel_check")
     parser.add_argument("--only", nargs="*", help="only these figures")
+    parser.add_argument("--jobs", type=int, default=1, help="figures measured at once, with --bin; each program holds up to 0.8 GB")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     payload = args.out.resolve() / PAYLOAD
@@ -131,16 +133,23 @@ def main():
     unknown = set(args.only or []) - {job[0] for job in jobs}
     if unknown:
         sys.exit(f"no such figure: {', '.join(sorted(unknown))}. There are: {', '.join(job[0] for job in jobs)}")
-    failed = []
-    for name, where, env, command, shown in jobs:
-        if args.only and name not in args.only:
-            continue
+    wanted = [job for job in jobs if not args.only or job[0] in args.only]
+
+    def measure(job):
+        name, where, env, command, shown = job
         start = time.time()
         done = subprocess.run(command, cwd=ROOT, env={**os.environ, **env}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
         (args.out / f"{name}.txt").write_text(f"{where}\n$ {shown}\n\n{done.stdout}", encoding="utf-8")
         print(f"{name}: {'done' if done.returncode == 0 else 'FAILED'} in {time.time() - start:.0f} s", flush=True)
-        if done.returncode:
-            failed.append(name)
+        return done.returncode == 0
+
+    # Those that cargo runs wait for each other: it builds one at a time, and
+    # one of them writes a file of the repository.
+    by_cargo = [job for job in wanted if job[3][0] == "cargo"]
+    others = [job for job in wanted if job[3][0] != "cargo"]
+    with concurrent.futures.ThreadPoolExecutor(max(1, args.jobs)) as side_by_side:
+        done = list(side_by_side.map(measure, others)) + [measure(job) for job in by_cargo]
+    failed = [job[0] for job, well in zip(others + by_cargo, done) if not well]
     if failed:
         sys.exit(f"failed: {', '.join(failed)}")
 
