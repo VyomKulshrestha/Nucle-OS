@@ -38,10 +38,29 @@ impl FilesCounted {
         1.0 - self.back as f64 / self.tried.max(1) as f64
     }
 
-    /// The largest share of files that can be lost with none of these being so
-    /// more often than one time in 20.
+    /// The largest share of files that can be lost with no more than were of
+    /// these, more often than one time in 20 (Clopper and Pearson, one-sided).
     pub fn could_lose(&self) -> f64 {
-        1.0 - 0.05f64.powf(1.0 / self.tried.max(1) as f64)
+        let lost = self.tried.saturating_sub(self.back);
+        if self.back == 0 {
+            return 1.0;
+        }
+        // The chance of so few lost, which falls with the share that is.
+        let so_few = |share: f64| -> f64 {
+            let mut chance = (1.0 - share).powi(self.tried as i32);
+            let mut sum = chance;
+            for i in 0..lost {
+                chance *= (self.tried - i) as f64 / (i + 1) as f64 * share / (1.0 - share);
+                sum += chance;
+            }
+            sum
+        };
+        let (mut low, mut high) = (0.0, 1.0);
+        for _ in 0..50 {
+            let middle = (low + high) / 2.0;
+            if so_few(middle) > 0.05 { low = middle } else { high = middle }
+        }
+        high
     }
 }
 
@@ -379,5 +398,9 @@ mod tests {
         let count = |back, tried| FilesCounted { droplets: 100, back, tried };
         assert!((count(20, 20).could_lose() - 0.139).abs() < 1e-3 && count(3, 3).could_lose() > 0.6);
         assert_eq!((count(15, 20).lost(), count(20, 20).lost()), (0.25, 0.0));
+        // With some lost, more can be than were: of 20 with 14 lost, up to 86.0%
+        // (Clopper-Pearson, one-sided).
+        assert!((count(6, 20).could_lose() - 0.8604).abs() < 1e-3, "{}", count(6, 20).could_lose());
+        assert!((count(19, 20).could_lose() - 0.2161).abs() < 1e-3 && count(0, 5).could_lose() == 1.0);
     }
 }

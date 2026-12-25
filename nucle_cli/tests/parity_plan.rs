@@ -177,6 +177,28 @@ fn a_channel_that_fountain_does_not_suit_is_said_to_be_one() {
     assert!(!store.status.success() && why.contains("fountain does not suit") && why.contains(&format!("--codec {codec}")), "{why}");
 }
 
+/// 6 of 20 files came back, 70% were asked not to be lost, and the plan said
+/// that fewer are. As many as 86% can be.
+#[test]
+fn a_count_with_lost_files_does_not_show_that_no_more_are() {
+    let dir = scratch("lost");
+    let file = dir.join("payload.bin");
+    std::fs::write(&file, (0..1024u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect::<Vec<u8>>()).unwrap();
+    let args = ["-c", "fountain", "-p", "nanopore", "--coverage", "7", "--max-failure", "0.8"];
+    let v = json(nucle().arg("--json").arg("parity").arg(&file).args(args));
+    let (tried, back) = (v["files_tried"].as_u64().unwrap(), v["files_back"].as_u64().unwrap());
+    let upper = v["could_lose"].as_f64().unwrap();
+    assert!(back < tried && upper > 1.0 - back as f64 / tried as f64, "{v}");
+    assert_eq!(v["target_shown"], upper <= 0.8, "{v}");
+    let text = nucle().arg("parity").arg(&file).args(args).output().unwrap();
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(text.contains(&format!("{:.1}% could be", upper * 100.0)) == (upper > 0.8), "{text}");
+
+    // And of files that all came back: they suit, and do not show one in 1,000.
+    let v = json(nucle().args(["--json", "parity", "-c", "fountain"]).arg(&file));
+    assert!(v["suits"] == true && v["target_shown"] == false && v["could_lose"].as_f64().unwrap() > 0.1, "{v}");
+}
+
 /// The advice of a refused order, `migrate --redundancy 0`, took the planned
 /// droplets away, and a plan for a better channel takes some and says so.
 #[test]

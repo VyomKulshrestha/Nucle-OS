@@ -124,6 +124,8 @@ fn droplets_for(os: &NucleOS, data: &[u8], args: &ParityArgs, json: bool) {
             "more_droplets": plan.more_droplets,
             "files_tried": count.map(|count| count.tried),
             "files_back": count.map(|count| count.back),
+            "could_lose": count.map(|count| count.could_lose()),
+            "target_shown": count.is_some_and(|count| count.could_lose() <= args.max_failure),
             "counted": plan.counted,
             "suits": plan.suits(),
             "codec_that_suits": instead.as_ref().map(|(codec, _)| codec),
@@ -158,8 +160,7 @@ fn what_that_shows(count: FilesCounted, max_failure: f64) -> String {
     if count.could_lose() <= max_failure {
         return format!("So fewer than {} of the files are lost.", percent(max_failure));
     }
-    let could = if count.back == count.tried { format!("; as many as {} could be", percent(count.could_lose())) } else { String::new() };
-    format!("So few files do not show that fewer than {} are lost{could}.", percent(max_failure))
+    format!("So few files do not show that fewer than {} are lost; as many as {} could be.", percent(max_failure), percent(count.could_lose()))
 }
 
 /// A codec that a plan can be made for where Fountain does not suit, with its
