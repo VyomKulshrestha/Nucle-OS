@@ -301,36 +301,46 @@ million, which `nucle store` names. The codecs differ in how much DNA a file tak
 | `ternary-screened` | 0.914 | 202, parity 208 |
 | `hedges` | 0.619 | 192 |
 
-How many files `nucle restore` gives back, of 1,000 bytes, from simulated nanopore
-reads: 10 per strand, drawn from 10 molecules of each strand, in any order and
-both directions. In percent of 200 files, or of 100 where marked, with 95%
-intervals. Plain Yin-Yang and ternary are what a pool holds, and not what an
-order writes.
+How many of 100 files of 1,000 random bytes come back from simulated nanopore reads
+([channel.md](channel.md)): 10 per strand, drawn from 10 molecules of each strand,
+in any order and both directions, with 95% intervals. The files are read as a pool
+reads them, which sorts reads as `nucle restore` does. Plain Yin-Yang and ternary
+are what a pool holds, and not what an order writes.
 
-| File, parity strands per stripe | `yin-yang-screened` | `ternary-screened` | `hedges` | `yin-yang` | `ternary` |
+| Random files, parity strands per stripe | `yin-yang-screened` | `ternary-screened` | `hedges` | `yin-yang` | `ternary` |
 |---|---:|---:|---:|---:|---:|
-| random, 8 | 76 (69-81) | 77 (70-82) | 100 (96-100) * | 56 (49-63) | 78 (72-83) |
-| English text, 8 | 66 (59-72) | 77 (70-82) | | 90 (85-93) | 82 (76-86) |
-| CSV, 8 | 65 (58-71) | 73 (66-79) | | 87 (82-91) | 78 (72-83) |
-| zeros, 8 * | 80 (71-87) | | | 32 (24-42) | |
-| 0xFF, 8 * | 56 (46-65) | | | 0 (0-4) | |
-| zeros, 100 bytes, 8 * | 100 (96-100) | | | 84 (76-90) | |
-| random, 4 * | 12 (7-20) | 24 (17-33) | | 11 (6-19) | 27 (19-36) |
-| random, 16 * | 100 (96-100) | 100 (96-100) | | | |
-| English text, 16 * | 100 (96-100) | 100 (96-100) | | | |
+| random, 4 | 12 (7-20) | 18 (12-27) | 93 (86-97) | 7 (3-14) | 18 (12-27) |
+| random, 8 | 62 (52-71) | 82 (73-88) | 100 (96-100) | 57 (47-66) | 76 (67-83) |
+| random, 16 | 100 (96-100) | 100 (96-100) | 100 (96-100) | 100 (96-100) | 100 (96-100) |
 
-\* 100 files. From 10 Illumina reads per strand, all 100 random files came back
-at 4 parity strands in the four codecs besides HEDGES, which was not tried there.
+From 10 Illumina reads per strand, 99 or 100 of 100 came back at 4 parity strands in
+each of the five codecs, and all at 8 and 16.
+
+Other files, given back by `nucle restore`, in percent of 200 files, or of 100 where
+marked. They were read through a simulator of their own, before NucleOS had one that
+draws reads from a number of molecules, and have not been taken again with it:
+
+| File, parity strands per stripe | `yin-yang-screened` | `ternary-screened` | `yin-yang` | `ternary` |
+|---|---:|---:|---:|---:|
+| English text, 8 | 66 (59-72) | 77 (70-82) | 90 (85-93) | 82 (76-86) |
+| CSV, 8 | 65 (58-71) | 73 (66-79) | 87 (82-91) | 78 (72-83) |
+| zeros, 8 * | 80 (71-87) | | 32 (24-42) | |
+| 0xFF, 8 * | 56 (46-65) | | 0 (0-4) | |
+| zeros, 100 bytes, 8 * | 100 (96-100) | | 84 (76-90) | |
+| English text, 16 * | 100 (96-100) | 100 (96-100) | | |
+
+\* 100 files.
 
 So `yin-yang-screened` with 16 parity strands is the one to begin with: it takes
-the least DNA, and all 200 files tried came back. HEDGES is for nanopore reads where
-there are few of them, few copies of the strands, or little parity. It decodes
-each read on its own, insertions and deletions included, where the others need a
-vote of several to come out right, and it takes twice the DNA. `nucle parity FILE
---codec CODEC --profile nanopore --coverage 10` says how many parity strands a
-file needs in each codec, from its own strands through simulated reads.
+the least DNA, and all 100 random files and all 100 of text came back. HEDGES is for
+nanopore reads where there are few of them, few copies of the strands, or little
+parity. It decodes each read on its own, insertions and deletions included, where
+the others need a vote of several to come out right, and it takes twice the DNA.
+`nucle parity FILE --codec CODEC --profile nanopore --coverage 10` says how many
+parity strands a file needs in each codec, from its own strands through simulated
+reads.
 
-What the table does not show:
+What the tables do not show:
 
 - The simulation does not fail strands with much or little GC or with long runs
   more often, which vendors say happens. That is kind to plain Yin-Yang, whose
@@ -342,9 +352,6 @@ What the table does not show:
   parity makes up for it.
 - HEDGES was run on random files only.
 - All files have 1,000 bytes. Zeros and 0xFF are one file each, read 100 times.
-  They were read through a simulator of their own, before NucleOS had one that
-  draws reads from a number of molecules ([channel.md](channel.md)), and have not
-  been taken again with it.
 
 `--flank FORWARD,REVERSE` adds one primer pair to every oligo, header
 strands included: the forward primer in front, the reverse primer's
