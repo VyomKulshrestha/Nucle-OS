@@ -198,6 +198,7 @@ pub fn restore_and_say(reads: &[DnaStrand], flanks: Option<&PrimerPair>, say: &d
         let library = library(last as usize + 1);
         let lengths = named.values().map(|files| files.iter().flat_map(|&i| strand_lengths(&header.files[i])).collect()).collect();
         let groups = reads_by_pair(&inner, named.keys().map(|&n| &library.primers[n as usize]), lengths);
+        let mut to_look_at: usize = named.values().map(Vec::len).sum();
         for (of_pair, group) in named.values().zip(&groups) {
             let tried = Tried::new(of_pair.iter().map(|&i| strand_count(&header.files[i])).max().unwrap_or(0));
             let header_parity = header.rs_parity as usize;
@@ -227,7 +228,9 @@ pub fn restore_and_say(reads: &[DnaStrand], flanks: Option<&PrimerPair>, say: &d
             for &i in of_pair {
                 files[i].reads = group.strands.len();
             }
+            to_look_at -= of_pair.len() - left.len();
             for i in left {
+                to_look_at -= 1;
                 let entry = &header.files[i];
                 if shared && mixed().is_no_vote(entry) {
                     files[i].problem = Some(not_rebuilt(group.strands.len(), mixed().reads.strands.len(), entry));
@@ -235,7 +238,13 @@ pub fn restore_and_say(reads: &[DnaStrand], flanks: Option<&PrimerPair>, say: &d
                 }
                 match rebuild(group, &tried, entry, header_parity, if shared { Mixed::RETRY_WORK } else { RETRY_WORK }) {
                     Ok(bytes) => files[i].bytes = Some(bytes),
-                    Err(looked_at) => files[i].problem = Some(not_rebuilt(group.strands.len(), looked_at, entry)),
+                    Err(looked_at) => {
+                        files[i].problem = Some(not_rebuilt(group.strands.len(), looked_at, entry));
+                        // One that cannot be rebuilt takes the longest.
+                        if to_look_at > 0 {
+                            say(format!("'{}' could not be rebuilt. Files left to look at: {to_look_at}.", files[i].name));
+                        }
+                    }
                 }
             }
             if shared && of_pair.iter().any(|&i| files[i].bytes.is_none()) {
@@ -1460,6 +1469,17 @@ fn screened_ternary_slots(size: usize, data: usize, parity_per_stripe: usize) ->
 /// Solving one of 1,000 takes milliseconds, and one of 20,000 seconds.
 const SMALL_FOUNTAIN: usize = 1_000;
 
+/// Orders of the droplets in which the wrong ones are looked for: 3 to 24, but
+/// no more than take a tenth of the work there is. A small file takes no time. Of
+/// a large one a single order takes seconds, so that is all it gets, and none if
+/// it is more than all the work.
+fn orders_tried(codec: &FountainCodec, droplets: usize, size: usize, work: u64) -> usize {
+    let wanted = (250_000 / droplets.max(1).pow(2)).clamp(3, 24);
+    let of_one = codec.work_of_a_set(droplets, size).max(1);
+    let afforded = (work / 10 / of_one).max(u64::from(of_one <= work));
+    wanted.min(usize::try_from(afforded).unwrap_or(usize::MAX))
+}
+
 /// A Fountain file, whose droplets start with their seed.
 fn rebuild_fountain((reads, sorted): (&FileReads, &Sorted), codec: &FountainCodec, entry: &FileEntry, data: usize, (header_parity, work): (usize, u64)) -> Result<Vec<u8>, usize> {
     let (size, seeds) = (entry.size as usize, droplet_seeds(codec, data));
@@ -1534,9 +1554,8 @@ fn rebuild_fountain((reads, sorted): (&FileReads, &Sorted), codec: &FountainCode
             }
         }
         // Which are wrong is told by the first ones, so another order can tell
-        // others: each is moved by up to two fifths of them all. A small file
-        // takes no time.
-        let orders = (250_000 / strands.len().pow(2)).clamp(3, 24);
+        // others: each is moved by up to two fifths of them all.
+        let orders = orders_tried(codec, strands.len(), size, work);
         let reach = 0.4 * strands.len() as f64;
         let mut rng = StableRng::seed_from_u64(0);
         for order in 0..orders {
@@ -2452,6 +2471,40 @@ mod tests {
             os.dna_write_with_codec("f", &bytes, 4, CodecKind::Fountain).unwrap();
             assert!(os.dna_read("f").is_ok_and(|read| read == bytes), "file {i}");
         }
+    }
+
+    /// A set of 16,000 droplets, 3,000 of them another file's, was put in order
+    /// three times, and told apart three times in each, for every selection of
+    /// its reads: seven minutes to say that it does not come back.
+    #[test]
+    fn the_search_for_wrong_droplets_has_a_bound() {
+        let codec = FountainCodec::default_codec();
+        let of = |droplets: usize, work: u64| orders_tried(&codec, droplets, droplets * 32 / 3, work);
+        assert_eq!([105, 200, 282, 1_920, 4_800, 9_600, 16_000].map(|droplets| of(droplets, RETRY_WORK)), [22, 6, 3, 3, 3, 1, 1]);
+        for droplets in (50..=FountainCodec::CHECKED_DROPLETS).step_by(97) {
+            for work in [RETRY_WORK, Mixed::RETRY_WORK, RETRY_WORK / 10_000, 0] {
+                assert!(of(droplets, work) as u64 * codec.work_of_a_set(droplets, droplets * 32 / 3) <= work, "{droplets} droplets, {work}");
+            }
+        }
+        // Without the primer pair in the header many pairs are tried, and first
+        // with no work at all.
+        assert_eq!((of(105, 0), of(105, RETRY_WORK / 640), of(16_000, Mixed::RETRY_WORK)), (0, 3, 0));
+    }
+
+    #[test]
+    fn a_restore_says_how_many_files_are_left_when_one_does_not_come_back() {
+        let mut os = NucleOS::new(4);
+        for name in ["a", "b", "c"] {
+            os.dna_write_with_codec(name, &data(900, 5), 2, CodecKind::Ternary).unwrap();
+        }
+        let library = library(3);
+        // Of the first two files a third of the strands are lost.
+        let lost = |i: usize, strand: &DnaStrand| i.is_multiple_of(3) && library.primers[..2].iter().any(|pair| pair.untag_strand(strand).is_some());
+        let reads: Vec<DnaStrand> = os.strands_with_header().unwrap().into_iter().enumerate().filter(|(i, strand)| !lost(*i, strand)).map(|(_, strand)| strand).collect();
+        let said = std::cell::RefCell::new(Vec::new());
+        let report = restore_and_say(&reads, None, &|what| said.borrow_mut().push(what)).unwrap();
+        assert_eq!(report.files.iter().map(|file| file.bytes.is_some()).collect::<Vec<_>>(), [false, false, true]);
+        assert_eq!(said.into_inner(), ["'a' could not be rebuilt. Files left to look at: 2.", "'b' could not be rebuilt. Files left to look at: 1."]);
     }
 
     #[test]

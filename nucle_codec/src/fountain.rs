@@ -515,6 +515,26 @@ impl FountainCodec {
     /// Droplets that are checked against each other when a file is read. The
     /// checks of more would take longer than reading the file does.
     pub const CHECKED_DROPLETS: usize = 16_384;
+    const CHECKED_UNWHITENED: usize = 4_096;
+
+    /// Files that are tried where the droplets leave open which are wrong, and
+    /// the words that are added up for them.
+    const MOST_TRIES: u64 = 300;
+    const TRIES_WORK: u64 = 1 << 28;
+
+    /// What telling the wrong ones of so many droplets takes, in words added up.
+    fn work_of_telling(&self, droplets: usize, data_len: usize) -> u64 {
+        let (droplets, segments) = (droplets as u64, self.segment_count(data_len) as u64);
+        (droplets * segments).saturating_mul(droplets + segments) / 128
+    }
+
+    /// The most that [`DnaCodec::decode_right`] of one set takes, if it is not
+    /// one of many: words added up, ten seconds for as many as there are symbols
+    /// in a minute of Reed-Solomon.
+    pub fn work_of_a_set(&self, droplets: usize, data_len: usize) -> u64 {
+        let telling = self.work_of_telling(droplets, data_len);
+        telling.saturating_add(telling.saturating_mul(Self::MOST_TRIES).min(Self::TRIES_WORK))
+    }
 
     /// With this many droplets to spare, or fewer, checking them takes no
     /// longer than decoding.
@@ -814,8 +834,7 @@ impl FountainCodec {
     /// is left out. If that gives another file, each of the others is in its
     /// place, and what may be in place of others then, on top of that.
     fn decode_told_apart(&self, strands: &StrandCollection, segment_size: usize, many: bool, is_right: &dyn Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
-        // Files tried, and fewer where one takes long: words added up.
-        let (most_tries, most_work) = if many { (16, 1 << 24) } else { (300, 1 << 28) };
+        let (most_tries, most_work) = if many { (16, 1 << 24) } else { (Self::MOST_TRIES, Self::TRIES_WORK) };
         let (count, num_segments) = (strands.strand_count(), self.segment_count(strands.original_size));
         if count < num_segments || count > Self::CHECKED_DROPLETS {
             return None;
@@ -828,7 +847,7 @@ impl FountainCodec {
             (file.ok().filter(|file| is_right(file)), or_these)
         };
         // From each try to those that leave out one more, few before many.
-        let tries = most_tries.min(most_work / (count * num_segments * (count + num_segments) / 128).max(1));
+        let tries = most_tries.min(most_work / self.work_of_telling(count, strands.original_size).max(1)) as usize;
         let mut next = VecDeque::from([Vec::new()]);
         let mut seen: HashSet<Vec<usize>> = HashSet::new();
         for _ in 0..=tries {
@@ -1175,10 +1194,16 @@ impl DnaCodec for FountainCodec {
             return self.decode(strands).ok().filter(|file| is_right(file));
         }
         let segment_size = self.segment_size_of(strands.strands.first()?).ok()?;
-        let decoded = |tell_wrong_ones| self.decode_sized(strands, segment_size, tell_wrong_ones).ok().filter(|file| is_right(file));
+        let as_they_are = self.decode_sized(strands, segment_size, false).ok().filter(|file| is_right(file));
         let to_spare = strands.strand_count().saturating_sub(self.segment_count(strands.original_size));
-        let told_apart = || self.decode_told_apart(strands, segment_size, many, is_right).or_else(|| decoded(true));
-        decoded(false).or_else(|| if many && to_spare > Self::FEW_TO_SPARE { None } else { told_apart() })
+        // Droplets written before payloads were whitened, of a file no larger
+        // than was looked at so then.
+        let as_they_stand = || {
+            let segments = Some(self.segment_count(strands.original_size)).filter(|_| strands.strand_count() <= Self::CHECKED_UNWHITENED)?;
+            self.decode_droplets(strands, segments, segment_size, true, true).and_then(|file| Self::of_size(file, strands.original_size)).ok().filter(|file| is_right(file))
+        };
+        let told_apart = || self.decode_told_apart(strands, segment_size, many, is_right).or_else(as_they_stand);
+        as_they_are.or_else(|| if many && to_spare > Self::FEW_TO_SPARE { None } else { told_apart() })
     }
 
     /// Every droplet is an 8-byte seed and one segment, 4 bases to a byte.

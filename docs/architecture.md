@@ -1712,7 +1712,9 @@ are looked after:
   in the place of the one that was taken, and from there each that may be in place
   of others then, up to 300 tries and fewer for a large file. `nucle restore` and
   `dna_read` do it all again with the droplets in a slightly different order, up to
-  24 times for 1 KB and 3 times from 3 KB on.
+  24 times for 1 KB, 3 times from 3 to 60 KB and once for more. So for a file of
+  170 KB with thousands of droplets of another one among its own, each selection
+  of its reads takes some seconds, and it is refused in less than a minute.
 - What is left out is used only where the rest is not enough, and of the rest the
   first droplets that are enough.
 
