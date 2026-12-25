@@ -2745,13 +2745,18 @@ about 5 seconds of one core for a HEDGES file from 50 nanopore reads per
 strand. `restore` says on standard error what it is trying.
 
 Two pools in one tube that both began with the first pair have files with the
-same primers, so there are two strands of each number. If one was read at least
-1.3 times as often, the strands with many reads and those with few are tried by
-themselves. If not, a file of a few data strands is tried with every choice of
-one strand for each number, up to 16,384 choices, and the hash tells the right
-one. That is for HEDGES, ternary and Yin-Yang. A file that is not found has the
-other's name in its error, and the way to avoid it, which is `nucle hardware
-order --in-tube`.
+same primers, so there are two strands of each number. Which of them belong
+together the parity strands say, as they do for headers of one size, and the
+hash confirms it. That is for all codecs but Fountain, whose strands have no
+place of their own. What is left is tried by depth, if one file was read at
+least 1.3 times as often, and a file of a few strands with every choice of one
+for each number, up to 16,384. The reads of a number are not voted as if they
+were of one strand where they are of several, which used to take minutes and
+gave nothing. Of three pools with two files of 40 to 400 bytes each, read 20 or
+80 times through nanopore, all six files come back in 3 to 17 seconds on four
+cores; with Fountain, none or one in 5 to 34 seconds. A file that is not found
+has the others' names in its error, and the way to avoid it, which is `nucle
+hardware order --in-tube`.
 
 **Which strand.** That depends on the codec:
 
