@@ -236,9 +236,9 @@ each size, with 4 parity strands a stripe and 1,000 copies:
 
 | Reads | Per strand | 1 KB | 2 KB | 5 KB | 10 KB | 20 KB | 50 KB | 100 KB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Illumina | 5 | 20 | | 18 | 7 | 1 | | |
-| Nanopore | 10 | 8 | 2 | 1 | 0 | 0 | | |
-| Nanopore | 20 | | | | 5 | 0 | | |
+| Illumina | 5 | 20 | | 20 | 20 | 20 | 20 | 20 |
+| Nanopore | 10 | 18 | 6 | 5 | 4 | 4 | | |
+| Nanopore | 20 | | | | 19 | 20 | | |
 
 More droplets bring back what parity cannot. Of 40 files of 10 KB from 10 Nanopore
 reads 11 came back with the 962 droplets or so that a store writes, and 37 with 1,283.
