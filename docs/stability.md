@@ -69,6 +69,52 @@ program, is logged below and recorded by running the test with
 
 ## Log
 
+- **25 December 2026, NucleOS v0.1.99:** names that lead out of a folder,
+  commands that wait for a pool, places with no pool, and failures with
+  `--json`.
+  - **Run-time fix:** `nucle restore` writes every file it has rebuilt, inside
+    the output directory, whatever its name is, and says which have another
+    name than in the archive: `../data/report.bin` as `_up/data/report.bin`,
+    `/abs.txt` as `_root/abs.txt`. It refused such a file, and there was no
+    other way to its bytes.
+  - **Run-time fix:** `store`, `rename` and the agent give a file at a path
+    that leaves the folder, or starts at the root, the last part of it as its
+    name: `../data/report.bin` is `report.bin`. `.`, `..` and `/` are refused
+    as names. A file that an older release has under such a name is found by
+    it, and new versions keep it. `delete ../data/report.bin` is not taken for
+    `report.bin`; it says that the pool has that.
+  - **Run-time fix:** a command that waits for the pool looks at it again when
+    its turn comes. `--pool-key k store` could write a file in plain text and
+    report it as stored when a `decrypt-pool` was in front of it.
+  - **Run-time fix:** of several `confirm-users --add` at the same time all
+    users are on the list; some were lost.
+  - **Run-time fix:** `restore` exits with 1 when the reads hold a whole file
+    that the archive header does not list (`unlisted_files` in `--json`): most
+    of its strands were read three times or more, or it has 16 reads, or the
+    listed files were read less than twice for each strand. It mentioned the
+    reads and exited with 0, and did not mention a file of three strands or
+    fewer read once.
+  - **Run-time fix:** a command that looks at a pool, or changes what is in
+    one, says that there is no pool where there is none, exits with 1 and
+    makes nothing. `bootstrap export` with a mistyped `--pool-dir` wrote a
+    header of no files, `list` said that nothing is stored, `retrieve` made
+    the folder.
+  - **Run-time fix:** `hardware export` replaces a file only with `--force`,
+    as `hardware order` does.
+  - **Addition:** with `--json` every command that fails prints one JSON
+    value, with `"ok": false` and an `error` with a `message`; most printed
+    nothing. An answer that is a list otherwise is under `results` then. The
+    `error` of `nucle agent --json` has that form too.
+  - **Run-time fix:** `package verify --json` exits with 1 when the check
+    fails, as it did without `--json`.
+  - **Run-time fix:** a device or a folder is refused where a file is to be
+    read, by commands and programs. `nucle store CON` waited for the console,
+    and `/dev/zero` never ends. A pipe is read.
+  - For programs that use the library: `PoolAt` has a field `only_encrypted`,
+    `Updated` one `encrypted`, `UpdateError` a variant `NotEncrypted`;
+    `pool_name::for_store` and `named` are in the place of `find_or_new`;
+    `nucle_vfs::input`, `pool_files::is_there`, `confirm_policy::change`,
+    `OtherReads::a_file`.
 - **25 December 2026, NucleOS v0.1.99:** `restore` with two archives in one
   tube.
   - A second archive with far fewer reads than the first is found: its files
