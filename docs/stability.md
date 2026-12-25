@@ -86,9 +86,10 @@ program, is logged below and recorded by running the test with
     the error said that nothing tells them apart. A header that was read is
     also no longer lost when the reads give another of its size.
   - Files of two pools that both began with the first primer pair are told
-    apart by how often they were read, and small ones by their hash. One that
-    is not found names the other file, and `nucle hardware order --in-tube`,
-    which gives an order primers that the tube does not have.
+    apart by their parity strands, for every codec but Fountain: their strands
+    have the same primers and the same numbers. One that is not found names
+    the other file, and `nucle hardware order --in-tube`, which gives an order
+    primers that the tube does not have.
 - **25 December 2026, NucleOS v0.1.99:** names of files and tenants, encrypted
   pools, and what a delete leaves.
   - **Run-time fix:** `nucle restore` gives every file a file of its own on
