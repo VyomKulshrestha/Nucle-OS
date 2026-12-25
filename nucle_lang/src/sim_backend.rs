@@ -1270,6 +1270,17 @@ impl<'p> Planner<'p> {
             });
             return Held::Attempt(Cause::Step(step), Rc::new(Held::Other));
         };
+        // `codegen::exec_store` looks at this first.
+        if let (Some(years), None) = (op.options.retain_years, pool.storage) {
+            self.notes.push(format!(
+                "`store {} into {}` on line {} fails and is not listed: it asks for `retain: {years}y`, and '{}' declares no storage conditions",
+                file_name(&file),
+                pool.name,
+                op.span.line,
+                pool.name
+            ));
+            return Held::Variant("Err", Some(Rc::new(Held::Other)));
+        }
         let asked = op.options.redundancy.unwrap_or(pool.redundancy);
         self.stored(&file, &pool.name, pool.profile, asked, op.options.coverage, op.simulate)
     }

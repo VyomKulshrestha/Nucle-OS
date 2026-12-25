@@ -181,6 +181,35 @@ fn a_delete_is_not_free_of_hardware() {
     }
 }
 
+/// `retain` needs a pool with storage conditions, which only the run could tell
+/// of a pool that is a parameter.
+#[test]
+fn a_store_that_is_sure_to_be_refused_is_not_listed() {
+    let keep = "pool shelf: DnaPool { codec: YinYang, redundancy: 4x, profile: Twist, storage: encapsulated at 4C }\nfn keep<P>(p: Pool<P>, f: File) returns Result<DnaFile, Str> {\n    let r: Result<DnaFile, Str> = store f into p { retain: 100y }\n}\n";
+    let (steps, notes) = plan_on(&format!("{keep}let one: Result<DnaFile, Str> = keep(shelf, \"a.txt\")\nlet two: Result<DnaFile, Str> = keep(cold, \"b.txt\")\nlet other: Result<DnaFile, Str> = match two {{\n    Ok(f) => store \"never.txt\" into hot,\n    Err(why) => store \"c.txt\" into hot,\n}}\n"), None);
+    assert_eq!(steps, ["store a.txt into shelf", "store c.txt into hot"]);
+    assert!(notes.len() == 1 && notes[0].contains("`store b.txt into cold` on line 6") && notes[0].contains("retain: 100y"), "{notes:?}");
+
+    // A statement ends the function, and a `?` does, up to a `Result`; if there
+    // is none that is the end of the run.
+    let puts = |body: &str, returns: &str| format!("fn puts<P>(p: Pool<P>) returns {returns} {{\n    store \"first.txt\" into hot\n    {body}\n    let last: Result<DnaFile, Str> = store \"never.txt\" into hot\n}}\nfn note_it(d: DnaFile, r: Result<DnaFile, Str>) returns Void {{ }}\n");
+    for body in ["store \"b.txt\" into p { retain: 9y }", "let d: DnaFile = (store \"b.txt\" into p { retain: 9y })?", "let v: Void = note_it((simulate store \"b.txt\" into p { retain: 9y })?, store \"never.txt\" into cold)"] {
+        let caught = format!("{}let r: Result<DnaFile, Str> = puts(cold)\nstore \"after.txt\" into hot\n", puts(body, "Result<DnaFile, Str>"));
+        lists(&caught, &["store first.txt into hot", "store after.txt into hot"]);
+        if body.contains('?') {
+            continue;
+        }
+        let (steps, notes) = plan_on(&format!("{}let r: Void = puts(cold)\nstore \"never.txt\" into hot\n", puts(body, "Void")), None);
+        assert_eq!(steps, ["store first.txt into hot"], "{body}");
+        assert!(notes.iter().any(|note| note.contains("the run stops there, on line 10")), "{notes:?}");
+    }
+    // On one side of something unknown, only that side ends.
+    lists(
+        "fn puts<P>(p: Pool<P>) returns Result<DnaFile, Str> {\n    store \"b.txt\" into p { retain: 9y }\n    let r: Result<DnaFile, Str> = store \"never.txt\" into hot\n}\nlet a: Result<DnaFile, Str> = store \"a.txt\" into hot\nlet b: Result<DnaFile, Str> = match a {\n    Ok(f) => puts(cold),\n    Err(why) => store \"c.txt\" into hot,\n}\nstore \"after.txt\" into hot\n",
+        &["store a.txt into hot", "if `store a.txt into hot` fails: store c.txt into hot", "store after.txt into hot"],
+    );
+}
+
 /// Recursion that is sure to happen is followed as far as a run goes, and one
 /// that may is followed until it repeats itself. Neither can keep the plan
 /// from ending.

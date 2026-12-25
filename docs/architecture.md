@@ -590,8 +590,9 @@ over a pool's files goes over those the plan has stored there and those the pool
 had before, which `nucle --pool-dir DIR plan` reads from the pool in that
 directory. Without one a note names the loop, since the plan is then of a run that
 starts with empty pools. A loop whose files hang on such a `match` is shown once.
-What is sure to fail, a delete of a file that the pool does not have, ends the plan
-where it ends the run, and a note says so. The monitor
+What is sure to fail ends the plan where it ends the run: a delete of a file that
+the pool does not have, or a `store` with `retain` into a pool that declares no
+storage conditions, which is not listed. A note says which it was. The monitor
 (`nucle_lang/tests/soundness.rs`) compares each generated program's plan with
 what it did: every operation is in the plan, in order, and not under a condition
 that was not met, and where everything worked the steps that hang on nothing
