@@ -789,7 +789,7 @@ fn run() {
     let passphrase = resolve_passphrase(cli.pool_key.as_deref());
     KEY_BY_FLAG.store(cli.pool_key.is_some(), std::sync::atomic::Ordering::Relaxed);
     let wait = std::time::Duration::from_secs(cli.wait);
-    let pool = PoolAt { dir: &pool_dir, passphrase: passphrase.as_deref(), max_files: MAX_FILES, wait };
+    let pool = PoolAt { dir: &pool_dir, passphrase: passphrase.as_deref(), only_encrypted: cli.pool_key.is_some(), max_files: MAX_FILES, wait };
 
     match cli.command {
         Commands::Encode { file, output, force } => cmd_encode(&file, output.as_deref().map(|path| OutputFile::new(path, force)), cli.json),
@@ -1077,6 +1077,8 @@ fn try_open_pool(pool_dir: &std::path::Path, passphrase: Option<&str>) -> Result
         None => NucleOS::open(pool_dir, MAX_FILES),
     };
     match result.and_then(|os| tenant::confirm().map(|()| os)) {
+        // It was, a moment ago.
+        Ok(os) if passphrase.is_some() && !os.is_encrypted() && KEY_BY_FLAG.load(std::sync::atomic::Ordering::Relaxed) => Err(not_encrypted(pool_dir).err().unwrap_or_default()),
         Ok(os) => {
             if let Some(notice) = os.recovery_notice() {
                 eprintln!("Warning: {}", notice);
@@ -1097,20 +1099,26 @@ static KEY_BY_FLAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 /// it is read or written. Someone may have put it in the place of one that is:
 /// it would be read as the owner's, and what is stored from then on would go to
 /// the disk in plain text. The variable can be there for other pools, so with
-/// that it is a warning.
+/// that it is a warning. A command that changes the pool goes by what it is when
+/// it has the lock (`nucle_vfs::update`).
 fn check_the_key_is_for(pool_dir: &std::path::Path, passphrase: Option<&str>) -> Result<(), String> {
-    use std::sync::atomic::Ordering::Relaxed;
     if passphrase.is_none() || nucle_vfs::crypto::is_encrypted(pool_dir) || nucle_vfs::crypto::key_is_gone(pool_dir).is_some() {
         return Ok(());
     }
-    let replaced = "If it should be, someone or something has replaced it: look for its state.json and key.json in a backup, and store nothing here";
-    if KEY_BY_FLAG.load(Relaxed) {
+    not_encrypted(pool_dir)
+}
+
+const REPLACED: &str = "If it should be, someone or something has replaced it: look for its state.json and key.json in a backup, and store nothing here";
+
+/// What to do about a pool that is given a key and is not encrypted.
+fn not_encrypted(pool_dir: &std::path::Path) -> Result<(), String> {
+    if KEY_BY_FLAG.load(std::sync::atomic::Ordering::Relaxed) {
         return Err(format!(
-            "the pool at '{}' is not encrypted, and --pool-key is for one that is. {replaced}. If not, leave out --pool-key, or run `nucle encrypt-pool` with it first",
+            "the pool at '{}' is not encrypted, and --pool-key is for one that is. {REPLACED}. If not, leave out --pool-key, or run `nucle encrypt-pool` with it first",
             pool_dir.display()
         ));
     }
-    eprintln!("Warning: NUCLEOS_POOL_PASSPHRASE is set, and the pool at '{}' is not encrypted. {replaced}.", pool_dir.display());
+    eprintln!("Warning: NUCLEOS_POOL_PASSPHRASE is set, and the pool at '{}' is not encrypted. {REPLACED}.", pool_dir.display());
     Ok(())
 }
 
@@ -1152,7 +1160,6 @@ fn change_pool_if<T>(pool: &PoolAt, failed: &str, nothing: &str, change: impl Fn
 
 /// The same for a command that has more to say of a failure.
 fn try_change_pool_if<T>(pool: &PoolAt, failed: &str, nothing: &str, change: impl FnOnce(&mut NucleOS) -> Result<(T, bool), String>) -> Result<T, String> {
-    check_the_key_is_for(pool.dir, pool.passphrase)?;
     let change = |os: &mut NucleOS| {
         tenant::confirm()?;
         change(os)
@@ -1162,12 +1169,16 @@ fn try_change_pool_if<T>(pool: &PoolAt, failed: &str, nothing: &str, change: imp
             if let Some(notice) = done.recovery_notice {
                 eprintln!("Warning: {}", notice);
             }
+            if pool.passphrase.is_some() && !done.encrypted {
+                not_encrypted(pool.dir)?;
+            }
             for path in done.may_hold_deleted {
                 eprintln!("Note: '{}' is from before this command, and can still hold the strands of what was deleted. Remove it if you do not need it to get other files back.", path.display());
             }
             return Ok(done.value);
         }
         Err(UpdateError::Open(e)) => format!("Failed to open pool at '{}': {}", pool.dir.display(), e),
+        Err(UpdateError::NotEncrypted) => not_encrypted(pool.dir).err().unwrap_or_default(),
         Err(UpdateError::Refused(e)) => format!("{failed}: {e}"),
         Err(UpdateError::Busy(waited)) => format!(
             "{failed}: another process kept the pool for the {} seconds this command waited, so {nothing}. Run it again, or let it wait longer with --wait",
@@ -1197,6 +1208,7 @@ fn record_reads(pool: &PoolAt, mut os: NucleOS) {
     let why = match recorded {
         Ok(_) => return,
         Err(UpdateError::Busy(_)) => "another process is changing it".to_string(),
+        Err(UpdateError::NotEncrypted) => "it is not encrypted any more".to_string(),
         Err(UpdateError::Open(e) | UpdateError::Refused(e) | UpdateError::NotSaved(e)) => e,
         Err(UpdateError::Changed(name)) => format!("another process changed '{name}'"),
     };
@@ -1598,32 +1610,20 @@ fn cmd_audit(tail: Option<usize>, pool_dir: &std::path::Path, json: bool) {
 }
 
 fn cmd_confirm_users(add: Option<String>, remove: Option<String>, pool_dir: &std::path::Path, json: bool) {
-    let mut policy = match nucle_vfs::confirm_policy::load(pool_dir) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("Failed to read pool config at '{}': {}", pool_dir.display(), e);
-            std::process::exit(1);
-        }
+    let policy = if add.is_some() || remove.is_some() {
+        nucle_vfs::confirm_policy::change(pool_dir, |policy| {
+            if let Some(user) = add.filter(|user| !policy.allowed_users.contains(user)) {
+                policy.allowed_users.push(user);
+            }
+            policy.allowed_users.retain(|user| Some(user) != remove.as_ref());
+        })
+    } else {
+        nucle_vfs::confirm_policy::load(pool_dir)
     };
-
-    let mut changed = false;
-    if let Some(user) = add {
-        if !policy.allowed_users.contains(&user) {
-            policy.allowed_users.push(user);
-        }
-        changed = true;
-    }
-    if let Some(user) = remove {
-        policy.allowed_users.retain(|u| u != &user);
-        changed = true;
-    }
-
-    if changed {
-        if let Err(e) = nucle_vfs::confirm_policy::save(pool_dir, &policy) {
-            eprintln!("Failed to save pool config to '{}': {}", pool_dir.display(), e);
-            std::process::exit(1);
-        }
-    }
+    let policy = policy.unwrap_or_else(|e| {
+        eprintln!("Failed to read or change the pool config at '{}': {e}", pool_dir.display());
+        std::process::exit(1);
+    });
 
     if json {
         println!("{}", serde_json::to_string_pretty(&policy).unwrap());
@@ -1649,7 +1649,7 @@ fn cmd_encrypt_pool(pool: &PoolAt, finish: bool, json: bool) {
             std::process::exit(1);
         })
     } else {
-        change_pool(&PoolAt { passphrase: None, ..*pool }, "Failed to encrypt pool", "it was not encrypted", |os| {
+        change_pool(&PoolAt { passphrase: None, only_encrypted: false, ..*pool }, "Failed to encrypt pool", "it was not encrypted", |os| {
             os.enable_encryption(pool.dir, passphrase)?;
             Ok(os.catalog.len())
         })
@@ -1741,7 +1741,9 @@ fn metrics_response(
                 Some(p) => nucle_vfs::syscall::NucleOS::open_encrypted(pool_dir, 100, p),
                 None => nucle_vfs::syscall::NucleOS::open(pool_dir, 100),
             };
-            match opened.and_then(|os| nucle_vfs::metrics::collect(&os, pool_dir)) {
+            let by_flag = KEY_BY_FLAG.load(std::sync::atomic::Ordering::Relaxed);
+            let meant = |os: NucleOS| if by_flag && !os.is_encrypted() { Err(not_encrypted(pool_dir).err().unwrap_or_default()) } else { Ok(os) };
+            match opened.and_then(meant).and_then(|os| nucle_vfs::metrics::collect(&os, pool_dir)) {
                 Ok(m) => {
                     let header = tiny_http::Header::from_bytes(
                         &b"Content-Type"[..],

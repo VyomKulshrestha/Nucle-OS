@@ -71,6 +71,18 @@ pub fn save(pool_dir: &Path, policy: &ConfirmPolicy) -> Result<(), String> {
         .map_err(|e| format!("failed to write pool config to '{}': {}", path.display(), e))
 }
 
+/// Reads the policy, changes it and writes it, with no other process able to
+/// change it, or the pool, in between.
+pub fn change(pool_dir: &Path, change: impl FnOnce(&mut ConfirmPolicy)) -> Result<ConfirmPolicy, String> {
+    std::fs::create_dir_all(pool_dir).map_err(|e| format!("failed to create pool directory '{}': {}", pool_dir.display(), e))?;
+    nucle_durable::locked(&pool_dir.join(crate::syscall::LOCK_FILE_NAME), || {
+        let mut policy = load(pool_dir)?;
+        change(&mut policy);
+        save(pool_dir, &policy)?;
+        Ok(policy)
+    })
+}
+
 /// True if `user` may pass `--confirm` under `policy` — an empty
 /// allowlist allows everyone (today's default, unconfigured behavior);
 /// a non-empty one requires an exact match.

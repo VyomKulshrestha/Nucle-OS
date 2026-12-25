@@ -174,3 +174,102 @@ fn a_change_that_waited_too_long_says_nothing_was_done() {
     assert!(std::fs::read(pool.join("state.json")).unwrap() == before);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const KEY: &str = "open sesame";
+
+/// The files of a pool with their bytes, but for the lock and the log, which say
+/// what was tried.
+fn files_of(pool: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let entries = std::fs::read_dir(pool).unwrap().map(|entry| entry.unwrap().path());
+    let names = entries.map(|path| (path.file_name().unwrap().to_string_lossy().into_owned(), path));
+    names.filter(|(name, _)| ![".lock", "audit.log"].contains(&name.as_str())).map(|(name, path)| (name, std::fs::read(path).unwrap())).collect()
+}
+
+/// Runs a command that has to wait for the pool, and makes the pool what another
+/// one is before it gets its turn.
+fn while_it_waits(pool: &Path, becomes: &Path, command: &mut Command) -> (bool, String) {
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(pool.join(".lock")).unwrap();
+    lock.lock().unwrap();
+    let mut waiting = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    // Long enough to look at the pool and find the lock taken.
+    std::thread::sleep(std::time::Duration::from_millis(1_500));
+    assert!(waiting.try_wait().unwrap().is_none(), "it did not wait");
+    files_of(pool).keys().for_each(|name| std::fs::remove_file(pool.join(name)).unwrap());
+    files_of(becomes).iter().for_each(|(name, bytes)| std::fs::write(pool.join(name), bytes).unwrap());
+    drop(lock);
+    finished(waiting)
+}
+
+/// `store` looked whether the pool is encrypted, waited while `decrypt-pool` had
+/// it, and then wrote the file in plain text and said that it was stored, in
+/// spite of `--pool-key`. What a command goes by is what it finds when it has the
+/// pool.
+#[test]
+fn a_pool_that_is_decrypted_or_encrypted_meanwhile_is_not_what_was_meant() {
+    let (plain, files, dir) = twelve("meanwhile");
+    assert!(finished(nucle(&plain, &["store", &files[0]])).0);
+    let (pool, encrypted) = (dir.join("changing"), dir.join("encrypted"));
+    for to in [&pool, &encrypted] {
+        std::fs::create_dir_all(to).unwrap();
+        files_of(&plain).iter().for_each(|(name, bytes)| std::fs::write(to.join(name), bytes).unwrap());
+    }
+    assert!(finished(nucle(&encrypted, &["--pool-key", KEY, "encrypt-pool"])).0);
+    std::fs::write(dir.join("p.nsl"), format!("pool c: DnaPool {{ codec: Hedges, redundancy: 3x, profile: Twist }}\nstore {:?} into c\n", files[2])).unwrap();
+    let program = dir.join("p.nsl");
+    let become_pool = |from: &Path| {
+        files_of(&pool).keys().for_each(|name| std::fs::remove_file(pool.join(name)).unwrap());
+        files_of(from).iter().for_each(|(name, bytes)| std::fs::write(pool.join(name), bytes).unwrap());
+    };
+    let command = |key: &[&str], args: &[&str]| {
+        let mut command = Command::new(nucle_cli_bin());
+        command.current_dir(&dir).arg("--pool-dir").arg(&pool).args(key).args(args);
+        command
+    };
+    let changes: &[&[&str]] = &[
+        &["store", &files[1]], &["rename", "00.txt", "b.txt"], &["delete", "00.txt", "--confirm"], &["migrate", "00.txt", "--codec", "hedges"], &["capacity", "100000"],
+        &["agent", "store", &files[1]], &["run", program.to_str().unwrap()],
+    ];
+    for args in changes {
+        become_pool(&encrypted);
+        let (ok, said) = while_it_waits(&pool, &plain, &mut command(&["--pool-key", KEY], args));
+        assert!(!ok && said.contains("not encrypted") && said.contains("--pool-key") && !said.contains('✓'), "{args:?}: {said}");
+        assert!(files_of(&pool) == files_of(&plain), "{args:?} changed the pool: {said}");
+
+        become_pool(&plain);
+        let (ok, said) = while_it_waits(&pool, &encrypted, &mut command(&[], args));
+        assert!(!ok && said.contains("is encrypted") && !said.contains('✓'), "{args:?}: {said}");
+        assert!(files_of(&pool) == files_of(&encrypted), "{args:?} changed the pool: {said}");
+    }
+    // The variable is no more than a warning, about what the pool is now.
+    become_pool(&encrypted);
+    let (ok, said) = while_it_waits(&pool, &plain, command(&[], &["store", &files[1]]).env("NUCLEOS_POOL_PASSPHRASE", KEY));
+    assert!(ok && said.contains("Warning") && said.contains("not encrypted"), "{said}");
+    become_pool(&plain);
+    let (ok, said) = while_it_waits(&pool, &encrypted, command(&[], &["store", &files[1]]).env("NUCLEOS_POOL_PASSPHRASE", KEY));
+    assert!(ok && !said.contains("not encrypted"), "{said}");
+    assert!(!files_of(&pool)["state.json"].windows(6).any(|bytes| bytes == b"01.txt"));
+    // Both ways to change what the pool is.
+    become_pool(&encrypted);
+    let (ok, said) = while_it_waits(&pool, &plain, &mut command(&["--pool-key", KEY], &["decrypt-pool"]));
+    assert!(!ok && said.contains("not encrypted") && files_of(&pool) == files_of(&plain), "{said}");
+    become_pool(&plain);
+    let (ok, said) = while_it_waits(&pool, &encrypted, &mut command(&["--pool-key", "another"], &["encrypt-pool"]));
+    assert!(!ok && said.contains("encrypted") && files_of(&pool) == files_of(&encrypted), "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The list of who may confirm is read, changed and written, and of several at a
+/// time only the last was kept.
+#[test]
+fn users_added_at_the_same_time_are_all_on_the_list() {
+    let (pool, _, dir) = twelve("users");
+    let users: Vec<String> = (0..10).map(|i| format!("user{i}")).collect();
+    let running: Vec<_> = users.iter().map(|user| nucle(&pool, &["confirm-users", "--add", user])).collect();
+    for child in running {
+        let (ok, said) = finished(child);
+        assert!(ok, "{said}");
+    }
+    let (_, listed) = finished(nucle(&pool, &["confirm-users"]));
+    assert!(users.iter().all(|user| listed.contains(user)), "{listed}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

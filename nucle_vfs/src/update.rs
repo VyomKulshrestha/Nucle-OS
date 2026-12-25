@@ -10,7 +10,12 @@
 //! in the meantime is refused, whatever the change is. A `delete` would
 //! otherwise remove a version nobody has seen, and a store would put one on
 //! top of it. Changes to other files are no obstacle.
+//!
+//! For the same reason whatever a command goes by is looked at when it has the
+//! pool, and not only before. A pool can be decrypted or encrypted while a
+//! command waits (see [`PoolAt::only_encrypted`]).
 
+use crate::crypto::{is_encrypted, key_is_gone};
 use crate::syscall::{ids_on_disk, NucleOS, LOCK_FILE_NAME};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -22,6 +27,9 @@ pub struct PoolAt<'a> {
     pub dir: &'a Path,
     /// For an encrypted pool; not used for one that is not.
     pub passphrase: Option<&'a str>,
+    /// Refuse a pool that is not encrypted, or not any more when its turn
+    /// comes: what is stored would go to the disk in plain text.
+    pub only_encrypted: bool,
     /// Files to generate primers for (see [`NucleOS::open`]).
     pub max_files: usize,
     /// How long to wait for other processes that are changing the pool.
@@ -36,6 +44,8 @@ pub struct Updated<T> {
     pub recovery_notice: Option<String>,
     /// See [`NucleOS::may_hold_deleted`].
     pub may_hold_deleted: Vec<std::path::PathBuf>,
+    /// Whether the pool was encrypted before the change.
+    pub encrypted: bool,
 }
 
 /// Why nothing was changed.
@@ -43,6 +53,8 @@ pub struct Updated<T> {
 pub enum UpdateError {
     /// The pool could not be opened.
     Open(String),
+    /// It is not encrypted, and [`PoolAt::only_encrypted`] was asked for.
+    NotEncrypted,
     /// The change itself failed.
     Refused(String),
     /// Another process had the pool all the time this one waited.
@@ -62,6 +74,7 @@ pub fn update<T>(at: PoolAt, change: impl FnOnce(&mut NucleOS) -> Result<T, Stri
 /// The same for a change that may turn out to be none, which it says itself:
 /// then nothing is saved, and the pool's files stay what they are.
 pub fn update_if<T>(at: PoolAt, change: impl FnOnce(&mut NucleOS) -> Result<(T, bool), String>) -> Result<Updated<T>, UpdateError> {
+    at.check()?;
     std::fs::create_dir_all(at.dir).map_err(|e| UpdateError::Open(format!("failed to create pool directory '{}': {e}", at.dir.display())))?;
     let lock = at.dir.join(LOCK_FILE_NAME);
     let mut change = Some(change);
@@ -77,16 +90,25 @@ pub fn update_if<T>(at: PoolAt, change: impl FnOnce(&mut NucleOS) -> Result<(T, 
     turn(at.wait, Some(&seen))?.unwrap_or(Err(UpdateError::Busy(at.wait)))
 }
 
+impl PoolAt<'_> {
+    /// A key that is gone is for opening the pool to complain about.
+    fn check(&self) -> Result<(), UpdateError> {
+        let fits = !self.only_encrypted || is_encrypted(self.dir) || key_is_gone(self.dir).is_some();
+        fits.then_some(()).ok_or(UpdateError::NotEncrypted)
+    }
+}
+
 fn apply<T>(at: PoolAt, seen: Option<&BTreeMap<String, Vec<String>>>, change: impl FnOnce(&mut NucleOS) -> Result<(T, bool), String>) -> Result<Updated<T>, UpdateError> {
+    at.check()?;
     let mut os = NucleOS::open_as(at.dir, at.max_files, at.passphrase, true).map_err(UpdateError::Open)?;
     let recovery_notice = os.recovery_notice().map(str::to_string);
-    let before = os.catalog.ids();
+    let (before, encrypted) = (os.catalog.ids(), os.is_encrypted());
     let (value, changed) = change(&mut os).map_err(|e| {
         os.give_up(&format!("the command failed: {e}"));
         UpdateError::Refused(e)
     })?;
     if !changed {
-        return Ok(Updated { value, recovery_notice, may_hold_deleted: Vec::new() });
+        return Ok(Updated { value, recovery_notice, may_hold_deleted: Vec::new(), encrypted });
     }
     if let Some(seen) = seen {
         let after = os.catalog.ids();
@@ -97,5 +119,5 @@ fn apply<T>(at: PoolAt, seen: Option<&BTreeMap<String, Vec<String>>>, change: im
         }
     }
     os.persist(at.dir).map_err(UpdateError::NotSaved)?;
-    Ok(Updated { value, recovery_notice, may_hold_deleted: os.may_hold_deleted().to_vec() })
+    Ok(Updated { value, recovery_notice, may_hold_deleted: os.may_hold_deleted().to_vec(), encrypted })
 }

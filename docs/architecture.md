@@ -2448,6 +2448,8 @@ A command waits 60 seconds for the lock, or `--wait SECONDS`, and then says that
 
 A command that had to wait may find a pool other than the one it was given for. It looks at the pool when it finds the lock taken, and again when it gets it. If its change touches a name whose versions are not the same both times, it is refused, says which file another process changed, and does nothing. So a `delete --confirm` does not remove a version stored while it waited, and a store does not put its version on top of one nobody has seen, not even when the name was free. Of several parallel stores of one name, one is kept and the others are refused. Changes to other files are no obstacle. What the user last saw in `nucle list` is not known, so a file changed before the command was given is changed like any other.
 
+What a command goes by is looked at again when it has the lock. A pool can be decrypted, encrypted or replaced while a command waits: with `--pool-key` it is refused then if it is not encrypted any more, and without a key if it is encrypted by now, and nothing is written. The list of who may confirm (`config.json`) is changed under the same lock.
+
 `nucle --pool-dir DIR run program.nsl` is one such change: the program runs on the pool that `update` opened (`nucle_lang::load_source_file`), and its error leaves the pool unsaved, so a run is in the pool as a whole or not at all. Without `--pool-dir` a program runs on `NucleOS::new`, as it always has, and the command says that its files are gone.
 
 A read does not take the lock. If it found out something about the file that the pool does not have yet, it records that afterwards, waiting at most 5 seconds; when it cannot, it says so and the read still counts.

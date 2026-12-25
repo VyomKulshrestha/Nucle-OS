@@ -20,7 +20,7 @@ fn pool(name: &str, files: &[&str]) -> PathBuf {
 }
 
 fn at(dir: &Path) -> PoolAt<'_> {
-    PoolAt { dir, passphrase: None, max_files: 10, wait: Duration::from_secs(20) }
+    PoolAt { dir, passphrase: None, only_encrypted: false, max_files: 10, wait: Duration::from_secs(20) }
 }
 
 type Change = Box<dyn Fn(&Path) -> Result<(), UpdateError> + Send + Sync>;
