@@ -72,14 +72,14 @@ program, is logged below and recorded by running the test with
 - **25 December 2026, NucleOS v0.1.99:** Fountain files from few reads.
   - **Run-time fix:** Fountain files come back from fewer reads. Where reads
     are few, dozens of droplets are read once and wrong, and any of them
-    spoils the file. They are told by the others now, a portion at a time, in
-    files up to 170 KB; it was up to 43 KB and some 120 wrong droplets. From 5
-    simulated Illumina reads per strand 40 of 40 files of 10 KB came back and
-    10 of 10 of 100 KB, where it was 14 and none. From 10 nanopore reads it
-    was 32 of 40 of 1 KB and 9 of 40 of 10 KB, where it was 21 and none. Files
-    of 50 KB still do not come back from those.
-  - It takes longer to say that a Fountain file cannot be read: 4 seconds
-    where it was 1 for 3 KB, 36 where it was 28 for 60 KB, and more than a
+    spoils the file. They are told by the others now, a portion at a time,
+    in files up to 170 KB; it was up to 43 KB and some 120 wrong droplets.
+    From 5 simulated Illumina reads per strand 40 of 40 files of 10 KB came
+    back and 10 of 10 of 100 KB, where it was 14 and none. From 10 nanopore
+    reads it was 167 of 200 of 1 KB and 27 of 100 of 10 KB, where it was 112
+    and 1. Files of 50 KB still do not come back from those.
+  - It takes longer to say that a Fountain file cannot be read: 10 seconds
+    where it was 1 for 3 KB, 11 where it was 8 for 20 KB, and more than a
     minute for 170 KB with thousands of droplets of another file among its
     own.
   - The note on a loop over the files of a pool, in a plan, an export or an
