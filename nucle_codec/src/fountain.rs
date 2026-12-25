@@ -35,7 +35,7 @@
 
 use crate::base::{DnaCodec, DnaError, DnaStrand, Nucleotide, StrandCollection};
 use crate::constraints::{ConstraintConfig, ConstraintValidator};
-use crate::droplet_rank::{surely_survive_two_losses, wrong_droplets, DropletSet, Equation};
+use crate::droplet_rank::{first_enough, surely_survive_two_losses, wrong_droplets, DropletSet, Equation};
 use crate::parallel::parallel_map;
 use crate::stable_rng::StableRng;
 use serde::{Serialize, Deserialize};
@@ -514,7 +514,7 @@ impl FountainCodec {
 
     /// Droplets that are checked against each other when a file is read. The
     /// checks of more would take longer than reading the file does.
-    const CHECKED_DROPLETS: usize = 4_096;
+    const CHECKED_DROPLETS: usize = 16_384;
 
     /// With this many droplets to spare, or fewer, checking them takes no
     /// longer than decoding.
@@ -707,7 +707,8 @@ impl FountainCodec {
     /// other droplet leaves more of them with only one. The droplet with
     /// the lowest number goes first. When none is left, elimination solves
     /// what peeling has not, which is a small part of a large file.
-    fn solve(droplets: &[Droplet], num_segments: usize, segment_size: usize) -> Result<Vec<Vec<u8>>, DnaError> {
+    fn solve<D: std::borrow::Borrow<Droplet>>(droplets: &[D], num_segments: usize, segment_size: usize) -> Result<Vec<Vec<u8>>, DnaError> {
+        let droplets: Vec<&Droplet> = droplets.iter().map(std::borrow::Borrow::borrow).collect();
         let mut sums: Vec<Vec<u8>> = droplets.iter().map(|d| d.data[..segment_size].to_vec()).collect();
         let mut unknown: Vec<usize> = droplets.iter().map(|d| d.segments.count()).collect();
         // Droplets of many segments are asked, one by one: a list of all that
@@ -777,28 +778,64 @@ impl FountainCodec {
     ) -> Result<Vec<u8>, DnaError> {
         let droplet = |strand: &DnaStrand| Self::strand_to_droplet(strand, num_segments, segment_size, legacy_raw);
         // A small file is decoded in less time than it takes to start threads.
-        let mut droplets = match strands.strand_count() {
+        let droplets = match strands.strand_count() {
             0..4_096 => strands.strands.iter().map(droplet).collect::<Result<Vec<_>, _>>()?,
             _ => parallel_map(&strands.strands, droplet).into_iter().collect::<Result<_, _>>()?,
         };
-        let mut segments = Self::solve(&droplets, num_segments, segment_size)?;
-        if tell_wrong_ones && droplets.len() <= Self::CHECKED_DROPLETS {
-            // Those that look wrong go to the end, and are used only if the
-            // others are not enough.
-            let mut trusted = droplets.len();
-            while !Self::all_agree(&droplets[..trusted], &segments) {
-                let wrong = wrong_droplets(&droplets[..trusted].iter().map(|d| (&d.segments, &d.data[..])).collect::<Vec<_>>(), num_segments);
-                if wrong.is_empty() {
-                    break;
-                }
-                trusted -= wrong.len();
-                for i in wrong.into_iter().rev() {
-                    let droplet = droplets.remove(i);
-                    droplets.push(droplet);
-                }
-                segments = Self::solve(&droplets[..trusted], num_segments, segment_size).or_else(|_| Self::solve(&droplets, num_segments, segment_size))?;
-            }
+        let segments = if tell_wrong_ones && droplets.len() <= Self::CHECKED_DROPLETS {
+            let order: Vec<usize> = (0..droplets.len()).collect();
+            Self::solve_checked(&droplets, &order, num_segments, segment_size).0?
+        } else {
+            Self::solve(&droplets, num_segments, segment_size)?
+        };
+        Self::file_of(segments)
+    }
+
+    /// The segments from droplets that are in this order, the likeliest to be
+    /// right first, without those that look wrong as far as the others are
+    /// enough. Also those that may be wrong in place of one of them.
+    fn solve_checked(droplets: &[Droplet], order: &[usize], num_segments: usize, segment_size: usize) -> (Result<Vec<Vec<u8>>, DnaError>, Vec<usize>) {
+        let told = wrong_droplets(&order.iter().map(|&i| (&droplets[i].segments, &droplets[i].data[..segment_size])).collect::<Vec<_>>(), num_segments);
+        let mut looks_wrong = vec![false; order.len()];
+        told.wrong.iter().for_each(|&at| looks_wrong[at] = true);
+        let (last, first): (Vec<usize>, Vec<usize>) = (0..order.len()).partition(|&at| looks_wrong[at]);
+        let order_then: Vec<&Droplet> = first.into_iter().chain(last).map(|at| &droplets[order[at]]).collect();
+        // More can be wrong than are told, and those are rather the last ones.
+        let enough = first_enough(&order_then.iter().map(|d| &d.segments).collect::<Vec<_>>(), num_segments);
+        let used: Vec<&Droplet> = enough.into_iter().map(|at| order_then[at]).collect();
+        (Self::solve(&used, num_segments, segment_size), told.or_these.into_iter().map(|at| order[at]).collect())
+    }
+
+    /// The file that `is_right` takes, from droplets of which some are wrong,
+    /// the likeliest to be right first.
+    ///
+    /// The droplets tell most of the wrong ones ([`wrong_droplets`]). Where they
+    /// say no more than that one of a few is wrong, the least likely to be right
+    /// is left out, and if that gives another file, each of the others in its
+    /// place, and then every two of them.
+    fn decode_told_apart(&self, strands: &StrandCollection, segment_size: usize, many: bool, is_right: &dyn Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
+        // Files tried, and fewer where one takes long: words added up.
+        let (most_tries, most_work) = if many { (4, 1 << 24) } else { (300, 1 << 28) };
+        let (count, num_segments) = (strands.strand_count(), self.segment_count(strands.original_size));
+        if count < num_segments || count > Self::CHECKED_DROPLETS {
+            return None;
         }
+        let droplets = strands.strands.iter().map(|strand| Self::strand_to_droplet(strand, num_segments, segment_size, false)).collect::<Result<Vec<_>, _>>().ok()?;
+        let without = |left_out: &[usize]| {
+            let order: Vec<usize> = (0..count).filter(|i| !left_out.contains(i)).chain(left_out.iter().copied()).collect();
+            let (segments, or_these) = Self::solve_checked(&droplets, &order, num_segments, segment_size);
+            let file = segments.and_then(Self::file_of).and_then(|file| Self::of_size(file, strands.original_size));
+            (file.ok().filter(|file| is_right(file)), or_these)
+        };
+        let (file, or_these) = without(&[]);
+        let tries = most_tries.min(most_work / (count * num_segments * (count + num_segments) / 128).max(1));
+        let each = or_these.iter().map(|&one| vec![one]);
+        let every_two = (1..or_these.len()).flat_map(|b| (0..b).map(move |a| (a, b))).map(|(a, b)| vec![or_these[b], or_these[a]]);
+        file.or_else(|| each.chain(every_two).take(tries).find_map(|left_out| without(&left_out).0))
+    }
+
+    /// The file that the segments hold after its length.
+    fn file_of(segments: Vec<Vec<u8>>) -> Result<Vec<u8>, DnaError> {
         let all_data: Vec<u8> = segments.into_iter().flatten().collect();
         if all_data.len() < 4 {
             return Err(DnaError::DecodingError("decoded data has no length header".into()));
@@ -1125,7 +1162,8 @@ impl DnaCodec for FountainCodec {
         let segment_size = self.segment_size_of(strands.strands.first()?).ok()?;
         let decoded = |tell_wrong_ones| self.decode_sized(strands, segment_size, tell_wrong_ones).ok().filter(|file| is_right(file));
         let to_spare = strands.strand_count().saturating_sub(self.segment_count(strands.original_size));
-        decoded(false).or_else(|| if many && to_spare > Self::FEW_TO_SPARE { None } else { decoded(true) })
+        let told_apart = || self.decode_told_apart(strands, segment_size, many, is_right).or_else(|| decoded(true));
+        decoded(false).or_else(|| if many && to_spare > Self::FEW_TO_SPARE { None } else { told_apart() })
     }
 
     /// Every droplet is an 8-byte seed and one segment, 4 bases to a byte.
@@ -1363,13 +1401,41 @@ mod tests {
         }
     }
 
+    /// The errors of a droplet have 128 bits, so no more wrong ones than that
+    /// can be told at once. They can a portion at a time, if the first droplets
+    /// are the likeliest to be right: a file of 20 KB with 160 of them, a
+    /// quarter wrong in one base, where two are often wrong in the same.
+    #[test]
+    fn more_wrong_droplets_than_a_droplet_has_bits_are_told() {
+        let codec = FountainCodec::new(FountainConfig::default());
+        let mut rng = StableRng::seed_from_u64(32);
+        let data = random_bytes(20_000, 7);
+        let encoded = codec.encode_accepted(&data, 0, 2, |_| true).unwrap();
+        let count = encoded.strand_count();
+        let mut read = 0;
+        for _ in 0..10 {
+            let mut strands = encoded.clone();
+            for wrong in 0..160 {
+                // One in fifteen among the first two thirds.
+                let place = if wrong % 15 == 0 { rng.gen_range(0..2 * count / 3) } else { rng.gen_range(2 * count / 3..count) };
+                let mut bases = strands.strands[place].bases().to_vec();
+                let one = rng.gen_range(32..96);
+                let places = if wrong % 4 == 0 { one..one + 1 } else { 32..96 };
+                bases[places].iter_mut().for_each(|base| *base = Nucleotide::ALL[rng.gen_range(0..4)]);
+                strands.strands[place] = DnaStrand::new(bases);
+            }
+            read += usize::from(codec.decode_right(&strands, false, &|read| read == data).is_some());
+        }
+        assert!(read >= 9, "{read} of 10");
+    }
+
     /// Where most of the droplets a check is made of are wrong, the right ones
     /// look wrong. What the droplets give as they are is tried as well.
     #[test]
     fn a_file_is_read_although_its_right_droplets_look_wrong() {
         let codec = FountainCodec::new(FountainConfig::default());
         let mut rng = StableRng::seed_from_u64(8);
-        let (mut only_as_they_are, mut only_told_apart) = (0, 0);
+        let (mut read, mut only_as_they_are, mut only_told_apart) = ([0, 0], 0, 0);
         for case in 0..600 {
             let size = rng.gen_range(30..301);
             let (data, other) = (random_bytes(size, case), random_bytes(size, case + 1_000));
@@ -1388,13 +1454,17 @@ mod tests {
             let is_right = |tell_wrong_ones| codec.decode_sized(&strands, 16, tell_wrong_ones).is_ok_and(|read| read == data);
             let (as_they_are, told_apart) = (is_right(false), is_right(true));
             for many in [false, true] {
-                assert_eq!(codec.decode_right(&strands, many, &|read| read == data).is_some(), as_they_are || told_apart, "case {case}: {size} bytes");
+                let found = codec.decode_right(&strands, many, &|read| read == data).is_some();
+                assert!(found || !(as_they_are || told_apart), "case {case}: {size} bytes");
+                read[usize::from(many)] += usize::from(found);
             }
             only_as_they_are += usize::from(as_they_are && !told_apart);
             only_told_apart += usize::from(told_apart && !as_they_are);
         }
-        println!("{only_as_they_are} files are read only from the droplets as they are, {only_told_apart} only without those that look wrong");
-        assert!(only_as_they_are > 0 && only_told_apart > 0, "{only_as_they_are} and {only_told_apart} say little");
+        // Where half of them are wrong, the wrong ones can be the majority and
+        // agree. The files that were read before are.
+        println!("{read:?} files are read, {only_as_they_are} only from the droplets as they are, {only_told_apart} only without those that look wrong");
+        assert!(read[0] >= 263 && read[1] >= 263 && only_told_apart > 0, "{read:?} read, {only_told_apart} say little");
     }
 
     /// Looking at the bases before a strand early leaves out only droplets

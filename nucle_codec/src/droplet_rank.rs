@@ -232,7 +232,7 @@ fn ones(bits: &[u64]) -> impl Iterator<Item = usize> + '_ {
 }
 
 /// The droplets that are wrong, as far as the others show it: `droplets` are
-/// each the sum of some segments, and which.
+/// each the sum of some segments, and which, the likeliest to be right first.
 ///
 /// More droplets than a file needs can be checked against each other. A set of
 /// them in which every segment cancels has to sum to zero: that is a check, and
@@ -244,74 +244,317 @@ fn ones(bits: &[u64]) -> impl Iterator<Item = usize> + '_ {
 /// droplet is one only by chance, one in 2 for each check that is not needed to
 /// tell the wrong ones apart.
 ///
+/// A droplet has 128 bits, and a file can have more wrong ones than that. But
+/// the first checks are made of the first droplets only, of which few are
+/// wrong. So the wrong ones are told a portion at a time: once some are, the
+/// checks are added up so that they are in none, and what is left speaks of the
+/// others.
+///
 /// None are named if there are too few checks for that. If the errors of some
 /// make up that of another, only some can be, and the rest then show without
-/// them. Where a segment is held by two droplets and no more, one that is wrong
-/// makes the other look wrong as well.
-pub(crate) fn wrong_droplets(droplets: &[(&Equation, &[u8])], segment_count: usize) -> Vec<usize> {
-    const CHECKS_TO_SPARE: usize = 8;
-    /// The droplets summed, the segments left and the sum of the bytes.
-    type Sum = (Vec<u64>, Vec<u64>, Vec<u8>);
-    fn add<T: Copy + std::ops::BitXorAssign>(a: &mut [T], b: &[T]) {
-        a.iter_mut().zip(b).for_each(|(a, b)| *a ^= *b);
+/// them. Where a segment is held by two droplets and no more, all that can be
+/// told is that one of them is wrong, and the less likely to be right is named.
+pub(crate) fn wrong_droplets(droplets: &[(&Equation, &[u8])], segment_count: usize) -> Told {
+    /// Wrong droplets to look for at once. More of them come with more checks
+    /// that tell them from right ones, and fewer are less often alike.
+    const PORTIONS: [usize; 4] = [120, 80, 48, 24];
+
+    let mut checks = checks_of(droplets, segment_count);
+    let mut all = Told::default();
+    loop {
+        // As many as the sums of the first checks have rank.
+        let ranks = ranks_of_first(&checks);
+        if ranks.last().is_none_or(|&rank| rank == 0) {
+            return all;
+        }
+        let mut first = PORTIONS.map(|most| ranks.partition_point(|&rank| rank <= most)).to_vec();
+        first.dedup();
+        let told = [Look::Groups, Look::Alike(2), Look::Alike(3), Look::All].iter().find_map(|&look| {
+            first.iter().find_map(|&first| {
+                let rank = *ranks[..first].last()?;
+                let told = told_by(&checks[..first], rank, droplets.len(), look);
+                Some(told).filter(|told| !told.wrong.is_empty())
+            })
+        });
+        let Some(told) = told else { return all };
+        for &droplet in &told.wrong {
+            // The first check it is in is given up for the others.
+            let Some(at) = checks.iter().position(|check| check.holds(droplet)) else { continue };
+            let given_up = checks.remove(at);
+            checks[at..].iter_mut().filter(|check| check.holds(droplet)).for_each(|check| check.add(&given_up));
+        }
+        all.wrong.extend(told.wrong);
+        all.or_these.extend(told.or_these);
     }
-    fn first(bits: &[u64]) -> Option<usize> {
-        ones(bits).next()
+}
+
+/// What the droplets say about each other.
+#[derive(Default)]
+pub(crate) struct Told {
+    /// The likeliest way that some are wrong.
+    pub wrong: Vec<usize>,
+    /// Those that may be in place of one of them.
+    pub or_these: Vec<usize>,
+}
+
+/// Droplets in which every segment cancels.
+struct Check {
+    made_of: Vec<u64>,
+    sum: Vec<u64>,
+}
+
+impl Check {
+    fn holds(&self, droplet: usize) -> bool {
+        self.made_of[droplet / 64] >> (droplet % 64) & 1 == 1
     }
 
-    let mut leading: Vec<Option<Sum>> = vec![None; segment_count];
-    let mut checks: Vec<(Vec<u64>, Vec<u8>)> = Vec::new();
-    for (i, (equation, data)) in droplets.iter().enumerate() {
+    fn add(&mut self, other: &Self) {
+        add(&mut self.made_of, &other.made_of);
+        add(&mut self.sum, &other.sum);
+    }
+}
+
+fn add(a: &mut [u64], b: &[u64]) {
+    a.iter_mut().zip(b).for_each(|(a, b)| *a ^= *b);
+}
+
+/// Every check there is, each of droplets up to one that is in no check before.
+fn checks_of(droplets: &[(&Equation, &[u8])], segment_count: usize) -> Vec<Check> {
+    let segment_words = segment_count.div_ceil(64);
+    let sum_words = droplets.first().map_or(0, |(_, bytes)| bytes.len().div_ceil(8));
+    let mut leading: Vec<Option<Vec<u64>>> = vec![None; segment_count];
+    let mut checks = Vec::new();
+    for (i, (equation, bytes)) in droplets.iter().enumerate() {
+        // The segments left, the sum of the bytes, and the droplets summed: of
+        // those there are none after this one.
+        let mut row = vec![0u64; segment_words + sum_words + i / 64 + 1];
+        equation.for_each(|segment| row[segment / 64] ^= 1 << (segment % 64));
+        for (word, bytes) in row[segment_words..].iter_mut().zip(bytes.chunks(8)) {
+            bytes.iter().enumerate().for_each(|(at, &byte)| *word |= u64::from(byte) << (8 * at));
+        }
+        row[segment_words + sum_words + i / 64] |= 1 << (i % 64);
+        let mut word = 0;
+        while word < segment_words {
+            if row[word] == 0 {
+                word += 1;
+                continue;
+            }
+            let first = word * 64 + row[word].trailing_zeros() as usize;
+            match &leading[first] {
+                Some(other) => add(&mut row[word..], &other[word..]),
+                None => {
+                    leading[first] = Some(std::mem::take(&mut row));
+                    break;
+                }
+            }
+        }
+        if !row.is_empty() {
+            let mut made_of = row[segment_words + sum_words..].to_vec();
+            made_of.resize(droplets.len().div_ceil(64), 0);
+            checks.push(Check { made_of, sum: row[segment_words..segment_words + sum_words].to_vec() });
+        }
+    }
+    checks
+}
+
+/// For the first check, the first two and so on, the rank of their sums.
+fn ranks_of_first(checks: &[Check]) -> Vec<usize> {
+    let mut leading: Vec<Option<Vec<u64>>> = vec![None; checks.first().map_or(0, |check| 64 * check.sum.len())];
+    let mut rank = 0;
+    let after = |check: &Check| {
+        if let Some((first, sum)) = reduced(&leading, check.sum.clone()) {
+            leading[first] = Some(sum);
+            rank += 1;
+        }
+        rank
+    };
+    checks.iter().map(after).collect()
+}
+
+/// What is left of these bits without the rows that start where they do, and
+/// where that starts, or `None` if they are a sum of rows.
+fn reduced(leading: &[Option<Vec<u64>>], mut bits: Vec<u64>) -> Option<(usize, Vec<u64>)> {
+    let first = |bits: &[u64]| ones(bits).next();
+    while let Some(first) = first(&bits) {
+        let Some(other) = &leading[first] else { return Some((first, bits)) };
+        add(&mut bits, other);
+    }
+    None
+}
+
+/// What to look for in the sums.
+#[derive(Clone, Copy)]
+enum Look {
+    /// Droplets of which the sums say that they are wrong, or one of a few.
+    Groups,
+    /// So many that have an error in common. They do not show one by one, but
+    /// there is a bit that is wrong in these only.
+    Alike(usize),
+    /// The least likely that explain the sums, however many others would.
+    All,
+}
+
+/// The droplets of these checks that their sums, of this rank, show to be
+/// wrong.
+fn told_by(checks: &[Check], rank: usize, droplets: usize, look: Look) -> Told {
+    /// Droplets of a group, of which some are wrong. Also the rank up to which
+    /// three are looked for: there are a million pairs to go with each.
+    const FEW: usize = 8;
+    // Of all pairs there are far more than of droplets for one to fit by chance.
+    let to_spare = match look {
+        Look::Alike(many) => 8 + many * droplets.ilog2() as usize,
+        _ => 8,
+    };
+    let mut told = Told::default();
+    if rank == 0 || rank + to_spare > checks.len() || (matches!(look, Look::Alike(3)) && rank > FEW) {
+        return told;
+    }
+    let is_any = |list: &[u64]| list.iter().any(|&bits| bits != 0);
+    let columns = (0..64 * checks[0].sum.len()).map(|bit| {
+        let mut list = vec![0; checks.len().div_ceil(64)];
+        checks.iter().enumerate().filter(|(_, check)| check.sum[bit / 64] >> (bit % 64) & 1 == 1).for_each(|(at, _)| list[at / 64] |= 1 << (at % 64));
+        list
+    });
+    let mut in_checks: Vec<Vec<u64>> = vec![vec![0; checks.len().div_ceil(64)]; droplets];
+    for (at, check) in checks.iter().enumerate() {
+        ones(&check.made_of).for_each(|droplet| in_checks[droplet][at / 64] |= 1 << (at % 64));
+    }
+    if let Look::Alike(many) = look {
+        let mut columns: Vec<Vec<u64>> = columns.filter(|column| is_any(column)).collect();
+        columns.sort_unstable();
+        columns.dedup();
+        let lists = Lists::new(&in_checks);
+        told.wrong = columns.iter().filter_map(|column| if many == 2 { lists.two_for(column) } else { lists.three_for(column) }).flatten().collect();
+        told.wrong.sort_unstable();
+        told.wrong.dedup();
+        return told;
+    }
+    // What the columns span, each with its first check.
+    let mut span: Vec<Option<Vec<u64>>> = vec![None; checks.len()];
+    for column in columns {
+        if let Some((first, column)) = reduced(&span, column) {
+            span[first] = Some(column);
+        }
+    }
+    // Where few droplets hold a segment, all that the sums say can be that one
+    // of them is wrong. As many are as the rank is, so take the least likely to
+    // be right that explain the sums. If it was another, the next checks say so.
+    // After its list each row has a bit for each of those that it is made of.
+    let words = checks.len().div_ceil(64);
+    let mut explained: Vec<Option<Vec<u64>>> = vec![None; 64 * (words + rank.div_ceil(64))];
+    let mut group_of: Vec<usize> = Vec::new();
+    let mut or_these: Vec<(usize, usize)> = Vec::new();
+    for (droplet, mut list) in in_checks.into_iter().enumerate().rev().filter(|(_, list)| is_any(list)) {
+        if reduced(&span, list.clone()).is_some() {
+            continue;
+        }
+        list.resize(explained.len() / 64, 0);
+        let Some((first, mut list)) = reduced(&explained, list) else { continue };
+        if first < 64 * words {
+            let number = told.wrong.len();
+            list[words + number / 64] |= 1 << (number % 64);
+            explained[first] = Some(list);
+            told.wrong.push(droplet);
+            group_of.push(number);
+        } else {
+            // It may be in place of any of these, so they are one group.
+            let of: Vec<usize> = ones(&list[words..]).map(|number| group_of[number]).collect();
+            group_of.iter_mut().filter(|group| of.contains(group)).for_each(|group| *group = of[0]);
+            or_these.push((droplet, ones(&list[words..]).next().unwrap_or(0)));
+        }
+    }
+    let mut members = vec![0; group_of.len()];
+    group_of.iter().chain(or_these.iter().map(|&(_, number)| &group_of[number])).for_each(|&group| members[group] += 1);
+    let is_told = |number: usize| matches!(look, Look::All) || members[group_of[number]] <= FEW;
+    told.or_these = or_these.into_iter().filter(|&(_, number)| is_told(number)).map(|(droplet, _)| droplet).collect();
+    told.wrong = told.wrong.into_iter().enumerate().filter(|&(number, _)| is_told(number)).map(|(_, droplet)| droplet).collect();
+    told
+}
+
+/// Lists of checks, to look up which few add up to another.
+struct Lists<'a> {
+    /// A number for each list and the droplet whose it is, in order: of those
+    /// in the same checks, the least likely to be right.
+    keys: Vec<(u64, usize)>,
+    of: HashMap<u64, usize>,
+    /// A bit for each number that is there, at [`Self::place`]: 64 to 128 bits
+    /// for each droplet.
+    seen: Vec<u64>,
+    in_checks: &'a [Vec<u64>],
+}
+
+impl<'a> Lists<'a> {
+    fn new(in_checks: &'a [Vec<u64>]) -> Self {
+        let all = in_checks.iter().map(|list| Self::key(list)).enumerate().filter(|&(_, key)| key != 0);
+        let of: HashMap<u64, usize> = all.map(|(droplet, key)| (key, droplet)).collect();
+        let mut keys: Vec<(u64, usize)> = of.iter().map(|(&key, &droplet)| (key, droplet)).collect();
+        keys.sort_unstable_by_key(|&(_, droplet)| droplet);
+        let mut seen = vec![0; keys.len().next_power_of_two()];
+        for &(key, _) in &keys {
+            let place = Self::place(&seen, key);
+            seen[place / 64] |= 1 << (place % 64);
+        }
+        Self { keys, of, seen, in_checks }
+    }
+
+    /// A random number for each check, summed. So the key of a sum of lists is
+    /// the sum of their keys.
+    fn key(list: &[u64]) -> u64 {
+        ones(list).fold(0, |key, check| key ^ DropletSet::tag(check as u64))
+    }
+
+    fn place(seen: &[u64], key: u64) -> usize {
+        key as usize % (64 * seen.len())
+    }
+
+    /// The droplet after `after` with this key.
+    fn with_key(&self, key: u64, after: usize) -> Option<usize> {
+        let place = Self::place(&self.seen, key);
+        if self.seen[place / 64] >> (place % 64) & 1 == 0 {
+            return None;
+        }
+        self.of.get(&key).copied().filter(|&droplet| droplet > after)
+    }
+
+    fn add_up(&self, droplets: &[usize], list: &[u64]) -> bool {
+        let mut rest = list.to_vec();
+        droplets.iter().for_each(|&droplet| add(&mut rest, &self.in_checks[droplet]));
+        rest.iter().all(|&bits| bits == 0)
+    }
+
+    /// The two droplets that this list is the sum of, the least likely to be
+    /// right if there is a choice.
+    fn two_for(&self, list: &[u64]) -> Option<Vec<usize>> {
+        let whole = Self::key(list);
+        let two = |&(key, one): &(u64, usize)| Some(vec![one, self.with_key(whole ^ key, one)?]);
+        self.keys.iter().rev().filter_map(two).find(|two| self.add_up(two, list))
+    }
+
+    /// [`Self::two_for`] of three.
+    fn three_for(&self, list: &[u64]) -> Option<Vec<usize>> {
+        let whole = Self::key(list);
+        (0..self.keys.len()).rev().find_map(|at| {
+            let (first, one) = self.keys[at];
+            let three = |&(key, other): &(u64, usize)| Some(vec![one, other, self.with_key(whole ^ first ^ key, other)?]);
+            self.keys[at + 1..].iter().filter_map(three).find(|three| self.add_up(three, list))
+        })
+    }
+}
+
+/// The first droplets that are together enough for as many segments as all of
+/// them are.
+pub(crate) fn first_enough(droplets: &[&Equation], segment_count: usize) -> Vec<usize> {
+    let mut leading: Vec<Option<Vec<u64>>> = vec![None; segment_count];
+    let mut enough = Vec::new();
+    for (i, equation) in droplets.iter().enumerate() {
         let mut segments = vec![0; segment_count.div_ceil(64)];
         equation.for_each(|segment| segments[segment / 64] ^= 1 << (segment % 64));
-        let mut made_of = vec![0; droplets.len().div_ceil(64)];
-        made_of[i / 64] = 1 << (i % 64);
-        let mut bytes = data.to_vec();
-        loop {
-            let Some(first) = first(&segments) else {
-                checks.push((made_of, bytes));
-                break;
-            };
-            let Some((other_made_of, other_segments, other_bytes)) = &leading[first] else {
-                leading[first] = Some((made_of, segments, bytes));
-                break;
-            };
-            add(&mut made_of, other_made_of);
-            add(&mut segments, other_segments);
-            add(&mut bytes, other_bytes);
+        if let Some((first, segments)) = reduced(&leading, segments) {
+            leading[first] = Some(segments);
+            enough.push(i);
         }
     }
-
-    // What the columns span, each with its first check.
-    let list = |is_in: &dyn Fn(usize) -> bool| {
-        let mut list = vec![0; checks.len().div_ceil(64)];
-        (0..checks.len()).filter(|&check| is_in(check)).for_each(|check| list[check / 64] |= 1 << (check % 64));
-        list
-    };
-    let mut span: Vec<Option<Vec<u64>>> = vec![None; checks.len()];
-    let reduce = |span: &[Option<Vec<u64>>], mut list: Vec<u64>| -> Option<(usize, Vec<u64>)> {
-        while let Some(first) = first(&list) {
-            let Some(other) = &span[first] else { return Some((first, list)) };
-            add(&mut list, other);
-        }
-        None
-    };
-    let mut wrong = 0;
-    for bit in 0..checks.first().map_or(0, |(_, bytes)| 8 * bytes.len()) {
-        let column = list(&|check| checks[check].1[bit / 8] >> (bit % 8) & 1 == 1);
-        if let Some((first, column)) = reduce(&span, column) {
-            span[first] = Some(column);
-            wrong += 1;
-        }
-    }
-    if wrong == 0 || wrong + CHECKS_TO_SPARE > checks.len() {
-        return Vec::new();
-    }
-    let checks_of = |droplet: usize| list(&|check| checks[check].0[droplet / 64] >> (droplet % 64) & 1 == 1);
-    (0..droplets.len()).filter(|&i| {
-        let checks = checks_of(i);
-        first(&checks).is_some() && reduce(&span, checks).is_none()
-    }).collect()
+    enough
 }
 
 /// Whether these droplets give the file with any two of them missing. Yes is
@@ -520,7 +763,9 @@ mod tests {
                 }
             }
             let borrowed: Vec<(&Equation, &[u8])> = droplets.iter().map(|(equation, bytes)| (equation, &bytes[..])).collect();
-            let found = wrong_droplets(&borrowed, segment_count);
+            let told = wrong_droplets(&borrowed, segment_count);
+            // Where one of a few is wrong, the others are named apart.
+            let found = [told.wrong, told.or_these].concat();
             if found.is_empty() {
                 too_many += usize::from(!wrong.is_empty());
                 continue;
