@@ -4,6 +4,22 @@ All notable changes to the NucleScript VS Code extension are documented
 here. Versions correspond to `editors/vscode/nuclescript/package.json`'s
 `version` field, not the main `Nucle-OS` repository's own versioning.
 
+## [0.1.25]
+
+- The checker follows a delete, an order or a synthesis through values,
+  closures, loops, `Void` bindings and reused names where it lost it before.
+  Programs that hid an unconfirmed delete are refused; other new complaints
+  about programs that NucleScript 1.0 accepted are warnings.
+- New warning `E-STORE-UNLIKELY-RECOVERY`: a store that may not give its file
+  back at the pool's reads and parity, with the share that is expected.
+- The codecs `YinYangScreened` and `TernaryScreened`, whose strands stay within
+  the limits that DNA companies set.
+- The checker no longer slows down with nested matches and calls, and no
+  longer ends on deeply nested programs.
+- Advanced the clean-install `nucle-cli` fallback to the paired NucleOS
+  v0.1.99 runtime, which fixes bugs that could delete or lose files. See its
+  release notes, above all if you use `nucle agent`.
+
 ## [0.1.24]
 
 - A `let` in a generic function annotated with the function's type
