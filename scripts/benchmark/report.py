@@ -128,7 +128,7 @@ def tables():
             reads = "all reads" if cap is None else f"at most {cap} reads per strand"
             out += [f"### Head to head, {reads}", HEAD_TO_HEAD, table(["Pool", "NucleOS", *OTHERS.values()], body)]
 
-    caps = (3, 5, 10, None)
+    caps = (1, 2, 3, 5, 10, None)
     body = []
     for _, label, row in data:
         if share(row, "bbs", None) is not None:
@@ -138,7 +138,7 @@ def tables():
                 cells.append(f"{against_ours(row, POLISH, cap, best)} / {against_ours(row, 'bbs', cap, best)}")
             body.append([label, *cells])
     if body:
-        header = ["Pool", "3 reads", "5 reads", "10 reads", "all reads"]
+        header = ["Pool"] + ["all reads" if c is None else "1 read" if c == 1 else f"{c} reads" for c in caps]
         both = [row for _, _, row in data if ("bbs", None) in row["scores"]]
         tally = [[sum(ahead_of_all(row, (POLISH, "bbs"), cap) == d for row in both) for d in (POLISH, "bbs")] for cap in caps]
         body.append(["**Pools ahead beyond chance**"] + [f"{ours} / {theirs}" for ours, theirs in tally])
