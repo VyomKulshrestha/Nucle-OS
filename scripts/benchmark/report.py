@@ -13,7 +13,7 @@ import json
 import sys
 
 from fetch import HERE
-from pairs import interval
+from pairs import Z95, Z999, interval
 
 PAGE = HERE.parents[1] / "docs" / "benchmark.md"
 BEGIN, END = "<!-- tables: scripts/benchmark/report.py --write -->", "<!-- end of tables -->"
@@ -26,6 +26,12 @@ ERP = [f"erp173549.{f}_{c}" for f, copies in (("hifi", (1000, 25, 10, 5, 2)), ("
 MGCPLUS = [f"mgcplus.{r}" for r in ("illumina", "nanopore_sup", "nanopore_hac", "nanopore_fast")]
 LCRC = [f"lcrc.{r}" for r in ("hfs_illumina", "hfs_minion_fast", "hfs_minion_fast_live", "lcs_illumina", "lcs_minion_sup", "lcs_aged_illumina")]
 AGEING = [f"ageing.{day}_{pool}" for pool in ("genscript_gcall", "genscript_gcfix", "twist_gcall", "twist_gcfix") for day in ("0a", "0b", "2d", "4d", "7d")]
+# Rows recorded under a commit that was moved before it reached the main
+# branch, and a commit there with the same nucle_ecc apart from the benchmark.
+SAME_DECODER = {"4bef4556dbce": "dbd1ddf3ba4c"}
+# CPL makes random choices. Run twice on `cnr`, its share of strands moved by
+# this many points: with all reads, and with ten.
+CPL_MOVES = {True: 0.07, False: 0.17}
 # Table rows, in order: the results that make up each and its label. The two
 # files of DNAformer's pool were made and sequenced together, and the
 # published figures cover both.
@@ -116,6 +122,9 @@ def tables():
             body.append([entry["name"], name, origin, f"{100 * exact:.2f}", f"{residual:.3f}"])
     out += ["### All reads, next to published figures", table(["Dataset", "Decoder", "Figure", "Recovered, % of strands read", "Errors left, % of bases"], body, words=3)]
 
+    # Every interval below, which WHAT_COUNTS counts once they are all there.
+    compared = set()
+    out += ["### Which differences count", WHAT_COUNTS]
     for cap in (None, 10, 5, 3):
         body = []
         for _, label, row in list(rows([SAMPLE])) + data:
@@ -123,6 +132,7 @@ def tables():
             # Pools where only BBS was run have a table of their own.
             if len(there) > 2:
                 best = ahead_of_all(row, there, cap)
+                compared.update((label, d, cap) for d in there[1:] if difference(row, d, POLISH, cap))
                 body.append([label] + [against_ours(row, d, cap, best) if d in there else "" for d in (POLISH, *OTHERS)])
         if body:
             reads = "all reads" if cap is None else f"at most {cap} reads per strand"
@@ -135,14 +145,16 @@ def tables():
             cells = []
             for cap in caps:
                 best = ahead_of_all(row, (POLISH, "bbs"), cap)
+                compared.add((label, "bbs", cap))
                 cells.append(f"{against_ours(row, POLISH, cap, best)} / {against_ours(row, 'bbs', cap, best)}")
             body.append([label, *cells])
     if body:
         header = ["Pool"] + ["all reads" if c is None else "1 read" if c == 1 else f"{c} reads" for c in caps]
         both = [row for _, _, row in data if ("bbs", None) in row["scores"]]
-        tally = [[sum(ahead_of_all(row, (POLISH, "bbs"), cap) == d for row in both) for d in (POLISH, "bbs")] for cap in caps]
-        body.append(["**Pools ahead beyond chance**"] + [f"{ours} / {theirs}" for ours, theirs in tally])
-        out += [f"### NucleOS and BBS on all {len(both)} pools", "NucleOS / BBS, in the same form as above. The last row counts pools, and 20 of them are the ageing series, which is four sets of strands.", table(header, body)]
+        for name, grade in (("**Pools with a lead**", "lead"), ("Pools with a marginal difference", "marginal")):
+            tally = [[sum(standing(row, a, b, cap) == grade for row in both) for a, b in ((POLISH, "bbs"), ("bbs", POLISH))] for cap in caps]
+            body.append([name] + [f"{ours} / {theirs}" for ours, theirs in tally])
+        out += [f"### NucleOS and BBS on all {len(both)} pools", "NucleOS / BBS, in the same form as above. The last two rows count pools, and 20 of them are the ageing series, which is four sets of strands.", table(header, body)]
 
     def folded(title, text):
         return f"<details><summary>{title}</summary>\n\n{text}\n\n</details>"
@@ -166,8 +178,9 @@ def tables():
         out.append(f"{waiting} still to be re-measured on an idle machine (`run.py --idle`).")
 
     versions = sorted({s["version"] for _, _, row in data for part in row["parts"] for s in part["scores"] if s["decoder"] in (VOTE, POLISH)})
-    out.append(f"NucleOS rows were made with commit {', '.join(versions)}.")
-    return "\n\n".join(out)
+    out.append("NucleOS rows were made with the decoder of commit " + ", ".join(f"{SAME_DECODER[v]} (recorded as {v})" if v in SAME_DECODER else v for v in versions) + ".")
+    n = len(compared)
+    return "\n\n".join(out).replace("COMPARISONS", str(n)).replace("BY_CHANCE", f"{n * 0.05:.0f}").replace("STRICTLY", "fewer than one" if n < 1000 else f"{n / 1000:.0f}")
 
 
 def share(row, decoder, cap):
@@ -175,30 +188,50 @@ def share(row, decoder, cap):
     return round(100 * s["exact"] / s["strands_with_reads"], 2) if s else None
 
 
+WHAT_COUNTS = (
+    "The brackets below hold COMPARISONS different intervals of 95%. Were no decoder better than another, about BY_CHANCE of them would leave "
+    "out zero all the same. So a lead counts only where a 99.9% interval leaves out zero too, which STRICTLY would by chance. A difference "
+    "that only the 95% interval shows is called marginal, and anything less level. CPL makes random choices, so its intervals must also "
+    f"leave out what its share moved between two runs on `cnr`: {CPL_MOVES[True]:.2f} points with all reads and {CPL_MOVES[False]:.2f} with ten, "
+    "which stands for fewer as well."
+)
 HEAD_TO_HEAD = (
-    "Recovered exactly, % of the strands with a read. All run here on the same reads. In brackets, how many points the decoder is ahead "
-    "of NucleOS (behind, if negative), as a 95% interval over the strands that only one of the two gets right. A figure is bold only if "
-    "its decoder is ahead of every other in the row by an interval that leaves out zero."
+    "Recovered exactly, % of the strands with a read. All run here on the same reads, except that CPL uses at most 32 of a strand's, drawn "
+    "at random. In brackets, how many points the decoder is ahead of NucleOS (behind, if negative), as a 95% interval over the strands that "
+    "only one of the two gets right. A figure is bold only if its decoder has a lead on every other in the row, by the rule above."
 )
 
 
-def difference(row, a, b, cap):
-    """95% interval for a's share of strands minus b's, in points."""
+def difference(row, a, b, cap, z=Z95):
+    """Interval for a's share of strands minus b's, in points."""
     first, second = sorted((a, b))
     if (first, second, cap) not in row["apart"]:
         return None
     only_first, only_second = row["apart"][first, second, cap]
-    low, high = interval(only_first, only_second, row["scores"][a, cap]["strands_with_reads"])
+    low, high = interval(only_first, only_second, row["scores"][a, cap]["strands_with_reads"], z)
     return (100 * low, 100 * high) if a == first else (-100 * high, -100 * low)
 
 
+def standing(row, a, b, cap):
+    """Whether a has a "lead" on b, is ahead by a "marginal" difference, or
+    neither (None).
+
+    With hundreds of comparisons, one in twenty 95% intervals leaves out zero
+    by chance, so a lead takes a 99.9% interval that does. CPL's intervals
+    must leave out what it moves from run to run as well.
+    """
+    if difference(row, a, b, cap) is None:
+        return None
+    least = CPL_MOVES[cap is None] if "cpl" in (a, b) else 0
+    # To two decimals, as the page prints them.
+    if round(difference(row, a, b, cap, Z999)[0], 2) > least:
+        return "lead"
+    return "marginal" if round(difference(row, a, b, cap)[0], 2) > least else None
+
+
 def ahead_of_all(row, decoders, cap):
-    """The decoder that is better than each of the others beyond chance."""
-    for a in decoders:
-        others = [difference(row, a, b, cap) for b in decoders if b != a]
-        if all(d is not None and d[0] > 0 for d in others):
-            return a
-    return None
+    """The decoder with a lead on each of the others."""
+    return next((a for a in decoders if all(standing(row, a, b, cap) == "lead" for b in decoders if b != a)), None)
 
 
 def against_ours(row, decoder, cap, best):

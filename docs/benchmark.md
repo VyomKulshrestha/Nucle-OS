@@ -91,17 +91,20 @@ python scripts/benchmark/decoders.py --program bbs=path/to/bbs cnr
 
 Each is given the reads and the strand length and nothing else. CPL's input
 format has a line for the reference, which it uses to report distances; it
-gets a line of As. CPL draws its 32 reads, and breaks ties, with a seed
-taken from the clock, so its rows move a little from run to run. BBS and
+gets a line of As. Of a strand with more than 32 reads CPL draws 32 at
+random, so there it works from fewer reads than the others. It does so, and
+breaks ties, with a seed taken from the clock: its share on `cnr` moved by
+0.07 points between two runs with all reads and by 0.17 with ten. BBS and
 ACOR give the same answers every time.
 
-BBS was run on every pool. CPL and ACOR need 10 to 40 minutes a pool here,
-and were run on 16 of them, at least one from every dataset, with all reads
-and with at most 10, 5 and 3 per strand. The others are further dilutions,
+NucleOS and BBS were run on all 43 pools. CPL and ACOR need 10 to 40 minutes
+a pool here, and were run on 15 of them, at least one from every dataset,
+with all reads and with at most 10, 5 and 3 per strand. The others are further dilutions,
 ageing times and base calls of strands that are in the tables, or Illumina
 reads of which NucleOS and BBS both rebuild over 98%, and were not thought
 worth the time. Trellis BMA needs half an hour for 1,000 strands and was run
-on that many of `cnr`.
+on that many of `cnr`; the row it stands in gives the others on the same
+1,000.
 
 #### Do they reproduce their published figures?
 
@@ -229,28 +232,42 @@ reads harder to assign: one that fits two strands equally well is left out.
 - Our decoder has seen some of these reads before. The polish was written
   with the first 2,000 strands of `cnr` in view. The consensus under it was
   worked out on all of `cnr` and on up to 2,000 strands of each of eleven
-  pools of `mgcplus`, `lcrc` and `erp173549`, scored more than once on the
-  way. So our figures there are not a test on unseen reads. `dnaformer` and
-  the ageing series were not used.
+  other pools: the four of `mgcplus`, the six of `lcrc` but for the real-time
+  run, and the two `erp173549` runs with 10 copies per strand. The two with
+  1,000 copies were decoded on the way as well. All of these were scored more
+  than once before the work was done, so our figures on `cnr`, `mgcplus`,
+  `lcrc` and `erp173549` are not a test on unseen reads. `dnaformer` and the
+  ageing series were not used.
 - These are strands, not files. A codec's outer code repairs some wrong and
   missing strands, and how many differs from codec to codec.
 
 ## Results
 
-Points are percentage points of the strands read, given as 95% intervals.
-"Level" means that the interval holds zero.
+Points are percentage points of the strands read, given as 95% intervals;
+over several pools, from the lowest end to the highest. With some 400
+comparisons on this page, about 20 such intervals would leave out zero by
+chance alone. So "leads" and "ahead" mean that a 99.9% interval leaves out
+zero too, "marginal" that only the 95% interval does, and "level" that
+neither does. [Below](#which-differences-count) is the rule in full.
 
-**Where NucleOS is ahead.** On Illumina reads of strands made with many
-deletions. In the ageing series it recovers more than BBS on all ten pools
-from GenScript at every number of reads from two up: 0.30 to 1.29 points with
-all reads, 6.18 to 11.37 at three per strand. On those from Twist it is ahead
-on nine of ten with all reads, by 0.05 to 0.42, and level at ten reads on
-nine. On the low-fidelity `erp173549` runs it is ahead on all five at three
-and at five reads per strand, by 0.52 to 4.78, and with all reads on the two
-with the fewest copies; the other three are level. Of the PromethION R10.4.1
-reads with super-accurate calls it recovers 99.10%, 0.07 to 0.33 more than
-BBS, CPL and ACOR. With all reads it is ahead of BBS on 24 of the 43 pools,
-behind on 11 and level on 8, but 20 of the 43 are the ageing series.
+**Where NucleOS is ahead.** Mostly on Illumina reads of strands made with
+many deletions. The reads of the ageing series lack 1.6 to 2.0 bases in 100
+on the pools from GenScript and 0.1 to 0.3 on those from Twist, as
+`scripts/benchmark/error_kinds.py` counts them. On all ten GenScript pools it
+leads BBS with all reads, by 0.30 to 1.29 points, and at two, three (6.18 to
+11.37) and five reads per strand; at ten it leads on eight and is marginally
+ahead on two. On those from Twist it leads on eight of ten with all reads, by
+0.07 to 0.42, and at ten reads the two are level on all ten. The low-fidelity
+`erp173549` runs lack 0.8 to 2.5 bases in 100, against 0.1 to 0.3 on the
+high-fidelity ones. It leads BBS on all five at three and at five reads per
+strand, by 0.52 to 4.78, and with all reads on the two with the fewest
+copies; the other three are level. Of the PromethION R10.4.1 reads with
+super-accurate calls it recovers 99.10%, a lead on ACOR (0.09 to 0.33) and
+marginally more than BBS and CPL.
+
+With all reads it leads BBS on 21 of the 43 pools and BBS leads on 6; on 3
+more it is marginally ahead, on 5 marginally behind, and 8 are level. But 20
+of the 43 are the ageing series, and 18 of the 21 leads are there.
 
 **Where others are ahead.**
 
@@ -258,22 +275,26 @@ behind on 11 and level on 8, but 20 of the 43 are the ageing series.
   `cnr`, 0.52 to 0.64 on `dnaformer`, 0.60 to 1.28 on the fast calls of
   `mgcplus` and 2.79 to 4.18 on those of `lcrc`. At three reads per strand
   its lead is 9.00 to 9.49 on `dnaformer` and 2.32 to 3.70 on the
-  high-accuracy calls of `mgcplus`. ACOR leads on `dnaformer` by 0.38 to 0.50,
-  and by 7.03 to 7.53 at three reads, and on the fast calls of `lcrc` by 0.54
-  to 1.98; it is level on `cnr` and the fast calls of `mgcplus`. CPL leads on `cnr` by 0.11 to 0.69
-  and on `dnaformer` by 0.07 to 0.16; at five reads and fewer it is behind on
-  every pool.
-- One or two reads per strand. With one read BBS leads on 24 pools, by up to
-  2.32 points, and is behind on none: it fits a single read to the length of
-  the strand, where ours hands it back as it is. With two it leads on 25, by
-  up to 10.53 points, and is behind on 15.
-- High-fidelity Illumina reads. BBS leads on the `erp173549` runs with 25
-  copies per strand or fewer, by 0.04 to 0.33 points with all reads, and at
-  five reads and fewer on the run with 1,000 copies too.
-- The low-cost pool of `lcrc`. After ageing BBS leads by 0.24 to 0.94 points
-  with all reads and ACOR by 0.02 to 0.73. On its super-accurate nanopore
-  calls BBS leads by 0.01 to 0.14 with all reads and by 2.68 to 3.64 at
-  three, ACOR by 1.73 to 2.75 at three.
+  high-accuracy calls of `mgcplus`. ACOR leads on `dnaformer` by 0.38 to
+  0.50, and by 7.03 to 7.53 at three reads, and on the fast calls of `lcrc`
+  by 0.54 to 1.98; it is level on `cnr` and the fast calls of `mgcplus`. CPL
+  is marginally ahead on `cnr`, by 0.11 to 0.69. On `dnaformer` it recovers
+  98.43% against 98.32%, which its spread from run to run could account for.
+  At five reads and fewer it leads nowhere and is behind on almost every
+  pool.
+- One or two reads per strand. With one read BBS leads on 20 pools, by up to
+  2.32 points, is marginally ahead on 4 and behind on none: it fits a single
+  read to the length of the strand, where ours hands it back as it is. With
+  two it leads on 19, by up to 10.53 points, and NucleOS on 12, by up to
+  9.99.
+- High-fidelity Illumina reads. BBS leads on all five high-fidelity
+  `erp173549` runs at three reads per strand, by 0.10 to 0.69 points, and on
+  four of them at five. With all reads it leads on the run with 10 copies, by
+  0.11 to 0.33, and is marginally ahead on those with 25, 5 and 2.
+- The low-cost pool of `lcrc`. On its super-accurate nanopore calls BBS leads
+  by 2.68 to 3.64 points at three reads per strand and ACOR by 1.73 to 2.75.
+  With all reads BBS is marginally ahead there, by 0.01 to 0.14, and after
+  ageing so are BBS, by 0.24 to 0.94, and ACOR, by 0.02 to 0.73.
 - At ten reads per strand CPL leads on the low-fidelity `erp173549` run with
   5 copies, by 0.66 to 1.44 points.
 
@@ -282,25 +303,24 @@ repeats: it follows 9-mers, and of the 560 strands it gets wrong in the
 high-fidelity run with 1,000 copies, at ten reads each, 459 are among the
 1,025 the Goldman codec wrote.
 
-**What the newest consensus changed.** These rows are from commit 4bef455,
-which was moved before it reached the main branch; its vote and polish are
-those of dbd1ddf there. The rows before them were those of v0.1.98. Strand by
-strand on the same reads, 12 of the 45 pools are better with all reads and
-none is worse. At two reads per strand 20 are better and 19 worse, the
-super-accurate calls of `lcrc` the most, by 1.76 to 2.48 points. Next to the
-other decoders:
+**What the newest consensus changed.** These rows are from the decoder of
+commit dbd1ddf; the rows before them were those of v0.1.98. Strand by strand
+on the same reads, and by the same rule, 7 of the 43 pools are better with all
+reads, by up to 1.16 points, 4 are marginally better and none is worse. At
+two reads per strand 16 are better and 15 worse, the super-accurate calls of
+`lcrc` the most, by 1.76 to 2.48 points. Next to the other decoders:
 
-- With all reads we were behind CPL and ACOR on the fast calls of `mgcplus`,
-  and behind BBS on the low-fidelity `erp173549` run with 25 copies, and are
-  now level. We were level with CPL on the fast calls of `lcrc` and are now
-  ahead.
-- With all reads and with ten we were level with BBS on the super-accurate
-  calls of `lcrc`, and with ACOR on its aged pool, and are now behind. With
-  fewer reads we also fell behind ACOR on those super-accurate calls (ten
-  reads) and on the high-accuracy calls of `mgcplus` (three), and behind BBS
-  on the Illumina reads of the low-cost `lcrc` pool (two).
-- At five reads per strand we were behind BBS on `cnr` and are now level, and
-  so on the fast calls of `mgcplus` at three.
+- With all reads BBS led on the low-fidelity `erp173549` run with 25 copies
+  and CPL on `dnaformer`, and both are now level. CPL led on `cnr` and is now
+  marginally ahead. We were level with CPL on the fast calls of `lcrc` and
+  now lead.
+- With all reads we were level with BBS on the super-accurate calls of
+  `lcrc`, and with ACOR on its aged pool, and are now marginally behind. With
+  fewer reads we also fell marginally behind ACOR on the high-accuracy calls
+  of `mgcplus` (three) and BBS on the Illumina reads of the low-cost `lcrc`
+  pool (two).
+- BBS led on `cnr` at five reads per strand, and on the fast calls of
+  `mgcplus` at three, and both are now level.
 
 **What no decoder can mend.** Of the low-fidelity `erp173549` strands diluted
 to 5 nominal copies, 1,457 of 11,293 have no read, and of the rest the best
@@ -395,41 +415,45 @@ easiest of the ten.
 | DNAFormer Illumina | BBS | quoted | 99.94 | 0.008 |
 | DNAFormer Illumina | ACOR | quoted | 99.92 | 0.010 |
 
+### Which differences count
+
+The brackets below hold 394 different intervals of 95%. Were no decoder better than another, about 20 of them would leave out zero all the same. So a lead counts only where a 99.9% interval leaves out zero too, which fewer than one would by chance. A difference that only the 95% interval shows is called marginal, and anything less level. CPL makes random choices, so its intervals must also leave out what its share moved between two runs on `cnr`: 0.07 points with all reads and 0.17 with ten, which stands for fewer as well.
+
 ### Head to head, all reads
 
-Recovered exactly, % of the strands with a read. All run here on the same reads. In brackets, how many points the decoder is ahead of NucleOS (behind, if negative), as a 95% interval over the strands that only one of the two gets right. A figure is bold only if its decoder is ahead of every other in the row by an interval that leaves out zero.
+Recovered exactly, % of the strands with a read. All run here on the same reads, except that CPL uses at most 32 of a strand's, drawn at random. In brackets, how many points the decoder is ahead of NucleOS (behind, if negative), as a 95% interval over the strands that only one of the two gets right. A figure is bold only if its decoder has a lead on every other in the row, by the rule above.
 
 | Pool | NucleOS | BBS | CPL | ACOR | Trellis BMA |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 94.50 | **96.60** (+0.93 to +3.26) | 95.30 (-0.10 to +1.69) | 94.90 (-0.72 to +1.52) | 70.60 (-26.53 to -21.18) |
+| Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 94.50 | 96.60 (+0.93 to +3.26) | 95.30 (-0.10 to +1.69) | 94.90 (-0.72 to +1.52) | 70.60 (-26.53 to -21.18) |
 | Clustered Nanopore Reads, MinION | 94.48 | **95.96** (+1.11 to +1.85) | 94.88 (+0.11 to +0.69) | 94.33 (-0.53 to +0.23) |  |
 | DNAformer, MinION R9.4.1 | 98.32 | **98.90** (+0.52 to +0.64) | 98.43 (+0.07 to +0.16) | 98.75 (+0.38 to +0.50) |  |
 | ERP173549, high fidelity, 1000 copies per strand | 99.75 | 99.79 (-0.02 to +0.11) | 99.58 (-0.26 to -0.08) | 96.24 (-3.85 to -3.16) |  |
-| ERP173549, high fidelity, 2 copies per strand | 96.12 | **96.27** (+0.04 to +0.27) | 95.94 (-0.33 to -0.02) | 94.28 (-2.12 to -1.55) |  |
+| ERP173549, high fidelity, 2 copies per strand | 96.12 | 96.27 (+0.04 to +0.27) | 95.94 (-0.33 to -0.02) | 94.28 (-2.12 to -1.55) |  |
 | ERP173549, low fidelity, 1000 copies per strand | 96.99 | 96.81 (-0.39 to +0.03) | 96.19 (-1.02 to -0.58) | 92.69 (-4.69 to -3.90) |  |
-| ERP173549, low fidelity, 5 copies per strand | **80.30** | 78.81 (-1.87 to -1.10) | 79.85 (-0.77 to -0.12) | 76.69 (-4.04 to -3.18) |  |
-| DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, super-accurate calls | **99.10** | 98.91 (-0.30 to -0.07) | 98.89 (-0.31 to -0.10) | 98.88 (-0.33 to -0.09) |  |
+| ERP173549, low fidelity, 5 copies per strand | 80.30 | 78.81 (-1.87 to -1.10) | 79.85 (-0.77 to -0.12) | 76.69 (-4.04 to -3.18) |  |
+| DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, super-accurate calls | 99.10 | 98.91 (-0.30 to -0.07) | 98.89 (-0.31 to -0.10) | 98.88 (-0.33 to -0.09) |  |
 | DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, high-accuracy calls | 98.72 | 98.66 (-0.18 to +0.06) | 98.49 (-0.35 to -0.11) | 98.65 (-0.19 to +0.06) |  |
 | DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, fast calls | 93.79 | **94.72** (+0.60 to +1.28) | 93.90 (-0.15 to +0.38) | 93.91 (-0.24 to +0.49) |  |
 | LCRC, high-fidelity synthesis, Illumina | 99.90 | 99.91 (-0.02 to +0.04) | 99.83 (-0.13 to -0.01) | 99.91 (-0.02 to +0.04) |  |
 | LCRC, high-fidelity synthesis, MinION, fast calls | 71.65 | **75.13** (+2.79 to +4.18) | 70.59 (-1.59 to -0.53) | 72.91 (+0.54 to +1.98) |  |
-| LCRC, low-cost synthesis, Illumina | **99.50** | 99.40 (-0.16 to -0.02) | 98.85 (-0.80 to -0.50) | 99.41 (-0.16 to -0.01) |  |
+| LCRC, low-cost synthesis, Illumina | 99.50 | 99.40 (-0.16 to -0.02) | 98.85 (-0.80 to -0.50) | 99.41 (-0.16 to -0.01) |  |
 | LCRC, low-cost synthesis, MinION, super-accurate calls | 99.68 | 99.75 (+0.01 to +0.14) | 99.32 (-0.48 to -0.24) | 99.73 (-0.02 to +0.12) |  |
-| LCRC, low-cost synthesis after accelerated ageing, Illumina | 88.54 | **89.13** (+0.24 to +0.94) | 78.24 (-10.90 to -9.70) | 88.92 (+0.02 to +0.73) |  |
+| LCRC, low-cost synthesis after accelerated ageing, Illumina | 88.54 | 89.13 (+0.24 to +0.94) | 78.24 (-10.90 to -9.70) | 88.92 (+0.02 to +0.73) |  |
 | Ageing series, GenScript, any GC content, aged 7 days | **96.21** | 95.15 (-1.29 to -0.83) | 93.92 (-2.58 to -2.00) | 94.20 (-2.28 to -1.73) |  |
 
 ### Head to head, at most 10 reads per strand
 
-Recovered exactly, % of the strands with a read. All run here on the same reads. In brackets, how many points the decoder is ahead of NucleOS (behind, if negative), as a 95% interval over the strands that only one of the two gets right. A figure is bold only if its decoder is ahead of every other in the row by an interval that leaves out zero.
+Recovered exactly, % of the strands with a read. All run here on the same reads, except that CPL uses at most 32 of a strand's, drawn at random. In brackets, how many points the decoder is ahead of NucleOS (behind, if negative), as a 95% interval over the strands that only one of the two gets right. A figure is bold only if its decoder has a lead on every other in the row, by the rule above.
 
 | Pool | NucleOS | BBS | CPL | ACOR | Trellis BMA |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 92.40 | 92.80 (-0.91 to +1.71) | 92.80 (-0.72 to +1.52) | 90.70 (-3.23 to -0.16) | 55.90 (-39.46 to -33.39) |
-| Clustered Nanopore Reads, MinION | 91.39 | **92.69** (+0.82 to +1.78) | 91.92 (+0.17 to +0.89) | 89.87 (-2.03 to -0.99) |  |
+| Clustered Nanopore Reads, MinION | 91.39 | 92.69 (+0.82 to +1.78) | 91.92 (+0.17 to +0.89) | 89.87 (-2.03 to -0.99) |  |
 | DNAformer, MinION R9.4.1 | 96.95 | **98.06** (+1.03 to +1.19) | 97.10 (+0.09 to +0.21) | 97.83 (+0.79 to +0.96) |  |
 | ERP173549, high fidelity, 1000 copies per strand | 99.74 | 99.78 (-0.02 to +0.09) | 99.57 (-0.26 to -0.08) | 95.00 (-5.13 to -4.34) |  |
-| ERP173549, high fidelity, 2 copies per strand | 95.28 | **95.58** (+0.12 to +0.47) | 95.42 (-0.01 to +0.30) | 92.87 (-2.76 to -2.07) |  |
-| ERP173549, low fidelity, 1000 copies per strand | **96.77** | 96.53 (-0.47 to -0.01) | 95.94 (-1.06 to -0.60) | 92.45 (-4.71 to -3.91) |  |
+| ERP173549, high fidelity, 2 copies per strand | 95.28 | 95.58 (+0.12 to +0.47) | 95.42 (-0.01 to +0.30) | 92.87 (-2.76 to -2.07) |  |
+| ERP173549, low fidelity, 1000 copies per strand | 96.77 | 96.53 (-0.47 to -0.01) | 95.94 (-1.06 to -0.60) | 92.45 (-4.71 to -3.91) |  |
 | ERP173549, low fidelity, 5 copies per strand | 74.14 | 72.76 (-1.85 to -0.90) | **75.18** (+0.66 to +1.44) | 70.15 (-4.51 to -3.46) |  |
 | DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, super-accurate calls | 99.03 | 98.91 (-0.24 to +0.00) | 98.90 (-0.23 to -0.02) | 98.88 (-0.28 to -0.03) |  |
 | DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, high-accuracy calls | 98.62 | 98.64 (-0.11 to +0.16) | 98.41 (-0.33 to -0.08) | 98.59 (-0.17 to +0.12) |  |
@@ -438,35 +462,35 @@ Recovered exactly, % of the strands with a read. All run here on the same reads.
 | LCRC, high-fidelity synthesis, MinION, fast calls | 68.25 | **71.65** (+2.66 to +4.14) | 66.92 (-1.89 to -0.75) | 68.97 (-0.04 to +1.49) |  |
 | LCRC, low-cost synthesis, Illumina | 99.46 | 99.39 (-0.15 to -0.00) | 98.81 (-0.80 to -0.50) | 99.39 (-0.14 to +0.01) |  |
 | LCRC, low-cost synthesis, MinION, super-accurate calls | 99.65 | 99.74 (+0.03 to +0.16) | 99.29 (-0.48 to -0.23) | 99.73 (+0.00 to +0.15) |  |
-| LCRC, low-cost synthesis after accelerated ageing, Illumina | 88.54 | **89.13** (+0.24 to +0.94) | 78.29 (-10.85 to -9.66) | 88.92 (+0.02 to +0.73) |  |
+| LCRC, low-cost synthesis after accelerated ageing, Illumina | 88.54 | 89.13 (+0.24 to +0.94) | 78.29 (-10.85 to -9.66) | 88.92 (+0.02 to +0.73) |  |
 | Ageing series, GenScript, any GC content, aged 7 days | **95.28** | 94.42 (-1.08 to -0.64) | 93.59 (-1.95 to -1.43) | 94.01 (-1.50 to -1.03) |  |
 
 ### Head to head, at most 5 reads per strand
 
-Recovered exactly, % of the strands with a read. All run here on the same reads. In brackets, how many points the decoder is ahead of NucleOS (behind, if negative), as a 95% interval over the strands that only one of the two gets right. A figure is bold only if its decoder is ahead of every other in the row by an interval that leaves out zero.
+Recovered exactly, % of the strands with a read. All run here on the same reads, except that CPL uses at most 32 of a strand's, drawn at random. In brackets, how many points the decoder is ahead of NucleOS (behind, if negative), as a 95% interval over the strands that only one of the two gets right. A figure is bold only if its decoder has a lead on every other in the row, by the rule above.
 
 | Pool | NucleOS | BBS | CPL | ACOR | Trellis BMA |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Clustered Nanopore Reads, MinION, strands 2,001 to 3,000 | 74.60 | 73.80 (-3.31 to +1.71) | 66.70 (-10.37 to -5.40) | 67.60 (-9.74 to -4.23) | 20.60 (-57.06 to -50.73) |
 | Clustered Nanopore Reads, MinION | 73.32 | 74.13 (-0.01 to +1.64) | 66.73 (-7.38 to -5.79) | 68.69 (-5.50 to -3.75) |  |
 | DNAformer, MinION R9.4.1 | 86.69 | **91.35** (+4.49 to +4.84) | 82.22 (-4.67 to -4.27) | 90.51 (+3.64 to +4.00) |  |
-| ERP173549, high fidelity, 1000 copies per strand | 99.63 | **99.76** (+0.04 to +0.21) | 99.05 (-0.75 to -0.41) | 94.94 (-5.09 to -4.30) |  |
+| ERP173549, high fidelity, 1000 copies per strand | 99.63 | 99.76 (+0.04 to +0.21) | 99.05 (-0.75 to -0.41) | 94.94 (-5.09 to -4.30) |  |
 | ERP173549, high fidelity, 2 copies per strand | 94.34 | **94.69** (+0.22 to +0.47) | 92.33 (-2.39 to -1.64) | 92.00 (-2.66 to -2.03) |  |
 | ERP173549, low fidelity, 1000 copies per strand | **95.05** | 94.18 (-1.20 to -0.52) | 88.42 (-7.13 to -6.12) | 90.44 (-5.03 to -4.18) |  |
 | ERP173549, low fidelity, 5 copies per strand | **66.86** | 64.13 (-3.23 to -2.22) | 48.98 (-18.79 to -16.95) | 61.00 (-6.43 to -5.28) |  |
 | DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, super-accurate calls | 98.36 | 98.19 (-0.36 to +0.04) | 97.52 (-1.07 to -0.60) | 97.95 (-0.62 to -0.19) |  |
-| DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, high-accuracy calls | 96.64 | **97.02** (+0.08 to +0.67) | 93.70 (-3.33 to -2.55) | 96.29 (-0.67 to -0.02) |  |
+| DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, high-accuracy calls | 96.64 | 97.02 (+0.08 to +0.67) | 93.70 (-3.33 to -2.55) | 96.29 (-0.67 to -0.02) |  |
 | DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, fast calls | 56.82 | 56.27 (-1.44 to +0.35) | 47.71 (-9.96 to -8.26) | 51.00 (-6.76 to -4.89) |  |
 | LCRC, high-fidelity synthesis, Illumina | 99.86 | 99.86 (-0.03 to +0.05) | 99.65 (-0.30 to -0.11) | 99.86 (-0.04 to +0.04) |  |
 | LCRC, high-fidelity synthesis, MinION, fast calls | 43.88 | **46.02** (+1.26 to +3.01) | 33.22 (-11.48 to -9.84) | 42.47 (-2.30 to -0.52) |  |
 | LCRC, low-cost synthesis, Illumina | 99.36 | 99.30 (-0.14 to +0.02) | 97.80 (-1.79 to -1.33) | 99.30 (-0.15 to +0.03) |  |
-| LCRC, low-cost synthesis, MinION, super-accurate calls | 98.93 | **99.31** (+0.23 to +0.53) | 96.65 (-2.58 to -1.97) | 99.18 (+0.09 to +0.43) |  |
-| LCRC, low-cost synthesis after accelerated ageing, Illumina | 88.42 | **89.00** (+0.23 to +0.94) | 77.30 (-11.73 to -10.50) | 88.77 (-0.01 to +0.71) |  |
+| LCRC, low-cost synthesis, MinION, super-accurate calls | 98.93 | 99.31 (+0.23 to +0.53) | 96.65 (-2.58 to -1.97) | 99.18 (+0.09 to +0.43) |  |
+| LCRC, low-cost synthesis after accelerated ageing, Illumina | 88.42 | 89.00 (+0.23 to +0.94) | 77.30 (-11.73 to -10.50) | 88.77 (-0.01 to +0.71) |  |
 | Ageing series, GenScript, any GC content, aged 7 days | **93.95** | 91.00 (-3.31 to -2.59) | 88.08 (-6.32 to -5.42) | 89.12 (-5.26 to -4.41) |  |
 
 ### Head to head, at most 3 reads per strand
 
-Recovered exactly, % of the strands with a read. All run here on the same reads. In brackets, how many points the decoder is ahead of NucleOS (behind, if negative), as a 95% interval over the strands that only one of the two gets right. A figure is bold only if its decoder is ahead of every other in the row by an interval that leaves out zero.
+Recovered exactly, % of the strands with a read. All run here on the same reads, except that CPL uses at most 32 of a strand's, drawn at random. In brackets, how many points the decoder is ahead of NucleOS (behind, if negative), as a 95% interval over the strands that only one of the two gets right. A figure is bold only if its decoder has a lead on every other in the row, by the rule above.
 
 | Pool | NucleOS | BBS | CPL | ACOR | Trellis BMA |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -484,59 +508,60 @@ Recovered exactly, % of the strands with a read. All run here on the same reads.
 | LCRC, high-fidelity synthesis, MinION, fast calls | 13.85 | **14.99** (+0.51 to +1.78) | 0.16 (-14.31 to -13.06) | 13.42 (-1.06 to +0.21) |  |
 | LCRC, low-cost synthesis, Illumina | 98.02 | 98.03 (-0.17 to +0.19) | 68.43 (-30.42 to -28.75) | 97.77 (-0.46 to -0.05) |  |
 | LCRC, low-cost synthesis, MinION, super-accurate calls | 90.31 | **93.47** (+2.68 to +3.64) | 35.46 (-55.76 to -53.92) | 92.55 (+1.73 to +2.75) |  |
-| LCRC, low-cost synthesis after accelerated ageing, Illumina | 85.05 | **85.82** (+0.30 to +1.23) | 35.98 (-50.01 to -48.12) | 85.07 (-0.47 to +0.50) |  |
+| LCRC, low-cost synthesis after accelerated ageing, Illumina | 85.05 | 85.82 (+0.30 to +1.23) | 35.98 (-50.01 to -48.12) | 85.07 (-0.47 to +0.50) |  |
 | Ageing series, GenScript, any GC content, aged 7 days | **82.15** | 71.61 (-11.24 to -9.84) | 16.64 (-66.37 to -64.63) | 66.61 (-16.30 to -14.77) |  |
 
 ### NucleOS and BBS on all 43 pools
 
-NucleOS / BBS, in the same form as above. The last row counts pools, and 20 of them are the ageing series, which is four sets of strands.
+NucleOS / BBS, in the same form as above. The last two rows count pools, and 20 of them are the ageing series, which is four sets of strands.
 
 | Pool | 1 read | 2 reads | 3 reads | 5 reads | 10 reads | all reads |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Clustered Nanopore Reads, MinION | 1.95 / **2.05** (+0.04 to +0.17) | 3.31 / **6.30** (+2.51 to +3.48) | 35.00 / **37.52** (+1.62 to +3.42) | 73.32 / 74.13 (-0.01 to +1.64) | 91.39 / **92.69** (+0.82 to +1.78) | 94.48 / **95.96** (+1.11 to +1.85) |
+| Clustered Nanopore Reads, MinION | 1.95 / 2.05 (+0.04 to +0.17) | 3.31 / **6.30** (+2.51 to +3.48) | 35.00 / **37.52** (+1.62 to +3.42) | 73.32 / 74.13 (-0.01 to +1.64) | 91.39 / **92.69** (+0.82 to +1.78) | 94.48 / **95.96** (+1.11 to +1.85) |
 | DNAformer, MinION R9.4.1 | 14.72 / **14.76** (+0.02 to +0.05) | 17.26 / **25.87** (+8.36 to +8.85) | 58.26 / **67.51** (+9.00 to +9.49) | 86.69 / **91.35** (+4.49 to +4.84) | 96.95 / **98.06** (+1.03 to +1.19) | 98.32 / **98.90** (+0.52 to +0.64) |
 | DNAformer, Illumina | 89.49 / **89.53** (+0.03 to +0.06) | 91.19 / **93.66** (+2.29 to +2.64) | 99.91 / 99.91 (-0.01 to +0.01) | 99.99 / 99.99 (-0.00 to +0.00) | 99.99 / 99.99 (-0.00 to +0.00) | 99.99 / 99.99 (-0.00 to +0.00) |
-| ERP173549, high fidelity, 1000 copies per strand | 89.62 / **90.14** (+0.39 to +0.66) | 91.77 / **93.91** (+1.62 to +2.64) | 99.24 / **99.46** (+0.10 to +0.32) | 99.63 / **99.76** (+0.04 to +0.21) | 99.74 / 99.78 (-0.02 to +0.09) | 99.75 / 99.79 (-0.02 to +0.11) |
-| ERP173549, high fidelity, 25 copies per strand | 86.05 / **86.26** (+0.12 to +0.29) | 85.98 / **89.88** (+3.29 to +4.52) | 97.60 / **98.13** (+0.36 to +0.69) | 98.75 / **99.04** (+0.17 to +0.42) | 99.29 / **99.46** (+0.07 to +0.27) | 99.43 / **99.53** (+0.04 to +0.18) |
+| ERP173549, high fidelity, 1000 copies per strand | 89.62 / **90.14** (+0.39 to +0.66) | 91.77 / **93.91** (+1.62 to +2.64) | 99.24 / **99.46** (+0.10 to +0.32) | 99.63 / 99.76 (+0.04 to +0.21) | 99.74 / 99.78 (-0.02 to +0.09) | 99.75 / 99.79 (-0.02 to +0.11) |
+| ERP173549, high fidelity, 25 copies per strand | 86.05 / **86.26** (+0.12 to +0.29) | 85.98 / **89.88** (+3.29 to +4.52) | 97.60 / **98.13** (+0.36 to +0.69) | 98.75 / **99.04** (+0.17 to +0.42) | 99.29 / **99.46** (+0.07 to +0.27) | 99.43 / 99.53 (+0.04 to +0.18) |
 | ERP173549, high fidelity, 10 copies per strand | 83.58 / **83.77** (+0.11 to +0.28) | 83.65 / **86.62** (+2.33 to +3.62) | 95.42 / **95.90** (+0.31 to +0.66) | 97.45 / **97.73** (+0.15 to +0.42) | 98.23 / **98.58** (+0.20 to +0.49) | 98.76 / **98.98** (+0.11 to +0.33) |
-| ERP173549, high fidelity, 5 copies per strand | 83.99 / **84.12** (+0.06 to +0.20) | 84.00 / **86.79** (+2.18 to +3.41) | 93.87 / **94.14** (+0.12 to +0.43) | 95.57 / **95.82** (+0.12 to +0.37) | 96.76 / 96.78 (-0.14 to +0.18) | 97.39 / **97.55** (+0.06 to +0.26) |
-| ERP173549, high fidelity, 2 copies per strand | 85.99 / **86.15** (+0.08 to +0.25) | 86.07 / **88.14** (+1.51 to +2.63) | 93.39 / **93.73** (+0.19 to +0.50) | 94.34 / **94.69** (+0.22 to +0.47) | 95.28 / **95.58** (+0.12 to +0.47) | 96.12 / **96.27** (+0.04 to +0.27) |
-| ERP173549, low fidelity, 1000 copies per strand | 17.78 / **18.12** (+0.23 to +0.45) | 26.23 / **29.66** (+2.52 to +4.34) | **86.90** / 83.00 (-4.47 to -3.33) | **95.05** / 94.18 (-1.20 to -0.52) | **96.77** / 96.53 (-0.47 to -0.01) | 96.99 / 96.81 (-0.39 to +0.03) |
+| ERP173549, high fidelity, 5 copies per strand | 83.99 / **84.12** (+0.06 to +0.20) | 84.00 / **86.79** (+2.18 to +3.41) | 93.87 / **94.14** (+0.12 to +0.43) | 95.57 / **95.82** (+0.12 to +0.37) | 96.76 / 96.78 (-0.14 to +0.18) | 97.39 / 97.55 (+0.06 to +0.26) |
+| ERP173549, high fidelity, 2 copies per strand | 85.99 / **86.15** (+0.08 to +0.25) | 86.07 / **88.14** (+1.51 to +2.63) | 93.39 / **93.73** (+0.19 to +0.50) | 94.34 / **94.69** (+0.22 to +0.47) | 95.28 / 95.58 (+0.12 to +0.47) | 96.12 / 96.27 (+0.04 to +0.27) |
+| ERP173549, low fidelity, 1000 copies per strand | 17.78 / **18.12** (+0.23 to +0.45) | 26.23 / **29.66** (+2.52 to +4.34) | **86.90** / 83.00 (-4.47 to -3.33) | **95.05** / 94.18 (-1.20 to -0.52) | 96.77 / 96.53 (-0.47 to -0.01) | 96.99 / 96.81 (-0.39 to +0.03) |
 | ERP173549, low fidelity, 50 copies per strand | 14.71 / **15.01** (+0.19 to +0.40) | 20.62 / **22.91** (+1.44 to +3.13) | **72.99** / 68.78 (-4.78 to -3.64) | **84.34** / 82.38 (-2.39 to -1.52) | 89.00 / 88.85 (-0.48 to +0.19) | 90.85 / 90.76 (-0.37 to +0.19) |
 | ERP173549, low fidelity, 25 copies per strand | 15.62 / **15.87** (+0.15 to +0.35) | 21.96 / **24.04** (+1.22 to +2.94) | **71.73** / 68.07 (-4.22 to -3.11) | **83.11** / 81.14 (-2.40 to -1.55) | 87.80 / 87.81 (-0.33 to +0.37) | 90.01 / 90.21 (-0.08 to +0.47) |
-| ERP173549, low fidelity, 10 copies per strand | 14.25 / **14.47** (+0.12 to +0.31) | 19.99 / **21.56** (+0.74 to +2.39) | **59.00** / 56.66 (-2.88 to -1.80) | **71.71** / 69.38 (-2.84 to -1.84) | **78.17** / 77.61 (-1.02 to -0.10) | **83.81** / 82.87 (-1.32 to -0.56) |
+| ERP173549, low fidelity, 10 copies per strand | 14.25 / **14.47** (+0.12 to +0.31) | 19.99 / **21.56** (+0.74 to +2.39) | **59.00** / 56.66 (-2.88 to -1.80) | **71.71** / 69.38 (-2.84 to -1.84) | 78.17 / 77.61 (-1.02 to -0.10) | **83.81** / 82.87 (-1.32 to -0.56) |
 | ERP173549, low fidelity, 5 copies per strand | 14.31 / **14.51** (+0.10 to +0.28) | 18.04 / **20.05** (+1.19 to +2.84) | **55.24** / 52.90 (-2.85 to -1.82) | **66.86** / 64.13 (-3.23 to -2.22) | **74.14** / 72.76 (-1.85 to -0.90) | **80.30** / 78.81 (-1.87 to -1.10) |
-| DNA-MGC+ in vitro, six codecs, Illumina | 65.38 / 65.38 (-0.02 to +0.02) | **66.38** / 57.23 (-9.99 to -8.32) | **97.16** / 96.79 (-0.53 to -0.20) | **98.64** / 98.49 (-0.24 to -0.05) | **98.83** / 98.72 (-0.20 to -0.02) | **98.89** / 98.74 (-0.23 to -0.07) |
-| DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, super-accurate calls | 33.16 / 33.16 (-0.02 to +0.02) | **48.68** / 45.88 (-3.69 to -1.90) | 90.06 / 90.41 (-0.14 to +0.84) | 98.36 / 98.19 (-0.36 to +0.04) | 99.03 / 98.91 (-0.24 to +0.00) | **99.10** / 98.91 (-0.30 to -0.07) |
-| DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, high-accuracy calls | 20.70 / 20.70 (-0.02 to +0.02) | 32.32 / **35.01** (+1.82 to +3.57) | 78.87 / **81.88** (+2.32 to +3.70) | 96.64 / **97.02** (+0.08 to +0.67) | 98.62 / 98.64 (-0.11 to +0.16) | 98.72 / 98.66 (-0.18 to +0.06) |
+| DNA-MGC+ in vitro, six codecs, Illumina | 65.38 / 65.38 (-0.02 to +0.02) | **66.38** / 57.23 (-9.99 to -8.32) | **97.16** / 96.79 (-0.53 to -0.20) | 98.64 / 98.49 (-0.24 to -0.05) | 98.83 / 98.72 (-0.20 to -0.02) | **98.89** / 98.74 (-0.23 to -0.07) |
+| DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, super-accurate calls | 33.16 / 33.16 (-0.02 to +0.02) | **48.68** / 45.88 (-3.69 to -1.90) | 90.06 / 90.41 (-0.14 to +0.84) | 98.36 / 98.19 (-0.36 to +0.04) | 99.03 / 98.91 (-0.24 to +0.00) | 99.10 / 98.91 (-0.30 to -0.07) |
+| DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, high-accuracy calls | 20.70 / 20.70 (-0.02 to +0.02) | 32.32 / **35.01** (+1.82 to +3.57) | 78.87 / **81.88** (+2.32 to +3.70) | 96.64 / 97.02 (+0.08 to +0.67) | 98.62 / 98.64 (-0.11 to +0.16) | 98.72 / 98.66 (-0.18 to +0.06) |
 | DNA-MGC+ in vitro, six codecs, PromethION R10.4.1, fast calls | 0.74 / 0.74 (-0.02 to +0.02) | 1.45 / **2.08** (+0.34 to +0.92) | 18.22 / 18.69 (-0.26 to +1.20) | 56.82 / 56.27 (-1.44 to +0.35) | 86.57 / **88.26** (+1.11 to +2.27) | 93.79 / **94.72** (+0.60 to +1.28) |
 | LCRC, high-fidelity synthesis, Illumina | 86.12 / 86.12 (-0.02 to +0.02) | 87.58 / **89.06** (+0.87 to +2.09) | 99.72 / 99.68 (-0.08 to +0.01) | 99.86 / 99.86 (-0.03 to +0.05) | 99.90 / 99.91 (-0.02 to +0.04) | 99.90 / 99.91 (-0.02 to +0.04) |
 | LCRC, high-fidelity synthesis, MinION, fast calls | 0.50 / 0.50 (-0.02 to +0.03) | 0.80 / **1.44** (+0.40 to +0.88) | 13.85 / **14.99** (+0.51 to +1.78) | 43.88 / **46.02** (+1.26 to +3.01) | 68.25 / **71.65** (+2.66 to +4.14) | 71.65 / **75.13** (+2.79 to +4.18) |
-| LCRC, high-fidelity synthesis, MinION, fast calls, real-time run | 0.12 / 0.13 (-0.02 to +0.03) | 0.22 / **0.41** (+0.07 to +0.32) | 5.66 / 5.27 (-0.85 to +0.07) | 16.14 / 16.44 (-0.35 to +0.95) | 21.21 / **22.38** (+0.52 to +1.83) | 21.45 / **22.66** (+0.56 to +1.86) |
-| LCRC, low-cost synthesis, Illumina | 52.01 / **52.17** (+0.09 to +0.24) | 73.78 / **74.91** (+0.36 to +1.91) | 98.02 / 98.03 (-0.17 to +0.19) | 99.36 / 99.30 (-0.14 to +0.02) | **99.46** / 99.39 (-0.15 to -0.00) | **99.50** / 99.40 (-0.16 to -0.02) |
-| LCRC, low-cost synthesis, MinION, super-accurate calls | 31.25 / **31.58** (+0.23 to +0.44) | 47.31 / **56.95** (+8.75 to +10.53) | 90.31 / **93.47** (+2.68 to +3.64) | 98.93 / **99.31** (+0.23 to +0.53) | 99.65 / **99.74** (+0.03 to +0.16) | 99.68 / **99.75** (+0.01 to +0.14) |
-| LCRC, low-cost synthesis after accelerated ageing, Illumina | 32.94 / **33.14** (+0.12 to +0.29) | 47.03 / **50.86** (+2.91 to +4.74) | 85.05 / **85.82** (+0.30 to +1.23) | 88.42 / **89.00** (+0.23 to +0.94) | 88.54 / **89.13** (+0.24 to +0.94) | 88.54 / **89.13** (+0.24 to +0.94) |
-| Ageing series, GenScript, any GC content, not aged, first library | 19.75 / **19.79** (+0.01 to +0.09) | **38.92** / 36.66 (-3.13 to -1.39) | **86.97** / 80.21 (-7.35 to -6.18) | **95.02** / 93.10 (-2.22 to -1.62) | **95.74** / 95.08 (-0.86 to -0.45) | **96.56** / 95.63 (-1.16 to -0.70) |
+| LCRC, high-fidelity synthesis, MinION, fast calls, real-time run | 0.12 / 0.13 (-0.02 to +0.03) | 0.22 / 0.41 (+0.07 to +0.32) | 5.66 / 5.27 (-0.85 to +0.07) | 16.14 / 16.44 (-0.35 to +0.95) | 21.21 / **22.38** (+0.52 to +1.83) | 21.45 / **22.66** (+0.56 to +1.86) |
+| LCRC, low-cost synthesis, Illumina | 52.01 / **52.17** (+0.09 to +0.24) | 73.78 / 74.91 (+0.36 to +1.91) | 98.02 / 98.03 (-0.17 to +0.19) | 99.36 / 99.30 (-0.14 to +0.02) | 99.46 / 99.39 (-0.15 to -0.00) | 99.50 / 99.40 (-0.16 to -0.02) |
+| LCRC, low-cost synthesis, MinION, super-accurate calls | 31.25 / **31.58** (+0.23 to +0.44) | 47.31 / **56.95** (+8.75 to +10.53) | 90.31 / **93.47** (+2.68 to +3.64) | 98.93 / **99.31** (+0.23 to +0.53) | 99.65 / 99.74 (+0.03 to +0.16) | 99.68 / 99.75 (+0.01 to +0.14) |
+| LCRC, low-cost synthesis after accelerated ageing, Illumina | 32.94 / **33.14** (+0.12 to +0.29) | 47.03 / **50.86** (+2.91 to +4.74) | 85.05 / 85.82 (+0.30 to +1.23) | 88.42 / 89.00 (+0.23 to +0.94) | 88.54 / 89.13 (+0.24 to +0.94) | 88.54 / 89.13 (+0.24 to +0.94) |
+| Ageing series, GenScript, any GC content, not aged, first library | 19.75 / 19.79 (+0.01 to +0.09) | **38.92** / 36.66 (-3.13 to -1.39) | **86.97** / 80.21 (-7.35 to -6.18) | **95.02** / 93.10 (-2.22 to -1.62) | **95.74** / 95.08 (-0.86 to -0.45) | **96.56** / 95.63 (-1.16 to -0.70) |
 | Ageing series, GenScript, any GC content, not aged, second library | 16.04 / 16.04 (-0.01 to +0.03) | **31.96** / 28.81 (-3.99 to -2.30) | **84.05** / 74.48 (-10.21 to -8.93) | **93.54** / 91.11 (-2.77 to -2.09) | **94.50** / 93.81 (-0.92 to -0.47) | **95.38** / 94.41 (-1.22 to -0.73) |
-| Ageing series, GenScript, any GC content, aged 2 days | 15.87 / **15.92** (+0.01 to +0.10) | **32.05** / 28.83 (-4.04 to -2.38) | **83.99** / 75.05 (-9.59 to -8.29) | **93.99** / 91.76 (-2.56 to -1.90) | **94.89** / 94.30 (-0.82 to -0.38) | **95.72** / 94.79 (-1.18 to -0.68) |
+| Ageing series, GenScript, any GC content, aged 2 days | 15.87 / 15.92 (+0.01 to +0.10) | **32.05** / 28.83 (-4.04 to -2.38) | **83.99** / 75.05 (-9.59 to -8.29) | **93.99** / 91.76 (-2.56 to -1.90) | **94.89** / 94.30 (-0.82 to -0.38) | **95.72** / 94.79 (-1.18 to -0.68) |
 | Ageing series, GenScript, any GC content, aged 4 days | 13.85 / 13.87 (-0.01 to +0.04) | **28.72** / 25.33 (-4.20 to -2.57) | **82.92** / 72.73 (-10.86 to -9.52) | **94.11** / 91.21 (-3.24 to -2.55) | **95.41** / 94.59 (-1.03 to -0.61) | **96.38** / 95.36 (-1.25 to -0.79) |
 | Ageing series, GenScript, any GC content, aged 7 days | 13.20 / 13.21 (-0.01 to +0.03) | **28.03** / 24.68 (-4.16 to -2.54) | **82.15** / 71.61 (-11.24 to -9.84) | **93.95** / 91.00 (-3.31 to -2.59) | **95.28** / 94.42 (-1.08 to -0.64) | **96.21** / 95.15 (-1.29 to -0.83) |
-| Ageing series, GenScript, 50% GC, not aged, first library | 14.36 / 14.39 (-0.00 to +0.07) | **34.24** / 30.12 (-4.95 to -3.27) | **87.01** / 77.20 (-10.45 to -9.17) | **97.07** / 94.82 (-2.55 to -1.96) | **98.07** / 97.93 (-0.26 to -0.03) | **99.31** / 98.82 (-0.64 to -0.34) |
+| Ageing series, GenScript, 50% GC, not aged, first library | 14.36 / 14.39 (-0.00 to +0.07) | **34.24** / 30.12 (-4.95 to -3.27) | **87.01** / 77.20 (-10.45 to -9.17) | **97.07** / 94.82 (-2.55 to -1.96) | 98.07 / 97.93 (-0.26 to -0.03) | **99.31** / 98.82 (-0.64 to -0.34) |
 | Ageing series, GenScript, 50% GC, not aged, second library | 13.98 / 14.01 (-0.00 to +0.07) | **33.08** / 29.31 (-4.62 to -2.93) | **86.34** / 76.90 (-10.10 to -8.78) | **96.90** / 94.50 (-2.70 to -2.10) | **97.95** / 97.61 (-0.46 to -0.22) | **99.10** / 98.39 (-0.88 to -0.54) |
 | Ageing series, GenScript, 50% GC, aged 2 days | 13.23 / 13.26 (-0.00 to +0.07) | **31.04** / 27.20 (-4.69 to -3.00) | **85.25** / 74.93 (-10.99 to -9.65) | **96.86** / 94.36 (-2.80 to -2.18) | **98.03** / 97.73 (-0.43 to -0.16) | **99.12** / 98.49 (-0.80 to -0.46) |
 | Ageing series, GenScript, 50% GC, aged 4 days | 11.39 / 11.40 (-0.01 to +0.03) | **28.65** / 23.13 (-6.34 to -4.70) | **82.65** / 71.98 (-11.37 to -9.96) | **96.27** / 93.31 (-3.31 to -2.59) | **98.38** / 97.74 (-0.79 to -0.48) | **99.51** / 98.63 (-1.06 to -0.70) |
-| Ageing series, GenScript, 50% GC, aged 7 days | 11.34 / **11.39** (+0.01 to +0.09) | **27.78** / 24.38 (-4.22 to -2.59) | **83.34** / 72.75 (-11.29 to -9.89) | **96.64** / 93.79 (-3.19 to -2.50) | **98.02** / 97.85 (-0.31 to -0.05) | **99.16** / 98.69 (-0.63 to -0.30) |
+| Ageing series, GenScript, 50% GC, aged 7 days | 11.34 / 11.39 (+0.01 to +0.09) | **27.78** / 24.38 (-4.22 to -2.59) | **83.34** / 72.75 (-11.29 to -9.89) | **96.64** / 93.79 (-3.19 to -2.50) | 98.02 / 97.85 (-0.31 to -0.05) | **99.16** / 98.69 (-0.63 to -0.30) |
 | Ageing series, Twist, any GC content, not aged, first library | 49.32 / 49.32 (-0.02 to +0.02) | 51.83 / 50.89 (-1.92 to +0.03) | **96.64** / 95.79 (-1.10 to -0.61) | 98.95 / 98.92 (-0.12 to +0.05) | 99.08 / 99.12 (-0.01 to +0.08) | **99.50** / 99.32 (-0.28 to -0.09) |
-| Ageing series, Twist, any GC content, not aged, second library | 45.35 / **46.90** (+1.33 to +1.77) | 47.80 / **48.82** (+0.06 to +1.97) | **96.37** / 95.60 (-1.01 to -0.52) | 98.72 / 98.70 (-0.12 to +0.07) | 99.04 / 99.07 (-0.03 to +0.10) | **99.52** / 99.31 (-0.31 to -0.11) |
-| Ageing series, Twist, any GC content, aged 2 days | 43.83 / 43.83 (-0.01 to +0.03) | **46.08** / 45.07 (-1.98 to -0.04) | **96.19** / 95.05 (-1.40 to -0.87) | **98.86** / 98.73 (-0.23 to -0.02) | 99.08 / 99.06 (-0.08 to +0.03) | **99.54** / 99.23 (-0.42 to -0.19) |
-| Ageing series, Twist, any GC content, aged 4 days | 41.84 / **43.25** (+1.20 to +1.62) | 44.26 / **45.39** (+0.16 to +2.09) | **96.35** / 95.42 (-1.19 to -0.68) | **98.85** / 98.66 (-0.28 to -0.08) | 99.04 / 99.03 (-0.07 to +0.06) | **99.45** / 99.25 (-0.30 to -0.10) |
-| Ageing series, Twist, any GC content, aged 7 days | 41.24 / 41.24 (-0.02 to +0.02) | **43.43** / 41.84 (-2.55 to -0.63) | **95.85** / 94.39 (-1.76 to -1.18) | **98.84** / 98.68 (-0.26 to -0.06) | **99.05** / 99.00 (-0.10 to -0.00) | **99.39** / 99.24 (-0.25 to -0.05) |
-| Ageing series, Twist, 50% GC, not aged, first library | 48.79 / **50.71** (+1.68 to +2.17) | 51.83 / **53.33** (+0.55 to +2.45) | **96.74** / 96.45 (-0.49 to -0.10) | 98.86 / 98.85 (-0.09 to +0.07) | 99.03 / 99.04 (-0.06 to +0.07) | 99.32 / 99.24 (-0.16 to +0.01) |
+| Ageing series, Twist, any GC content, not aged, second library | 45.35 / **46.90** (+1.33 to +1.77) | 47.80 / 48.82 (+0.06 to +1.97) | **96.37** / 95.60 (-1.01 to -0.52) | 98.72 / 98.70 (-0.12 to +0.07) | 99.04 / 99.07 (-0.03 to +0.10) | **99.52** / 99.31 (-0.31 to -0.11) |
+| Ageing series, Twist, any GC content, aged 2 days | 43.83 / 43.83 (-0.01 to +0.03) | 46.08 / 45.07 (-1.98 to -0.04) | **96.19** / 95.05 (-1.40 to -0.87) | 98.86 / 98.73 (-0.23 to -0.02) | 99.08 / 99.06 (-0.08 to +0.03) | **99.54** / 99.23 (-0.42 to -0.19) |
+| Ageing series, Twist, any GC content, aged 4 days | 41.84 / **43.25** (+1.20 to +1.62) | 44.26 / 45.39 (+0.16 to +2.09) | **96.35** / 95.42 (-1.19 to -0.68) | **98.85** / 98.66 (-0.28 to -0.08) | 99.04 / 99.03 (-0.07 to +0.06) | **99.45** / 99.25 (-0.30 to -0.10) |
+| Ageing series, Twist, any GC content, aged 7 days | 41.24 / 41.24 (-0.02 to +0.02) | 43.43 / 41.84 (-2.55 to -0.63) | **95.85** / 94.39 (-1.76 to -1.18) | 98.84 / 98.68 (-0.26 to -0.06) | 99.05 / 99.00 (-0.10 to -0.00) | 99.39 / 99.24 (-0.25 to -0.05) |
+| Ageing series, Twist, 50% GC, not aged, first library | 48.79 / **50.71** (+1.68 to +2.17) | 51.83 / 53.33 (+0.55 to +2.45) | 96.74 / 96.45 (-0.49 to -0.10) | 98.86 / 98.85 (-0.09 to +0.07) | 99.03 / 99.04 (-0.06 to +0.07) | 99.32 / 99.24 (-0.16 to +0.01) |
 | Ageing series, Twist, 50% GC, not aged, second library | 45.14 / **47.20** (+1.81 to +2.32) | 48.36 / 48.95 (-0.37 to +1.54) | **96.63** / 95.71 (-1.15 to -0.68) | 98.89 / 98.86 (-0.11 to +0.06) | 99.03 / 99.04 (-0.04 to +0.05) | **99.39** / 99.19 (-0.29 to -0.11) |
 | Ageing series, Twist, 50% GC, aged 2 days | 43.70 / 43.70 (-0.02 to +0.02) | 45.54 / 45.06 (-1.46 to +0.49) | **96.25** / 95.19 (-1.31 to -0.81) | **98.76** / 98.60 (-0.25 to -0.09) | 98.92 / 98.91 (-0.04 to +0.02) | **99.39** / 99.14 (-0.36 to -0.14) |
-| Ageing series, Twist, 50% GC, aged 4 days | 40.56 / 40.56 (-0.02 to +0.02) | **42.66** / 41.54 (-2.08 to -0.16) | **96.09** / 94.77 (-1.59 to -1.05) | **98.73** / 98.57 (-0.25 to -0.06) | 98.93 / 98.91 (-0.08 to +0.04) | **99.47** / 99.23 (-0.35 to -0.13) |
-| Ageing series, Twist, 50% GC, aged 7 days | 40.08 / **41.66** (+1.36 to +1.81) | 42.29 / **43.27** (+0.02 to +1.94) | **95.75** / 94.83 (-1.20 to -0.64) | **98.81** / 98.65 (-0.26 to -0.06) | 99.02 / 99.01 (-0.07 to +0.05) | **99.45** / 99.27 (-0.28 to -0.07) |
-| **Pools ahead beyond chance** | 0 / 24 | 15 / 25 | 26 / 11 | 22 / 10 | 16 / 10 | 24 / 11 |
+| Ageing series, Twist, 50% GC, aged 4 days | 40.56 / 40.56 (-0.02 to +0.02) | 42.66 / 41.54 (-2.08 to -0.16) | **96.09** / 94.77 (-1.59 to -1.05) | 98.73 / 98.57 (-0.25 to -0.06) | 98.93 / 98.91 (-0.08 to +0.04) | **99.47** / 99.23 (-0.35 to -0.13) |
+| Ageing series, Twist, 50% GC, aged 7 days | 40.08 / **41.66** (+1.36 to +1.81) | 42.29 / 43.27 (+0.02 to +1.94) | **95.75** / 94.83 (-1.20 to -0.64) | 98.81 / 98.65 (-0.26 to -0.06) | 99.02 / 99.01 (-0.07 to +0.05) | **99.45** / 99.27 (-0.28 to -0.07) |
+| **Pools with a lead** | 0 / 20 | 12 / 19 | 25 / 10 | 17 / 7 | 9 / 7 | 21 / 6 |
+| Pools with a marginal difference | 0 / 4 | 3 / 6 | 1 / 1 | 5 / 3 | 5 / 3 | 3 / 5 |
 
 ### NucleOS by reads per strand
 
@@ -742,6 +767,6 @@ Thread-seconds per 1,000 strands read, vote + length-aware polish.
 
 All pools are still to be re-measured on an idle machine (`run.py --idle`).
 
-NucleOS rows were made with commit 4bef4556dbce.
+NucleOS rows were made with the decoder of commit dbd1ddf3ba4c (recorded as 4bef4556dbce).
 
 <!-- end of tables -->

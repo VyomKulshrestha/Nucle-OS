@@ -410,16 +410,27 @@ class Pairs(Folder):
         low, high = pairs.interval(0, 0, 1000)
         self.assertTrue(low < 0 < high < 0.003)
 
-    def test_only_a_decoder_ahead_of_all_the_others_is_best(self):
+    def test_a_lead_takes_more_than_a_95_percent_interval(self):
         score = lambda exact: {"strands_with_reads": 1000, "exact": exact}
         row = {"scores": {("vote_and_polish", None): score(900), ("bbs", None): score(950), ("cpl", None): score(949)}}
-        row["apart"] = {("bbs", "vote_and_polish", None): [60, 10], ("cpl", "vote_and_polish", None): [59, 10], ("bbs", "cpl", None): [5, 4]}
+        row["apart"] = {("bbs", "vote_and_polish", None): [60, 10], ("cpl", "vote_and_polish", None): [59, 10], ("bbs", "cpl", None): [17, 5]}
         three = ("vote_and_polish", "bbs", "cpl")
+        self.assertEqual(report.standing(row, "bbs", "vote_and_polish", None), "lead")
+        self.assertIsNone(report.standing(row, "vote_and_polish", "bbs", None))
+        self.assertEqual(report.standing(row, "bbs", "cpl", None), "marginal")
         self.assertIsNone(report.ahead_of_all(row, three, None))
-        row["apart"]["bbs", "cpl", None] = [30, 4]
+        row["apart"]["bbs", "cpl", None] = [40, 4]
         self.assertEqual(report.ahead_of_all(row, three, None), "bbs")
         self.assertEqual(report.against_ours(row, "bbs", None, "bbs"), "**95.00** (+3.37 to +6.61)")
         self.assertEqual(report.against_ours(row, "vote_and_polish", None, "bbs"), "90.00")
+
+    def test_what_cpl_moves_from_run_to_run_is_no_lead(self):
+        # 0.11 points ahead on 110,000 strands: 0.07 to 0.16.
+        score = {"strands_with_reads": 109_976, "exact": 108_000}
+        row = {"scores": {(d, None): score for d in ("vote_and_polish", "bbs", "cpl")}}
+        row["apart"] = {("cpl", "vote_and_polish", None): [388, 262], ("bbs", "vote_and_polish", None): [388, 262]}
+        self.assertEqual(report.standing(row, "bbs", "vote_and_polish", None), "lead")
+        self.assertIsNone(report.standing(row, "cpl", "vote_and_polish", None))
 
 
 class Report(unittest.TestCase):

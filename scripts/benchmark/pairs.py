@@ -14,7 +14,8 @@ import itertools
 import json
 import math
 
-Z95 = 1.959964
+# How many standard errors a 95% and a 99.9% interval reach either way.
+Z95, Z999 = 1.959964, 3.290527
 
 
 def folder(data, dataset, pool):
@@ -42,8 +43,8 @@ def add_pairs(result, fates):
     result.write_text(json.dumps(text, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
 
 
-def interval(only_a, only_b, strands):
-    """95% interval for the share of strands A gets right minus B's.
+def interval(only_a, only_b, strands, z=Z95):
+    """Interval for the share of strands A gets right minus B's, 95% as a rule.
 
     Wald's interval for paired shares after Agresti and Min (2005), who add
     half a strand to each of the four cells so that it holds when hardly any
@@ -51,5 +52,5 @@ def interval(only_a, only_b, strands):
     """
     a, b, n = only_a + 0.5, only_b + 0.5, strands + 2
     middle = (a - b) / n
-    half = Z95 * math.sqrt(a + b - (a - b) ** 2 / n) / n
+    half = z * math.sqrt(a + b - (a - b) ** 2 / n) / n
     return middle - half, middle + half
