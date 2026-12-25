@@ -20,6 +20,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import adapters
 import cnr_cycle
 import decoders
+import error_kinds
 import fetch
 import inserts
 import pairs
@@ -366,6 +367,15 @@ class Cycle(unittest.TestCase):
         alone, together = cnr_cycle.lead([], a, b), cnr_cycle.lead(close, a, b)
         self.assertAlmostEqual((together[1] - together[0]) / (alone[1] - alone[0]), 2**0.5)
         self.assertAlmostEqual(sum(together) / 2, 0.2)
+
+
+class ErrorKinds(unittest.TestCase):
+    def test_bases_wrong_lost_and_gained_are_told_apart(self):
+        whole = "ACGTTGCATCAGGATC"
+        self.assertEqual(error_kinds.edits(whole, whole), (0, 0, 0))
+        self.assertEqual(error_kinds.edits(whole, "ACGTTGCTTCAGGATC"), (1, 0, 0))
+        self.assertEqual(error_kinds.edits(whole, "ACGTTATCAGGATC"), (0, 2, 0))
+        self.assertEqual(error_kinds.edits(whole, "ACGTTGCATCCAGGATC"), (0, 0, 1))
 
 
 class Pairs(Folder):
