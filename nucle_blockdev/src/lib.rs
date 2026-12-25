@@ -67,6 +67,23 @@ use std::path::Path;
 /// they would from a real pool.
 pub const CHANNEL: nucle_synth::noise::Channel = nucle_synth::noise::Channel::IndependentCopies;
 
+/// The most blocks an image can have, and copies of a strand. All of an image is
+/// in memory, and written for every block that is.
+pub const MOST_BLOCKS: u64 = 1 << 22;
+pub const MOST_COPIES: u32 = 10_000;
+
+/// Whether a device can have these dimensions. To ask before one is made, since
+/// making it takes the memory for its blocks.
+pub fn check_dimensions(capacity_blocks: u64, coverage_depth: u32) -> Result<(), String> {
+    if capacity_blocks > MOST_BLOCKS {
+        return Err(format!("an image can have at most {MOST_BLOCKS} blocks, and not {capacity_blocks}: all of it is in memory"));
+    }
+    if coverage_depth > MOST_COPIES {
+        return Err(format!("a block can have at most {MOST_COPIES} copies of its strands, and not {coverage_depth}: all of them are in memory"));
+    }
+    Ok(())
+}
+
 /// A block device kept in an image file.
 pub trait ImageDevice: BlockDevice {
     /// What was wrong with the image, if this device was read from the copy

@@ -322,7 +322,8 @@ write was to is not known, so `block read` gives a block of that copy and exits
 with 1 (`may_be_old` in `--json`), and leaves the damaged image where it is. A write
 goes on from the copy, and keeps the damaged image as `<image>.damaged`. The blocks
 of a rewritable image that were not written since are still read with exit code 1
-then, until they are; what an array holds cannot be rewritten, and is not old. `block create` starts no
+then, until they are; what an array holds cannot be rewritten, and is not old.
+An image has at most 4,194,304 blocks and 10,000 copies of a strand. `block create` starts no
 image, without `--force`, where another file has a name the image would use:
 `<image>.previous`, `<image>.damaged` or one of them with `.tmp`. Processes writing to
 one image take turns. A write reads its block back and fails, leaving the block

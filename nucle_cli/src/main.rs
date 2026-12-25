@@ -1895,6 +1895,7 @@ fn cmd_block(action: BlockAction, json: bool) {
             if block_size == 0 || capacity_blocks == 0 {
                 block_failure("block-size and capacity-blocks must both be greater than zero");
             }
+            nucle_blockdev::check_dimensions(capacity_blocks, coverage.unwrap_or(1)).unwrap_or_else(|e| block_failure(e));
 
             let device: Box<dyn ImageDevice> = match backend.as_str() {
                 "synthesis-array" => {

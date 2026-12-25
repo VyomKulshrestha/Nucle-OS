@@ -271,3 +271,22 @@ fn reading_a_synthesis_array_changes_nothing() {
     assert!(fs::read(&image).unwrap() == before);
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A capacity with a few digits too many was an abort for want of memory, with
+/// nothing on standard output for `--json`.
+#[test]
+fn an_image_is_not_larger_than_a_memory_can_hold() {
+    let dir = std::env::temp_dir().join(format!("nucle_cli_images_too_large_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let image = dir.join("disk.dnaimg");
+    for backend in BACKENDS {
+        for (option, value) in [("--capacity-blocks", "99999999999999"), ("--capacity-blocks", "18446744073709551615"), ("--coverage", "4294967295")] {
+            let output = nucle(&["--json", "block", "create", image.to_str().unwrap(), "--backend", backend, option, value]);
+            let answer: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("{option} {value}: {e}: {}", said(&output)));
+            assert!(answer["ok"] == false && answer["error"]["message"].as_str().unwrap().contains("at most"), "{answer}");
+            assert!(!output.status.success() && fs::read_dir(&dir).unwrap().next().is_none(), "{}", said(&output));
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
