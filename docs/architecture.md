@@ -3008,22 +3008,28 @@ and the way to avoid it, which is `nucle hardware order --in-tube`.
   a vote of any number of reads. Two such Yin-Yang strands are told apart by
   their lengths, 150 bases and 152. So the reads that start with a number and
   are as long as its strand, as clean ones and most Illumina reads are, go by
-  their own number first and nothing else is looked at. Only if that does not
-  give the file are reads put together that are alike. Doing that first lost
-  text that repeats itself: Yin-Yang writes a line again as the same bases, so
-  that strands differ in the number alone, and two were taken for copies of one.
-  Yin-Yang strands of equal blocks differ in one base of their number, so of
-  noisy reads they are taken apart in the same way as those of HEDGES when a
-  file does not come back. Zeros are the limit: Yin-Yang writes them as `TATATA`
-  all along, and nanopore reads lose and gain bases there. Of 20 files of zeros,
-  at 10 and 30 reads per strand, all came back from Illumina reads; from
-  nanopore reads, 5 and 8 of 100 bytes and 14 and 17 of 1,000 bytes did. Of the
-  HEDGES files one of 80 did not. Ternary and Fountain strands of equal blocks
-  are unlike each other. The parity of a ternary or Yin-Yang file with one data
-  strand is that strand again. If one vote of all the reads does not give the
-  file, they are shared out among the strands, and Reed-Solomon corrects what is
-  wrong with some of the votes: 200 of 200 ternary files of 16 bytes come back
-  from 6 nanopore reads per strand, where 176 did.
+  their own number first and nothing else is looked at. Next go all reads that
+  start with a number, whatever their length: those of one number are put
+  together by likeness, and of two such clusters the larger is its strand and
+  the other goes to what it is like. Only if that does not give the file either
+  are all reads put together that are alike. Doing that first lost text that
+  repeats itself: Yin-Yang writes a line again as the same bases, so that
+  strands differ in the number alone, and two were taken for copies of one. From
+  noisy reads, 2,000 bytes of a table drawn with lines were lost at 10 reads per
+  strand with 2% of the bases wrong and 0.5% lost or gained, and a repeated line
+  and JSON at 20 reads with 3% of each, where random bytes came back. Yin-Yang
+  strands of equal blocks differ in one base of their number, so of noisy reads
+  they are taken apart in the same way as those of HEDGES when a file does not
+  come back. Zeros are the limit: Yin-Yang writes them as `TATATA` all along,
+  and nanopore reads lose and gain bases there. Of 20 files of zeros, at 10 and
+  30 reads per strand, all came back from Illumina reads; from nanopore reads, 5
+  and 8 of 100 bytes and 14 and 17 of 1,000 bytes did. Of the HEDGES files one
+  of 80 did not. Ternary and Fountain strands of equal blocks are unlike each
+  other. The parity of a ternary or Yin-Yang file with one data strand is that
+  strand again. If one vote of all the reads does not give the file, they are
+  shared out among the strands, and Reed-Solomon corrects what is wrong with
+  some of the votes: 200 of 200 ternary files of 16 bytes come back from 6
+  nanopore reads per strand, where 176 did.
 - A [screened](#screened-yin-yang-and-ternary) strand is read with its choice
   undone. `yin-yang-screened` strands then have their number, parity included,
   and `ternary-screened` ones start as ternary strands do.

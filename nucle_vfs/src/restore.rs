@@ -548,9 +548,10 @@ impl Votes {
 struct Sorted {
     votes: Votes,
     known: KnownVotes,
-    /// Those of one strand each, and the share of its bases that a read can
-    /// differ in from another of its strand.
-    clusters: OnceCell<(Vec<Vec<usize>>, f64)>,
+    /// The share of its bases that a read can differ in from another of its
+    /// strand, and those that are of one strand each.
+    noise: OnceCell<f64>,
+    clusters: OnceCell<Vec<Vec<usize>>>,
     /// Those of a HEDGES file that were decoded alone and in clusters, and
     /// which are like no other. What the consensus of the latter would be is
     /// found out last: most have too many errors, which takes the longest.
@@ -590,19 +591,17 @@ impl Tried {
 
 impl Sorted {
     fn clusters(&self, reads: &FileReads) -> &[Vec<usize>] {
-        &self.clusters_and_noise(reads).0
+        self.clusters.get_or_init(|| cluster_reads(&reads.strands, &within(self.noise(reads))))
     }
 
     fn noise(&self, reads: &FileReads) -> f64 {
-        self.clusters_and_noise(reads).1
+        *self.noise.get_or_init(|| ClusterConfig::fitted(&reads.strands).max_distance_fraction)
     }
+}
 
-    fn clusters_and_noise(&self, reads: &FileReads) -> &(Vec<Vec<usize>>, f64) {
-        self.clusters.get_or_init(|| {
-            let config = ClusterConfig::fitted(&reads.strands);
-            (cluster_reads(&reads.strands, &config), config.max_distance_fraction)
-        })
-    }
+/// Clusters of reads that differ in up to this share of their bases.
+fn within(noise: f64) -> ClusterConfig {
+    ClusterConfig { max_distance_fraction: noise, ..ClusterConfig::default() }
 }
 
 /// The strands found by each of `pairs`' primers, whose files' strands have
@@ -1950,11 +1949,18 @@ impl<'a> PoolReads<'a> {
             }
             return parallel_map(&members[..written.len()], |members| found.voters(members));
         }
-        let slots = self.slots().map_or_else(|| self.droplet_slots(written), |(slots, _)| slots);
         let sorted = Sorted::default();
-        slots.sort(found, sorted.clusters(found), PlaceBy::Start, &sorted.votes).0
+        let slots = self.slots().map(|(slots, _)| slots).filter(|slots| slots.start_len <= MOST_STARTING);
+        if let Some(slots) = slots {
+            let noise = sorted.noise(found);
+            return slots.sort(found, &slots.of_one_start(found, noise), PlaceBy::Likeness(noise), &sorted.votes).0;
+        }
+        self.droplet_slots(written).sort(found, sorted.clusters(found), PlaceBy::Start, &sorted.votes).0
     }
 }
+
+/// Bases a strand starts with, up to which reads are told by them.
+const MOST_STARTING: usize = 16;
 
 /// Bases of a droplet's seed, which its strand starts with.
 const SEED_BASES: usize = 32;
@@ -1999,12 +2005,11 @@ fn decode_slots(
     if restored.is_some() {
         return (count, restored);
     }
-    let clusters = sorted.clusters(reads);
     if work == 0 {
         let mut voted = sorted.voted.borrow_mut();
         let (count, sets) = voted.entry((entry.codec, lengths.to_vec(), parity_per_stripe, spare)).or_insert_with(|| {
             let mut sets = Vec::new();
-            let count = vote(clusters, PlaceBy::Start, 0, &mut |strands, many| {
+            let count = vote(sorted.clusters(reads), PlaceBy::Start, 0, &mut |strands, many| {
                 sets.push((strands, many));
                 false
             });
@@ -2020,8 +2025,21 @@ fn decode_slots(
         });
         (count, restored)
     };
+    // A number is a few bases. Of the 32 a droplet's seed takes, too many reads
+    // have one wrong.
+    let noise = sorted.noise(reads);
+    let by_start = if slots.start_len > MOST_STARTING { None } else { Some(slots.of_one_start(reads, noise)) };
     let mut most = 0;
-    for (by, work) in [(PlaceBy::Start, 0), (PlaceBy::Likeness(sorted.noise(reads)), work)] {
+    if let Some(by_start) = &by_start {
+        let (count, restored) = restore(by_start, PlaceBy::Likeness(noise), 0);
+        if restored.is_some() {
+            return (count, restored);
+        }
+        most = count;
+    }
+    let clusters = sorted.clusters(reads);
+    let by_start = by_start.as_deref().map(|by_start| (by_start, PlaceBy::Likeness(noise), work));
+    for (clusters, by, work) in [Some((clusters, PlaceBy::Start, 0)), Some((clusters, PlaceBy::Likeness(noise), work)), by_start].into_iter().flatten() {
         let (count, restored) = restore(clusters, by, work);
         most = most.max(count);
         if restored.is_some() {
@@ -2173,6 +2191,26 @@ impl Slots {
         let mut groups = parallel_map(&members, |members| reads.voters(members));
         let parity = groups.split_off(self.data);
         (groups, parity)
+    }
+
+    /// Clusters of the reads that start with the same number, whatever their
+    /// length. Strands that are alike but for the number are not mixed, as they
+    /// are when all reads are put together by likeness, and what was read as
+    /// another's number is a cluster of its own if it holds something else.
+    fn of_one_start(&self, reads: &FileReads, noise: f64) -> Vec<Vec<usize>> {
+        let mut starts: BTreeMap<Vec<u8>, Vec<usize>> = BTreeMap::new();
+        for (i, read) in reads.strands.iter().enumerate() {
+            if let Some(start) = read.bases().get(..self.start_len).filter(|start| self.by_start.contains_key(*start)) {
+                starts.entry(start.iter().map(|base| base.to_bits()).collect()).or_default().push(i);
+            }
+        }
+        let mut clusters = parallel_map(&starts.into_values().collect::<Vec<_>>(), |members| -> Vec<Vec<usize>> {
+            let strands: Vec<DnaStrand> = members.iter().map(|&i| reads.strands[i].clone()).collect();
+            cluster_reads(&strands, &within(noise)).into_iter().map(|cluster| cluster.into_iter().map(|i| members[i]).collect()).collect()
+        })
+        .concat();
+        clusters.sort_by_key(|cluster| std::cmp::Reverse(cluster.len()));
+        clusters
     }
 
     /// The reads of every data strand and of every parity strand

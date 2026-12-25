@@ -4,11 +4,12 @@
 //! number, the start of another strand. So files of many kinds are read back,
 //! in every codec, from their own strands as they are exported, from these
 //! shuffled and half of them turned round, and from simulated Illumina reads.
+//! Text comes back from noisier reads too, as random bytes do.
 //!
 //! `NUCLE_ALL_CONTENTS=1 cargo test --release -p nucle_vfs --test contents`
 //! takes every size, up to 150 KB, which is some minutes in release.
 
-use nucle_codec::base::{DnaStrand, StrandCollection};
+use nucle_codec::base::{DnaStrand, Nucleotide, StrandCollection};
 use nucle_codec::stable_rng::StableRng;
 use nucle_synth::noise::{NoiseEngine, SimulationConfig};
 use nucle_synth::profiles::HardwareProfile;
@@ -131,4 +132,59 @@ fn files_of_every_kind_and_size_come_back() {
     for size in [1, 2, 16, 17, 36, 100, 2_940, 20_000, 150_000] {
         come_back(size, |_| true, &[Reads::Export, Reads::Turned, Reads::Illumina]);
     }
+}
+
+/// Reads of `strands` with this share of the bases wrong and lost or gained,
+/// half of the reads turned round, in any order.
+fn noisy(strands: &[DnaStrand], depth: usize, (wrong, lost_or_gained): (f64, f64), seed: u64) -> Vec<DnaStrand> {
+    let mut rng = StableRng::seed_from_u64(seed);
+    let mut reads = Vec::new();
+    for i in 0..depth * strands.len() {
+        let mut bases = Vec::new();
+        for &base in strands[i % strands.len()].bases() {
+            let any = Nucleotide::ALL[rng.gen_range(0..4)];
+            let at = rng.gen_f64();
+            if at < wrong {
+                bases.push(if any == base { base.complement() } else { any });
+            } else if at < wrong + lost_or_gained / 2.0 {
+            } else if at < wrong + lost_or_gained {
+                bases.extend([base, any]);
+            } else {
+                bases.push(base);
+            }
+        }
+        let read = DnaStrand::new(bases);
+        reads.push(if rng.gen_range(0..2) == 0 { read } else { read.reverse_complement() });
+    }
+    for i in (1..reads.len()).rev() {
+        reads.swap(i, rng.gen_range(0..i + 1));
+    }
+    reads
+}
+
+/// Yin-Yang strands of text that repeats itself differ in their number alone,
+/// or in little more. Reads put together by likeness mixed them, so that text
+/// was lost at noise that random bytes came back from every time.
+#[test]
+fn text_comes_back_from_noisy_reads_as_random_bytes_do() {
+    let all = std::env::var_os("NUCLE_ALL_CONTENTS").is_some();
+    let (codecs, sizes): (&[CodecKind], &[usize]) = if all { (&CODECS, &[1_000, 6_000]) } else { (&[CodecKind::YinYang], &[2_000]) };
+    let channels: &[(usize, (f64, f64))] = if all { &[(10, (0.02, 0.005)), (30, (0.02, 0.005)), (30, (0.03, 0.01)), (20, (0.03, 0.03))] } else { &[(10, (0.02, 0.005)), (20, (0.03, 0.03))] };
+    let mut lost = Vec::new();
+    for &size in sizes {
+        for (name, bytes) in contents(size).into_iter().filter(|(name, _)| ["one line again and again", "a table drawn with lines", "JSON", "random"].contains(&name.as_str())) {
+            for &codec in codecs {
+                let mut os = NucleOS::new(4);
+                os.dna_write_with_codec("file", &bytes, 4, codec).unwrap();
+                let strands = os.strands_with_header().unwrap();
+                for (seed, &(depth, errors)) in channels.iter().enumerate() {
+                    let report = restore_from_reads(&noisy(&strands, depth, errors, seed as u64), None).unwrap();
+                    if report.files[0].bytes.as_ref() != Some(&bytes) {
+                        lost.push(format!("{size} bytes, {name}, {codec:?}, {depth} reads at {errors:?}: {:?}", report.files[0].problem));
+                    }
+                }
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{} did not come back:\n{}", lost.len(), lost.join("\n"));
 }
