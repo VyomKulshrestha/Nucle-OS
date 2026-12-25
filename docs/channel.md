@@ -221,8 +221,14 @@ parity strands a stripe:
 | Illumina | 5 | 10 | 40, 40 | 4, 40 | 0, 10 | 0, 4 |
 | Illumina | 10 | 1,000 | 40, 40 | 40, 40 | 10, 10 | 10, 10 |
 | Illumina | 10 | 10 | 40, 40 | 35, 40 | 0, 10 | 0, 10 |
-| Nanopore | 10 | 1,000 | 21, 32 | 0, 9 | 0, 0 | 0, 0 |
-| Nanopore | 10 | 10 | 12, 26 | 0, 0 | | |
+
+| Reads | Per strand | Copies | 1 KB, of 200 | 10 KB | 50 KB, of 10 | 100 KB, of 10 |
+|---|---:|---:|---:|---:|---:|---:|
+| Nanopore | 10 | 1,000 | 112, 167 | 1, 27 of 100 | 0, 0 | 0, 0 |
+| Nanopore | 10 | 10 | 62, 123 | 0, 0 of 40 | | |
+
+Of 220 files of 10 KB from 5 Illumina reads of 10 copies one did not come back,
+and its right droplets alone did not make up the file.
 
 From 10 Nanopore reads one droplet in seven comes out wrong, and often too few are
 left: of five files of 10 KB the right droplets alone made up one. Of 20 files of

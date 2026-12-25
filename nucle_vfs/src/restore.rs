@@ -39,6 +39,7 @@ use nucle_codec::bootstrap::{
 use nucle_codec::fountain::{FountainCodec, FountainConfig};
 use nucle_codec::hedges::HedgesCodec;
 use nucle_codec::screened::{ScreenedTernary, ScreenedYinYang};
+use nucle_codec::stable_rng::StableRng;
 use nucle_codec::ternary::{TernaryCodec, TernaryConfig};
 use nucle_codec::yinyang::{YinYangCodec, YinYangConfig};
 use nucle_ecc::cluster::{cluster_reads, ClusterConfig};
@@ -1532,8 +1533,18 @@ fn rebuild_fountain((reads, sorted): (&FileReads, &Sorted), codec: &FountainCode
                 }
             }
         }
-        if let Some(bytes) = decode_right(codec, surest_first, false, entry) {
-            return Ok(bytes);
+        // Which are wrong is told by the first ones, so another order can tell
+        // others: each is moved by up to two fifths of them all. A small file
+        // takes no time.
+        let orders = (250_000 / strands.len().pow(2)).clamp(3, 24);
+        let reach = 0.4 * strands.len() as f64;
+        let mut rng = StableRng::seed_from_u64(0);
+        for order in 0..orders {
+            let mut places: Vec<(f64, &DnaStrand)> = surest_first.iter().enumerate().map(|(i, strand)| (i as f64 + if order == 0 { 0.0 } else { reach * rng.gen_f64() }, strand)).collect();
+            places.sort_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some(bytes) = decode_right(codec, places.into_iter().map(|(_, strand)| strand.clone()).collect(), false, entry) {
+                return Ok(bytes);
+            }
         }
     }
     // The parity strands have no seed to be counted by.
@@ -2273,7 +2284,6 @@ fn starts_near(vote: &DnaStrand, start_len: usize, errors: usize, strands_of: &i
 mod tests {
     use super::*;
     use crate::syscall::{CodecKind, NucleOS};
-    use nucle_codec::stable_rng::StableRng;
     use nucle_synth::noise::{NoiseEngine, SimulationConfig};
     use nucle_synth::profiles::HardwareProfile;
 
@@ -2423,6 +2433,21 @@ mod tests {
             let mut rng = StableRng::seed_from_u64(90_000 + i);
             let bytes: Vec<u8> = (0..10_240).map(|_| rng.gen_u8()).collect();
             let noise = SimulationConfig::realistic(HardwareProfile::Illumina, 5, 2_000_000 + i);
+            let mut os = NucleOS::new(4).with_noise(noise);
+            os.dna_write_with_codec("f", &bytes, 4, CodecKind::Fountain).unwrap();
+            assert!(os.dna_read("f").is_ok_and(|read| read == bytes), "file {i}");
+        }
+    }
+
+    /// Files of 1 KB from 10 Nanopore reads per strand. Which droplets are wrong
+    /// can be told in more than one way there, and these came back only once
+    /// more of them were tried, and more orders of the droplets.
+    #[test]
+    fn a_small_fountain_file_comes_back_from_noisy_reads() {
+        for i in [1_026, 1_041, 1_044] {
+            let mut rng = StableRng::seed_from_u64(90_000 + i);
+            let bytes: Vec<u8> = (0..1_024).map(|_| rng.gen_u8()).collect();
+            let noise = SimulationConfig::realistic(HardwareProfile::OxfordNanopore, 10, 2_000_000 + i);
             let mut os = NucleOS::new(4).with_noise(noise);
             os.dna_write_with_codec("f", &bytes, 4, CodecKind::Fountain).unwrap();
             assert!(os.dna_read("f").is_ok_and(|read| read == bytes), "file {i}");

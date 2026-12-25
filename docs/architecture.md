@@ -1676,8 +1676,10 @@ are looked after:
   the small groups are told, and with them out of the way the next checks reach
   further and split the large one.
 - If the file does not have its hash then, each of the others of a group is tried
-  in the place of the one that was taken, and then every two, up to 300 tries
-  and fewer for a large file.
+  in the place of the one that was taken, and from there each that may be in place
+  of others then, up to 300 tries and fewer for a large file. `nucle restore` and
+  `dna_read` do it all again with the droplets in a slightly different order, up to
+  24 times for 1 KB and 3 times from 3 KB on.
 - What is left out is used only where the rest is not enough, and of the rest the
   first droplets that are enough.
 

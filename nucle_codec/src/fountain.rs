@@ -40,7 +40,7 @@ use crate::parallel::parallel_map;
 use crate::stable_rng::StableRng;
 use serde::{Serialize, Deserialize};
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, VecDeque};
+use std::collections::{BinaryHeap, HashSet, VecDeque};
 use std::ops::Range;
 
 // ---------------------------------------------------------------------------
@@ -811,11 +811,11 @@ impl FountainCodec {
     ///
     /// The droplets tell most of the wrong ones ([`wrong_droplets`]). Where they
     /// say no more than that one of a few is wrong, the least likely to be right
-    /// is left out, and if that gives another file, each of the others in its
-    /// place, and then every two of them.
+    /// is left out. If that gives another file, each of the others is in its
+    /// place, and what may be in place of others then, on top of that.
     fn decode_told_apart(&self, strands: &StrandCollection, segment_size: usize, many: bool, is_right: &dyn Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
         // Files tried, and fewer where one takes long: words added up.
-        let (most_tries, most_work) = if many { (4, 1 << 24) } else { (300, 1 << 28) };
+        let (most_tries, most_work) = if many { (16, 1 << 24) } else { (300, 1 << 28) };
         let (count, num_segments) = (strands.strand_count(), self.segment_count(strands.original_size));
         if count < num_segments || count > Self::CHECKED_DROPLETS {
             return None;
@@ -827,11 +827,26 @@ impl FountainCodec {
             let file = segments.and_then(Self::file_of).and_then(|file| Self::of_size(file, strands.original_size));
             (file.ok().filter(|file| is_right(file)), or_these)
         };
-        let (file, or_these) = without(&[]);
+        // From each try to those that leave out one more, few before many.
         let tries = most_tries.min(most_work / (count * num_segments * (count + num_segments) / 128).max(1));
-        let each = or_these.iter().map(|&one| vec![one]);
-        let every_two = (1..or_these.len()).flat_map(|b| (0..b).map(move |a| (a, b))).map(|(a, b)| vec![or_these[b], or_these[a]]);
-        file.or_else(|| each.chain(every_two).take(tries).find_map(|left_out| without(&left_out).0))
+        let mut next = VecDeque::from([Vec::new()]);
+        let mut seen: HashSet<Vec<usize>> = HashSet::new();
+        for _ in 0..=tries {
+            let left_out = next.pop_front()?;
+            let (file, or_these) = without(&left_out);
+            if file.is_some() {
+                return file;
+            }
+            for one in or_these.into_iter().filter(|one| !left_out.contains(one)) {
+                let more = [&left_out[..], &[one]].concat();
+                let mut set = more.clone();
+                set.sort_unstable();
+                if next.len() < tries && seen.insert(set) {
+                    next.push_back(more);
+                }
+            }
+        }
+        None
     }
 
     /// The file that the segments hold after its length.
