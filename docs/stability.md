@@ -69,6 +69,26 @@ program, is logged below and recorded by running the test with
 
 ## Log
 
+- **25 December 2026, NucleOS v0.1.99:** `restore` with two archives in one
+  tube.
+  - A second archive with far fewer reads than the first is found: its files
+    are listed and restored. If too few strands of its header were read,
+    `restore` says that the header is incomplete and exits with 1. It used to
+    list the first archive's files only and exit with 0. A script that checks
+    the exit code can fail now where files were missing before.
+  - If no strand of that header can be read, `restore` counts on standard
+    error the reads that no listed archive accounts for ("212 reads carry
+    primers that no listed file has: perhaps another archive, too few of its
+    reads to list it") and exits with 0. `--json` has the same text in the new
+    field `other_reads`.
+  - Archives whose headers have as many rows are told apart by their parity
+    when each was read about as often. No header or only one came back, and
+    the error said that nothing tells them apart. A header that was read is
+    also no longer lost when the reads give another of its size.
+  - Files of two pools that both began with the first primer pair are told
+    apart by how often they were read, and small ones by their hash. One that
+    is not found names the other file, and `nucle hardware order --in-tube`,
+    which gives an order primers that the tube does not have.
 - **25 December 2026, NucleOS v0.1.99:** names of files and tenants, encrypted
   pools, and what a delete leaves.
   - **Run-time fix:** `nucle restore` gives every file a file of its own on
