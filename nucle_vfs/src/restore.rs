@@ -207,7 +207,7 @@ pub fn restore_and_say(reads: &[DnaStrand], flanks: Option<&PrimerPair>, say: &d
             let mixed = OnceCell::new();
             let mixed = || {
                 mixed.get_or_init(|| {
-                    Mixed::new(group, tried.strands, Mixed::MOST_READS)
+                    Mixed::new(group, (tried.strands, of_pair.len()), Mixed::MOST_READS)
                 })
             };
             let mut left = of_pair.clone();
@@ -219,7 +219,7 @@ pub fn restore_and_say(reads: &[DnaStrand], flanks: Option<&PrimerPair>, say: &d
                 // Sorting takes the longest, and some reads of each strand do.
                 let some = Mixed::READS_PER_STRAND * of_pair.len() * tried.strands;
                 if some < group.strands.len() {
-                    Mixed::new(group, tried.strands, some).by_parity(&mut left, &header.files, header_parity, &mut found);
+                    Mixed::new(group, (tried.strands, of_pair.len()), some).by_parity(&mut left, &header.files, header_parity, &mut found);
                 }
                 if !left.is_empty() {
                     mixed().by_parity(&mut left, &header.files, header_parity, &mut found);
@@ -626,10 +626,23 @@ fn reads_by_pair<'a>(reads: &[impl Borrow<DnaStrand> + Sync], pairs: impl IntoIt
 /// for every number.
 struct Mixed {
     reads: FileReads,
+    /// How many files they are of.
+    files: usize,
     tried: Tried,
     /// Those of the strands with many reads, and of those with few, if there
     /// is a gap between the two.
-    by_depth: Vec<FileReads>,
+    by_depth: OnceCell<Vec<FileReads>>,
+}
+
+/// What the strands of a number are taken to be.
+#[derive(Clone, Copy, PartialEq)]
+enum Said {
+    /// What single reads say, if most are whole strands: those of an export
+    /// have each strand once. One that nothing else confirms counts where the
+    /// files have no better, since it is misread more often than not.
+    ByReads,
+    /// What reads say that are alike, more than one of them.
+    ByVotes,
 }
 
 impl Mixed {
@@ -641,29 +654,49 @@ impl Mixed {
     /// where those of each number are of several files.
     const RETRY_WORK: u64 = RETRY_WORK / 64;
 
-    fn new(reads: &FileReads, most_strands: usize, most_reads: usize) -> Self {
+    /// Of `files` files of up to `most_strands` strands. Reads enough for one of
+    /// each strand are never left out.
+    fn new(reads: &FileReads, (most_strands, files): (usize, usize), most_reads: usize) -> Self {
+        let most_reads = most_reads.min(Self::MOST_READS.max(files * most_strands));
+        let reads = reads.some(reads.strands.len().min(most_reads), &[]);
+        Self { reads, files, tried: Tried::new(2 * most_strands), by_depth: OnceCell::new() }
+    }
+
+    fn by_depth(&self) -> &[FileReads] {
         /// How much more reads the last strand of many has than the first of
         /// few, in percent.
         const GAP: usize = 130;
-        let reads = reads.some(reads.strands.len().min(most_reads).min(Self::MOST_READS), &[]);
-        let tried = Tried::new(2 * most_strands);
-        let mut clusters: Vec<&Vec<usize>> = tried.all.clusters(&reads).iter().filter(|cluster| cluster.len() > 1).collect();
-        clusters.sort_by_key(|cluster| std::cmp::Reverse(cluster.len()));
-        let gap = |&at: &usize| 100 * clusters[at - 1].len() / clusters[at].len();
-        let widest = (1..clusters.len()).max_by_key(gap).filter(|at| gap(at) >= GAP);
-        let part = |clusters: &[&Vec<usize>]| {
-            let mut members: Vec<usize> = clusters.iter().flat_map(|cluster| cluster.iter().copied()).collect();
-            // The certain ones stay in front.
-            members.sort_unstable();
-            FileReads { alone: reads.alone, certain: members.partition_point(|&i| i < reads.certain), strands: members.into_iter().map(|i| reads.strands[i].clone()).collect() }
-        };
-        let by_depth = widest.map_or_else(Vec::new, |at| vec![part(&clusters[..at]), part(&clusters[at..])]);
-        Self { reads, tried, by_depth }
+        self.by_depth.get_or_init(|| {
+            let reads = &self.reads;
+            let mut clusters: Vec<&Vec<usize>> = self.tried.all.clusters(reads).iter().filter(|cluster| cluster.len() > 1).collect();
+            clusters.sort_by_key(|cluster| std::cmp::Reverse(cluster.len()));
+            let gap = |&at: &usize| 100 * clusters[at - 1].len() / clusters[at].len();
+            let widest = (1..clusters.len()).max_by_key(gap).filter(|at| gap(at) >= GAP);
+            let part = |clusters: &[&Vec<usize>]| {
+                let mut members: Vec<usize> = clusters.iter().flat_map(|cluster| cluster.iter().copied()).collect();
+                // The certain ones stay in front.
+                members.sort_unstable();
+                FileReads { alone: reads.alone, certain: members.partition_point(|&i| i < reads.certain), strands: members.into_iter().map(|i| reads.strands[i].clone()).collect() }
+            };
+            widest.map_or_else(Vec::new, |at| vec![part(&clusters[..at]), part(&clusters[at..])])
+        })
+    }
+
+    /// What the reads of one number say it is, the most first, without what
+    /// one read alone says, if it has no say.
+    fn likely<T, K: Ord>(&self, votes: HashMap<T, usize>, said: Said, order: impl Fn(&T) -> K) -> Vec<(T, usize)> {
+        let mut contents: Vec<(T, usize)> = votes.into_iter().collect();
+        contents.sort_by_cached_key(|(content, reads)| (std::cmp::Reverse(*reads), order(content)));
+        let confirmed = contents.partition_point(|&(_, reads)| reads > 1);
+        if said == Said::ByVotes || confirmed >= self.files {
+            contents.truncate(confirmed);
+        }
+        contents
     }
 
     /// The payloads that reads say each strand of a HEDGES file has, parity
     /// after data, and how many say so, the most first.
-    fn payloads(&self, data: usize, parity: usize) -> Vec<Vec<(&[u8], usize)>> {
+    fn payloads(&self, data: usize, parity: usize, said: Said) -> Vec<Vec<(&[u8], usize)>> {
         let codec = hedges_codec_for(data, parity);
         let wide = usize::from(codec.index_bytes() > 2);
         let (named, _) = self.tried.all.hedges_named[wide].get_or_init(|| hedges_named(&self.reads, &codec, self.tried.strands));
@@ -673,15 +706,13 @@ impl Mixed {
                 *votes.entry(payload).or_default() += members.len();
             }
         }
-        let mut payloads: Vec<Vec<(&[u8], usize)>> = votes.into_iter().map(|votes| votes.into_iter().filter(|&(_, reads)| reads > 1).collect()).collect();
-        payloads.iter_mut().for_each(|payloads| payloads.sort_unstable_by_key(|&(payload, reads)| (std::cmp::Reverse(reads), payload)));
-        payloads
+        votes.into_iter().map(|votes| self.likely(votes, said, |payload| payload.to_vec())).collect()
     }
 
     /// The strands that reads say there are of each number of a ternary or
     /// Yin-Yang file, parity after data, and how many say so, the most first.
     /// Of screened ones, what they hold, which is what the parity is over.
-    fn strands(&self, entry: &FileEntry, header_parity: usize) -> Option<Vec<Vec<(DnaStrand, usize)>>> {
+    fn strands(&self, entry: &FileEntry, header_parity: usize, said: Said) -> Option<Vec<Vec<(DnaStrand, usize)>>> {
         let (data, size) = (entry.data_strands_needed()?, entry.size as usize);
         let per_stripe = *parity_per_stripe(entry, data, header_parity).first()?;
         let slots = match entry.codec {
@@ -721,14 +752,22 @@ impl Mixed {
             let voted = kinds.iter().filter_map(|&len| Some((len, build_consensus_with_length(&group[..group.len().min(NAMING_READS)], len)?.sequence)));
             voted.flat_map(|(len, voted)| holds(&voted, len)).collect()
         };
-        let clusters: Vec<&Vec<usize>> = self.tried.all.clusters(reads).iter().filter(|cluster| cluster.len() > 1).collect();
         let mut votes: Vec<HashMap<DnaStrand, usize>> = vec![HashMap::new(); strands];
-        for (cluster, voted) in clusters.iter().zip(parallel_map(&clusters, |cluster| vote(cluster))) {
-            voted.into_iter().for_each(|(slot, strand)| *votes[slot].entry(strand).or_default() += cluster.len());
+        let mut count = |reads: usize, holds: Vec<(usize, DnaStrand)>| holds.into_iter().for_each(|(slot, strand)| *votes[slot].entry(strand).or_default() += reads);
+        match said {
+            Said::ByReads => {
+                let held = parallel_map(&reads.strands, |read| if kinds.contains(&read.len()) { holds(read, read.len()) } else { Vec::new() });
+                if 4 * held.iter().filter(|held| !held.is_empty()).count() < reads.strands.len() {
+                    return None;
+                }
+                held.into_iter().for_each(|held| count(1, held));
+            }
+            Said::ByVotes => {
+                let clusters: Vec<&Vec<usize>> = self.tried.all.clusters(reads).iter().filter(|cluster| cluster.len() > 1).collect();
+                clusters.iter().zip(parallel_map(&clusters, |cluster| vote(cluster))).for_each(|(cluster, held)| count(cluster.len(), held));
+            }
         }
-        let mut strands: Vec<Vec<(DnaStrand, usize)>> = votes.into_iter().map(|votes| votes.into_iter().collect()).collect();
-        strands.iter_mut().for_each(|strands| strands.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_string().cmp(&b.0.to_string()))));
-        Some(strands)
+        Some(votes.into_iter().map(|votes| self.likely(votes, said, DnaStrand::to_string)).collect())
     }
 
     /// Those of the files `left` whose strands can be told from the others' by
@@ -737,18 +776,23 @@ impl Mixed {
     /// find what the first did not.
     fn by_parity(&self, left: &mut Vec<usize>, entries: &[FileEntry], header_parity: usize, found: &mut dyn FnMut(usize, Vec<u8>)) {
         let mut known: HashSet<(usize, Vec<u8>)> = HashSet::new();
-        loop {
-            let before = left.len();
-            left.retain(|&i| match self.agreeing(&entries[i], header_parity, &known) {
-                Some((bytes, rows)) => {
-                    known.extend(rows.into_iter().enumerate());
-                    found(i, bytes);
-                    false
+        for said in [Said::ByReads, Said::ByVotes] {
+            loop {
+                let before = left.len();
+                left.retain(|&i| match self.agreeing(&entries[i], (header_parity, said), &known) {
+                    Some((bytes, rows)) => {
+                        known.extend(rows.into_iter().enumerate());
+                        found(i, bytes);
+                        false
+                    }
+                    None => true,
+                });
+                if left.is_empty() {
+                    return;
                 }
-                None => true,
-            });
-            if left.len() == before || left.is_empty() {
-                break;
+                if left.len() == before {
+                    break;
+                }
             }
         }
     }
@@ -756,7 +800,7 @@ impl Mixed {
     /// A file whose parity agrees with its data, from strands of which some
     /// are `known` to be another's, and what its parity is over: a row of
     /// bytes for each strand, data and parity.
-    fn agreeing(&self, entry: &FileEntry, header_parity: usize, known: &HashSet<(usize, Vec<u8>)>) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
+    fn agreeing(&self, entry: &FileEntry, (header_parity, said): (usize, Said), known: &HashSet<(usize, Vec<u8>)>) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
         /// Rows of one number that are tried.
         const MOST: usize = 8;
         let data = entry.data_strands_needed()?;
@@ -770,12 +814,12 @@ impl Mixed {
         };
         let all: Vec<Vec<(Vec<u8>, usize)>> = match entry.codec {
             CODEC_HEDGES => {
-                let payloads = self.payloads(data, hedges_parity(entry, data));
+                let payloads = self.payloads(data, hedges_parity(entry, data), said);
                 payloads.into_iter().map(|payloads| payloads.into_iter().map(|(payload, reads)| (payload.to_vec(), reads)).collect()).collect()
             }
             CODEC_FOUNTAIN => return None,
             _ => {
-                let strands = self.strands(entry, header_parity)?;
+                let strands = self.strands(entry, header_parity, said)?;
                 let len = strands.iter().flatten().map(|(strand, _)| strand.len()).max()?.div_ceil(BASES_PER_SYMBOL);
                 let row = |strand: &DnaStrand| {
                     let mut row = pack_bases(strand.bases(), BASES_PER_SYMBOL);
@@ -846,7 +890,7 @@ impl Mixed {
         let Some(data) = entry.data_strands_needed().filter(|_| entry.codec == CODEC_HEDGES) else { return false };
         let parity = hedges_parity(entry, data);
         let several = |payloads: &&Vec<(&[u8], usize)>| payloads.len() > 1 && 2 * payloads[1].1 >= payloads[0].1;
-        self.payloads(data, parity).iter().filter(several).count() > parity
+        self.payloads(data, parity, Said::ByReads).iter().filter(several).count() > parity
     }
 
     /// One of the files, if the depth of its strands or the hash tells them
@@ -854,13 +898,13 @@ impl Mixed {
     fn rebuild(&self, entry: &FileEntry, header_parity: usize) -> Option<Vec<u8>> {
         let of_part = |part: &FileReads| rebuild(part, &Tried::new(strand_count(entry)), entry, header_parity, Self::RETRY_WORK).ok();
         // By depth, HEDGES strands with parity were told apart before.
-        let by_depth = if entry.codec == CODEC_HEDGES && entry.parity_strands > 0 { &[] } else { self.by_depth.as_slice() };
-        by_depth.iter().find_map(of_part).or_else(|| self.by_choice(entry, header_parity))
+        let by_depth = if entry.codec == CODEC_HEDGES && entry.parity_strands > 0 { &[] } else { self.by_depth() };
+        by_depth.iter().find_map(of_part).or_else(|| [Said::ByVotes, Said::ByReads].into_iter().find_map(|said| self.by_choice(entry, header_parity, said)))
     }
 
     /// A small file from the strands there are of each number, with every
     /// choice of one for each.
-    fn by_choice(&self, entry: &FileEntry, header_parity: usize) -> Option<Vec<u8>> {
+    fn by_choice(&self, entry: &FileEntry, header_parity: usize, said: Said) -> Option<Vec<u8>> {
         /// Strands of one number, those with the most reads: in Yin-Yang a
         /// parity strand can start like one of data, in both files.
         const OF_ONE_NUMBER: usize = 4;
@@ -869,7 +913,7 @@ impl Mixed {
         let yin_yang = YinYangCodec::new(YinYangConfig::default());
         let codec: &dyn DnaCodec = match entry.codec {
             CODEC_HEDGES => {
-                let payloads = self.payloads(data, hedges_parity(entry, data));
+                let payloads = self.payloads(data, hedges_parity(entry, data), said);
                 let choices: Vec<Vec<&[u8]>> = payloads[..data].iter().map(|payloads| payloads.iter().take(OF_ONE_NUMBER).map(|(payload, _)| *payload).collect()).collect();
                 return every_choice(&choices, |chosen| {
                     let mut bytes: Vec<u8> = chosen.iter().flat_map(|payload| payload.iter().copied()).collect();
@@ -881,7 +925,7 @@ impl Mixed {
             CODEC_YINYANG => &yin_yang,
             _ => return None,
         };
-        let strands = self.strands(entry, header_parity)?;
+        let strands = self.strands(entry, header_parity, said)?;
         let choices: Vec<Vec<DnaStrand>> = strands[..data].iter().map(|strands| strands.iter().take(OF_ONE_NUMBER).map(|(strand, _)| strand.clone()).collect()).collect();
         every_choice(&choices, |chosen| decode_right(codec, chosen.iter().map(|&strand| strand.clone()).collect(), true, entry))
     }
@@ -1948,14 +1992,12 @@ fn decode_slots(
     };
     let vote = |clusters: &[Vec<usize>], by: PlaceBy, work: u64, accept: &mut dyn FnMut(Vec<DnaStrand>, bool) -> bool| decode(slots.sort(reads, clusters, by, &sorted.votes), work, accept);
     let mut restored = None;
-    if let Some(groups) = slots.by_number(reads) {
-        let count = decode(groups, 0, &mut |strands, many| {
-            restored = decode_right(codec, strands, many, entry);
-            restored.is_some()
-        });
-        if restored.is_some() {
-            return (count, restored);
-        }
+    let count = decode(slots.by_number(reads), 0, &mut |strands, many| {
+        restored = decode_right(codec, strands, many, entry);
+        restored.is_some()
+    });
+    if restored.is_some() {
+        return (count, restored);
     }
     let clusters = sorted.clusters(reads);
     if work == 0 {
@@ -2118,22 +2160,19 @@ impl Slots {
     }
 
     /// The reads of every data strand and of every parity strand, by the number
-    /// that each read starts with, if at least half have one and are as long as
-    /// its strand. What else they hold is not looked at: a file that repeats
-    /// itself has strands that differ in the number alone, and other ways take
-    /// these for reads of one.
-    fn by_number(&self, reads: &FileReads) -> Option<ByStrand> {
+    /// that each read starts with, of those that are as long as its strand.
+    /// What else they hold is not looked at: a file that repeats itself has
+    /// strands that differ in the number alone, and other ways take these for
+    /// reads of one.
+    fn by_number(&self, reads: &FileReads) -> ByStrand {
         let told = parallel_map(&reads.strands, |read| -> Vec<usize> { self.starting_as(read).into_iter().flatten().filter(|&slot| self.lengths[slot] == read.len()).collect() });
-        if 2 * told.iter().filter(|slots| !slots.is_empty()).count() < reads.strands.len() {
-            return None;
-        }
         let mut members: Vec<Vec<usize>> = vec![Vec::new(); self.lengths.len()];
         for (read, slots) in told.into_iter().enumerate() {
             slots.into_iter().for_each(|slot| members[slot].push(read));
         }
         let mut groups = parallel_map(&members, |members| reads.voters(members));
         let parity = groups.split_off(self.data);
-        Some((groups, parity))
+        (groups, parity)
     }
 
     /// The reads of every data strand and of every parity strand
@@ -2846,6 +2885,33 @@ mod tests {
                 assert!(file.bytes.as_ref() == Some(&files[&file.name]), "{codec:?}, {}: {:?}", file.name, file.problem);
             }
             assert!(said.borrow().len() == 2 && said.borrow()[0].contains("3 files have the same primers"), "{said:?}");
+        }
+    }
+
+    /// From the strands of two orders as they are, each there as often as the
+    /// others, some turned round. What one read alone said was left out as a
+    /// misreading, so that no strand was left.
+    #[test]
+    fn files_with_the_same_primers_are_told_apart_in_clean_strands() {
+        let codecs = [CodecKind::Hedges, CodecKind::Ternary, CodecKind::YinYang, CodecKind::TernaryScreened, CodecKind::YinYangScreened];
+        let text: Vec<u8> = b"one line of a log, again and again\n".iter().copied().cycle().take(500).collect();
+        let pairs = codecs.iter().enumerate().flat_map(|(i, &one)| codecs[i..].iter().map(move |&other| [one, other]));
+        for (codecs, copies) in pairs.flat_map(|codecs| [(codecs, [1, 1]), (codecs, [2, 1])]) {
+            for files in [[random(700, 1), random(650, 2)], [random(300, 3), text.clone()]] {
+                let mut reads = Vec::new();
+                for ((name, bytes), (codec, copies)) in ["a", "b"].iter().zip(&files).zip(codecs.iter().zip(copies)) {
+                    let mut os = NucleOS::new(4);
+                    os.dna_write_with_codec(name, bytes, 4, *codec).unwrap();
+                    (0..copies).for_each(|_| reads.extend(os.strands_with_header().unwrap()));
+                }
+                reads.iter_mut().step_by(2).for_each(|read| *read = read.reverse_complement());
+                let report = restore_from_reads(&reads, None).unwrap();
+                assert_eq!(report.files.len(), 2);
+                for file in &report.files {
+                    let bytes = &files[usize::from(file.name == "b")];
+                    assert!(file.bytes.as_ref() == Some(bytes), "{codecs:?}, {copies:?} of each strand, {}: {:?}", file.name, file.problem);
+                }
+            }
         }
     }
 

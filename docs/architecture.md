@@ -2969,15 +2969,21 @@ Two pools in one tube that both began with the first pair have files with the
 same primers, so there are two strands of each number. Which of them belong
 together the parity strands say, as they do for headers of one size, and the
 hash confirms it. That is for all codecs but Fountain, whose strands have no
-place of their own. What is left is tried by depth, if one file was read at
-least 1.3 times as often, and a file of a few strands with every choice of one
-for each number, up to 16,384. The reads of a number are not voted as if they
-were of one strand where they are of several, which used to take minutes and
-gave nothing. Of three pools with two files of 40 to 400 bytes each, read 20 or
-80 times through nanopore, all six files come back in 3 to 17 seconds on four
-cores; with Fountain, none or one in 5 to 34 seconds. A file that is not found
-has the others' names in its error, and the way to avoid it, which is `nucle
-hardware order --in-tube`.
+place of their own, and for strands that are there once each, as two exports in
+one file are: there what one read alone says counts, which among more reads is
+taken for a misreading. Two files of 700 and 650 bytes, two of 5,000 and two of
+30 and 16 came back from strands that are there once each in every pair of
+codecs but Fountain with Fountain, and the larger ones also with two or three
+copies of one file's. Of two Fountain files, both came back at 700 and 650
+random bytes, none at 5,000, and one of 5,000 with three times the copies. What
+is left is tried by depth, if one file was read at least 1.3 times as often, and
+a file of a few strands with every choice of one for each number, up to 16,384.
+The reads of a number are not voted as if they were of one strand where they are
+of several, which used to take minutes and gave nothing. Of three pools with two
+files of 40 to 400 bytes each, read 20 or 80 times through nanopore, all six
+files come back in 3 to 17 seconds on four cores; with Fountain, none or one in
+5 to 34 seconds. A file that is not found has the others' names in its error,
+and the way to avoid it, which is `nucle hardware order --in-tube`.
 
 **Which strand.** That depends on the codec:
 
@@ -2991,35 +2997,33 @@ hardware order --in-tube`.
   more than 1.5 times a strand's share of the reads, its payload is put with
   each number the file has, each read goes to the strand its two ends are
   nearest to, and the strands are voted again, three times over.
-- Ternary and Yin-Yang data strands start with their number. Parity strands
-  were said to have none, and these codecs were not restored for that reason,
-  but it does not hold: a parity strand is a weighted sum of its stripe's data
-  strands, symbol by symbol, so its first bases are the same sum of their
-  numbers, whatever the file holds. That names it, but it can also be the
-  number of a data strand: at 41 ternary data strands and 8 of parity it is for
-  three, and a quarter of file sizes have such a pair. A ternary data strand
-  never has a base twice in a row and a parity strand has one in four, which
-  tells them apart in a vote of any number of reads. Two such Yin-Yang strands
-  are told apart by their lengths, 150 bases and 152.
-  Where at least half of the reads start with a number and are as long as its
-  strand, as clean ones and most Illumina reads are, each read goes by its own
-  number and nothing else is looked at. Only if that does not give the file are
-  reads put together that are alike. Doing that first lost text that repeats
-  itself: Yin-Yang writes a line again as the same bases, so that strands differ
-  in the number alone, and two were taken for copies of one.
+- Ternary and Yin-Yang data strands start with their number. Parity strands were
+  said to have none, and these codecs were not restored for that reason, but it
+  does not hold: a parity strand is a weighted sum of its stripe's data strands,
+  symbol by symbol, so its first bases are the same sum of their numbers,
+  whatever the file holds. That names it, but it can also be the number of a
+  data strand: at 41 ternary data strands and 8 of parity it is for three, and a
+  quarter of file sizes have such a pair. A ternary data strand never has a base
+  twice in a row and a parity strand has one in four, which tells them apart in
+  a vote of any number of reads. Two such Yin-Yang strands are told apart by
+  their lengths, 150 bases and 152. So the reads that start with a number and
+  are as long as its strand, as clean ones and most Illumina reads are, go by
+  their own number first and nothing else is looked at. Only if that does not
+  give the file are reads put together that are alike. Doing that first lost
+  text that repeats itself: Yin-Yang writes a line again as the same bases, so
+  that strands differ in the number alone, and two were taken for copies of one.
   Yin-Yang strands of equal blocks differ in one base of their number, so of
-  noisy reads they are taken apart in the same way as those of HEDGES when a file
-  does not come back. Zeros are the
-  limit: Yin-Yang writes them as `TATATA` all along, and nanopore reads lose and
-  gain bases there. Of 20 files of zeros, at 10 and 30 reads per strand, all
-  came back from Illumina reads; from nanopore reads, 5 and 8 of 100 bytes and
-  14 and 17 of 1,000 bytes did. Of the HEDGES files one of 80 did not. Ternary
-  and Fountain strands of equal blocks are unlike each other. The parity of a
-  ternary or Yin-Yang file with one data strand is that strand again. If one
-  vote of all the reads does not give the file, they are shared out among the
-  strands, and Reed-Solomon corrects what is wrong with some of the votes: 200
-  of 200 ternary files of 16 bytes come back from 6 nanopore reads per strand,
-  where 176 did.
+  noisy reads they are taken apart in the same way as those of HEDGES when a
+  file does not come back. Zeros are the limit: Yin-Yang writes them as `TATATA`
+  all along, and nanopore reads lose and gain bases there. Of 20 files of zeros,
+  at 10 and 30 reads per strand, all came back from Illumina reads; from
+  nanopore reads, 5 and 8 of 100 bytes and 14 and 17 of 1,000 bytes did. Of the
+  HEDGES files one of 80 did not. Ternary and Fountain strands of equal blocks
+  are unlike each other. The parity of a ternary or Yin-Yang file with one data
+  strand is that strand again. If one vote of all the reads does not give the
+  file, they are shared out among the strands, and Reed-Solomon corrects what is
+  wrong with some of the votes: 200 of 200 ternary files of 16 bytes come back
+  from 6 nanopore reads per strand, where 176 did.
 - A [screened](#screened-yin-yang-and-ternary) strand is read with its choice
   undone. `yin-yang-screened` strands then have their number, parity included,
   and `ternary-screened` ones start as ternary strands do.
