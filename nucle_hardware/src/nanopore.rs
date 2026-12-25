@@ -337,8 +337,9 @@ fn map_protocol_state(state: i32, run_id: &str) -> JobStatus {
         Ok(other) => JobStatus::Failed(format!(
             "MinKNOW protocol run {run_id} ended in state {other:?}"
         )),
-        Err(_) => JobStatus::Failed(format!(
-            "MinKNOW protocol run {run_id} reported an unrecognized protocol state {state}"
+        // A later release of MinKNOW has more states than this knows.
+        Err(_) => JobStatus::RunningAs(format!(
+            "MinKNOW protocol run {run_id} is in protocol state {state}, which is not known here"
         )),
     }
 }
@@ -382,10 +383,9 @@ mod tests {
     }
 
     #[test]
-    fn map_protocol_state_fails_closed_on_an_unrecognized_discriminant() {
-        // Not a valid ProtocolState value in the vendored proto -- must not
-        // be silently treated as success or "still running".
-        assert!(matches!(map_protocol_state(999, "run-1"), JobStatus::Failed(_)));
+    fn an_unknown_protocol_state_is_given_as_it_is() {
+        // Neither a success nor a failure, and not passed over either.
+        assert!(matches!(map_protocol_state(999, "run-1"), JobStatus::RunningAs(said) if said.contains("state 999")));
     }
 
     #[test]

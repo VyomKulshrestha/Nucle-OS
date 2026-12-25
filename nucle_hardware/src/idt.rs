@@ -165,27 +165,6 @@ fn urlencode(value: &str) -> String {
         .collect()
 }
 
-/// Best-effort classification of SciTools Plus's (unconfirmed)
-/// order-status vocabulary -- see the module doc comment. Kept as a
-/// standalone function so it's the one place to fix if the real vendor's
-/// wording differs.
-fn classify_order_status(status: &str) -> JobStatus {
-    let lower = status.to_ascii_lowercase();
-    if ["complete", "completed", "shipped", "delivered", "fulfilled"]
-        .iter()
-        .any(|s| lower.contains(s))
-    {
-        JobStatus::Complete(format!("IDT order status: {status}"))
-    } else if ["cancelled", "canceled", "failed", "error", "rejected"]
-        .iter()
-        .any(|s| lower.contains(s))
-    {
-        JobStatus::Failed(format!("IDT order status: {status}"))
-    } else {
-        JobStatus::Running
-    }
-}
-
 impl Provider for IdtProvider {
     fn name(&self) -> &str {
         "idt"
@@ -234,7 +213,7 @@ impl JobHandle for IdtJobHandle {
             Ok(read_answer::<IdtOrderStatusResponse>("the IDT order's status", &self.status_url, result)?)
         });
         match status {
-            Ok(status) => classify_order_status(&status.status),
+            Ok(status) => crate::order_status::of_order("IDT", &status.status),
             Err(e) => JobStatus::Failed(e),
         }
     }

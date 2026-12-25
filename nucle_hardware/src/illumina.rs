@@ -117,7 +117,9 @@ fn classify_execution_status(status: &str) -> JobStatus {
         "TimedOut" | "Aborted" | "NeedsAttention" => {
             JobStatus::Failed(format!("BaseSpace AppSession status: {status}"))
         }
-        _ => JobStatus::Running,
+        "Running" => JobStatus::Running,
+        // None of the documented ones.
+        _ => JobStatus::RunningAs(format!("BaseSpace AppSession status: {status}")),
     }
 }
 
@@ -235,6 +237,15 @@ mod tests {
         let provider = IlluminaProvider::new(test_config(base_url));
         let handle = provider.submit(&[sequencing_request("run_b.bin")]);
         assert!(matches!(handle.status(), JobStatus::Complete(_)));
+    }
+
+    /// Only the whole word is the one that is documented.
+    #[test]
+    fn a_status_that_is_not_documented_is_given_as_it_is() {
+        for status in ["Incomplete", "complete", "Completed with warnings", "NotRunning", ""] {
+            assert!(matches!(classify_execution_status(status), JobStatus::RunningAs(said) if said.ends_with(status)), "{status:?}");
+        }
+        assert_eq!(classify_execution_status("Running"), JobStatus::Running);
     }
 
     #[test]

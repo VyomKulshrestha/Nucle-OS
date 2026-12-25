@@ -133,6 +133,9 @@ pub fn vendor_capabilities(name: &str) -> Option<ProviderCapabilities> {
 pub enum JobStatus {
     Pending,
     Running,
+    /// Not finished, as far as can be told: what the vendor says, in its own
+    /// words, which are none that are known here.
+    RunningAs(String),
     Complete(String),
     Failed(String),
 }
@@ -170,7 +173,7 @@ pub trait JobHandle: Send {
             match self.status() {
                 JobStatus::Complete(msg) => return Ok(msg),
                 JobStatus::Failed(msg) => return Err(msg),
-                JobStatus::Pending | JobStatus::Running => {
+                JobStatus::Pending | JobStatus::Running | JobStatus::RunningAs(_) => {
                     let sleep_for = if let Some(timeout) = timeout {
                         let elapsed = started.elapsed();
                         if elapsed >= timeout {

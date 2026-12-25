@@ -17,6 +17,7 @@ pub mod file_export;
 pub mod mock;
 pub mod order_sheet;
 mod http_client;
+mod order_status;
 pub mod idt;
 pub mod illumina;
 pub mod nanopore;

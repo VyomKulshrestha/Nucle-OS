@@ -3447,6 +3447,7 @@ fn vendor_status(job_file: &std::path::Path, config_path: &std::path::Path, json
                 let (state, message) = match status {
                     nucle_hardware::JobStatus::Pending => ("Pending", None),
                     nucle_hardware::JobStatus::Running => ("Running", None),
+                    nucle_hardware::JobStatus::RunningAs(message) => ("Running", Some(message.as_str())),
                     nucle_hardware::JobStatus::Complete(message) => ("Complete", Some(message.as_str())),
                     nucle_hardware::JobStatus::Failed(message) => ("Failed", Some(message.as_str())),
                 };
@@ -3473,6 +3474,7 @@ fn vendor_status(job_file: &std::path::Path, config_path: &std::path::Path, json
             match status {
                 nucle_hardware::JobStatus::Pending => println!("… [{}] Pending", entry.source),
                 nucle_hardware::JobStatus::Running => println!("… [{}] Running", entry.source),
+                nucle_hardware::JobStatus::RunningAs(message) => println!("… [{}] Not finished, as far as can be told. {}", entry.source, message),
                 nucle_hardware::JobStatus::Complete(message) => println!("✓ [{}] {}", entry.source, message),
                 nucle_hardware::JobStatus::Failed(message) => eprintln!("✗ [{}] {}", entry.source, message),
             }

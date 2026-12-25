@@ -131,26 +131,6 @@ impl TwistProvider {
     }
 }
 
-/// Best-effort classification of TAPI's (unconfirmed) order-status
-/// vocabulary -- see the module doc comment. Kept as a standalone function
-/// so it's the one place to fix if the real vendor's wording differs.
-fn classify_order_status(status: &str) -> JobStatus {
-    let lower = status.to_ascii_lowercase();
-    if ["complete", "completed", "shipped", "delivered", "fulfilled"]
-        .iter()
-        .any(|s| lower.contains(s))
-    {
-        JobStatus::Complete(format!("Twist order status: {status}"))
-    } else if ["cancelled", "canceled", "failed", "error", "rejected"]
-        .iter()
-        .any(|s| lower.contains(s))
-    {
-        JobStatus::Failed(format!("Twist order status: {status}"))
-    } else {
-        JobStatus::Running
-    }
-}
-
 impl Provider for TwistProvider {
     fn name(&self) -> &str {
         "twist"
@@ -203,7 +183,7 @@ impl JobHandle for TwistJobHandle {
             .header(&self.email_header_name, &self.email)
             .call();
         match read_answer::<TwistOrderStatusResponse>("the Twist order's status", &self.status_url, result) {
-            Ok(status) => classify_order_status(&status.status),
+            Ok(status) => crate::order_status::of_order("Twist", &status.status),
             Err(e) => JobStatus::Failed(e.into()),
         }
     }
