@@ -2699,9 +2699,29 @@ on up to 64 of each, because this header has no parity and needs every strand.
 The other sixth of the reads, with more errors in their first bases, are found
 at the end by their likeness to the consensus of those before, of which 1 base
 in 6 may differ. Nanopore reads of a strand of 162 bases differ from it by up
-to 20, and the strands of one header, which have much in common, by as few as
-31 from each other. If no strand comes out right, there is no header. The
-strands of a format 3 header are looked at in the same way, 2,048 first, then
+to 20. If no strand comes out right, there is no header.
+
+The strands of a header for files with names that are alike differ from each
+other by as few as 15 bases, and reads of two or more of them are then sorted
+together and give one. But a strand says how many there are, so those that are
+missing are known by number, and with it the first 30 of their bases. The reads
+are given to the strands by that, then to the one they are nearest to of those
+that were voted, and voted again. If the vote is not right by its checksum, the
+strand is looked for among those that can be written: no base comes twice in a
+row, and only 256 of 729 groups of six bases stand for a byte. Of the 32 nearest
+to the reads, one with the right checksum is taken. Of 40 headers for 5 to 100
+files, among 3,000 random reads, 39 are whole at 12 nanopore reads of each
+strand, where 13 of 20 were, and 28 at 6, where 3 of 20 were.
+
+What is still missing then is a gap in the file table. `restore` lists the files
+that the table has whatever stands there, and says which bytes are not known
+and how many files are not listed. After a gap nothing says where an entry
+starts, and the end of a long name can look like a shorter one. So every way is
+followed in which entries that a file can have fill the table, with as many
+files as it says, and an entry counts if it is in all of them. `restore` then
+exits with 1. Other commands do not take such a header.
+
+The strands of a format 3 header are looked at in the same way, 2,048 first, then
 up to 20,000 or 16 for each strand the header says it has. When there is no header, the error says how many reads
 there were, how many were candidates and how many were compared. Every read
 used to be compared with the others when no header was found, so that 200,000

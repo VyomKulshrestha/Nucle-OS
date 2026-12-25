@@ -28,7 +28,7 @@
 //!   file helps against wrong strands and not against lost ones. Against
 //!   those it has its spare droplets.
 
-use crate::header::{evenly, headers_and_others, merged, primers};
+use crate::header::{evenly, headers_and_others, merged, primers, HeadersRead};
 use crate::parity_choice::consistent;
 use crate::screened::Screened;
 use crate::syscall::{MOST_PRIMER_PAIRS, PRIMER_LENGTH, PRIMER_SEED};
@@ -117,6 +117,9 @@ pub struct RestoreReport {
     /// Why other headers among the reads could not be read, whose files are
     /// not listed.
     pub header_problems: Vec<String>,
+    /// What is missing of the header itself, and that not all files may be
+    /// listed.
+    pub header_gap: Option<String>,
     /// Reads that no archive listed here accounts for.
     pub others: OtherReads,
     pub files: Vec<RestoredFile>,
@@ -149,8 +152,14 @@ pub fn restore_and_say(reads: &[DnaStrand], flanks: Option<&PrimerPair>, say: &d
     if inner.is_empty() {
         return Err(format!("none of the {} reads carried the primer sites given", reads.len()));
     }
-    let (headers, of_no_header) = headers_and_others(&inner);
-    let (header, mut header_problems) = merged(headers);
+    let HeadersRead { headers, of_no_header, partly } = headers_and_others(&inner);
+    let (mut header, mut header_problems) = merged(headers);
+    let mut header_gap = None;
+    if let (None, Some((part, gap))) = (&header, partly) {
+        header = Some(part);
+        header_gap = Some(gap);
+        header_problems.pop();
+    }
     let Some(header) = header else {
         let why = header_problems.swap_remove(0);
         return Err(if flanks.is_some() { format!("{reads_inside_flanks} of {} reads have the primer sites given. In what they hold: {why}", reads.len()) } else { why });
@@ -298,7 +307,7 @@ pub fn restore_and_say(reads: &[DnaStrand], flanks: Option<&PrimerPair>, say: &d
     let depths = files.iter().zip(&header.files).filter(|(file, _)| file.bytes.is_some()).map(|(file, entry)| file.reads as f64 / strand_count(entry).max(1) as f64);
     let (of_files, a_file) = under_other_primers(&inner, &header, depths.fold(f64::INFINITY, f64::min));
     let others = OtherReads { of_header: of_no_header, of_files, a_file };
-    Ok(RestoreReport { reads: reads.len(), reads_inside_flanks, header, header_problems, others, files })
+    Ok(RestoreReport { reads: reads.len(), reads_inside_flanks, header, header_problems, header_gap, others, files })
 }
 
 /// Reads that seem to be of an archive whose header could not be read.
@@ -2448,6 +2457,34 @@ mod tests {
         strands.extend(os.pool.all_strands().into_iter().cloned());
         let report = restore_from_reads(&strands, None).unwrap();
         assert_eq!(report.files[0].bytes, Some(data(40, 69)), "{:?}", report.files[0].problem);
+    }
+
+    /// A tube can have part of a newer header as well as part of an older one.
+    #[test]
+    fn a_gap_in_an_older_header_does_not_hide_another_header() {
+        let mut os = NucleOS::new(4);
+        for name in ["one of three", "two of three", "three of three"] {
+            os.dna_write_with_codec(name, name.as_bytes(), 2, CodecKind::Hedges).unwrap();
+        }
+        let mut old = os.archive_header();
+        let newer = crate::header::header_strands(&old).unwrap()[0].clone();
+        old.files.iter_mut().for_each(|file| (file.primer, file.rs_parity) = (None, None));
+        let mut strands: Vec<DnaStrand> = os.pool.all_strands().into_iter().cloned().collect();
+        let mut of_header = old.to_strands().unwrap();
+        // Within the entry of the last file by name, the second.
+        of_header.remove(of_header.len() - 2);
+        strands.extend(of_header);
+        let restored = |strands: &[DnaStrand]| {
+            let report = restore_from_reads(strands, None).unwrap();
+            assert!(report.header_gap.as_ref().is_some_and(|gap| gap.contains("1 of its 3 files is not listed")), "{:?}", report.header_gap);
+            let names: Vec<&str> = report.files.iter().filter(|file| file.bytes.as_deref() == Some(file.name.as_bytes())).map(|file| file.name.as_str()).collect();
+            assert_eq!(names, ["one of three", "three of three"]);
+            report.header_problems
+        };
+        assert_eq!(restored(&strands), Vec::<String>::new());
+        strands.push(newer);
+        let problems = restored(&strands);
+        assert!(problems.len() == 1 && problems[0].contains("incomplete: 1 of "), "{problems:?}");
     }
 
     #[test]

@@ -31,7 +31,7 @@
 //! Headers in versions 1 and 2 (`nucle_codec::bootstrap`) are read as before.
 
 use nucle_codec::base::{DnaStrand, Nucleotide};
-use nucle_codec::bootstrap::{ArchiveHeader, BootstrapError};
+use nucle_codec::bootstrap::{ArchiveHeader, BootstrapError, MissingStrand, PartialHeader};
 use nucle_codec::hedges::{HedgesCodec, HedgesConfig};
 use nucle_ecc::cluster::{bounded_edit_distance, cluster_reads, ClusterConfig};
 use nucle_ecc::consensus::{build_consensus, build_consensus_with_length};
@@ -41,7 +41,7 @@ use nucle_index::locate::{Located, Motif, PrimerSearch, MAX_READ_BASES};
 use nucle_index::primer::PrimerPair;
 use crate::parity_choice::consistent;
 use crate::restore::Starts;
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Table bytes in each row.
@@ -81,6 +81,9 @@ const BAIT_SEED: usize = 12;
 const MOST_ALIKE: usize = 16;
 /// Bases at the start of a strand that have its number.
 const START: usize = 16;
+/// The same of a strand of an older header, with all that is known of it if
+/// its number is.
+const NUMBERED: usize = 30;
 /// Reads, or clusters of them, decoded at a time.
 const AT_ONCE: usize = 64;
 /// Reads decoded one by one even if a header is complete sooner, in case
@@ -191,22 +194,44 @@ pub fn merged(headers: Vec<Result<ArchiveHeader, String>>) -> (Option<ArchiveHea
 /// looked at closely. How many has a limit, which is low until some of them
 /// turn out to be a header's.
 pub fn read_headers(reads: &[DnaStrand]) -> Vec<Result<ArchiveHeader, String>> {
-    headers_and_others(reads).0
+    headers_and_others(reads).headers
 }
 
-/// [`read_headers`], and how many reads seem to be of the header of yet
-/// another archive, too few or too noisy to say more of it.
-pub fn headers_and_others(reads: &[DnaStrand]) -> (Vec<Result<ArchiveHeader, String>>, usize) {
+/// What reads say of archive headers.
+#[derive(Debug, Clone, Default)]
+pub struct HeadersRead {
+    /// As [`read_headers`] gives them.
+    pub headers: Vec<Result<ArchiveHeader, String>>,
+    /// How many reads seem to be of the header of yet another archive, too few
+    /// or too noisy to say more of it.
+    pub of_no_header: usize,
+    /// If there is no header but part of an older one, the files that part
+    /// lists for sure, and what is missing. The last of `headers` is then why
+    /// it cannot be read.
+    pub partly: Option<(ArchiveHeader, String)>,
+}
+
+/// [`read_headers`], and what else the reads say.
+pub fn headers_and_others(reads: &[DnaStrand]) -> HeadersRead {
     let Looked { rows, with_primers, of_no_header } = header_rows(reads);
     let mut headers = rows.headers();
     let mut old = OldStrands::among(reads);
     let mut older = ArchiveHeader::every_from_strands(&old.right);
+    let mut partly = None;
     if !headers.iter().any(Result::is_ok) && !older.iter().any(Result::is_ok) {
         old.vote(reads);
         match ArchiveHeader::from_strands(&old.right) {
-            Ok(header) => return (vec![Ok(header)], 0),
+            Ok(header) => return HeadersRead { headers: vec![Ok(header)], ..HeadersRead::default() },
             // Part of one, so what is missing is worth saying.
-            Err(why) if !old.right.is_empty() => older = vec![Err(why)],
+            Err(why) if !old.right.is_empty() => {
+                let part = ArchiveHeader::partly_from_strands(&old.right);
+                // What is missing can be the empty strands at the end.
+                if let Some(part) = part.as_ref().filter(|part| part.files == Some(part.header.files.len())) {
+                    return HeadersRead { headers: vec![Ok(part.header.clone())], ..HeadersRead::default() };
+                }
+                partly = part.filter(|part| !part.header.files.is_empty()).map(|part| (what_is_missing(&part), part)).map(|(what, part)| (part.header, what));
+                older = vec![Err(why)];
+            }
             Err(_) => older.clear(),
         }
     }
@@ -219,7 +244,18 @@ pub fn headers_and_others(reads: &[DnaStrand]) -> (Vec<Result<ArchiveHeader, Str
             old.compared,
         )));
     }
-    (headers, of_no_header)
+    HeadersRead { headers, of_no_header, partly }
+}
+
+/// What to say of a header with strands missing.
+fn what_is_missing(part: &PartialHeader) -> String {
+    let bytes: Vec<String> = part.missing.iter().map(|(first, last)| format!("{first} to {last}")).collect();
+    let listed = part.header.files.len();
+    let files = match part.files {
+        Some(files) => format!("{} of its {files} files {} not listed", files - listed, if files - listed == 1 { "is" } else { "are" }),
+        None => "how many files it lists is not known, and some may be missing".to_string(),
+    };
+    format!("the archive header has a gap: {}. Bytes {} of its file table are not known: {files}", part.why, bytes.join(" and "))
 }
 
 /// What reads hold from the first bases of an older header's strands on.
@@ -305,6 +341,11 @@ impl OldStrands {
             if ArchiveHeader::from_strands(&self.right).is_ok() || !alike && self.right.is_empty() {
                 return;
             }
+            // Which takes less time than to compare more reads.
+            self.look_by_number(reads);
+            if ArchiveHeader::from_strands(&self.right).is_ok() {
+                return;
+            }
         }
         // One read in 6 is not among those found, for the errors in its first
         // bases, but is like the consensus of those that are.
@@ -312,23 +353,108 @@ impl OldStrands {
             let groups = Baits::unlike_each_other(baits, len).reads(reads);
             self.add_right(&groups, len);
         }
+        self.look_by_number(reads);
+    }
+
+    /// Adds strands that are missing of a header, by their number, which is
+    /// known, and with it the first 24 bases or 30. Strands of files with
+    /// names that are alike differ in as few as 15 bases of 162, so that the
+    /// reads of several are sorted together and voted as one.
+    fn look_by_number(&mut self, reads: &[DnaStrand]) {
+        /// Times the reads are given to the strands and voted.
+        const ROUNDS: usize = 4;
+        /// Reads that are looked at of each strand, and voted at once.
+        const READS: usize = 64;
+        let len = ArchiveHeader::strand_starts()[1].1;
+        // What the strands that are missing were voted to be, by number.
+        let mut voted: BTreeMap<(usize, usize), DnaStrand> = BTreeMap::new();
+        for round in 0..ROUNDS {
+            let missing = ArchiveHeader::missing_strands(&self.right);
+            if missing.is_empty() {
+                break;
+            }
+            // One can have been voted right among the reads of another.
+            voted.retain(|number, _| missing.iter().any(|strand| (strand.index, strand.of) == *number));
+            let right = ArchiveHeader::sector_one_strands(&self.right);
+            let mut groups: BTreeMap<(usize, usize), Vec<(usize, DnaStrand)>> = BTreeMap::new();
+            if round == 0 {
+                let starts: Vec<&[Nucleotide]> = missing.iter().map(|strand| strand.start.bases()).chain(right.iter().map(|(_, strand)| &strand.bases()[..NUMBERED])).collect();
+                let motifs: Vec<Motif> = starts.iter().map(|start| Motif::new(&DnaStrand::new(start.to_vec()), start.len() / 4)).collect();
+                let ones = self.likeliest(1, READS * missing[0].of);
+                let fits = |read: &DnaStrand| {
+                    let start = &read.bases()[..read.len().min(NUMBERED + 8)];
+                    let mut errors: Vec<(usize, usize)> = motifs.iter().enumerate().filter_map(|(i, motif)| Some((motif.starts(start).map(|(at, errors)| at + errors).min()?, i))).collect();
+                    errors.sort_unstable();
+                    // Not if two fit as well.
+                    let best = *errors.first()?;
+                    errors.get(1).is_none_or(|second| second.0 > best.0).then_some(best)
+                };
+                for (read, fits) in ones.iter().zip(parallel_map(&ones, fits)) {
+                    if let Some((errors, strand)) = fits.and_then(|(errors, i)| Some((errors, missing.get(i)?))) {
+                        groups.entry((strand.index, strand.of)).or_default().push((errors, read.clone()));
+                    }
+                }
+            } else {
+                // Reads whose first bases have too many errors for the number
+                // are like the strand all the same.
+                let known: Vec<((usize, usize), DnaStrand)> = right.into_iter().chain(voted.clone()).collect();
+                let strands: Vec<DnaStrand> = known.iter().map(|(_, strand)| strand.clone()).collect();
+                let of_known = Known::new(&strands, len);
+                let nearest = |read: &DnaStrand| {
+                    let turned = read.reverse_complement();
+                    [read.bases(), turned.bases()].into_iter().filter_map(|bases| of_known.nearest(bases)).min_by_key(|(errors, ..)| *errors)
+                };
+                for (errors, i, read) in parallel_map(reads, nearest).into_iter().flatten() {
+                    if voted.contains_key(&known[i].0) {
+                        groups.entry(known[i].0).or_default().push((errors, read));
+                    }
+                }
+            }
+            for group in groups.values_mut() {
+                group.sort_by_key(|&(errors, _)| errors);
+                group.truncate(READS);
+            }
+            let groups: Vec<((usize, usize), Vec<DnaStrand>)> = groups.into_iter().map(|(number, group)| (number, group.into_iter().map(|(_, read)| read).collect())).collect();
+            voted.clear();
+            let missing: BTreeMap<(usize, usize), &MissingStrand> = missing.iter().map(|strand| ((strand.index, strand.of), strand)).collect();
+            let votes = parallel_map(&groups, |(number, group)| match vote_right(group, len) {
+                // Once the group is of those that are nearest to it.
+                (None, wrong) if round > 0 => (missing[number].from_reads(group), wrong),
+                voted => voted,
+            });
+            for ((number, _), (right, wrong)) in groups.iter().zip(votes) {
+                match (right, wrong) {
+                    (Some(right), _) => self.right.push(right),
+                    (None, Some(wrong)) => {
+                        // Its first bases are known.
+                        let start = missing[number].start.bases();
+                        let rest = wrong.bases().get(start.len()..).unwrap_or_default();
+                        voted.insert(*number, DnaStrand::new([start, rest].concat()));
+                    }
+                    (None, None) => {}
+                }
+            }
+        }
     }
 
     /// Adds the consensus of each group that is right, as voted or as
     /// polished to the length of the sector's strands: that recovers strands
     /// a plain vote of a few noisy reads gets wrong. Returns the others.
     fn add_right(&mut self, groups: &[Vec<DnaStrand>], len: usize) -> Vec<DnaStrand> {
-        let voted = parallel_map(groups, |group| {
-            let polished = build_consensus_with_length(group, len).map(|voted| voted.sequence);
-            let plain = build_consensus(group).map(|voted| voted.sequence);
-            let right = [&polished, &plain].into_iter().flatten().find(|strand| is_right(strand)).cloned();
-            let wrong = if right.is_none() { polished.or(plain) } else { None };
-            (right, wrong)
-        });
+        let voted = parallel_map(groups, |group| vote_right(group, len));
         let (right, wrong): (Vec<_>, Vec<_>) = voted.into_iter().unzip();
         self.right.extend(right.into_iter().flatten());
         wrong.into_iter().flatten().collect()
     }
+}
+
+/// The consensus of a group if it is right, or else what it is.
+fn vote_right(group: &[DnaStrand], len: usize) -> (Option<DnaStrand>, Option<DnaStrand>) {
+    let polished = build_consensus_with_length(group, len).map(|voted| voted.sequence);
+    let plain = build_consensus(group).map(|voted| voted.sequence);
+    let right = [&polished, &plain].into_iter().flatten().find(|strand| is_right(strand)).cloned();
+    let wrong = if right.is_none() { polished.or(plain) } else { None };
+    (right, wrong)
 }
 
 fn is_right(strand: &DnaStrand) -> bool {
@@ -346,7 +472,7 @@ struct Baits<'a> {
 impl<'a> Baits<'a> {
     /// One base in so many may differ from the bait. Nanopore reads of a
     /// strand of 162 bases differ from it by up to 20. The strands of a
-    /// header have much in common, and some differ by 31.
+    /// header have much in common, and some differ by less than that.
     const ALIKE: usize = 6;
 
     /// Of strands that are alike, the first alone: two consensuses of one
@@ -432,7 +558,7 @@ struct Known<'a> {
     baits: Baits<'a>,
     /// How the strands start, and which start like that.
     starts: Starts,
-    of_start: HashMap<u32, Vec<&'a DnaStrand>>,
+    of_start: HashMap<u32, Vec<usize>>,
 }
 
 impl<'a> Known<'a> {
@@ -440,34 +566,41 @@ impl<'a> Known<'a> {
         let mut baits = Baits { baits: Vec::new(), seeds: HashMap::new(), len };
         // Fewer runs of bases of each if they are many, for the memory.
         let apart = strands.len().div_ceil(MOST_BAITS);
-        let mut of_start: HashMap<u32, Vec<&DnaStrand>> = HashMap::new();
-        for strand in strands {
+        let mut of_start: HashMap<u32, Vec<usize>> = HashMap::new();
+        for (i, strand) in strands.iter().enumerate() {
             baits.add(strand, apart, MOST_ALIKE);
-            of_start.entry(Starts::packed(&strand.bases()[..START])).or_default().push(strand);
+            of_start.entry(Starts::packed(&strand.bases()[..START])).or_default().push(i);
         }
         Self { baits, starts: Starts::new(strands.iter().map(DnaStrand::bases), START), of_start }
     }
 
-    /// How many errors a read has as one of the strands it is most like, if
-    /// it can be of one: of those that have the most runs of bases in common
-    /// with it, and those that have its number, by which strands differ that
-    /// are otherwise the same.
-    fn errors(&self, read: &DnaStrand) -> Option<usize> {
+    /// The strand that a read can be of with the fewest errors: these, which
+    /// strand it is and what the read has of it. Compared are those that have
+    /// the most runs of bases in common with it and, if it is none of them,
+    /// those that have its number, by which strands differ that are otherwise
+    /// the same.
+    fn nearest(&self, read: &[Nucleotide]) -> Option<(usize, usize, DnaStrand)> {
         let len = self.baits.len;
-        let least = Cell::new(None);
-        let compare = |strand: &DnaStrand, at: usize| {
-            let within = least.get().map_or(Some(len / Baits::ALIKE), |errors: usize| errors.checked_sub(1));
-            let errors = within.and_then(|within| bounded_edit_distance(cut_out(read.bases(), at, len)?.bases(), strand.bases(), within));
-            least.set(errors.or(least.get()));
+        let best = RefCell::new(None);
+        let compare = |strand: usize, at: usize| {
+            let within = best.borrow().as_ref().map_or(Some(len / Baits::ALIKE), |(errors, ..): &(usize, usize, DnaStrand)| errors.checked_sub(1));
+            let Some((within, part)) = within.zip(cut_out(read, at, len)) else { return };
+            if let Some(errors) = bounded_edit_distance(part.bases(), self.baits.baits[strand].bases(), within) {
+                best.replace(Some((errors, strand, part)));
+            }
         };
-        self.baits.in_common(read.bases()).into_iter().take(MOST_ALIKE).for_each(|(bait, at)| compare(self.baits.baits[bait], at));
-        if least.get().is_none() {
-            self.starts.any(read, |start| {
-                self.of_start[&start].iter().for_each(|strand| compare(strand, 0));
+        self.baits.in_common(read).into_iter().take(MOST_ALIKE).for_each(|(strand, at)| compare(strand, at));
+        if best.borrow().is_none() {
+            self.starts.any(&DnaStrand::new(read.to_vec()), |start| {
+                self.of_start[&start].iter().for_each(|&strand| compare(strand, 0));
                 false
             });
         }
-        least.get()
+        best.into_inner()
+    }
+
+    fn errors(&self, read: &DnaStrand) -> Option<usize> {
+        self.nearest(read.bases()).map(|(errors, ..)| errors)
     }
 }
 
@@ -1140,6 +1273,24 @@ mod tests {
         let short: Vec<DnaStrand> = reads.into_iter().filter(|read| !of_last(read)).collect();
         let error = read_header(&short).unwrap_err();
         assert!(error.contains("found 4 of 5 strands"), "{error}");
+    }
+
+    /// The strands of files that are named alike and are as large differ in a
+    /// few bases. Their reads were sorted together, and the vote gave one of
+    /// them: of the 41 strands for 25 files, 8 were missing.
+    #[test]
+    fn an_older_header_is_read_though_its_strands_are_alike() {
+        use nucle_codec::base::StrandCollection;
+        use nucle_synth::noise::{NoiseEngine, SimulationConfig};
+        use nucle_synth::profiles::HardwareProfile;
+        for (files, copies, seed) in [(25, 12, 1), (90, 12, 2), (90, 8, 3)] {
+            let mut old = header(files);
+            old.files.iter_mut().for_each(|f| (f.primer, f.rs_parity) = (None, None));
+            let strands = StrandCollection::from_strands(old.to_strands().unwrap(), 0);
+            let reads = NoiseEngine::new(SimulationConfig::realistic(HardwareProfile::OxfordNanopore, copies, seed)).simulate(&strands).pool.strands;
+            let reads: Vec<DnaStrand> = reads.into_iter().map(|read| read.sequence).collect();
+            assert!(read_headers(&reads) == [Ok(old)], "{files} files at {copies}: {:?}", read_header(&reads).err());
+        }
     }
 
     /// One read in 6 of a noisy channel cannot be told to be a header's by its

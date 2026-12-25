@@ -25,6 +25,9 @@ pub fn cmd_restore(reads_path: &str, out: &str, force: bool, flank: Option<&str>
     for why in &report.header_problems {
         eprintln!("Note: the reads hold another archive header, whose files are not listed: {why}");
     }
+    if let Some(gap) = &report.header_gap {
+        eprintln!("Note: {gap}.");
+    }
     // What is left over when a header is known to be incomplete is its own.
     let others = report.others.note().filter(|_| report.header_problems.is_empty());
     if let Some(others) = &others {
@@ -61,6 +64,7 @@ pub fn cmd_restore(reads_path: &str, out: &str, force: bool, flank: Option<&str>
     if restored < report.files.len() {
         wrong.push(format!("{} of {} files are not written", report.files.len() - restored, report.files.len()));
     }
+    wrong.extend(report.header_gap.clone());
     wrong.extend(report.header_problems.iter().map(|why| format!("the reads hold another archive header, whose files are not listed: {why}")));
     wrong.extend(others.iter().filter(|_| report.others.a_file).cloned());
 
@@ -88,6 +92,7 @@ pub fn cmd_restore(reads_path: &str, out: &str, force: bool, flank: Option<&str>
             "reads_skipped": skipped,
             "reads_inside_flanks": report.reads_inside_flanks,
             "header_problems": report.header_problems,
+            "header_gap": report.header_gap,
             "other_reads": others,
             "unlisted_files": report.others.a_file,
             "files": files,

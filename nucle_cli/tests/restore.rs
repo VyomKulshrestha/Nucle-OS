@@ -87,6 +87,42 @@ fn a_search_for_the_primers_of_files_is_announced() {
     assert_eq!(v["files"][0]["restored"], true);
 }
 
+/// An older header has no parity. With a strand of it lost, none of its files
+/// came back.
+#[test]
+fn files_outside_a_gap_in_an_older_header_are_restored() {
+    use nucle_vfs::syscall::{CodecKind, NucleOS};
+    let dir = scratch("old_header_gap");
+    let mut os = NucleOS::new(8);
+    for i in 0..6u8 {
+        os.dna_write_with_codec(&format!("file number {i}.txt"), &[b'a' + i; 40], 2, CodecKind::Hedges).unwrap();
+    }
+    let mut header = os.archive_header();
+    header.files.iter_mut().for_each(|file| (file.primer, file.rs_parity) = (None, None));
+    let of_header = header.to_strands().unwrap();
+    let restore = |lost: usize| {
+        let strands = of_header.iter().enumerate().filter(|(i, _)| *i != lost).map(|(_, strand)| strand).chain(os.pool.all_strands());
+        let fasta: String = strands.enumerate().map(|(i, strand)| format!(">{i}\n{strand}\n")).collect();
+        std::fs::write(dir.join("old.fasta"), fasta).unwrap();
+        let out = nucle().arg("--json").arg("restore").arg(dir.join("old.fasta")).args(["--force", "--out"]).arg(dir.join("out")).output().unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        (v, String::from_utf8_lossy(&out.stderr).to_string(), out.status.code())
+    };
+    // The third strand of sector one has bytes 40 to 59 of the table, where
+    // the second file's entry begins.
+    let (v, said, code) = restore(3);
+    let names: Vec<&str> = v["files"].as_array().unwrap().iter().filter(|f| f["restored"] == true).map(|f| f["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["file number 0.txt", "file number 2.txt", "file number 3.txt", "file number 4.txt", "file number 5.txt"], "{said}");
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("found 9 of 10 strands") && said.contains("Bytes 40 to 59 of its file table are not known: 1 of its 6 files is not listed"), "{said}");
+    assert!(v["header_gap"].as_str().unwrap().contains("Bytes 40 to 59"), "{v}");
+    // Without the first, how many there are is not known either.
+    let (v, said, code) = restore(1);
+    assert!(v["files"].as_array().unwrap().len() == 5 && code == Some(1) && said.contains("some may be missing"), "{said}");
+    let (v, _, code) = restore(usize::MAX);
+    assert!(v["header_gap"].is_null() && v["files"].as_array().unwrap().len() == 6 && code == Some(0), "{v}");
+}
+
 /// Two archives in one tube, the second read once. Its files used to be
 /// missing without a word.
 #[test]
