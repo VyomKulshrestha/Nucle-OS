@@ -5,6 +5,7 @@
 //! over `state.json.previous` is what the pool would fall back to.
 
 use crate::syscall::{LOCK_FILE_NAME, STATE_FILE_NAME};
+use crate::pool_name::usual;
 use std::path::{Component, Path, PathBuf};
 
 /// Files a pool keeps itself in. The first three also come with a suffix, for
@@ -32,12 +33,14 @@ pub fn is_pool_file(path: &Path) -> bool {
 /// A relative path (e.g. "docs/readme.txt") is its own name, giving the pool's
 /// flat namespace a directory-like structure: "docs/readme.txt" and
 /// "downloads/readme.txt" don't collide, and `nucle list docs/` finds the
-/// first alone. Of a path from the root or a drive it is the last part, since
-/// where the local file system keeps a file is not something a caller wants in
-/// the pool.
+/// first alone. Of a path from the root or a drive, and of one that leaves the
+/// folder with `..`, it is the last part: where the local file system keeps a
+/// file is not something a caller wants in the pool, and a name that leads out of
+/// a folder is none that a file can be written back under.
 pub fn stored_name(path: &str) -> &str {
     let at = Path::new(path);
-    let from_elsewhere = at.has_root() || matches!(at.components().next(), Some(Component::Prefix(_)));
+    let leaves = usual(path).split('/').next() == Some("..");
+    let from_elsewhere = leaves || at.has_root() || matches!(at.components().next(), Some(Component::Prefix(_)));
     at.file_name().and_then(|name| name.to_str()).filter(|_| from_elsewhere).unwrap_or(path)
 }
 
@@ -59,7 +62,10 @@ mod tests {
     #[test]
     fn a_path_from_elsewhere_is_called_by_its_last_part() {
         assert_eq!(stored_name("/srv/a.txt"), "a.txt");
-        assert_eq!(stored_name("../a.txt"), "../a.txt");
+        for path in ["../a.txt", "../../b/a.txt", "x/../../a.txt"] {
+            assert_eq!(stored_name(path), "a.txt", "{path}");
+        }
+        assert_eq!(stored_name("x/../a.txt"), "x/../a.txt");
         assert_eq!(stored_name("./docs/a.txt"), "./docs/a.txt");
         if cfg!(windows) {
             for path in ["C:\\data\\a.txt", "C:a.txt", "\\data\\a.txt", "\\\\server\\share\\a.txt"] {

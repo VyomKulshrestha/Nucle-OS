@@ -190,22 +190,40 @@ fn entry<'a>(json: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
     json["files"].as_array().unwrap().iter().find(|f| f["name"] == name).unwrap_or_else(|| panic!("no {name}: {json}"))
 }
 
-/// A name that leaves the output directory ended the command at that file:
-/// what came after it in the archive was not restored.
+/// `store ../data/report.bin` kept that name, `restore` rebuilt the file and
+/// refused to write it, and there was no other way to its bytes. A rebuilt file
+/// is written whatever its name is, and inside the directory.
 #[test]
-fn a_name_that_leaves_the_directory_costs_that_file_only() {
-    let dir = scratch("leaves");
-    let names = ["a.txt", "b.txt", "../outside.txt", "y.txt", "z.txt"];
-    let strands = exported(&dir, &names);
-    let (ok, json, _) = restore(&strands, &dir.join("deep").join("restored"), &[]);
-    assert!(!ok);
-    for name in ["a.txt", "b.txt", "y.txt", "z.txt"] {
-        assert_eq!(entry(&json, name)["restored"], true, "{name}");
-        assert_eq!(std::fs::read_to_string(dir.join("deep").join("restored").join(name)).unwrap(), name);
+fn a_rebuilt_file_is_written_inside_the_directory_whatever_its_name() {
+    use nucle_vfs::syscall::{CodecKind, NucleOS};
+    let dir = scratch("odd_names");
+    let names = [
+        "../data/report.bin", "../../up.txt", "a/../../b.txt", "/abs.txt", "//server/x.txt", "C:\\data\\abs.txt", "C:rel.txt", "..\\win.txt", "..", "../..", ".", "", "/", "a/", "./dot.txt",
+        "a//b.txt", "report.bin", "_up/data/report.bin", "nul\0byte.txt", "plain.txt",
+    ];
+    let mut os = NucleOS::new(names.len());
+    for i in 0..names.len() {
+        os.dna_write_with_codec(&format!("{i:02}"), format!("content {i}").as_bytes(), 2, CodecKind::Hedges).unwrap();
     }
-    let outside = entry(&json, "../outside.txt");
-    assert!(outside["restored"] == false && outside["problem"].as_str().unwrap().contains("leaves the output directory"), "{outside}");
-    assert!(!dir.join("deep").join("outside.txt").exists());
+    // Under names that no command gives a file any more.
+    let mut header = os.archive_header();
+    header.files.iter_mut().zip(names).for_each(|(file, name)| file.name = name.to_string());
+    let strands = nucle_vfs::header::header_strands(&header).unwrap().into_iter().chain(os.pool.all_strands().into_iter().cloned());
+    let fasta: String = strands.enumerate().map(|(i, strand)| format!(">{i}\n{strand}\n")).collect();
+    std::fs::write(dir.join("odd.fasta"), fasta).unwrap();
+    let out = dir.join("one").join("two").join("restored");
+    for more in [&[][..], &["--force"]] {
+        let (ok, json, said) = restore(&dir.join("odd.fasta"), &out, more);
+        assert!(ok, "{more:?}: {json}{said}");
+        for (i, name) in names.iter().enumerate() {
+            let path = PathBuf::from(entry(&json, name)["path"].as_str().unwrap());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("content {i}"), "{name:?} at {}", path.display());
+            assert!(path.canonicalize().unwrap().starts_with(out.canonicalize().unwrap()), "{name:?} at {}", path.display());
+        }
+        assert_eq!(files_under(&dir.join("one")).len(), names.len(), "{:?}", files_under(&dir.join("one")));
+        // It says which have another name than in the archive.
+        assert!(said.contains("'../data/report.bin' as '_up/data/report.bin") && said.contains("'/abs.txt' as '_root/abs.txt'") && !said.contains("plain.txt"), "{said}");
+    }
 }
 
 /// A file of the user's with a stored file's name was written over.
@@ -256,7 +274,7 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
 fn every_restored_file_has_a_file_of_its_own() {
     let dir = scratch("own");
     let names = [
-        "case.txt", "CASE.TXT", "Case.txt.", "dot.txt", "dot.txt.", "dot.txt ", "f", "F/inner.txt", "F/other.txt", "D/x.txt", "d", "NUL", "con.txt", "ab:cd", "a:b", "q?.txt", "...",
+        "case.txt", "CASE.TXT", "Case.txt.", "dot.txt", "dot.txt.", "dot.txt ", "f", "F/inner.txt", "F/other.txt", "D/x.txt", "d", "NUL", "con.txt", "ab:cd", "ab:x", "q?.txt", "...",
         "caf\u{e9}.txt", "cafe\u{301}.txt", "CAF\u{c9}.TXT",
         // What a file is called while `t.txt` is written.
         "T.txt.tmp", "t.txt",

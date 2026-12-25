@@ -1227,7 +1227,7 @@ impl NucleOS {
         codec_kind: CodecKind,
         extended_fountain: Option<(FountainConfig, usize)>,
     ) -> Result<WriteResult, String> {
-        crate::pool_name::check_length(filename)?;
+        crate::pool_name::check(filename)?;
         // A write to an existing filename is a new version, not a
         // rejected duplicate -- `Catalog::register` (below) archives
         // whatever was current into that filename's history rather than
@@ -1603,10 +1603,7 @@ impl NucleOS {
     }
 
     fn dna_rename_impl(&mut self, old_name: &str, new_name: &str) -> Result<RenameResult, String> {
-        if new_name.is_empty() {
-            return Err("new filename cannot be empty".to_string());
-        }
-        crate::pool_name::check_length(new_name)?;
+        crate::pool_name::check(new_name)?;
         let current = self
             .catalog
             .get_by_name(old_name)

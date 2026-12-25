@@ -8,7 +8,7 @@
 //! which knows, and not worked out from the names.
 
 use crate::output_file::OutputFile;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 pub struct OutputDir<'a> {
     root: &'a Path,
@@ -45,7 +45,7 @@ impl<'a> OutputDir<'a> {
     /// the name, or a folder has. A folder that a file is in the way of is
     /// numbered in the same way.
     pub fn write(&mut self, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
-        let parts = parts(name).ok_or("the name leaves the output directory")?;
+        let parts = parts(name);
         let (last, folders) = parts.split_last().ok_or("it has no name")?;
         let mut folder = self.root.to_path_buf();
         for name in folders {
@@ -85,27 +85,39 @@ fn first_of(folder: &Path, name: &str, taken: impl Fn(&Path) -> bool) -> PathBuf
     paths.find(|path| !taken(path)).unwrap_or_else(|| folder.join(name))
 }
 
-/// The folders of `name` and its last part, as this system can have them, or
-/// `None` if it is absolute or climbs out with `..`: it is not trusted.
-fn parts(name: &str) -> Option<Vec<String>> {
-    let parts = if cfg!(windows) { name.split(['/', '\\']).map(on_windows).collect::<Option<Vec<String>>>()? } else { name.split('/').map(str::to_string).collect() };
-    let parts: Vec<String> = parts.iter().map(|part| fitting(part, "")).collect();
-    let is_name = |part: &String| Path::new(part).components().eq([Component::Normal(part.as_ref())]);
-    parts.iter().all(is_name).then_some(parts)
+/// The folders of `name` and its last part, as this system can have them under
+/// a directory. The name is not trusted: what leads out of the directory is
+/// given a folder that says so, as the language does for the path of a file that
+/// a program stores. No name is refused, since the bytes that were rebuilt have
+/// no other way out.
+fn parts(name: &str) -> Vec<String> {
+    let separator = |c: char| c == '/' || (cfg!(windows) && c == '\\');
+    let root = name.starts_with(separator).then(|| "_root".to_string());
+    let mut parts: Vec<String> = root.into_iter().collect();
+    parts.extend(name.split(separator).filter(|part| !["", "."].contains(part)).map(|part| {
+        let part = if part == ".." { "_up".to_string() } else if cfg!(windows) { on_windows(part) } else { part.replace('\0', "_") };
+        fitting(&part, "")
+    }));
+    if parts.is_empty() {
+        parts.push("_".to_string());
+    }
+    parts
 }
 
-/// The nearest name to `part` that Windows can give a file.
-pub fn on_windows(part: &str) -> Option<String> {
-    if ["", ".", ".."].contains(&part) {
-        return None;
-    }
+/// Whether a file at `path` under `root` is called what `name` says.
+pub fn is_called(root: &Path, path: &Path, name: &str) -> bool {
+    path.strip_prefix(root).is_ok_and(|path| path.components().map(|part| part.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/") == name)
+}
+
+/// The nearest name to `part` that Windows can give a file. Not for `.` and `..`.
+pub fn on_windows(part: &str) -> String {
     let part: String = part.chars().map(|c| if c.is_control() || "<>:\"|?*".contains(c) { '_' } else { c }).collect();
     let part = part.trim_end_matches(['.', ' ']);
     // `NUL.txt` is the device as well.
     let stem = part.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
     let device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str())
         || stem.strip_prefix("COM").or(stem.strip_prefix("LPT")).is_some_and(|n| n.chars().count() == 1 && n.contains(|c: char| c.is_ascii_digit() || "¹²³".contains(c)));
-    Some(if part.is_empty() || device { format!("_{part}") } else { part.to_string() })
+    if part.is_empty() || device { format!("_{part}") } else { part.to_string() }
 }
 
 #[cfg(test)]
@@ -138,15 +150,15 @@ mod tests {
     }
 
     #[test]
-    fn names_that_leave_the_output_directory_are_refused() {
-        let root = scratch("leaves").join("deep");
-        let mut out = OutputDir::new(&root, true);
-        for name in ["../escape.txt", "pilot/../../escape.txt", "/etc/passwd", "./pilot.txt", "a//b", "", "a/"] {
-            assert!(out.write(name, b"x").unwrap_err().contains("leaves the output directory"), "{name}");
+    fn a_name_that_leaves_the_directory_is_given_one_inside_it() {
+        for (name, expected) in [
+            ("../escape.txt", &["_up", "escape.txt"][..]), ("pilot/../../escape.txt", &["pilot", "_up", "_up", "escape.txt"]), ("/etc/passwd", &["_root", "etc", "passwd"]), ("..", &["_up"]),
+            ("./pilot.txt", &["pilot.txt"]), ("a//b", &["a", "b"]), ("a/", &["a"]), ("", &["_"]), (".", &["_"]), ("/", &["_root"]), ("a\0b", &["a_b"]), ("pilot/pilot.txt", &["pilot", "pilot.txt"]),
+        ] {
+            assert_eq!(parts(name), expected, "{name:?}");
         }
-        assert!(!root.parent().unwrap().join("escape.txt").exists());
-        assert_eq!(out.write("pilot/pilot.txt", b"x").unwrap(), root.join("pilot").join("pilot.txt"));
-        std::fs::remove_dir_all(root.parent().unwrap()).unwrap();
+        let windows: &[&str] = if cfg!(windows) { &["_up", "C_", "x.txt"] } else { &["..\\C:\\x.txt"] };
+        assert_eq!(parts("..\\C:\\x.txt"), windows);
     }
 
     /// The longest name a disk takes has no room for `-2`.
@@ -168,8 +180,7 @@ mod tests {
             ("a.txt", "a.txt"), ("a.txt. .", "a.txt"), ("ab:cd", "ab_cd"), ("C:", "C_"), ("q?.txt", "q_.txt"), ("NUL", "_NUL"), ("nul.tar.gz", "_nul.tar.gz"), ("com1", "_com1"),
             ("com10", "com10"), ("LPT\u{b2}.x", "_LPT\u{b2}.x"), ("console", "console"), ("...", "_"), ("a\nb", "a_b"), ("\u{e9}", "\u{e9}"),
         ] {
-            assert_eq!(on_windows(name).as_deref(), Some(expected), "{name:?}");
+            assert_eq!(on_windows(name), expected, "{name:?}");
         }
-        assert!(["", ".", ".."].into_iter().all(|name| on_windows(name).is_none()));
     }
 }

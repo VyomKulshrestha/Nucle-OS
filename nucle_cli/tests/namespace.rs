@@ -234,6 +234,63 @@ fn a_name_that_is_there_exactly_is_the_one_that_is_meant() {
     let _ = std::fs::remove_dir_all(&place.dir);
 }
 
+/// A path that leaves the folder is called by its last part, like one from the
+/// root. It was kept whole, and `restore` would not write such a file.
+#[test]
+fn a_file_from_outside_is_called_by_the_last_part_of_its_path() {
+    let place = Place::new("outside");
+    let inside = |args: &[&str]| {
+        let out = Command::new(nucle_cli_bin()).current_dir(place.dir.join("sub")).args(["--pool-dir", "../pool"]).args(args).output().unwrap();
+        (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    };
+    let done = |args: &[&str]| {
+        let (ok, said) = inside(args);
+        assert!(ok, "{args:?}: {said}");
+        said
+    };
+    std::fs::write(place.dir.join("report.bin"), "from above").unwrap();
+    std::fs::write(place.dir.join("other.bin"), "another").unwrap();
+    assert!(done(&["store", "../report.bin"]).contains("'report.bin'"));
+    done(&["store", "x/../../other.bin"]);
+    done(&["agent", "store ../report.bin"]);
+    done(&["agent", "store ../report.bin as ../../named.bin"]);
+    assert_eq!(place.names(), ["named.bin", "other.bin", "report.bin"]);
+    // Another file could be meant by that path, so nothing is done to this one.
+    for args in [&["delete", "../report.bin", "--confirm"][..], &["retrieve", "../report.bin"], &["agent", "delete ../report.bin", "--confirm"]] {
+        let (ok, said) = inside(args);
+        assert!(!ok && said.contains("not found") && said.contains("the pool has 'report.bin'"), "{args:?}: {said}");
+    }
+
+    for (new, name) in [("/abs.txt", "abs.txt"), ("../up.txt", "up.txt"), ("a/../../b.txt", "b.txt"), ("./c.txt", "c.txt")] {
+        done(&["rename", "named.bin", new]);
+        assert_eq!(place.names().iter().find(|other| !["other.bin", "report.bin"].contains(&other.as_str())).unwrap(), name, "{new}");
+        done(&["rename", name, "named.bin"]);
+    }
+    for new in [".", "..", "../..", "/", "", "a/..", "./"] {
+        let (ok, said) = inside(&["rename", "named.bin", new]);
+        assert!(!ok && said.contains("Rename failed"), "{new:?}: {said}");
+        if !new.is_empty() {
+            let (ok, said) = inside(&["agent", &format!("store the text \"x\" as \"{new}\"")]);
+            assert!(!ok, "{new:?}: {said}");
+        }
+    }
+    assert_eq!(place.names(), ["named.bin", "other.bin", "report.bin"]);
+
+    // A name that an older release kept is a name.
+    place.rename_in_the_state(&[("other.bin", "../old.bin")]);
+    std::fs::write(place.dir.join("old.bin"), "newer").unwrap();
+    assert!(done(&["retrieve", "../old.bin"]).contains("another"));
+    done(&["store", "../old.bin"]);
+    done(&["migrate", "../old.bin", "--codec", "hedges"]);
+    assert_eq!(place.names(), ["../old.bin", "named.bin", "report.bin"]);
+    done(&["bootstrap", "export", "all.fasta"]);
+    done(&["restore", "all.fasta", "--out", "back"]);
+    assert_eq!(std::fs::read(place.dir.join("sub").join("back").join("_up").join("old.bin")).unwrap(), b"newer");
+    done(&["rename", "../old.bin", "old.bin"]);
+    assert_eq!(place.names(), ["named.bin", "old.bin", "report.bin"]);
+    let _ = std::fs::remove_dir_all(&place.dir);
+}
+
 /// The archive header has room for 255 bytes of a name. `rename` took a longer
 /// one, and then the whole pool could not be exported any more.
 #[test]

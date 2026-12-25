@@ -6,8 +6,8 @@ use nucle_codec::base::DnaStrand;
 use nucle_ecc::realdata::parse_sequences;
 use nucle_hardware::order_sheet::Flanks;
 use nucle_index::primer::PrimerPair;
-use nucle_vfs::restore::restore_and_say;
-use crate::output_dir::OutputDir;
+use nucle_vfs::restore::{restore_and_say, RestoredFile};
+use crate::output_dir::{is_called, OutputDir};
 use std::path::{Path, PathBuf};
 
 pub fn cmd_restore(reads_path: &str, out: &str, force: bool, flank: Option<&str>, json: bool) {
@@ -46,6 +46,14 @@ pub fn cmd_restore(reads_path: &str, out: &str, force: bool, flank: Option<&str>
         written.push(path);
     }
     let restored = written.iter().filter(|p| p.is_ok()).count();
+    let elsewhere = |(file, path): (&RestoredFile, &Result<PathBuf, String>)| {
+        let path = path.as_ref().ok().filter(|path| !is_called(Path::new(out), path, &file.name))?;
+        Some(format!("'{}' as '{}'", file.name.escape_debug(), path.strip_prefix(out).unwrap_or(path).display().to_string().replace('\\', "/")))
+    };
+    let renamed: Vec<String> = report.files.iter().zip(&written).filter_map(elsewhere).collect();
+    if !renamed.is_empty() {
+        eprintln!("Note: {} file(s) are written under another name than the archive has for them, because of where it leads or what a disk takes: {}", renamed.len(), renamed.join(", "));
+    }
 
     if json {
         let files: Vec<serde_json::Value> = report

@@ -5,8 +5,8 @@
 //! the first, so that storing a file twice gives two versions of it and not two
 //! files. [`stored_name`](crate::pool_files::stored_name) is what a file on the
 //! disk is called, and whatever names a file, a command or a sentence, goes
-//! through [`find_or_new`]. Its rule is one for all: the exact name if the pool
-//! has it, else the usual spelling, else any other that the pool has.
+//! through [`for_store`] or [`named`]. The rule is one for all: the exact name if
+//! the pool has it, else the usual spelling, else any other that the pool has.
 //!
 //! Older releases kept the path as it was typed. What a pool has under such a
 //! name is found by any spelling of the path, and stays under the name it has.
@@ -14,6 +14,7 @@
 //! The functions of [`NucleOS`](crate::syscall::NucleOS) take a name as it is.
 
 use crate::catalog::Catalog;
+use crate::pool_files::stored_name;
 use nucle_codec::bootstrap::MAX_NAME_BYTES;
 
 /// A name in a pool.
@@ -23,11 +24,21 @@ pub struct Found {
     /// Other files that the pool has under spellings of the same path, which
     /// only one that an older release wrote can have.
     pub others: Vec<String>,
+    /// If the pool has no file of this name: the one it has under the last part
+    /// of it, which is what a file at such a path is stored under.
+    pub by_last_part: Option<String>,
 }
 
 impl Found {
-    /// What to say if there are others.
+    fn new(name: String) -> Self {
+        Self { name, others: Vec::new(), by_last_part: None }
+    }
+
+    /// What to say of the other files that could be meant.
     pub fn note(&self) -> Option<String> {
+        if let Some(there) = &self.by_last_part {
+            return Some(format!("the pool has '{there}', which is what a file from outside the folder is stored as. Say that name if it is the one"));
+        }
         let others: Vec<String> = self.others.iter().map(|name| format!("'{name}'")).collect();
         (!others.is_empty()).then(|| {
             format!(
@@ -39,8 +50,16 @@ impl Found {
     }
 }
 
-/// Whether a file can have this name: the archive header lists every file of a
-/// pool, and one that it has no room for would not come back from its strands.
+/// Whether a file can be given this name.
+pub fn check(name: &str) -> Result<(), String> {
+    match usual(name).rsplit('/').next() {
+        None | Some("" | "." | "..") => Err(format!("'{name}' is no name for a file")),
+        Some(_) => check_length(name),
+    }
+}
+
+/// The archive header lists every file of a pool, and one that it has no room
+/// for would not come back from its strands.
 pub fn check_length(name: &str) -> Result<(), String> {
     if name.len() <= MAX_NAME_BYTES {
         return Ok(());
@@ -54,18 +73,31 @@ pub fn find(catalog: &Catalog, given: &str) -> Option<Found> {
     let same: Vec<&str> = catalog.list().into_iter().map(|file| file.filename.as_str()).filter(|name| usual(name) == in_usual).collect();
     let found = [given, &in_usual].into_iter().find(|name| same.contains(name)).or(same.first().copied())?;
     let others = same.iter().filter(|name| **name != found).map(ToString::to_string).collect();
-    Some(Found { name: found.to_string(), others })
+    Some(Found { others, ..Found::new(found.to_string()) })
 }
 
-/// [`find`], or the usual spelling of `given` for a file that is new.
-pub fn find_or_new(catalog: &Catalog, given: &str) -> Found {
-    find(catalog, given).unwrap_or_else(|| Found { name: usual(given), others: Vec::new() })
+/// The name to store the file at `path` under, or a text called that: that of
+/// the file the pool has by it, or what a new one is called.
+pub fn for_store(catalog: &Catalog, path: &str) -> Found {
+    let new = stored_name(path);
+    find(catalog, path).or_else(|| find(catalog, new)).unwrap_or_else(|| Found::new(usual(new)))
 }
 
-/// The usual spelling of `new`, for a file that has the name `old`, unless
-/// another file has it in some spelling.
+/// The file the pool has that is called `given`, or that name for the answer
+/// that it has none. A path from outside the folder is not taken for the file
+/// that is stored under its last part, which can be another one.
+pub fn named(catalog: &Catalog, given: &str) -> Found {
+    find(catalog, given).unwrap_or_else(|| {
+        let last = stored_name(given);
+        let by_last_part = if last == given { None } else { find(catalog, last).map(|found| found.name) };
+        Found { by_last_part, ..Found::new(usual(given)) }
+    })
+}
+
+/// What a file that has the name `old` is called when it is given the name
+/// `new`, unless another file has that in some spelling.
 pub fn for_rename(catalog: &Catalog, old: &str, new: &str) -> Result<String, String> {
-    let new = usual(new);
+    let new = usual(stored_name(new));
     match catalog.list().into_iter().find(|file| file.filename != old && usual(&file.filename) == new) {
         Some(there) => Err(format!("file '{}' already exists", there.filename)),
         None => Ok(new),
@@ -133,7 +165,7 @@ mod tests {
         let mut os = crate::syscall::NucleOS::new(4);
         os.dna_write("./docs/a.txt", b"old", 0).unwrap();
         for given in ["docs/a.txt", "./docs/a.txt", "docs//a.txt"] {
-            assert_eq!(find(&os.catalog, given), Some(Found { name: "./docs/a.txt".into(), others: Vec::new() }), "{given}");
+            assert_eq!(find(&os.catalog, given), Some(Found::new("./docs/a.txt".into())), "{given}");
         }
         os.dna_write("docs/a.txt", b"new", 0).unwrap();
         for (given, name, other) in [("docs/a.txt", "docs/a.txt", "./docs/a.txt"), ("./docs/a.txt", "./docs/a.txt", "docs/a.txt"), ("docs//a.txt", "docs/a.txt", "./docs/a.txt")] {
@@ -142,7 +174,17 @@ mod tests {
             assert!(found.note().unwrap().contains(other));
         }
         assert_eq!(find(&os.catalog, "a.txt"), None);
-        assert_eq!(find_or_new(&os.catalog, "./b.txt"), Found { name: "b.txt".into(), others: Vec::new() });
+        assert_eq!((for_store(&os.catalog, "./b.txt"), named(&os.catalog, "./b.txt")), (Found::new("b.txt".into()), Found::new("b.txt".into())));
+        // From outside: a new file by its last part, and no other file by that.
+        os.dna_write("report.bin", b"r", 0).unwrap();
+        for path in ["../data/report.bin", "/srv/report.bin", "x/../../report.bin"] {
+            assert_eq!(for_store(&os.catalog, path).name, "report.bin", "{path}");
+            let found = named(&os.catalog, path);
+            assert!(found.name == usual(path) && found.note().unwrap().contains("the pool has 'report.bin'"), "{found:?}");
+        }
+        for name in ["", ".", "..", "/", "a/..", "../.."] {
+            assert!(check(name).is_err() && os.dna_write(name, b"x", 0).is_err() && os.dna_rename("report.bin", name).is_err(), "{name:?}");
+        }
         assert_eq!(for_rename(&os.catalog, "docs/a.txt", "./c.txt").unwrap(), "c.txt");
         assert!(for_rename(&os.catalog, "docs/a.txt", "docs/./a.txt").unwrap_err().contains("'./docs/a.txt' already exists"));
         assert_eq!(under(&os.catalog, "docs/"), ["./docs/a.txt", "docs/a.txt"]);

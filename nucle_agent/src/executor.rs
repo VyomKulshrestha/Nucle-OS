@@ -14,8 +14,8 @@
 use crate::tools::{tools_help, ToolName, ToolCall, ToolResult};
 use crate::planner::{Plan, Planner};
 use nucle_vfs::migrate::SUPPORTED_CODECS;
-use nucle_vfs::pool_files::is_pool_file;
-use nucle_vfs::pool_name::find_or_new;
+use nucle_vfs::pool_files::{is_pool_file, stored_name};
+use nucle_vfs::pool_name::{self, Found};
 use nucle_vfs::syscall::{CodecKind, NucleOS};
 use std::fmt;
 use std::io::Write;
@@ -124,6 +124,18 @@ impl fmt::Display for ExecutionReport {
 // Executor
 // ---------------------------------------------------------------------------
 
+/// The stored file that a tool call is about, under the name the pool has it by
+/// or will have.
+pub fn stored_file(os: &NucleOS, call: &ToolCall) -> Option<Found> {
+    let name = call.get_arg("filename")?;
+    if call.tool != ToolName::StoreFile {
+        return Some(pool_name::named(&os.catalog, name));
+    }
+    // A file is known by its whole path, if the pool has one under that.
+    let path = call.get_arg("path").filter(|path| stored_name(path) == name);
+    Some(pool_name::for_store(&os.catalog, path.unwrap_or(name)))
+}
+
 /// Executes plans against a NucleOS instance.
 pub struct Executor;
 
@@ -168,7 +180,7 @@ impl Executor {
     /// Execute a single tool call. The stored file it names is the one the pool
     /// has under any spelling of its path, as for the commands.
     fn execute_tool(os: &mut NucleOS, call: &ToolCall, files: &dyn Files) -> ToolResult {
-        let Some(found) = call.get_arg("filename").map(|name| find_or_new(&os.catalog, name)) else { return Self::execute_named(os, call, files) };
+        let Some(found) = stored_file(os, call) else { return Self::execute_named(os, call, files) };
         let mut call = call.clone();
         call.args.iter_mut().filter(|(name, _)| name.as_str() == "filename").for_each(|(_, value)| value.clone_from(&found.name));
         let mut result = Self::execute_named(os, &call, files);

@@ -7,10 +7,10 @@
 
 use crate::output_file::OutputFile;
 use crate::{note_strands_outside_practice, record_reads, try_change_pool_if, try_open_pool};
-use nucle_agent::executor::{exists_already, ExecutionReport, Executor, Files, Folder, StepResult};
+use nucle_agent::executor::{exists_already, stored_file, ExecutionReport, Executor, Files, Folder, StepResult};
 use nucle_agent::planner::{Plan, Planner};
 use nucle_agent::tools::{ToolName, ToolResult};
-use nucle_vfs::pool_name;
+use nucle_vfs::pool_name::Found;
 use nucle_vfs::update::PoolAt;
 use std::cell::RefCell;
 use std::path::Path;
@@ -140,7 +140,7 @@ fn run(plan: &Plan, confirm: bool, pool: &PoolAt) -> Result<ExecutionReport, Str
             return Err(why);
         }
         for call in plan.steps.iter().filter(|call| call.tool != ToolName::DeleteFile) {
-            let name = pool_name::find_or_new(&os.catalog, call.get_arg("filename").unwrap_or_default()).name;
+            let Some(Found { name, .. }) = stored_file(os, call) else { continue };
             note_strands_outside_practice(&name, &os.strands_outside_practice(&name));
         }
         Ok((report, true))

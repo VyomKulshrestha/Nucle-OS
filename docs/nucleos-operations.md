@@ -218,8 +218,9 @@ nucle rename report.bin archive/2026/report.bin
 nucle delete archive/2026/report.bin --confirm
 ```
 
-`store` keeps a file under the path it is given, or under the last part of an
-absolute one. `./docs/a.txt` and `docs//a.txt` are `docs/a.txt`, and so is
+`store` keeps a file under the path it is given, or under the last part of one
+that is absolute or leaves the folder: `../data/report.bin` is `report.bin`. So
+does `rename` with the new name, and `.` and `..` are no names. `./docs/a.txt` and `docs//a.txt` are `docs/a.txt`, and so is
 `docs\a.txt` on Windows, for every command that takes a name and in a sentence for
 `nucle agent`. Older releases kept a path as it was typed. Such a file is found by any spelling of its path and keeps
 its name. If a pool has two that differ in the spelling only, a name means the one

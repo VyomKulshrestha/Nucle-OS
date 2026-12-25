@@ -58,7 +58,7 @@ pub fn folder(pool_dir: &Path, name: &str) -> Result<PathBuf, String> {
     if !same.is_empty() {
         return Err(another_spelling(name, same.iter()));
     }
-    if on_windows(name).as_deref() != Some(name) {
+    if on_windows(name) != name {
         return Err(format!("no folder can be called '{}' on every system, and a pool can be moved to another. Choose a name without a dot or a space at the end and without control characters or any of < > : \" | ? *, that is not a device's such as NUL", name.escape_debug()));
     }
     Ok(folder)

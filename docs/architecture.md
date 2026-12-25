@@ -2835,11 +2835,16 @@ where it says so; it gave back no file of another codec.
 | HEDGES, before | 100, 0, 93 | 20 of 20, 0, 0 of 20 | 91, 0, 57 |
 
 The reads are then voted, corrected and decoded as `dna_read` does it, and a
-file is written only if it hashes to the header's record. A file whose name in
-the header would leave the output directory is not written, since the name came
-from DNA, and neither is one that is already there, unless `--force` is given.
-Such a file is listed with the reason, the others are written, and the command
-exits with 1.
+file is written only if it hashes to the header's record. One that is already
+there is not replaced unless `--force` is given: it is listed with the reason, the
+others are written, and the command exits with 1.
+
+A name in the header came from DNA, and nothing is written outside the output
+directory because of one. The file is written all the same, since the bytes have
+no other way out: what leads away becomes a folder that says so, `_up` for `..`
+and `_root` for the root, as in the names a program's files get.
+`../data/report.bin` is written as `_up/data/report.bin`, and the command names
+every file that it writes under another name than the archive has.
 
 Every file gets a file of its own on the disk. Names that differ in a pool can
 be one here: Windows and macOS take `a.txt` and `A.TXT` for the same, Windows

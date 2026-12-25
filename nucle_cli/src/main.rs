@@ -1122,10 +1122,13 @@ fn check_the_key(pool_dir: &std::path::Path, passphrase: Option<&str>) {
     });
 }
 
-/// The name that the pool has a file under which is called `given` here, or
-/// will have. A second one under another spelling of it is mentioned.
+/// The name that the pool has a file under which is called `given` here. What
+/// else could be meant is mentioned.
 fn stored_as(os: &NucleOS, given: &str) -> String {
-    let found = pool_name::find_or_new(&os.catalog, given);
+    noted(pool_name::named(&os.catalog, given))
+}
+
+fn noted(found: pool_name::Found) -> String {
     if let Some(note) = found.note() {
         eprintln!("Note: {note}.");
     }
@@ -1216,8 +1219,6 @@ fn cmd_store(
         }
     };
 
-    let filename = nucle_vfs::pool_files::stored_name(file);
-
     let codec_kind = match nucle_vfs::syscall::CodecKind::from_codec_name(codec) {
         Some(kind) => kind,
         None => {
@@ -1233,7 +1234,7 @@ fn cmd_store(
     let redundancy = redundancy.or(plan.map(|plan| plan.parity)).unwrap_or(2);
 
     let (result, status, outside) = change_pool(pool, "Store failed", "nothing was stored", |os| {
-        let filename = stored_as(os, filename);
+        let filename = noted(pool_name::for_store(&os.catalog, file));
         let result = os.dna_write_with_codec(&filename, &data, redundancy, codec_kind)?;
         Ok((result, os.dna_stat(), os.strands_outside_practice(&filename)))
     });
