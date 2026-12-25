@@ -182,6 +182,43 @@ fn a_channel_that_fountain_does_not_suit_is_said_to_be_one() {
     assert!(!store.status.success() && why.contains("fountain does not suit") && why.contains(&format!("--codec {codec}")), "{why}");
 }
 
+/// A file too large to be counted was stored though most of the largest files
+/// that were counted before had been lost.
+#[test]
+fn a_large_file_is_not_stored_for_a_channel_that_loses_smaller_ones() {
+    let dir = scratch("large");
+    let pool = dir.join("pool");
+    let file = dir.join("large.bin");
+    std::fs::write(&file, (0..110_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect::<Vec<u8>>()).unwrap();
+    let on = |args: &[&str]| nucle().arg("--pool-dir").arg(&pool).args(args).output().unwrap();
+    let path = file.to_str().unwrap();
+    let channel = ["--channel", "nanopore", "--coverage", "15"];
+    let refused = |out: std::process::Output| {
+        let why = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.code() == Some(1) && why.contains("fountain does not suit") && why.contains("came back") && why.contains("try --codec"), "{why}");
+    };
+    refused(on(&[&["store", path, "-c", "fountain"], &channel[..]].concat()));
+    assert!(!pool.join("state.json").exists());
+    refused(on(&["parity", path, "-c", "fountain", "-p", "nanopore", "--coverage", "15"]));
+    let out = on(&["--json", "parity", path, "-c", "fountain", "-p", "nanopore", "--coverage", "15"]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(out.status.code() == Some(1) && v["parity"].is_null() && v["suits"] == false && v["codec_that_suits"].is_string(), "{v}");
+
+    assert!(on(&["store", path, "-c", "ternary"]).status.success());
+    refused(on(&[&["migrate", "large.bin", "-c", "fountain"], &channel[..]].concat()));
+    let list: serde_json::Value = serde_json::from_slice(&on(&["--json", "list"]).stdout).unwrap();
+    assert_eq!(list.as_array().unwrap()[0]["codec"], "ternary-rotating-cipher", "{list}");
+
+    // Nothing is known of this channel, and nothing is stored either.
+    let out = on(&["store", path, "-c", "fountain", "--channel", "array-lofi"]);
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.code() == Some(1) && why.contains("no files were counted for this channel"), "{why}");
+    // Of this one all came back, and it says that they were smaller ones.
+    let out = on(&["parity", path, "-c", "fountain", "-p", "illumina"]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && said.contains("too large to be counted") && said.contains("Of files of 50 KB"), "{said}");
+}
+
 /// 6 of 20 files came back, 70% were asked not to be lost, and the plan said
 /// that fewer are. As many as 86% can be.
 #[test]

@@ -18,7 +18,7 @@ use nucle_codec::bootstrap::{FileEntry, CODEC_FOUNTAIN};
 use nucle_codec::fountain::{FountainCodec, FountainConfig};
 use nucle_ecc::parallel::parallel_map;
 use nucle_ecc::pipeline::RETRY_WORK;
-use nucle_synth::fountain_counts::{counted_before, CountedBefore};
+use nucle_synth::fountain_counts::{counted_before, CountedBefore, SizeCounted};
 use nucle_synth::molecules::DEFAULT_COPIES;
 use nucle_synth::planning::StrandOutcomes;
 use serde::Serialize;
@@ -75,14 +75,16 @@ pub struct DropletPlan {
     pub data_strands: usize,
     /// How its strands fare through the channel.
     pub outcomes: StrandOutcomes,
-    /// None are planned: 0, or `null` if the codec does not suit the channel.
+    /// None are planned: 0, or `null` if there is no plan, since the codec does
+    /// not suit the channel or nothing is known of files so large.
     pub parity: Option<usize>,
     /// Never known: the files that came back were counted.
     pub failure_probability: Option<f64>,
     /// Of the droplets, those that a store does not write by itself.
     pub more_droplets: usize,
-    /// Whether as many of the files counted came back as was asked. `null` where
-    /// none was counted, since the file is too large for that.
+    /// Whether as many of the files counted came back as was asked, or for a file
+    /// too large to be counted, of the largest that were before. If all of those
+    /// did, or none were counted, that does not say it of this one: `null`.
     pub suits: Option<bool>,
     /// The files that were counted at each number of droplets, the planned one
     /// last.
@@ -107,7 +109,7 @@ impl DropletPlan {
 
     fn with(mut self, suits: Option<bool>, max_failure: f64) -> Self {
         self.suits = suits;
-        self.parity = if suits == Some(false) { None } else { Some(0) };
+        self.parity = (suits == Some(true) || suits.is_none() && self.before.is_some()).then_some(0);
         self.could_lose = self.last_count().map(|count| count.could_lose());
         self.target_shown = self.could_lose.is_some_and(|share| share <= max_failure);
         self
@@ -162,9 +164,10 @@ impl NucleOS {
     /// through this pool's noise channel with at most `max_failure` of the files
     /// counted lost: as many as a store writes, or up to three times that. Files are
     /// counted until one too many is lost, and then with a third more, unless a
-    /// file has too many reads for that or more have stopped to help. One with more than 100,000 or
-    /// 10,000 droplets is not counted at all, and what is known of others is given. `say` hears what is
-    /// being counted where it takes long.
+    /// file has too many reads for that or more have stopped to help. One with more
+    /// than 100,000 reads or 10,000 droplets is not counted. It is planned for if
+    /// the largest files that were counted before were lost no more often than
+    /// that. `say` hears what is being counted where it takes long.
     pub fn plan_droplets(&self, data: &[u8], max_failure: f64, say: &dyn Fn(String)) -> Result<DropletPlan, String> {
         if !(max_failure > 0.0 && max_failure < 1.0) {
             return Err(format!("failure target must be between 0 and 1, got {max_failure}"));
@@ -200,16 +203,22 @@ impl NucleOS {
         let can_be_tried = |count: usize| count <= DROPLETS_WITH_MORE && count.saturating_mul(coverage) <= READS_WITH_MORE;
         plan.more_tried = can_be_tried(by_size * 4 / 3);
 
-        // With fewer copies fewer come back than were counted.
-        plan.before = counted_before(self.noise_config.sequencing_profile, coverage).filter(|_| self.noise_config.copies >= DEFAULT_COPIES);
-        let none_so_small = plan.before.as_ref().is_some_and(|before| before.files.iter().any(|counted| counted.back == 0 && counted.bytes <= data.len()));
-        if !plan.more_tried && (none_so_small || by_size as f64 * come_right < needed as f64) {
+        let known = counted_before(self.noise_config.sequencing_profile, coverage);
+        let lost = |counted: &SizeCounted| 1.0 - counted.percent() / 100.0;
+        let too_large = by_size > DROPLETS_OF_ONE || by_size.saturating_mul(coverage) > READS_OF_ONE;
+        // A larger file is lost more often than the largest that were counted.
+        let largest_lost = known.as_ref().and_then(|known| known.files.last()).is_some_and(|largest| lost(largest) > max_failure);
+        let none_so_small = known.as_ref().is_some_and(|known| known.files.iter().any(|counted| counted.back == 0 && counted.bytes <= data.len()));
+        let too_few = by_size as f64 * come_right < needed as f64;
+        if too_large && (largest_lost || too_few) || !plan.more_tried && (none_so_small || too_few) {
+            plan.before = known;
             return Ok(plan.with(Some(false), max_failure));
         }
-        if by_size > DROPLETS_OF_ONE || by_size.saturating_mul(coverage) > READS_OF_ONE {
+        if too_large {
+            // With fewer copies fewer come back than were counted.
+            plan.before = known.filter(|_| self.noise_config.copies >= DEFAULT_COPIES);
             return Ok(plan.with(None, max_failure));
         }
-        plan.before = None;
         let stored = droplets(0)?;
         plan.data_strands = stored.len();
         for thirds in 3..=9 {
@@ -301,7 +310,7 @@ impl NucleOS {
 mod tests {
     use super::*;
     use nucle_codec::stable_rng::StableRng;
-    use nucle_synth::fountain_counts::{in_the_table, SizeCounted, FOUNTAIN_FILES};
+    use nucle_synth::fountain_counts::{in_the_table, FOUNTAIN_FILES};
     use nucle_synth::noise::SimulationConfig;
     use nucle_synth::profiles::HardwareProfile;
 
@@ -357,6 +366,24 @@ mod tests {
         assert!(hopeless.suits == Some(false) && hopeless.counted.is_empty() && !hopeless.more_tried, "{hopeless:?}");
         assert!(NucleOS::new(4).plan_droplets(&bytes(500), 1.0, &|_| {}).is_err());
         assert!(NucleOS::new(4).plan_parity(&bytes(500), CodecKind::Fountain, 1e-3).unwrap_err().contains("droplet"));
+    }
+
+    /// A file too large to be counted went through whatever was known: from 15
+    /// Nanopore reads 1 of 5 files of 50 KB came back, and one of 110 KB was
+    /// stored for them.
+    #[test]
+    fn a_file_too_large_to_be_counted_is_judged_by_those_that_were() {
+        let plan = |profile, reads, max_failure| NucleOS::new(4).with_noise(SimulationConfig::realistic(profile, reads, 42)).plan_droplets(&bytes(110_000), max_failure, &|_| {}).unwrap();
+        let lost = plan(HardwareProfile::OxfordNanopore, 15, 1e-3);
+        assert_eq!((lost.suits, lost.parity, lost.counted.len()), (Some(false), None, 0), "{lost:?}");
+        assert!(lost.before.unwrap().files.last().unwrap().back > 0);
+        // As often as they were lost is allowed here.
+        assert_eq!(plan(HardwareProfile::OxfordNanopore, 15, 0.95).suits, None);
+        let all_back = plan(HardwareProfile::Illumina, 10, 1e-3);
+        assert_eq!((all_back.suits, all_back.parity), (None, Some(0)), "{all_back:?}");
+        // Of this channel nothing is known, so nothing is planned.
+        let unknown = plan(HardwareProfile::ArrayLowFidelity, 10, 1e-3);
+        assert_eq!((unknown.suits, unknown.parity, unknown.before), (None, None, None));
     }
 
     /// The files of one line of `fountain_files.txt` in nucle_synth. Each is another file, since

@@ -104,8 +104,8 @@ pub fn cmd_parity(args: ParityArgs, json: bool) {
 /// came back. Fails, as for the other codecs, where no plan would do.
 fn droplets_for(os: &NucleOS, data: &[u8], args: &ParityArgs, json: bool) {
     let plan = os.plan_droplets(data, args.max_failure, &counting).unwrap_or_else(|e| fail!("Plan failed: {}", e));
-    let instead = if plan.suits == Some(false) { codec_that_suits(os, data, args.max_failure) } else { None };
-    let failed = (plan.suits == Some(false)).then(|| does_not_suit(&plan, instead.as_ref(), &args.profile, args.coverage));
+    let instead = if plan.parity.is_none() { codec_that_suits(os, data, args.max_failure) } else { None };
+    let failed = plan.parity.is_none().then(|| does_not_suit(&plan, instead.as_ref(), &args.profile, args.coverage));
     if json {
         let count = plan.last_count();
         let value = serde_json::json!({
@@ -169,8 +169,8 @@ fn counting(what: String) {
 fn what_that_shows(plan: &DropletPlan, max_failure: f64) -> String {
     let Some(could_lose) = plan.could_lose else {
         let lost = format!("Of its droplets {} would be lost and {} read wrong", percent(plan.outcomes.missing()), percent(plan.outcomes.wrong));
-        let known = plan.before.as_ref().and_then(largest_counted).unwrap_or_else(|| "No files were counted for this channel.".to_string());
-        return format!("The file is too large to be counted: reading it once takes minutes. {lost}. {known}");
+        let known = plan.before.as_ref().and_then(largest_counted).unwrap_or_default();
+        return format!("The file is too large to be counted: reading it takes minutes. {lost}. {known}");
     };
     if plan.target_shown {
         return format!("So fewer than {} of the files are lost.", percent(max_failure));
@@ -193,17 +193,20 @@ fn codec_that_suits(os: &NucleOS, data: &[u8], max_failure: f64) -> Option<(&'st
 
 /// That files do not come back from Fountain through a channel, and what does.
 fn does_not_suit(plan: &DropletPlan, instead: Option<&(&'static str, ParityPlan)>, profile: &str, coverage: u32) -> String {
+    let not_known = plan.suits.is_none();
     let found = match (plan.last_count(), plan.before.as_ref().and_then(largest_counted)) {
+        _ if not_known => "it is too large to be counted, and no files were counted for this channel and its copies before.".to_string(),
         (Some(count), _) => format!("with {} droplets {} of {} files counted were lost.", count.droplets, count.tried - count.back, count.tried),
         (None, Some(known)) => known,
         (None, None) => "too few droplets come back right to hold the file.".to_string(),
     };
-    let found = if plan.more_tried { found } else { format!("{found} More droplets were not tried, which takes minutes for one so large.") };
+    let found = if plan.more_tried || not_known { found } else { format!("{found} More droplets were not tried, which takes minutes for one so large.") };
     let instead = match instead {
         Some((codec, plan)) => format!("{codec} would do with about {} parity strands per stripe for {} data strands: try --codec {codec} --channel {profile} --coverage {coverage}", plan.parity, plan.data_strands),
         None => "No other codec would do either: raise `--coverage`".to_string(),
     };
-    format!("fountain does not suit this file and channel: {found} {instead}")
+    let what = if not_known { "fountain cannot be planned for this file and channel" } else { "fountain does not suit this file and channel" };
+    format!("{what}: {found} {instead}")
 }
 
 /// What is planned for a store: parity, or droplets for a Fountain file.
@@ -259,7 +262,7 @@ impl Channel {
         let planner = self.planner();
         if codec == CodecKind::Fountain {
             let plan = planner.plan_droplets(data, self.max_failure, &counting).unwrap_or_else(|e| fail!("Plan failed: {}", e));
-            if plan.suits == Some(false) {
+            if plan.parity.is_none() {
                 fail!("{} ({} at {} reads and {} copies per strand)", does_not_suit(&plan, codec_that_suits(&planner, data, self.max_failure).as_ref(), &self.profile, self.coverage), self.profile, self.coverage, self.copies);
             }
             if let Some(given) = given.filter(|&given| given > 0) {
