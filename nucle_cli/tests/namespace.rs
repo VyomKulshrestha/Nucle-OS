@@ -250,6 +250,8 @@ fn a_file_from_outside_is_called_by_the_last_part_of_its_path() {
     };
     std::fs::write(place.dir.join("report.bin"), "from above").unwrap();
     std::fs::write(place.dir.join("other.bin"), "another").unwrap();
+    // Only Windows takes a path through a folder that is not there.
+    std::fs::create_dir_all(place.dir.join("sub/x")).unwrap();
     assert!(done(&["store", "../report.bin"]).contains("'report.bin'"));
     done(&["store", "x/../../other.bin"]);
     done(&["agent", "store ../report.bin"]);
