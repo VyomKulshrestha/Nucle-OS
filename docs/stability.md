@@ -69,6 +69,43 @@ program, is logged below and recorded by running the test with
 
 ## Log
 
+- **25 December 2026, NucleOS v0.1.99:** plans for Fountain files.
+  - **Run-time fix:** `nucle parity -c fountain`, and `store` and
+    `migrate --codec fountain --channel`, planned Reed-Solomon parity for a
+    Fountain file, which cannot use it once a droplet is lost. For 10 KB from
+    10 Illumina reads they planned 16 parity strands a stripe and gave the
+    default of 2 a 100% chance of losing the file; 20 of 20 files came back
+    without any. They send the file through the channel now, up to 20 times,
+    say how many came back and what share can still be lost with such a count,
+    and plan no parity. Where files are lost they plan more droplets, which
+    `store` and `migrate` write: of 40 files of 10 KB from 10 nanopore reads
+    37 came back so, and 11 as they are stored otherwise. Where that does not
+    help they name a codec that does and end with exit code 1. A file of more
+    than about 100 KB at 10 reads is not counted. It is planned for only if
+    all of the largest files came back that were counted before for the
+    channel (50 KB, at 1,000 copies). Where none were, for `pristine`,
+    `nanopore-sup`, the array pools or fewer copies, such a file is refused
+    with `--channel` and stored without it as before. In JSON
+    `failure_probability` and `default_failure_probability` are `null` for
+    Fountain; `more_droplets`, `more_tried`, `files_tried`, `files_back`,
+    `could_lose`, `target_shown`, `counted`, `counted_before`, `suits` and
+    `codec_that_suits` are new.
+  - **Run-time fix:** `migrate` without `--channel` keeps the droplets of a
+    file that stays with Fountain. It wrote the usual number again, also after
+    `extend-fountain`. With `--channel` it says if it writes fewer. It plans
+    before it takes the pool, so other commands can use it meanwhile; if one
+    of them changes the file, it says so and changes nothing.
+  - `check` and `run` judge a store into a Fountain pool by files that were
+    counted, at 2 to 20 reads per strand (`E-STORE-UNLIKELY-RECOVERY`), and
+    name that depth. They said nothing of it without `expect recovery`, and
+    with it that its parity could not make up for the strands without a read.
+    A program can get this warning that had none.
+  - `nucle bench` and the demo page read a Fountain file as `retrieve` does,
+    which tells its wrong droplets, and the demo no longer counts parity for
+    it. `nucle hardware order`, when a Fountain file's parity breaks a
+    vendor's limits, also names `nucle migrate FILE --redundancy 0`.
+  - `restore` says how many files are left to look at when one could not be
+    rebuilt.
 - **25 December 2026, NucleOS v0.1.99:** Fountain files from few reads.
   - **Run-time fix:** Fountain files come back from fewer reads. Where reads
     are few, dozens of droplets are read once and wrong, and any of them
@@ -79,9 +116,8 @@ program, is logged below and recorded by running the test with
     reads it was 167 of 200 of 1 KB and 27 of 100 of 10 KB, where it was 112
     and 1. Files of 50 KB still do not come back from those.
   - It takes longer to say that a Fountain file cannot be read: 10 seconds
-    where it was 1 for 3 KB, 11 where it was 8 for 20 KB, and more than a
-    minute for 170 KB with thousands of droplets of another file among its
-    own.
+    where it was 1 for 3 KB, 11 where it was 8 for 20 KB, and up to a minute
+    for 170 KB with thousands of droplets of another file among its own.
   - The note on a loop over the files of a pool, in a plan, an export or an
     order, no longer advises `--pool-dir` as if none had been given when the
     one that was given holds no pool yet.
