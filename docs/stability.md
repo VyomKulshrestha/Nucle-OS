@@ -737,8 +737,9 @@ program, is logged below and recorded by running the test with
     parity included, numbers them with three bytes and has strands of 160
     bases, not 152. Smaller files are written as before. No earlier release
     can read one.
-  - Reading a 10 MB ternary file back takes 9.5 seconds and 535 MB, where it
-    took 41.5 seconds and 1,712 MB. Storing into a pool of 1,000 files takes
+  - Reading a 10 MB ternary file back takes 10 to 12 seconds and 536 MB, where
+    v0.1.98 took 8 to 10 minutes and 2,391 MB on the same machine; 1 MB takes
+    1.4 seconds, where it took 53. Storing into a pool of 1,000 files takes
     270 ms, where it took 441.
   - A read no longer adds an entry for every strand to the pool's state, which
     made it larger for good. `nucle retrieve --json` has `observed_errors`,
