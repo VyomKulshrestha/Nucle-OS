@@ -463,7 +463,7 @@ enum Commands {
         stored: Option<String>,
     },
 
-    /// Benchmark all available codecs
+    /// Compare density, GC content and speed of the ternary, Yin-Yang and Fountain codecs
     Bench {
         /// Input file to benchmark (or use built-in test data)
         file: Option<String>,
