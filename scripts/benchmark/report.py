@@ -29,9 +29,9 @@ AGEING = [f"ageing.{day}_{pool}" for pool in ("genscript_gcall", "genscript_gcfi
 # Rows recorded under a commit that was moved before it reached the main
 # branch, and a commit there with the same nucle_ecc apart from the benchmark.
 SAME_DECODER = {"4bef4556dbce": "dbd1ddf3ba4c"}
-# CPL makes random choices. Run twice on `cnr`, its share of strands moved by
-# this many points: with all reads, and with ten.
-CPL_MOVES = {True: 0.07, False: 0.17}
+# CPL makes random choices. Run twice on the 9,984 strands of `cnr` it got
+# 9,480 and 9,473 right with all reads, 9,160 and 9,177 with ten. In points:
+CPL_MOVES = {True: 100 * 7 / 9984, False: 100 * 17 / 9984}
 # Table rows, in order: the results that make up each and its label. The two
 # files of DNAformer's pool were made and sequenced together, and the
 # published figures cover both.
@@ -193,7 +193,7 @@ WHAT_COUNTS = (
     "out zero all the same. So a lead counts only where a 99.9% interval leaves out zero too, which STRICTLY would by chance. A difference "
     "that only the 95% interval shows is called marginal, and anything less level. CPL makes random choices, so its intervals must also "
     f"leave out what its share moved between two runs on `cnr`: {CPL_MOVES[True]:.2f} points with all reads and {CPL_MOVES[False]:.2f} with ten, "
-    "which stands for fewer as well."
+    "which stands for fewer as well. All this is decided before rounding, so an end printed as 0.00 can lie on either side of zero."
 )
 HEAD_TO_HEAD = (
     "Recovered exactly, % of the strands with a read. All run here on the same reads, except that CPL uses at most 32 of a strand's, drawn "
@@ -223,10 +223,9 @@ def standing(row, a, b, cap):
     if difference(row, a, b, cap) is None:
         return None
     least = CPL_MOVES[cap is None] if "cpl" in (a, b) else 0
-    # To two decimals, as the page prints them.
-    if round(difference(row, a, b, cap, Z999)[0], 2) > least:
+    if difference(row, a, b, cap, Z999)[0] > least:
         return "lead"
-    return "marginal" if round(difference(row, a, b, cap)[0], 2) > least else None
+    return "marginal" if difference(row, a, b, cap)[0] > least else None
 
 
 def ahead_of_all(row, decoders, cap):

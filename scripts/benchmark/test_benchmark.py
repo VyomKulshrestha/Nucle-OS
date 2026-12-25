@@ -425,12 +425,20 @@ class Pairs(Folder):
         self.assertEqual(report.against_ours(row, "vote_and_polish", None, "bbs"), "90.00")
 
     def test_what_cpl_moves_from_run_to_run_is_no_lead(self):
-        # 0.11 points ahead on 110,000 strands: 0.07 to 0.16.
+        # About 0.06 to 0.15 points ahead, where CPL moves by 0.07.
         score = {"strands_with_reads": 109_976, "exact": 108_000}
         row = {"scores": {(d, None): score for d in ("vote_and_polish", "bbs", "cpl")}}
-        row["apart"] = {("cpl", "vote_and_polish", None): [388, 262], ("bbs", "vote_and_polish", None): [388, 262]}
+        row["apart"] = {("cpl", "vote_and_polish", None): [380, 262], ("bbs", "vote_and_polish", None): [380, 262]}
         self.assertEqual(report.standing(row, "bbs", "vote_and_polish", None), "lead")
         self.assertIsNone(report.standing(row, "cpl", "vote_and_polish", None))
+
+    def test_a_lead_is_decided_before_rounding(self):
+        # The aged pool of LCRC: a 99.9% interval from 0.003 points up.
+        score = {"strands_with_reads": 11_477, "exact": 10_000}
+        row = {"scores": {(d, None): score for d in ("vote_and_polish", "bbs")}, "apart": {("bbs", "vote_and_polish", None): [245, 177]}}
+        low, _ = report.difference(row, "bbs", "vote_and_polish", None, pairs.Z999)
+        self.assertEqual(round(low, 2), 0.0)
+        self.assertEqual(report.standing(row, "bbs", "vote_and_polish", None), "lead")
 
 
 class Report(unittest.TestCase):
