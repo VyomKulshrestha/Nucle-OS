@@ -135,7 +135,7 @@ pub const FOUNTAIN_LOSSES_SURVIVED: usize = 2;
 /// Fountain screens droplet cores itself. Pool storage also screens the
 /// final primer-tagged molecule, including both boundaries, because that is
 /// the sequence that would be sent to synthesis.
-fn encode_for_pool(
+pub(crate) fn encode_for_pool(
     data: &[u8],
     codec: &dyn DnaCodec,
     fountain_config: Option<&FountainConfig>,
@@ -172,7 +172,7 @@ fn check_strands_hold(data: &[u8], tagged: &[DnaStrand], pair: &PrimerPair, code
 /// ([`NoiseEngine::sequence`]), and the number, which no sequencer says, is
 /// there for measuring. Copies the older channel lost (`!is_intact`) carry no
 /// information and are left out.
-fn simulated_reads(noise_config: &SimulationConfig, raw: bool, strands: &[DnaStrand]) -> Vec<SynthStrand> {
+pub(crate) fn simulated_reads(noise_config: &SimulationConfig, raw: bool, strands: &[DnaStrand]) -> Vec<SynthStrand> {
     let collection = StrandCollection::from_strands(strands.to_vec(), 0);
     let engine = NoiseEngine::new(noise_config.clone());
     let result = if raw { engine.sequence(&collection) } else { engine.simulate(&collection) };
@@ -254,7 +254,7 @@ const RS_BASES_PER_SYMBOL: usize = 4;
 /// Strands [`NucleOS::plan_parity`] sends through the decoder, as whole
 /// noisy copies of the file, to see how often a strand that was read still
 /// comes back missing or wrong.
-const PLAN_DECODE_SAMPLES: usize = 512;
+pub(crate) const PLAN_DECODE_SAMPLES: usize = 512;
 
 /// Parity strands for each stripe that take part where they are written in
 /// another way than the data.
@@ -1296,7 +1296,15 @@ impl NucleOS {
         redundancy: usize,
         codec_kind: CodecKind,
     ) -> Result<WriteResult, String> {
-        let result = self.dna_write_with_codec_impl(filename, data, redundancy, codec_kind);
+        self.dna_write_of_droplets(filename, data, redundancy, codec_kind, 0)
+    }
+
+    /// [`Self::dna_write_with_codec`], with at least `droplets` data strands if
+    /// it is a Fountain file ([`Self::plan_droplets`]). The other codecs write
+    /// what a file takes.
+    pub fn dna_write_of_droplets(&mut self, filename: &str, data: &[u8], redundancy: usize, codec_kind: CodecKind, droplets: usize) -> Result<WriteResult, String> {
+        let more = (codec_kind == CodecKind::Fountain && droplets > 0).then(|| (FountainConfig::default(), droplets));
+        let result = self.dna_write_with_codec_config_impl(filename, data, redundancy, codec_kind, more);
         let archive_id = result.as_ref().ok().map(|r| r.file_id.clone());
         let detail = match &result {
             Ok(r) if r.version > 1 => format!(
@@ -1318,8 +1326,12 @@ impl NucleOS {
     /// `codec_kind`, needs through this pool's noise channel so that the
     /// chance of losing it stays at or below `max_failure`, from what
     /// [`Self::try_strands`] finds. Without simulated noise nothing is lost
-    /// and the plan is zero parity.
+    /// and the plan is zero parity. Not for a Fountain file, which cannot use its
+    /// parity once a droplet is lost ([`Self::plan_droplets`]).
     pub fn plan_parity(&self, data: &[u8], codec_kind: CodecKind, max_failure: f64) -> Result<ParityPlan, String> {
+        if codec_kind == CodecKind::Fountain {
+            return Err("no parity brings a Fountain file back that has lost a droplet; more droplets do (plan_droplets)".into());
+        }
         if !(max_failure > 0.0 && max_failure < 1.0) {
             return Err(format!("failure target must be between 0 and 1, got {}", max_failure));
         }
@@ -1544,15 +1556,6 @@ impl NucleOS {
         result
     }
 
-    fn dna_write_with_codec_impl(
-        &mut self,
-        filename: &str,
-        data: &[u8],
-        redundancy: usize,
-        codec_kind: CodecKind,
-    ) -> Result<WriteResult, String> {
-        self.dna_write_with_codec_config_impl(filename, data, redundancy, codec_kind, None)
-    }
 
     fn dna_write_with_codec_config_impl(
         &mut self,

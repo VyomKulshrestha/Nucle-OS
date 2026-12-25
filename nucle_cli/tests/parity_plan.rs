@@ -107,6 +107,76 @@ fn store_points_at_hedges_when_ternary_cannot_hold_up() {
     assert!(stderr.contains("--codec hedges"), "{stderr}");
 }
 
+/// A Fountain file cannot use its parity once a droplet is lost, and does not
+/// need it: of 20 files of 10 KB from 10 Illumina reads 20 came back without. The
+/// plan was 16 parity strands a stripe, and that 2 lose the file every time.
+#[test]
+fn a_fountain_file_is_told_what_counting_gives() {
+    let dir = scratch("fountain");
+    let file = dir.join("payload.bin");
+    std::fs::write(&file, (0..2048u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect::<Vec<u8>>()).unwrap();
+    let args = ["-c", "fountain", "-p", "illumina"];
+    let v = json(nucle().arg("--json").arg("parity").arg(&file).args(args));
+    assert_eq!((v["parity"].as_u64(), v["more_droplets"].as_u64(), v["default_parity"].as_u64()), (Some(0), Some(0), Some(2)), "{v}");
+    for field in ["failure_probability", "default_failure_probability"] {
+        assert!(v.as_object().unwrap().contains_key(field) && v[field].is_null(), "{field}: {v}");
+    }
+    let tried = v["files_tried"].as_u64().unwrap();
+    assert!(tried >= 5 && v["files_back"] == tried, "{v}");
+    assert!(v["unread"].as_f64().unwrap() > 0.0 && v["data_strands"].as_u64().unwrap() > 128, "{v}");
+
+    let text = nucle().arg("parity").arg(&file).args(args).output().unwrap();
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(text.contains(&format!("{tried} of {tried} files counted came back")) && text.contains("do not show that fewer than 0.100% are lost"), "{text}");
+    assert!(!text.contains("chance of losing") && !text.contains("--redundancy"), "{text}");
+}
+
+/// Where a file is lost more often, more droplets bring it back, and a store
+/// for that channel writes them.
+#[test]
+fn a_fountain_file_gets_more_droplets_and_no_parity() {
+    let dir = scratch("droplets");
+    let pool = dir.join("pool");
+    let file = dir.join("payload.bin");
+    std::fs::write(&file, (0..600u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect::<Vec<u8>>()).unwrap();
+    let channel = ["--coverage", "5", "--copies", "1000"];
+    let plan = json(nucle().args(["--json", "parity", "-c", "fountain", "-p", "nanopore"]).args(channel).arg(&file));
+    let (more, droplets) = (plan["more_droplets"].as_u64().unwrap(), plan["data_strands"].as_u64().unwrap());
+    assert!(more > 0 && plan["parity"] == 0, "{plan}");
+    let counted = plan["counted"].as_array().unwrap();
+    let (first, last) = (&counted[0], &counted[counted.len() - 1]);
+    assert!(first["back"].as_u64() < first["tried"].as_u64() && last["back"] == last["tried"] && last["droplets"] == droplets, "{plan}");
+
+    let store = |more: &[&str]| {
+        let out = nucle().arg("--pool-dir").arg(&pool).args(["--json", "store", "-c", "fountain", "--channel", "nanopore"]).args(channel).args(more).arg(&file).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        (serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let (stored, warnings) = store(&[]);
+    assert_eq!((stored["data_strand_count"].as_u64(), stored["parity_strand_count"].as_u64()), (Some(droplets), Some(0)), "{stored}");
+    assert!(stored["parity_plan"]["failure_probability"].is_null() && stored["parity_plan"]["parity"] == 0 && !warnings.contains("warning"), "{stored} {warnings}");
+    let (given, warnings) = store(&["-r", "4"]);
+    assert_eq!(given["parity_strand_count"], 4);
+    assert!(warnings.contains("cannot use them once a droplet is lost") && !warnings.contains("lose this file"), "{warnings}");
+}
+
+/// Some channels are too much for it, however many droplets there are.
+#[test]
+fn a_channel_that_fountain_does_not_suit_is_said_to_be_one() {
+    let dir = scratch("unsuited");
+    let file = dir.join("payload.bin");
+    std::fs::write(&file, (0..200u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect::<Vec<u8>>()).unwrap();
+    let args = ["-c", "fountain", "-p", "nanopore", "--coverage", "2"];
+    let v = json(nucle().arg("--json").arg("parity").arg(&file).args(args));
+    assert!(v["parity"].is_null() && v["suits"] == false && v["codec_that_suits"].is_string(), "{v}");
+    let codec = v["codec_that_suits"].as_str().unwrap();
+    let text = nucle().arg("parity").arg(&file).args(args).output().unwrap();
+    assert!(String::from_utf8_lossy(&text.stdout).contains(&format!("try --codec {codec}")), "{}", String::from_utf8_lossy(&text.stdout));
+    let store = nucle().arg("--pool-dir").arg(dir.join("pool")).arg("store").arg(&file).args(["-c", "fountain", "--channel", "nanopore", "--coverage", "2"]).output().unwrap();
+    let why = String::from_utf8_lossy(&store.stderr);
+    assert!(!store.status.success() && why.contains("fountain does not suit") && why.contains(&format!("--codec {codec}")), "{why}");
+}
+
 /// Fewer molecules lose more strands at the same number of reads, so the
 /// plan asks for more parity, and says for how many it is.
 #[test]

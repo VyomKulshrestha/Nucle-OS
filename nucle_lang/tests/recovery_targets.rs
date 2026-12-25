@@ -140,9 +140,36 @@ fn a_store_that_is_not_expected_to_come_back_is_warned_of() {
     assert_eq!(unlikely("store \"a.txt\" into lit { coverage: 10x, redundancy: 16x }\n"), Vec::<String>::new());
     // A real store that does not say how often it is read is not judged by it.
     assert_eq!(unlikely("store \"a.txt\" into nano\n"), Vec::<String>::new());
-    // Fountain's spare droplets are not counted, so nothing is said of it.
-    let fountain = "pool drops: DnaPool { codec: Fountain, redundancy: 2x, profile: Nanopore }\nsimulate store \"a.txt\" into drops { coverage: 4x }\n";
-    assert_eq!(unlikely(fountain), Vec::<String>::new());
+}
+
+/// A Fountain file has no use of its parity once a droplet is lost. The checker
+/// said that no parity made up for the strands without a read, or nothing at
+/// all, and the run the same. It says how many files came back that were counted.
+#[test]
+fn a_fountain_file_is_judged_by_files_that_were_counted() {
+    let folder = std::env::temp_dir().join(format!("nucle-recovery-fountain-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("ten.bin"), vec![7u8; 10_000]).unwrap();
+    let store = |profile: &str, options: &str| format!("pool drops: DnaPool {{ codec: Fountain, redundancy: 2x, profile: {profile} }}\nsimulate store \"ten.bin\" into drops {{ {options} }}\n");
+    let found = |source: &str| -> Vec<String> {
+        let found = check_source_in(source, Some(&folder)).diagnostics;
+        found.into_iter().filter(|d| d.code.ends_with("-RECOVERY")).map(|d| d.message).collect()
+    };
+    // Few reads leave 3% of the strands without one, and parity would not help.
+    assert_eq!(found(&store("Illumina", "coverage: 5x, expect recovery > 99%")), Vec::<String>::new());
+    let warned = found(&store("Nanopore", "coverage: 10x, redundancy: 200x"));
+    assert!(matches!(&warned[..], [one] if one.contains("came back when they were counted") && one.contains("of 20 of 10 KB") && one.contains("raise `coverage`")), "{warned:?}");
+    assert!(!warned[0].contains("redundancy") && !warned[0].contains("% of the time"), "{warned:?}");
+
+    let ran = |source: &str| {
+        let mut plan = compile_in(source, Some(&folder)).unwrap();
+        execute_program(&mut NucleOS::new(4), &mut plan, &folder).unwrap().steps.join("\n")
+    };
+    let steps = ran(&store("Nanopore", "coverage: 10x"));
+    assert!(steps.contains("may not come back: it has 9.8 KB") && steps.contains("came back when they were counted"), "{steps}");
+    let steps = ran(&store("Illumina", "coverage: 5x, expect recovery > 99%"));
+    assert!(!steps.contains("may not come back") && !steps.contains("is not met"), "{steps}");
+    let _ = std::fs::remove_dir_all(&folder);
 }
 
 /// One warning for a store, not two.

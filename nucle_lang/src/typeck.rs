@@ -4790,13 +4790,14 @@ impl TypeChecker {
             }
         }
         let coverage = store.options.coverage.unwrap_or(redundancy);
+        let codec = (!passed).then_some(pool.codec);
         // Of a pool that is passed, the profile is known if its type says it.
         let profile = match self.pool_bindings.get(&store.pool) {
             Some(ProbPoolType { state: PoolState::Profile(profile), .. }) => Some(*profile),
             Some(_) => None,
             None => Some(pool.profile),
         };
-        let warned = store.options.expect_recovery_gt.is_some_and(|target| self.check_recovery_target(store, target, profile, (!passed).then_some(pool.redundancy)));
+        let warned = store.options.expect_recovery_gt.is_some_and(|target| self.check_recovery_target(store, target, profile, (!passed).then_some(pool.redundancy), codec));
         if !warned && !passed {
             self.check_expected_recovery(store, &pool, redundancy);
         }
@@ -4818,12 +4819,17 @@ impl TypeChecker {
     /// Warns of an `expect recovery` that the reads and the parity of the store
     /// cannot meet: not for any file, or only for a small one. How large the
     /// file is shows when it is stored, and the run compares the two then.
-    /// `redundancy` is the pool's own, if the pool is known. Whether it warned.
-    fn check_recovery_target(&mut self, store: &StoreOp, target: f64, profile: Option<Profile>, redundancy: Option<usize>) -> bool {
+    /// `redundancy` and `codec` are the pool's own, if the pool is known. A
+    /// Fountain file does not come back by its parity, and is judged by the files
+    /// that were counted ([`Self::check_expected_recovery`]). Whether it warned.
+    fn check_recovery_target(&mut self, store: &StoreOp, target: f64, profile: Option<Profile>, redundancy: Option<usize>, codec: Option<Codec>) -> bool {
         let code = "E-STORE-UNSATISFIABLE-RECOVERY";
         if target >= 100.0 {
             self.report.warning(store.span, code, format!("expect recovery > {target}% can never be met: a file that always comes back is recovered 100% of the time"));
             return true;
+        }
+        if codec == Some(Codec::Fountain) {
+            return false;
         }
         let asked = store.options.redundancy.or(redundancy);
         let (Some(profile), Some(coverage)) = (profile, store.options.coverage.or(asked)) else { return false };
@@ -4852,6 +4858,9 @@ impl TypeChecker {
     /// a `coverage` of its own.
     fn check_expected_recovery(&mut self, store: &StoreOp, pool: &PoolDecl, redundancy: usize) {
         let Some(coverage) = store.options.coverage.or(store.simulate.then_some(redundancy)) else { return };
+        if pool.codec == Codec::Fountain {
+            return self.check_fountain_recovery(store, pool.profile, coverage);
+        }
         let parity = redundancy_written(pool.profile, coverage, redundancy);
         let of = |bytes: usize| recovery::expected(pool.codec, pool.profile, coverage, parity, recovery::data_strands(pool.codec, bytes));
         let size = self.size_of(&store.file);
@@ -4872,6 +4881,22 @@ impl TypeChecker {
         self.report.warning(store.span, "E-STORE-UNLIKELY-RECOVERY", format!(
             "'{}' may not give '{}' back: at {coverage}x coverage ({}) about {:.0}% of the strands are lost or read wrong, and it gets {parity} parity strands a stripe. {back}; {}",
             store.pool, store.file, pool.profile, expected.missing, expected.advice(size.is_none().then_some(bytes))
+        ));
+    }
+
+    /// [`Self::check_expected_recovery`] of a Fountain file: by files that were
+    /// counted, and no more than they show.
+    fn check_fountain_recovery(&mut self, store: &StoreOp, profile: Profile, coverage: usize) {
+        let files = recovery::fountain_files(profile, coverage);
+        let size = self.size_of(&store.file);
+        let Some(like) = recovery::fountain_like(&files, size.unwrap_or(recovery::UNSEEN_BYTES)) else { return };
+        if like.percent() >= store.options.expect_recovery_gt.unwrap_or(recovery::EXPECTED_PERCENT) {
+            return;
+        }
+        let file = size.map_or_else(|| "The file is not here to see how large it is".to_string(), |bytes| format!("This one has {}", recovery::size_text(bytes)));
+        self.report.warning(store.span, "E-STORE-UNLIKELY-RECOVERY", format!(
+            "'{}' may not give '{}' back: of Fountain files at {coverage}x coverage ({profile}) {} came back when they were counted. {file}. {}",
+            store.pool, store.file, recovery::fountain_counts(&files), recovery::FOUNTAIN_ADVICE
         ));
     }
 

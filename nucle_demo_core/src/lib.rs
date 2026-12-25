@@ -127,11 +127,15 @@ fn grouped_reads(result: &SimulationResult, input_count: usize) -> Vec<Vec<DnaSt
     groups
 }
 
+/// What the Fountain codec calls itself.
+const FOUNTAIN: &str = "dna-fountain";
+
 /// Monte-Carlo estimate of how often a file comes back: encoded, given
 /// Reed-Solomon parity, sent through the channel with `copies` molecules of
 /// each strand and `RECOVERY_COVERAGE_DEPTH` reads per strand, voted and
 /// corrected as `dna_read` does it. Parity rebuilds the strands nobody read
-/// and those the vote got wrong.
+/// and those the vote got wrong. Not for Fountain: with a droplet missing nothing
+/// says which it was, so its file comes back by its spare droplets alone.
 pub fn estimate_recovery_probability(
     codec: &dyn DnaCodec,
     data: &[u8],
@@ -147,6 +151,7 @@ pub fn estimate_recovery_probability(
         return 0.0;
     };
 
+    let redundancy = if codec.name() == FOUNTAIN { 0 } else { redundancy };
     let Ok(parity_strands) = parity_strands(&encoded.strands, redundancy) else {
         return 0.0;
     };
@@ -167,7 +172,7 @@ pub fn estimate_recovery_probability(
         let groups = grouped_reads(&sim, strand_count);
         let (data_groups, parity_groups) = groups.split_at(encoded.strands.len());
         let comes_back = |strands: Vec<DnaStrand>| {
-            codec.decode(&StrandCollection::from_strands(strands, data.len())).is_ok_and(|decoded| decoded == data)
+            codec.decode_right(&StrandCollection::from_strands(strands, data.len()), true, &|decoded| decoded == data).is_some()
         };
         let strands = consensus_then_rs_decode_with_retry(data_groups, parity_groups, StrandLayout::new(rs_config(redundancy), &lengths), |strands| comes_back(those_there(strands)));
         successes += u64::from(comes_back(those_there(&strands)));
@@ -542,6 +547,16 @@ mod tests {
 
         let recovery = estimate_recovery_probability(codec.as_ref(), data, HardwareProfile::Illumina, 2, DEFAULT_COPIES, 3);
         assert!(recovery > 0.5, "with real coverage + consensus + RS, recovery should be reliably high, got {recovery}");
+    }
+
+    /// The page showed a Fountain file coming back by its parity, with a droplet
+    /// known to be missing, which no reads say.
+    #[test]
+    fn parity_does_not_bring_a_fountain_file_back() {
+        let codec = make_codec("fountain").unwrap();
+        let data: Vec<u8> = (0..300u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        let of = |redundancy| estimate_recovery_probability(codec.as_ref(), &data, HardwareProfile::OxfordNanopore, redundancy, 3.0, 10);
+        assert!(of(0) < 1.0 && of(0) == of(40), "{} and {}", of(0), of(40));
     }
 
     #[test]

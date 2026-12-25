@@ -34,6 +34,12 @@ pub fn migrate_object(
     new_redundancy: Option<usize>,
     new_codec: Option<&str>,
 ) -> Result<StorageManifest, String> {
+    migrate_object_of_droplets(os, filename, new_redundancy, new_codec, 0)
+}
+
+/// [`migrate_object`], with at least `droplets` data strands if the file is
+/// Fountain's then ([`NucleOS::plan_droplets`]).
+pub fn migrate_object_of_droplets(os: &mut NucleOS, filename: &str, new_redundancy: Option<usize>, new_codec: Option<&str>, droplets: usize) -> Result<StorageManifest, String> {
     // 1. Read old file data and metadata
     let old_file = os.catalog.get_by_name(filename)
         .ok_or_else(|| format!("file '{}' not found", filename))?.clone();
@@ -67,7 +73,7 @@ pub fn migrate_object(
     // 4. Write the migrated representation as the next version. Do not
     // delete first: deletion removes the entire content-version chain,
     // which would make migration silently destroy readable history.
-    let _write_result = os.dna_write_with_codec(filename, &data, redundancy_val, codec_kind)?;
+    let _write_result = os.dna_write_of_droplets(filename, &data, redundancy_val, codec_kind, droplets)?;
     os.dna_tag(filename, old_file.tags.clone())?;
 
     // 5. Update the new current entry with the legacy manifest-history

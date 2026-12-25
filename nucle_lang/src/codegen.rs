@@ -802,7 +802,21 @@ fn store_file_here(source: &Source, pool: &str, settings: &StoreSettings, os: &m
     NAMES_USED.with(|n| n.borrow_mut().insert(path.clone()));
     steps.push(format!("✓ {}store into {}: {}", if settings.simulate { "simulate " } else { "" }, pool, result));
     steps.extend(simulated);
-    let at_most = settings.expect.map(|target| {
+    let fountain = settings.codec == Codec::Fountain;
+    if fountain && settings.read {
+        let files = recovery::fountain_files(settings.profile, settings.coverage);
+        let like = recovery::fountain_like(&files, data.len());
+        if like.is_some_and(|like| like.percent() < settings.expect.unwrap_or(recovery::EXPECTED_PERCENT)) {
+            steps.push(format!(
+                "⚠ {path}: may not come back: it has {}, and of Fountain files at {}x coverage {} came back when they were counted. {}",
+                recovery::size_text(data.len()),
+                settings.coverage,
+                recovery::fountain_counts(&files),
+                recovery::FOUNTAIN_ADVICE
+            ));
+        }
+    }
+    let at_most = settings.expect.filter(|_| !fountain).map(|target| {
         let unread = recovery::unread(settings.profile, settings.coverage);
         (target, unread, recovery::chance_percent(unread, redundancy, result.data_strand_count))
     });

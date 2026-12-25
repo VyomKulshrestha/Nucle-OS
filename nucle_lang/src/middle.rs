@@ -177,6 +177,9 @@ pub fn lower_program(program: &Program) -> MirProgram {
     optimise(MirProgram { ops, notes })
 }
 
+/// What is said of the parity of a Fountain file.
+pub(crate) const FOUNTAIN_PARITY: &str = ", which a Fountain file cannot use once a droplet is lost";
+
 pub fn optimise(mut program: MirProgram) -> MirProgram {
     for op in &mut program.ops {
         match op {
@@ -185,13 +188,14 @@ pub fn optimise(mut program: MirProgram) -> MirProgram {
                 redundancy,
                 coverage,
                 profile,
+                codec,
                 ..
             } => {
                 let written = redundancy_written(*profile, *coverage, *redundancy);
                 if written > *redundancy {
                     program.notes.push(format!(
-                        "optimiser raised redundancy for '{}' from {}x to {}x under {}",
-                        file, *redundancy, written, profile
+                        "optimiser raised redundancy for '{}' from {}x to {}x under {}{}",
+                        file, *redundancy, written, profile, if *codec == Codec::Fountain { FOUNTAIN_PARITY } else { "" }
                     ));
                     *redundancy = written;
                 }

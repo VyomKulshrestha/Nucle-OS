@@ -211,8 +211,10 @@ fn how_to_avoid(difficult: &[Difficult], made: &Made) -> String {
             advice.push(format!(
                 "The parity of {} is the cause: Fountain keeps its own strands within the limits and not the parity over them. Give `pool {pool}` in the program \
                  `codec: YinYang` and order again: then all of them are, whatever the file holds. If the file is in a pool directory already, `nucle migrate {} --codec \
-                 yin-yang-screened` writes it there in strands that can be ordered.",
+                 yin-yang-screened` writes it there in strands that can be ordered. `nucle migrate {} --redundancy 0` leaves the parity out, which is of no use to a Fountain file once a \
+                 droplet is lost.",
                 file.name,
+                argument(&file.name),
                 argument(&file.name)
             ));
         }

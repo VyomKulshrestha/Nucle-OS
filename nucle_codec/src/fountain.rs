@@ -514,7 +514,7 @@ impl FountainCodec {
 
     /// Droplets that are checked against each other when a file is read. The
     /// checks of more would take longer than reading the file does.
-    const CHECKED_DROPLETS: usize = 16_384;
+    pub const CHECKED_DROPLETS: usize = 16_384;
 
     /// With this many droplets to spare, or fewer, checking them takes no
     /// longer than decoding.

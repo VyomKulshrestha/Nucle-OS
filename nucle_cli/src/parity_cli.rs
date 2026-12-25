@@ -6,10 +6,19 @@
 //! the answer is the smallest parity per stripe that keeps the chance of
 //! losing the file under `--max-failure`. The report sets that beside the
 //! parity `nucle store` uses by default.
+//!
+//! A Fountain file cannot use its parity once a droplet is lost. For it
+//! `NucleOS::plan_droplets` counts whole files that come back, as they are
+//! stored and with more droplets.
 
 use nucle_synth::noise::SimulationConfig;
 use nucle_synth::planning::{failure_probability, ParityPlan, RS_MAX_SYMBOLS};
+use nucle_vfs::droplet_plan::{DropletPlan, FilesCounted};
 use nucle_vfs::syscall::{CodecKind, CODECS, NucleOS};
+use serde::Serialize;
+
+/// What `--max-failure` is where it is not given.
+const DEFAULT_MAX_FAILURE: f64 = 0.001;
 
 /// Parity per stripe `nucle store` uses without `--redundancy`.
 const STORE_DEFAULT_PARITY: usize = 2;
@@ -39,6 +48,9 @@ pub fn cmd_parity(args: ParityArgs, json: bool) {
 
     let profile = crate::parse_hw_profile(&args.profile);
     let os = NucleOS::new(10).with_noise(SimulationConfig::realistic(profile, args.coverage, 42).with_copies(crate::at_least_some(args.copies)));
+    if codec_kind == CodecKind::Fountain {
+        return droplets_for(&os, &data, &args, json);
+    }
     let plan = match os.plan_parity(&data, codec_kind, args.max_failure) {
         Ok(plan) => plan,
         Err(e) => {
@@ -87,6 +99,115 @@ pub fn cmd_parity(args: ParityArgs, json: bool) {
     println!("\nStore it with: nucle store {} --codec {} --redundancy {}", args.file, args.codec, plan.parity);
 }
 
+/// `nucle parity` for a Fountain file: how many of the files that were counted
+/// came back.
+fn droplets_for(os: &NucleOS, data: &[u8], args: &ParityArgs, json: bool) {
+    let plan = os.plan_droplets(data, args.max_failure).unwrap_or_else(|e| fail!("Plan failed: {}", e));
+    let instead = if plan.suits() { None } else { codec_that_suits(os, data, args.max_failure) };
+    if json {
+        let count = plan.last_count();
+        let value = serde_json::json!({
+            "file": args.file,
+            "codec": args.codec,
+            "profile": args.profile,
+            "coverage": args.coverage,
+            "copies": args.copies,
+            "max_failure": args.max_failure,
+            "data_strands": plan.data_strands,
+            "unread": plan.outcomes.unread,
+            "undecoded": plan.outcomes.undecoded,
+            "wrong": plan.outcomes.wrong,
+            "parity": plan.parity,
+            "failure_probability": plan.failure_probability,
+            "default_parity": STORE_DEFAULT_PARITY,
+            "default_failure_probability": null,
+            "more_droplets": plan.more_droplets,
+            "files_tried": count.map(|count| count.tried),
+            "files_back": count.map(|count| count.back),
+            "counted": plan.counted,
+            "suits": plan.suits(),
+            "codec_that_suits": instead.as_ref().map(|(codec, _)| codec),
+        });
+        crate::failure::print(&value);
+        return;
+    }
+    println!("Plan for {} ({}, {}, {} reads and {} copies per strand)", args.file, args.codec, args.profile, args.coverage, args.copies);
+    for (i, count) in plan.counted.iter().enumerate() {
+        let stored = if i == 0 && count.droplets == plan.data_strands - plan.more_droplets { ", as `nucle store` writes them" } else { "" };
+        println!("  {} droplets: {} of {} files counted came back{stored}", count.droplets, count.back, count.tried);
+    }
+    if !plan.suits() {
+        println!("\n{}", does_not_suit(&plan, instead));
+        return;
+    }
+    if let Some(count) = plan.last_count() {
+        println!("{}", what_that_shows(count, args.max_failure));
+    }
+    println!("Parity is not planned: a Fountain file cannot use it once a droplet is lost.");
+    let copies = if args.copies == nucle_synth::molecules::DEFAULT_COPIES { String::new() } else { format!(" --copies {}", args.copies) };
+    let target = if args.max_failure == DEFAULT_MAX_FAILURE { String::new() } else { format!(" --max-failure {}", args.max_failure) };
+    println!("\nStore it with: nucle store {} --codec {} --channel {} --coverage {}{copies}{target}", args.file, args.codec, args.profile, args.coverage);
+    if plan.more_droplets > 0 {
+        let name = std::path::Path::new(&args.file).file_name().map_or(args.file.clone(), |name| name.to_string_lossy().into_owned());
+        println!("which writes the {} droplets more. A file that is stored already gets them with: nucle extend-fountain {name} --droplets {}", plan.more_droplets, plan.more_droplets);
+    }
+}
+
+/// What a count says of a target, and what it does not.
+fn what_that_shows(count: FilesCounted, max_failure: f64) -> String {
+    if count.could_lose() <= max_failure {
+        return format!("So fewer than {} of the files are lost.", percent(max_failure));
+    }
+    let could = if count.back == count.tried { format!("; as many as {} could be", percent(count.could_lose())) } else { String::new() };
+    format!("So few files do not show that fewer than {} are lost{could}.", percent(max_failure))
+}
+
+/// A codec that a plan can be made for where Fountain does not suit, with its
+/// parity.
+fn codec_that_suits(os: &NucleOS, data: &[u8], max_failure: f64) -> Option<(&'static str, ParityPlan)> {
+    let plans = [("ternary", CodecKind::Ternary), ("hedges", CodecKind::Hedges)].into_iter().filter_map(|(name, codec)| Some((name, os.plan_parity(data, codec, max_failure).ok()?)));
+    plans.min_by_key(|(_, plan)| total_strands(plan))
+}
+
+/// That files do not come back from Fountain through a channel, and what does.
+fn does_not_suit(plan: &DropletPlan, instead: Option<(&'static str, ParityPlan)>) -> String {
+    let found = match plan.last_count() {
+        Some(count) => format!("with {} droplets {} of {} files counted were lost", count.droplets, count.tried - count.back, count.tried),
+        None => "too few droplets come back right to hold the file".to_string(),
+    };
+    let instead = match instead {
+        Some((codec, plan)) => format!("{codec} would do with {} parity strands per stripe for {} data strands: try --codec {codec} --redundancy {}", plan.parity, plan.data_strands, plan.parity),
+        None => "no other codec would do either: raise `--coverage`".to_string(),
+    };
+    format!("fountain does not suit this file and channel: {found}. {instead}")
+}
+
+/// What is planned for a store: parity, or droplets for a Fountain file.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum Plan {
+    Parity(ParityPlan),
+    Droplets(DropletPlan),
+}
+
+impl Plan {
+    /// Parity strands per stripe.
+    pub fn parity(&self) -> usize {
+        match self {
+            Self::Parity(plan) => plan.parity,
+            Self::Droplets(plan) => plan.parity.unwrap_or(0),
+        }
+    }
+
+    /// The droplets to write, or 0 for as many as the codec does by itself.
+    pub fn droplets(&self) -> usize {
+        match self {
+            Self::Droplets(plan) if plan.more_droplets > 0 => plan.data_strands,
+            _ => 0,
+        }
+    }
+}
+
 /// The read channel `nucle store` and `nucle migrate` plan parity for,
 /// from `--channel`, `--coverage` and `--max-failure`.
 pub struct Channel {
@@ -108,9 +229,20 @@ impl Channel {
     /// The parity `data` written with `codec` needs through this channel.
     /// Exits when no parity meets the target. Warns on stderr when `codec`
     /// needs more parity than data and HEDGES would write fewer strands,
-    /// and when an explicit `-r` (`given`) falls short of the plan.
-    pub fn plan(&self, data: &[u8], codec: CodecKind, codec_name: &str, given: Option<usize>) -> ParityPlan {
+    /// and when an explicit `-r` (`given`) falls short of the plan. For a
+    /// Fountain file, plans its droplets, and exits when no number of them does.
+    pub fn plan(&self, data: &[u8], codec: CodecKind, codec_name: &str, given: Option<usize>) -> Plan {
         let planner = self.planner();
+        if codec == CodecKind::Fountain {
+            let plan = planner.plan_droplets(data, self.max_failure).unwrap_or_else(|e| fail!("Plan failed: {}", e));
+            if !plan.suits() {
+                fail!("{} ({} at {} reads and {} copies per strand)", does_not_suit(&plan, codec_that_suits(&planner, data, self.max_failure)), self.profile, self.coverage, self.copies);
+            }
+            if let Some(given) = given.filter(|&given| given > 0) {
+                eprintln!("warning: {given} parity strands per stripe are written as asked, but a Fountain file cannot use them once a droplet is lost. More droplets make up for lost ones.");
+            }
+            return Plan::Droplets(plan);
+        }
         let hedges = || {
             (codec != CodecKind::Hedges)
                 .then(|| planner.plan_parity(data, CodecKind::Hedges, self.max_failure).ok())
@@ -141,11 +273,15 @@ impl Channel {
                 plan.parity
             );
         }
-        plan
+        Plan::Parity(plan)
     }
 
     /// One line on what `plan` chose, for text output.
-    pub fn describe(&self, plan: &ParityPlan) -> String {
+    pub fn describe(&self, plan: &Plan) -> String {
+        let plan = match plan {
+            Plan::Parity(plan) => plan,
+            Plan::Droplets(plan) => return self.describe_droplets(plan),
+        };
         format!(
             "Parity planned for {} at {} reads and {} copies per strand: {} per stripe ({:.1}% of strands unread; chance of losing the file {})",
             self.profile,
@@ -155,6 +291,12 @@ impl Channel {
             plan.outcomes.unread * 100.0,
             percent(plan.failure_probability)
         )
+    }
+
+    fn describe_droplets(&self, plan: &DropletPlan) -> String {
+        let more = if plan.more_droplets > 0 { format!(", {} of them more than usual", plan.more_droplets) } else { String::new() };
+        let counted = plan.last_count().map_or_else(String::new, |count| format!(": {} of {} files counted came back. {}", count.back, count.tried, what_that_shows(count, self.max_failure)));
+        format!("Droplets planned for {} at {} reads and {} copies per strand: {}{more}{counted}", self.profile, self.coverage, self.copies, plan.data_strands)
     }
 }
 

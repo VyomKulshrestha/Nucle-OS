@@ -1299,11 +1299,12 @@ fn cmd_store(
     };
 
     let plan = channel.map(|channel| channel.plan(&data, codec_kind, codec, redundancy));
-    let redundancy = redundancy.or(plan.map(|plan| plan.parity)).unwrap_or(2);
+    let redundancy = redundancy.or(plan.as_ref().map(|plan| plan.parity())).unwrap_or(2);
+    let droplets = plan.as_ref().map_or(0, |plan| plan.droplets());
 
     let (result, status, outside) = change_pool(pool, "Store failed", "nothing was stored", |os| {
         let filename = noted(pool_name::for_store(&os.catalog, file));
-        let result = os.dna_write_with_codec(&filename, &data, redundancy, codec_kind)?;
+        let result = os.dna_write_of_droplets(&filename, &data, redundancy, codec_kind, droplets)?;
         Ok((result, os.dna_stat(), os.strands_outside_practice(&filename)))
     });
     note_strands_outside_practice(&result.filename, &outside);
@@ -1548,8 +1549,9 @@ fn cmd_migrate(
             }
             None => None,
         };
-        let redundancy = redundancy.or(plan.map(|plan| plan.parity));
-        let manifest = nucle_vfs::migrate::migrate_object(os, &name, redundancy, codec)?;
+        let redundancy = redundancy.or(plan.as_ref().map(|plan| plan.parity()));
+        let droplets = plan.as_ref().map_or(0, |plan| plan.droplets());
+        let manifest = nucle_vfs::migrate::migrate_object_of_droplets(os, &name, redundancy, codec, droplets)?;
         let outside = os.strands_outside_practice(&name);
         Ok((name, manifest, plan, outside))
     });
@@ -2194,7 +2196,8 @@ fn estimate_recovery_probability(codec: &dyn DnaCodec, data: &[u8], profile: Har
         }
         let voted = nucle_ecc::pipeline::vote_groups_of_lengths(&groups, &lengths);
         let strands = voted.into_iter().flatten().map(|v| v.sequence).collect();
-        if codec.decode(&nucle_codec::base::StrandCollection::from_strands(strands, data.len())).is_ok_and(|back| back == data) {
+        // As a read decodes them, which finds the wrong ones among droplets.
+        if codec.decode_right(&nucle_codec::base::StrandCollection::from_strands(strands, data.len()), false, &|back| back == data).is_some() {
             successes += 1;
         }
     }

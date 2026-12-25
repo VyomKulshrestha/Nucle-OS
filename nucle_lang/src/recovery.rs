@@ -177,11 +177,73 @@ fn strand_table() -> &'static Trials {
     })
 }
 
+/// Fountain files that were counted, by profile and reads per strand: how large
+/// they were, how many went through the channel and how many came back
+/// (`NucleOS::count_fountain_files`). Such a file has no use of its parity once a
+/// droplet is lost, and what its spare droplets make up for follows from no
+/// formula.
+const FOUNTAIN_FILES: &str = include_str!("fountain_files.txt");
+
+/// Fountain files of one size that went through a channel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Counted {
+    pub bytes: usize,
+    pub tried: usize,
+    pub back: usize,
+}
+
+impl Counted {
+    pub(crate) fn percent(&self) -> f64 {
+        100.0 * self.back as f64 / self.tried.max(1) as f64
+    }
+}
+
+/// The Fountain files counted at `coverage` reads per strand, or at the next
+/// lower number that was, smallest first. A larger file is lost more often, so
+/// where none of a size came back, larger ones were not counted.
+pub(crate) fn fountain_files(profile: Profile, coverage: usize) -> Vec<Counted> {
+    type Rows = BTreeMap<(String, usize), Vec<Counted>>;
+    static TABLE: OnceLock<Rows> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let mut rows = Rows::new();
+        for line in FOUNTAIN_FILES.lines().filter(|line| !line.starts_with('#')) {
+            let mut words = line.split_whitespace();
+            let Some(profile) = words.next() else { continue };
+            let numbers: Vec<usize> = words.filter_map(|word| word.parse().ok()).collect();
+            if let [coverage, bytes, tried, back] = numbers[..] {
+                rows.entry((profile.to_string(), coverage)).or_default().push(Counted { bytes, tried, back });
+            }
+        }
+        rows
+    });
+    let profile = if profile == Profile::Twist { Profile::Illumina } else { profile };
+    let key = |coverage| (profile.to_string(), coverage);
+    table.range(key(0)..=key(coverage)).next_back().map(|(_, counted)| counted.clone()).unwrap_or_default()
+}
+
+/// What stands for a Fountain file of `bytes`: the smallest that was counted and
+/// is no smaller, or the largest.
+pub(crate) fn fountain_like(files: &[Counted], bytes: usize) -> Option<Counted> {
+    files.iter().find(|counted| counted.bytes >= bytes).or(files.last()).copied()
+}
+
+/// What helps a Fountain file that is not expected back.
+pub(crate) const FOUNTAIN_ADVICE: &str = "Its parity cannot make up for a lost droplet: raise `coverage`, or use the codec that `nucle parity -c fountain` names where this one does not suit";
+
+/// Counts, in a message.
+pub(crate) fn fountain_counts(files: &[Counted]) -> String {
+    let each: Vec<String> = files.iter().map(|counted| format!("{} of {} of {}", counted.back, counted.tried, size_text(counted.bytes))).collect();
+    match &each[..] {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
 /// How often a file of `data_strands` comes back from `coverage` reads per
 /// strand with `parity` parity strands per stripe. For
 /// depths between those in the table, the one below. Nothing for a Fountain
-/// file: its spare droplets make up for lost strands too, and are not counted
-/// here.
+/// file ([`fountain_files`]).
 pub(crate) fn expected(codec: Codec, profile: Profile, coverage: usize, parity: usize, data_strands: usize) -> Option<Expected> {
     let profile = if profile == Profile::Twist { Profile::Illumina } else { profile };
     let key = |coverage| (codec.to_string(), profile.to_string(), coverage);
@@ -291,6 +353,57 @@ mod tests {
         }
         let alike = |profile| format!("{:?}", SimulationConfig::realistic(profile_to_hardware(profile), 1, 1));
         assert_eq!(alike(Profile::Twist), alike(Profile::Illumina));
+    }
+
+    /// The files of one line of `fountain_files.txt`. Each is another file, since
+    /// it hangs on which droplets a file has how well it does without some.
+    fn count_fountain(profile: Profile, coverage: usize, bytes: usize, files: usize) -> Counted {
+        let comes_back = |&i: &u64| {
+            let mut rng = StableRng::seed_from_u64(1 + i);
+            let file: Vec<u8> = (0..bytes).map(|_| rng.gen_u8()).collect();
+            let os = NucleOS::new(4).with_noise(SimulationConfig::realistic(profile_to_hardware(profile), coverage as u32, 42 + i));
+            os.count_fountain_files(&file, 1).unwrap().back
+        };
+        let runs: Vec<u64> = (0..files as u64).collect();
+        // A large one has the memory for itself.
+        let back = if bytes > 20_000 { runs.iter().map(comes_back).sum() } else { parallel_map(&runs, comes_back).into_iter().sum() };
+        Counted { bytes, tried: files, back }
+    }
+
+    /// The table is written by this test, in about half an hour on four cores:
+    /// `NUCLE_WRITE_FOUNTAIN_TABLE=1 cargo test --release -p nucle_lang --lib fountain_table`.
+    /// With how some lines start in place of the 1, such as `"Nanopore 15 ,IDT 3 "`,
+    /// it counts those again and leaves the others.
+    /// It is stale if the channel, the sorting of reads or the search for wrong
+    /// droplets changes what comes back.
+    #[test]
+    fn the_fountain_table_is_what_counting_gives() {
+        const DEPTHS: [usize; 9] = [2, 3, 4, 5, 6, 8, 10, 15, 20];
+        const SIZES: [(usize, usize); 3] = [(1_024, 20), (10_240, 20), (51_200, 5)];
+        if let Ok(which) = std::env::var("NUCLE_WRITE_FOUNTAIN_TABLE") {
+            let mut rows = String::from("# profile, reads per strand, bytes of a file, files counted, files that came back.\n# Written by the test the_fountain_table_is_what_counting_gives.\n");
+            for profile in [Profile::Illumina, Profile::Nanopore, Profile::Idt] {
+                for coverage in DEPTHS {
+                    for (bytes, files) in SIZES {
+                        let key = format!("{profile} {coverage} {bytes} ");
+                        let kept = FOUNTAIN_FILES.lines().find(|line| line.starts_with(&key)).filter(|_| which != "1" && !which.split(',').any(|start| key.starts_with(start)));
+                        let line = kept.map_or_else(|| format!("{key}{files} {}", count_fountain(profile, coverage, bytes, files).back), str::to_string);
+                        rows += &format!("{line}\n");
+                        if line.ends_with(" 0") {
+                            break;
+                        }
+                    }
+                }
+            }
+            std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/src/fountain_files.txt"), rows).unwrap();
+            return;
+        }
+        for (profile, coverage) in [(Profile::Illumina, 2), (Profile::Idt, 3)] {
+            let row = fountain_files(profile, coverage)[0];
+            assert_eq!(count_fountain(profile, coverage, row.bytes, row.tried), row, "{profile} {coverage}");
+        }
+        assert_eq!(fountain_files(Profile::Twist, 10), fountain_files(Profile::Illumina, 12));
+        assert_eq!(fountain_files(Profile::Illumina, 1), []);
     }
 
     #[test]

@@ -240,7 +240,16 @@ each size, with 4 parity strands a stripe and 1,000 copies:
 | Nanopore | 10 | 8 | 2 | 1 | 0 | 0 | | |
 | Nanopore | 20 | | | | 5 | 0 | | |
 
-Use another codec for Nanopore reads. The strands of the others carry their
+More droplets bring back what parity cannot. Of 40 files of 10 KB from 10 Nanopore
+reads 11 came back with the 962 droplets or so that a store writes, and 37 with 1,283.
+How a file fares hangs on its own droplets, so `nucle parity FILE -c fountain -p
+nanopore` sends that one through the channel several times, with more and more
+droplets until it comes back each time, and `nucle store FILE -c fountain
+--channel nanopore` writes as many. `nucle extend-fountain` adds some to a stored file.
+At 50 KB it does not help: with twice the droplets 1 of 4 files came back. The plan
+says so then, and names a codec that does.
+
+Else use another codec for Nanopore reads. The strands of the others carry their
 numbers, so their parity makes up for lost ones.
 
 Files of 1 KB that came back of 60, at 10 reads per strand:
@@ -377,6 +386,12 @@ all along, with one more to find them by. But of Illumina reads seven wrong
 strands in ten have one wrong symbol. Reed-Solomon corrects each place along the
 strands by itself, so such strands cost two parity strands for each of them that
 is wrong in the same place, and not one for each.
+
+For a Fountain file none of that says anything, since it cannot use its parity once a
+droplet is lost. The two look up files that were counted at that depth, 20 each of 1
+and 10 KB and 5 of 50 KB, each of other bytes (`nucle_lang/src/fountain_files.txt`), and say how many came
+back. They warn if fewer did than are asked for, of the smallest that is no smaller
+than the file.
 
 A file is lost if one of its stripes is, so a large one is lost more often than a
 small one at the same parity. The run knows the file. The checker, and with it the

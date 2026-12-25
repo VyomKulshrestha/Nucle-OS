@@ -21,6 +21,7 @@ pub mod restore;
 pub mod header;
 pub mod export;
 pub mod migrate;
+pub mod droplet_plan;
 pub mod audit;
 pub mod confirm_policy;
 pub mod crypto;

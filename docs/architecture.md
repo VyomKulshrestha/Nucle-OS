@@ -1796,6 +1796,21 @@ through one channel and plan the parity from that:
    reads at 25 (24), and 512 bytes in HEDGES from 6 reads of the low-fidelity array
    at 17 (19).
 
+   Not for Fountain. Its file cannot use the parity once a droplet is lost, since
+   nothing says which one it was, and what its spare droplets make up for follows
+   from no formula. So `NucleOS::plan_droplets` counts: the whole file goes
+   through the channel, each time with other noise, and is read as `dna_read`
+   reads it, first with as many droplets as a store writes, and where more are
+   lost than `--max-failure` allows, with a third more, up to three times as many.
+   That takes 3 to 20 files each, about 100,000 reads, and a file is not tried
+   with more droplets if it would have over 60,000 reads. The answer is how many
+   came back, and what that does not show: with 20 of 20, up to 14% could still be
+   lost. `nucle store --channel` writes the droplets that are planned and no
+   parity. Of 40 files of 10 KB from 10 Nanopore reads per strand 11 came back as
+   they are stored, and 37 with a third more droplets. The plan used to be 16
+   parity strands for 10 KB from 10 Illumina reads, where 20 of 20 files came back
+   without any.
+
 The planning noise is seeded apart from the write, so it never shifts the
 noise the archive itself sees. For one HEDGES file of 1 KB, what the plan finds,
 how often it expects the file to be lost at 16 parity strands, and the parity it

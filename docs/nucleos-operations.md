@@ -141,6 +141,15 @@ gets a warning naming what HEDGES would need instead. `nucle parity
 report.bin --codec hedges -p array-lofi --coverage 3` prints the same plan
 without storing anything.
 
+Fountain gets no parity planned, since a file cannot use it once a droplet is
+lost. Whole files are sent through the channel and counted, and if some are lost,
+again with more droplets. `store` and `migrate` write as many droplets as brought
+all of them back, and say how many files that were and what so few do not show.
+Where no number of droplets does, they stop and name a codec that suits.
+With `--json`, `failure_probability` is `null` for Fountain, `more_droplets` are
+those beyond what a store writes by itself, and `files_back` of `files_tried` came
+back.
+
 ## Programs on a pool
 
 `nucle run program.nsl` keeps the program's pools in memory. They are gone when
