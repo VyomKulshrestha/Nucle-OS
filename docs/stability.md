@@ -69,6 +69,21 @@ program, is logged below and recorded by running the test with
 
 ## Log
 
+- **25 December 2026, NucleOS v0.1.99:** `restore` of noisy text, and of two
+  pools that begin alike.
+  - **Run-time fix:** `nucle restore` rebuilds text stored with
+    `--codec yin-yang` from noisy reads. At 20 reads per strand with 3% of the
+    bases wrong and 3% lost or gained none of 4 excerpts of a README came
+    back, nor of 4 files of one repeated line, and random bytes always did;
+    now all do. Reads go by the number they start with, whatever their length,
+    and those with a misread number to the strand they are most like. For
+    random bytes it takes longer: 27 seconds where it was 12 for 100 KB from
+    20 such reads.
+  - **Run-time fix:** two pools in one tube that both begin with the first
+    primer pair give both files back from clean strands, in every pair of
+    codecs but Fountain with Fountain. With the same codec in both, or
+    `ternary` and `ternary-screened`, neither came back. `--in-tube` still
+    avoids the question.
 - **25 December 2026, NucleOS v0.1.99:** `restore` of text that repeats
   itself.
   - **Run-time fix:** `nucle restore` rebuilds text, logs, tables and source
