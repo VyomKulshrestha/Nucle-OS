@@ -185,18 +185,38 @@ fn an_older_copy_of_a_pool_is_not_read_as_if_it_were_the_pool() {
         assert!(ok && answer["content"] == "newer" && answer.get(NOTICE).is_none(), "{answer}{said}");
         assert!(json(&dir, &at(&["list"])).0.is_array() && json(&dir, &at(&["scan"])).1);
 
-        // A file that is gone altogether is not found, and why.
+        // A file that is gone altogether is missed too, by name, wherever the
+        // pool is looked at.
         store("last.txt", "last");
         damage(&state);
-        store("b.txt", "b again");
-        let (answer, ok, _) = json(&dir, &at(&["retrieve", "last.txt"]));
-        assert!(!ok && answer["error"]["message"].as_str().unwrap().contains("lost with a damaged state"), "{answer}");
+        for change in [false, true] {
+            if change {
+                store("b.txt", "b again");
+            }
+            let (answer, ok, _) = json(&dir, &at(&["retrieve", "last.txt"]));
+            assert!(!ok && answer["error"]["message"].as_str().unwrap().contains("lost with a damaged state"), "{answer}");
+            let (answer, ok, said) = json(&dir, &at(&["bootstrap", "export", "e.fasta", "--force"]));
+            assert!(!ok && answer["files_lost"] == serde_json::json!(["last.txt"]) && said.contains("'last.txt'"), "{answer}{said}");
+            assert!(answer["error"]["message"].as_str().unwrap().contains("'last.txt'") && answer["files"].as_array().unwrap().len() == 3, "{answer}");
+            for args in [&["list"][..], &["audit"], &["scan"], &["pool"]] {
+                let (answer, ok, said) = json(&dir, &at(args));
+                assert!(answer[NOTICE].as_str().unwrap().contains("'last.txt'") && said.contains("'last.txt'"), "{args:?}: {answer}{said}");
+                assert_eq!(ok, args != ["scan"], "{args:?}: {answer}");
+            }
+        }
+        assert!(json(&dir, &at(&["audit"])).0["results"].as_array().unwrap().len() > 5);
+        // It is settled when it is stored again, or deleted: then it is not missed.
+        done(&dir, &at(&["delete", "last.txt", "--confirm"]));
+        assert!(!nucle(&dir, &at(&["delete", "last.txt", "--confirm"])).0);
+        assert!(json(&dir, &at(&["bootstrap", "export", "e.fasta", "--force"])).1);
         // Deleted and renamed files are not missed.
         done(&dir, &at(&["rename", "b.txt", "c.txt"]));
         done(&dir, &at(&["delete", "a.txt", "--confirm"]));
         store("b.txt", "another");
-        let (answer, ok, said) = json(&dir, &at(&["list"]));
-        assert!(ok && answer.is_array() && said.is_empty(), "{answer}{said}");
+        for args in [&["list"][..], &["audit"]] {
+            let (answer, ok, said) = json(&dir, &at(args));
+            assert!(ok && answer.is_array() && said.is_empty(), "{answer}{said}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

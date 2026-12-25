@@ -25,7 +25,9 @@ state and warns, naming the changes that are lost, until one that changes the po
 saves it; the damaged file is kept as `state.json.damaged` then. A file that was
 stored again since is there as it was before. `retrieve` gives those bytes and
 exits with 1, and so do `bootstrap export` and `scan`, also after the pool was
-changed, until the file is stored again or deleted. With `--json` the warning is
+changed, until the file is stored again or deleted. A file that is gone altogether
+is named by every command, by the two with exit code 1, and `delete` settles that
+too. With `--json` the warning is
 in the answer, as `recovery_notice`; a list is under `results` then. To start a pool over, delete the
 pool directory: deleting `state.json` alone brings the previous state back.
 With both copies gone, `list` and every other command says that the pool's

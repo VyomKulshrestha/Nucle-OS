@@ -852,7 +852,7 @@ fn run() {
         Commands::Audit { tail } => {
             check_the_key(&pool_dir, passphrase.as_deref());
             must_be_there(&pool_dir).unwrap_or_else(|why| fail!("{why}"));
-            cmd_audit(tail, &pool_dir, cli.json)
+            cmd_audit(tail, &pool_dir, passphrase.as_deref(), cli.json)
         }
         Commands::ConfirmUsers { add, remove } => {
             check_the_key(&pool_dir, passphrase.as_deref());
@@ -1495,6 +1495,8 @@ fn cmd_delete(name: &str, confirm: bool, pool: &PoolAt, json: bool) {
     });
     if json {
         failure::print(&result);
+    } else if result.versions_removed == 0 {
+        println!("✓ '{}' was lost with a damaged state of the pool before, and is not missed any more", result.filename);
     } else {
         println!(
             "✓ Deleted '{}' ({} strands across {} version(s))",
@@ -1652,7 +1654,14 @@ fn cmd_capacity(max_nucleotides: Option<usize>, unlimited: bool, pool: &PoolAt, 
     }
 }
 
-fn cmd_audit(tail: Option<usize>, pool_dir: &std::path::Path, json: bool) {
+fn cmd_audit(tail: Option<usize>, pool_dir: &std::path::Path, passphrase: Option<&str>, json: bool) {
+    // Whether the pool still has what the log says, unless it takes a key that is
+    // not given to look.
+    if passphrase.is_some() || !nucle_vfs::crypto::is_encrypted(pool_dir) {
+        if let Err(why) = try_open_pool(pool_dir, passphrase) {
+            failure::warn(&why);
+        }
+    }
     let events = match nucle_vfs::audit::read_events(pool_dir) {
         Ok(events) => events,
         Err(e) => {
@@ -1756,6 +1765,10 @@ fn cmd_scan(prefix: &str, pool: &PoolAt, json: bool) {
     }
     if os.state_is_damaged() {
         wrong.push(format!("the state of the pool at '{}' is damaged", pool.dir.display()));
+    }
+    let lost: Vec<String> = os.files_lost().into_iter().filter(|name| pool_name::usual(name).starts_with(&pool_name::usual(prefix))).map(|name| format!("'{name}'")).collect();
+    if !lost.is_empty() {
+        wrong.push(format!("stored by the audit log, and not there any more: {}", lost.join(", ")));
     }
     let old = names.iter().filter(|name| os.may_be_older(name)).count();
     if old > 0 {

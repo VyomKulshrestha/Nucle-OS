@@ -95,6 +95,13 @@ pub fn cmd_export(out: &str, force: bool, all_versions: bool, pool_dir: &Path, p
         eprintln!("Not what was stored last: {why}.");
         wrong.push(why);
     }
+    let lost = os.files_lost();
+    if !lost.is_empty() {
+        let named: Vec<String> = lost.iter().map(|name| format!("'{name}'")).collect();
+        let why = format!("not in the export, because the pool lost it with a damaged state, though the audit log has it as stored: {}. Store it again, or delete it", named.join(", "));
+        eprintln!("Missing: {why}.");
+        wrong.push(why);
+    }
     let (header_strands, total) = (export.header_strands.len(), names.len());
     if json {
         let files: Vec<serde_json::Value> = export
@@ -104,7 +111,7 @@ pub fn cmd_export(out: &str, force: bool, all_versions: bool, pool_dir: &Path, p
             .collect();
         let left_out: Vec<serde_json::Value> = export.left_out.iter().map(|(name, version)| serde_json::json!({ "name": name, "version": version })).collect();
         let hard_to_make: Vec<serde_json::Value> = hard.iter().map(|file| serde_json::json!({ "name": file.name, "strands": file.strands, "command": file.command })).collect();
-        let value = serde_json::json!({ "out": out, "header_strands": header_strands, "total_strands": total, "files": files, "older_versions_left_out": left_out, "hard_to_make": hard_to_make, "names_too_long": export.names_too_long });
+        let value = serde_json::json!({ "out": out, "header_strands": header_strands, "total_strands": total, "files": files, "older_versions_left_out": left_out, "hard_to_make": hard_to_make, "names_too_long": export.names_too_long, "files_lost": lost });
         crate::failure::print_line(if wrong.is_empty() { value } else { crate::failure::with_failure(value, &wrong.join("; ")) });
     } else {
         println!("Wrote {total} strands to {out} ({header_strands} header + {} data).", total - header_strands);

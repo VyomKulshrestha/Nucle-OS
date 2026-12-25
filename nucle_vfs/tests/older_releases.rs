@@ -410,7 +410,9 @@ fn a_plain_copy_an_older_release_left_is_said_and_does_not_outlast_a_save() {
         os.dna_write("c-file.txt", b"c", 0).unwrap();
         os.persist(&dir).unwrap();
         assert_nothing_is_plain(&dir, &["a-file.txt", "b-file.txt", "c-file.txt"]);
-        assert!(open(&dir).recovery_notice().is_none());
+        // Of the damage only what it cost is left to say.
+        let lost = open(&dir).recovery_notice().map(str::to_string);
+        assert!(if damaged { lost.as_ref().is_some_and(|notice| notice.contains("'b-file.txt' is not there any more")) } else { lost.is_none() }, "{lost:?}");
         // The copy can still be gone back to.
         cut_short(&dir.join(STATE_FILE_NAME));
         assert!(open(&dir).dna_read("a-file.txt").is_ok());

@@ -2376,7 +2376,8 @@ A command that only reads saves nothing then, not even what it found out about t
 file. It did, and so the older copy became the pool, and the next command said
 nothing of it. A change does go on from the copy. What is older for that is known
 from the audit log as long as it is so: the newest write of a file whose archive ID
-the pool does not have was lost. The file's next store, or its deletion, ends that.
+the pool does not have was lost. The file's next store, or its deletion, ends that,
+also the deletion of a file that is not there any more.
 A log without version numbers, of a release up to v0.1.98, is not gone by after a
 change, and before one every file can be older.
 

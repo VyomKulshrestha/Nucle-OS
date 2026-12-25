@@ -379,7 +379,8 @@ fn recovery_message(events: &[crate::audit::AuditEvent], problem: &nucle_durable
         }
     };
     let changes = crate::audit::changes_after(events, state.version, shows);
-    let written = changes.iter().filter(|event| !["delete", "rename"].contains(&event.operation.as_str()));
+    // The log itself says what became of those with a version (`lost_writes`).
+    let written = changes.iter().filter(|event| event.saved_as.is_none() && !["delete", "rename"].contains(&event.operation.as_str()));
     let older = if changes.is_empty() && !events.iter().any(|event| event.saved_as.is_some()) { Older::Any } else { Older::These(written.map(|event| event.filename.clone()).collect()) };
     let lost: Vec<String> = changes.into_iter().map(|e| format!("{} '{}'", e.operation, e.filename)).collect();
     let lost = if lost.is_empty() && events.iter().any(|event| event.saved_as.is_some()) {
@@ -734,11 +735,20 @@ impl NucleOS {
     /// Whether something newer was stored under this name than what the pool has,
     /// or can have been: its state was damaged, now or before, and an older copy of
     /// it was opened. True also for a file that the pool has nothing of for that
-    /// reason. Storing the file again settles it.
+    /// reason. Storing the file again settles it, or deleting it.
     pub fn may_be_older(&self, filename: &str) -> bool {
         match &self.older {
             Older::These(names) => names.iter().any(|name| name == filename),
             Older::Any => true,
+        }
+    }
+
+    /// Files that the audit log has as stored and neither replaced nor deleted, and
+    /// that the pool has nothing of: they were lost with a damaged state.
+    pub fn files_lost(&self) -> Vec<&str> {
+        match &self.older {
+            Older::These(names) => names.iter().map(String::as_str).filter(|name| !self.catalog.contains_name(name)).collect(),
+            Older::Any => Vec::new(),
         }
     }
 
@@ -792,20 +802,22 @@ impl NucleOS {
         let recovered = loaded.problem.as_ref().map(|problem| recovery_message(&events, problem, &persisted));
         let state_is_damaged = recovered.is_some();
         let (recovered, mut older) = recovered.map_or((None, Older::These(Vec::new())), |(message, older)| (Some(message), older));
-        // What an older copy lacked that was opened before, and that the pool
-        // has gone on from.
+        // What the pool lacks of what was stored: since an older copy of its state
+        // was opened now, and since one was before that it has gone on from.
         let ids: std::collections::HashSet<String> = persisted.catalog.ids().into_values().flatten().collect();
-        let lost = crate::audit::lost_writes(&events, persisted.version, |id| ids.contains(id));
-        let still_there: Vec<String> = lost.iter().filter(|name| persisted.catalog.contains_name(name)).map(|name| format!("'{name}'")).collect();
-        let lost_before = (!still_there.is_empty()).then(|| {
-            format!(
-                "The pool was damaged once and goes on from an older copy of it: by the audit log something newer was stored as {} than the pool has. To settle it, store it again or \
-                 delete it",
-                still_there.join(", ")
-            )
+        let lost_by = |version| crate::audit::lost_writes(&events, version, |id| ids.contains(id));
+        let named = |names: &[&String]| names.iter().map(|name| format!("'{name}'")).collect::<Vec<_>>().join(", ");
+        let before = lost_by(persisted.version);
+        let (still_there, gone): (Vec<&String>, Vec<&String>) = before.iter().partition(|name| persisted.catalog.contains_name(name));
+        let what = [
+            (!still_there.is_empty()).then(|| format!("something newer was stored as {} than the pool has", named(&still_there))),
+            (!gone.is_empty()).then(|| format!("what was stored as {} is not there any more", named(&gone))),
+        ];
+        let lost_before = what.into_iter().flatten().reduce(|a, b| format!("{a}, and {b}")).map(|what| {
+            format!("The pool was damaged once and goes on from an older copy of it: by the audit log {what}. To settle it, store it again or delete it")
         });
         if let Older::These(names) = &mut older {
-            names.extend(lost);
+            names.extend(if state_is_damaged { lost_by(u64::MAX) } else { before });
         }
         let recovery_notice = [recovered, wrong_numbers, lost_before].into_iter().flatten().reduce(|a, b| format!("{a} And {b}"));
         if loaded.problem.is_some() {
@@ -2157,7 +2169,10 @@ impl NucleOS {
 
     fn dna_delete_impl(&mut self, filename: &str) -> Result<DeleteResult, String> {
         if !self.catalog.contains_name(filename) {
-            return Err(format!("file '{}' not found", filename));
+            // Of one that was lost only the word is left that it is missing.
+            let lost = self.files_lost().contains(&filename);
+            let none = DeleteResult { filename: filename.to_string(), strands_removed: 0, versions_removed: 0 };
+            return if lost { Ok(none) } else { Err(format!("file '{}' not found", filename)) };
         }
 
         // Deleting a filename removes its whole version chain -- there's

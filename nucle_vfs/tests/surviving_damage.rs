@@ -68,7 +68,9 @@ fn a_damaged_state_file_costs_the_last_save_and_not_the_pool() {
         store(&mut os, &dir, "after.txt", b"written after the damage");
         assert_eq!(fs::read(nucle_durable::previous_path(&state)).unwrap(), previous, "{what}");
         let mut again = NucleOS::open(&dir, 10).unwrap();
-        assert!(again.recovery_notice().is_none(), "{what}");
+        // Nothing is damaged any more, and what was lost is still missed.
+        let notice = again.recovery_notice().unwrap_or_default();
+        assert!(!again.state_is_damaged() && notice.starts_with("The pool was damaged once") && notice.contains("'last.txt' is not there any more"), "{what}: {notice}");
         assert_eq!(again.dna_read("after.txt").unwrap(), b"written after the damage");
         fs::write(&state, &good).unwrap();
     }
@@ -290,7 +292,8 @@ fn a_primer_pair_does_not_come_back_with_an_older_copy_of_the_state() {
         assert_eq!(said, matches!(count, Some(Some(_))), "{what}: {:?}", os.recovery_notice());
         store(&mut os, &dir, "c.txt", b"c");
         assert_eq!(primer(&os, "c.txt"), "P0002", "{what}");
-        assert_eq!(NucleOS::open(&dir, 10).unwrap().recovery_notice(), None, "{what}: the save wrote the count again");
+        let again = NucleOS::open(&dir, 10).unwrap();
+        assert!(!again.recovery_notice().unwrap_or_default().contains("primers.json"), "{what}: the save wrote the count again");
         let _ = fs::remove_dir_all(&dir);
     }
 }

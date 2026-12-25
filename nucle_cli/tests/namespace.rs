@@ -172,6 +172,20 @@ impl Place {
         // Without the checksum, as releases up to v0.1.97 saved it.
         let unsealed: String = state.lines().filter(|line| !line.trim_start().starts_with("\"sha256\"")).collect::<Vec<_>>().join("\n");
         std::fs::write(&path, unsealed).unwrap();
+        // The log has a file by the name it was stored under, or renamed to.
+        let path = self.dir.join("pool").join("audit.log");
+        let events = std::fs::read_to_string(&path).unwrap();
+        let renamed = events.lines().map(|line| {
+            let mut event: serde_json::Value = serde_json::from_str(line).unwrap();
+            for (from, to) in renames {
+                if event["filename"] == *from {
+                    event["filename"] = (*to).into();
+                }
+                event["detail"] = event["detail"].as_str().unwrap().replace(&format!("renamed to '{from}'"), &format!("renamed to '{to}'")).into();
+            }
+            format!("{event}\n")
+        });
+        std::fs::write(&path, renamed.collect::<String>()).unwrap();
     }
 }
 
