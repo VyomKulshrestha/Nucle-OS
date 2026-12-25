@@ -55,7 +55,8 @@ given, and always one of the files a pool or a block-device image is kept in,
 such as `state.json`. Every command that writes such a file goes by that rule:
 `restore`, `block read`, `encode`, `doc`, `bootstrap export`, `hardware order` and
 `hardware export` as well. A command that reads a file refuses a device, such as
-`CON` or `/dev/zero`, and a folder.
+`CON` or `/dev/zero`, and a folder. One that reads a text, as `restore` reads
+sequences, does not unpack a compressed file, and says that it is one.
 Without `--output` they go to standard output: into a pipe or a redirect as
 they are, on a terminal as text, and a file that is not text is an error there
 that points to `--output`. The recovery manifest goes to standard error.

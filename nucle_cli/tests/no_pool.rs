@@ -101,6 +101,27 @@ fn a_device_or_a_folder_is_not_read_as_a_file() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Sequencing data mostly comes compressed. That was "stream did not contain
+/// valid UTF-8".
+#[test]
+fn a_compressed_file_is_called_one() {
+    let dir = scratch("compressed");
+    // The first bytes of each kind, and some that are in no text.
+    for (name, start) in [("gzip", &[0x1f, 0x8b, 8, 0][..]), ("zstd", &[0x28, 0xb5, 0x2f, 0xfd]), ("xz", &[0xfd, b'7', b'z', b'X', b'Z', 0]), ("bzip2", b"BZh9"), ("zip", b"PK\x03\x04")] {
+        std::fs::write(dir.join("reads.fastq.gz"), [start, &[0xff, 0xfe, 0x80, 0x00]].concat()).unwrap();
+        for args in [&["restore", "reads.fastq.gz", "--out", "r"][..], &["decode", "reads.fastq.gz", "--size", "1"], &["bootstrap", "inspect", "reads.fastq.gz"], &["reads", "reads.fastq.gz", "a.txt"], &["check", "reads.fastq.gz"]] {
+            let out = command(&dir, args).output().unwrap();
+            assert!(!out.status.success() && said(&out).contains(&format!("compressed with {name}")) && said(&out).contains("unpack"), "{args:?}: {}", said(&out));
+        }
+        // To store it, it is a file like any other.
+        assert!(command(&dir, &["--pool-dir", "p", "store", "reads.fastq.gz"]).output().unwrap().status.success());
+    }
+    std::fs::write(dir.join("other"), [0xffu8, 0xfe, 0x80]).unwrap();
+    let out = command(&dir, &["restore", "other", "--out", "r"]).output().unwrap();
+    assert!(said(&out).contains("is not text"), "{}", said(&out));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An export replaced what was there, and `hardware order` asks for `--force`.
 #[test]
 fn an_exported_batch_replaces_a_file_only_when_told_to() {

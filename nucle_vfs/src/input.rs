@@ -18,8 +18,16 @@ pub fn read(path: impl AsRef<Path>) -> Result<Vec<u8>> {
 pub fn read_to_string(path: impl AsRef<Path>) -> Result<String> {
     let path = path.as_ref();
     check(path)?;
-    std::fs::read_to_string(path)
+    let bytes = std::fs::read(path)?;
+    String::from_utf8(bytes).map_err(|e| {
+        let compressed = COMPRESSED.iter().find(|(_, start)| e.as_bytes().starts_with(start));
+        let why = compressed.map_or("it is not text".to_string(), |(with, _)| format!("it is compressed with {with}; unpack it first"));
+        Error::new(ErrorKind::InvalidData, why)
+    })
 }
+
+/// How a compressed file begins. Reads mostly come in one.
+const COMPRESSED: [(&str, &[u8]); 5] = [("gzip", &[0x1f, 0x8b]), ("zstd", &[0x28, 0xb5, 0x2f, 0xfd]), ("xz", &[0xfd, b'7', b'z', b'X', b'Z', 0]), ("bzip2", b"BZh"), ("zip", b"PK\x03\x04")];
 
 fn check(path: &Path) -> Result<()> {
     let device = || Error::new(ErrorKind::InvalidInput, "it is a device, and not a file");
