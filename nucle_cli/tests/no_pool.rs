@@ -55,3 +55,26 @@ fn a_device_or_a_folder_is_not_read_as_a_file() {
     assert!(!out.status.success() && said(&out).contains("is a folder"), "{}", said(&out));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// An export replaced what was there, and `hardware order` asks for `--force`.
+#[test]
+fn an_exported_batch_replaces_a_file_only_when_told_to() {
+    let dir = scratch("batch");
+    std::fs::write(dir.join("p.nsl"), "pool p: DnaPool { codec: Hedges, redundancy: 2x, profile: Twist }\nstore \"a.txt\" into p\n").unwrap();
+    std::fs::copy(dir.join("p.nsl"), dir.join("q.nsl")).unwrap();
+    for (sources, outputs) in [(&["p.nsl"][..], &["batch.json"][..]), (&["p.nsl", "q.nsl"], &["batch_1.json", "batch_2.json"])] {
+        // The last of them, so that nothing is written before it is found.
+        let theirs = dir.join(outputs[outputs.len() - 1]);
+        std::fs::write(&theirs, "mine").unwrap();
+        let export = |more: &[&str]| command(&dir, &[&["hardware", "export"], sources, &["--confirm"], more].concat()).output().unwrap();
+        let out = export(&[]);
+        assert!(!out.status.success() && said(&out).contains("already exists; use --force"), "{}", said(&out));
+        assert_eq!(std::fs::read(&theirs).unwrap(), b"mine");
+        assert!(outputs[..outputs.len() - 1].iter().all(|name| !dir.join(name).exists()), "part of it was exported");
+        assert!(export(&["--force"]).status.success());
+        assert!(outputs.iter().all(|name| std::fs::read_to_string(dir.join(name)).unwrap().starts_with('[')));
+        // Another provider writes no file.
+        assert!(export(&["--provider", "mock"]).status.success());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -646,6 +646,9 @@ enum HardwareSubcommand {
         /// path (an index is inserted before the extension)
         #[arg(short, long, default_value = "batch.json")]
         output: String,
+        /// Replace the output file if it exists
+        #[arg(long)]
+        force: bool,
         /// Provider: file-export (default), mock, mock-delayed, twist, idt,
         /// illumina, or nanopore. Vendor providers require --config and
         /// persist resumable state to --job-file.
@@ -3006,6 +3009,7 @@ struct ExportTo<'a> {
     /// Where a file-export provider writes. With several sources, each gets
     /// its own path (an index before the extension).
     output: &'a str,
+    force: bool,
     provider: &'a str,
     confirm: bool,
     /// Latency of `mock-delayed` only.
@@ -3066,13 +3070,11 @@ fn indexed_output_path(base: &str, index: usize) -> String {
     }
 }
 
-/// Writes a batch to `path`, in place of one that is there but never of a
-/// file that a pool or an image is kept in.
-fn file_export_to(path: &str) -> nucle_hardware::FileExportProvider {
-    if let Err(e) = OutputFile::new(path, true).check() {
-        fail!("Export failed: {e}");
+/// Whether the batches can be written to these paths, before the first is.
+fn check_outputs<'a>(provider: &str, paths: impl IntoIterator<Item = &'a str>, force: bool) {
+    for path in paths.into_iter().filter(|_| provider == "file-export") {
+        OutputFile::new(path, force).check().unwrap_or_else(|e| fail!("Export failed: {e}"));
     }
-    nucle_hardware::FileExportProvider::new(path.into())
 }
 
 fn cmd_hardware(subcommand: HardwareSubcommand, pool_dir: &std::path::Path, passphrase: Option<&str>, json: bool) {
@@ -3084,6 +3086,7 @@ fn cmd_hardware(subcommand: HardwareSubcommand, pool_dir: &std::path::Path, pass
         HardwareSubcommand::Export {
             source,
             output,
+            force,
             provider,
             config,
             job_file,
@@ -3092,7 +3095,7 @@ fn cmd_hardware(subcommand: HardwareSubcommand, pool_dir: &std::path::Path, pass
             pool,
         } => {
             let compile = |source: &str| compile_source(source, &pool, passphrase);
-            let to = ExportTo { compile: &compile, output: &output, provider: &provider, confirm, simulated_delay_ms, pool_dir, json };
+            let to = ExportTo { compile: &compile, output: &output, force, provider: &provider, confirm, simulated_delay_ms, pool_dir, json };
             if let Err(error) = validate_cli_provider(&provider) {
                 fail!("{}", error);
             }
@@ -3369,13 +3372,14 @@ fn vendor_status(job_file: &std::path::Path, config_path: &std::path::Path, json
 /// JSON object on success) so no existing consumer of `nucle hardware
 /// export <file>` breaks.
 fn export_single(source: &str, to: ExportTo) {
-    let ExportTo { compile, output, provider, confirm, simulated_delay_ms, pool_dir, json } = to;
+    let ExportTo { compile, output, force, provider, confirm, simulated_delay_ms, pool_dir, json } = to;
     let Compiled { requests, strands } = match compile(source) {
         Ok(compiled) => compiled,
         Err(e) => {
             fail!("{}", e);
         }
     };
+    check_outputs(provider, [output], force);
     note_missing_strands(source, &strands);
     let effectful_count = nucle_hardware::count_effectful(&requests);
     let delay = std::time::Duration::from_millis(simulated_delay_ms);
@@ -3402,7 +3406,7 @@ fn export_single(source: &str, to: ExportTo) {
             nucle_hardware::submit_with_confirmation(&nucle_hardware::DelayedMockProvider::new(delay), &requests, confirm),
         ),
         "file-export" => {
-            let p = file_export_to(output);
+            let p = nucle_hardware::FileExportProvider::new(output.into());
             ("file-export", nucle_hardware::submit_with_confirmation(&p, &requests, confirm))
         }
         _ => unreachable!("provider is validated before export"),
@@ -3449,7 +3453,7 @@ struct PendingSource {
 /// background-thread latency — and finally waits on all of them and reports
 /// per-source success/failure.
 fn export_multiple(sources: &[String], to: ExportTo) {
-    let ExportTo { compile, output, provider, confirm, simulated_delay_ms, pool_dir, json } = to;
+    let ExportTo { compile, output, force, provider, confirm, simulated_delay_ms, pool_dir, json } = to;
     let mut submissions = Vec::new();
     for (i, src) in sources.iter().enumerate() {
         let Compiled { requests, strands } = match compile(src) {
@@ -3466,6 +3470,8 @@ fn export_multiple(sources: &[String], to: ExportTo) {
             strands,
         });
     }
+
+    check_outputs(provider, submissions.iter().map(|sub| sub.output_path.as_str()), force);
 
     let mut any_effectful = false;
     for sub in &submissions {
@@ -3508,7 +3514,7 @@ fn export_multiple(sources: &[String], to: ExportTo) {
                 ),
             ),
             "file-export" => {
-                let p = file_export_to(&sub.output_path);
+                let p = nucle_hardware::FileExportProvider::new((&sub.output_path).into());
                 ("file-export", nucle_hardware::submit_with_confirmation_async(&p, &sub.requests, confirm))
             }
             _ => unreachable!("provider is validated before export"),

@@ -379,7 +379,7 @@ fn a_file_beside_the_one_that_is_written_stays() {
         std::fs::write(dir.join("p.nsl"), program).unwrap();
         run(&output.split(' ').collect::<Vec<_>>());
     }
-    run(&["hardware", "export", "s.nsl", "--confirm", "-o", "batch.json"]);
+    run(&["hardware", "export", "s.nsl", "--confirm", "--force", "-o", "batch.json"]);
     std::fs::remove_file(dir.join("nucle.lock")).unwrap();
     run(&["package", "lock"]);
     for name in ["out", "p.nsl", "batch.json", "nucle.lock"] {

@@ -18,7 +18,7 @@ fn export(dir: &Path, files: &[&str], program: &str) -> Output {
         std::fs::write(dir.join(file), file).unwrap();
     }
     std::fs::write(dir.join("p.nsl"), format!("{POOL}{program}")).unwrap();
-    Command::new(env!("CARGO_BIN_EXE_nucle-cli")).args(["hardware", "export", "p.nsl", "--confirm", "-o", "batch.json"]).current_dir(dir).output().unwrap()
+    Command::new(env!("CARGO_BIN_EXE_nucle-cli")).args(["hardware", "export", "p.nsl", "--confirm", "--force", "-o", "batch.json"]).current_dir(dir).output().unwrap()
 }
 
 /// The batch as `<kind> <file>`, sorted. A request names its file twice, and

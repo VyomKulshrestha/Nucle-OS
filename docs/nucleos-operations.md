@@ -43,8 +43,8 @@ meantime: it says so and exits with 1, and you decide.
 (`-o`) writes them to a file, refusing one that exists unless `--force` is
 given, and always one of the files a pool or a block-device image is kept in,
 such as `state.json`. Every command that writes such a file goes by that rule:
-`restore`, `block read`, `encode`, `doc`, `bootstrap export` and `hardware
-order` as well. A command that reads a file refuses a device, such as
+`restore`, `block read`, `encode`, `doc`, `bootstrap export`, `hardware order` and
+`hardware export` as well. A command that reads a file refuses a device, such as
 `CON` or `/dev/zero`, and a folder.
 Without `--output` they go to standard output: into a pipe or a redirect as
 they are, on a terminal as text, and a file that is not text is an error there

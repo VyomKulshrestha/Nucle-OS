@@ -1,7 +1,6 @@
 //! Files that commands write their result into, by one rule: a file that is
-//! already there is replaced only with `--force` (`decode` and `hardware
-//! export` always replace it), and one that a pool or a block-device image is
-//! kept in never is.
+//! already there is replaced only with `--force` (`decode` always replaces it),
+//! and one that a pool or a block-device image is kept in never is.
 
 use std::path::Path;
 

@@ -49,7 +49,7 @@ fn a_program_has_one_answer() {
             &["doc", source],
             &["fmt", source],
             &["test", source],
-            &["hardware", "export", source, "--confirm", "--output", "batch.json"],
+            &["hardware", "export", source, "--confirm", "--force", "--output", "batch.json"],
             &["packages"],
         ] {
             let answers: BTreeSet<_> = (0..20).map(|_| answer(args)).collect();
