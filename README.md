@@ -428,7 +428,7 @@ strand, and 8 to 13 at 10:
 
 ```
 $ nucle benchmark -p nanopore
-Note: the profile 'nanopore' is fitted to one MinION pool with 5.8% errors; pools read with fast base calls have 6.4 to 7.0%, and one of them gives back up to 14 strands in 100 fewer than this profile.
+Note: the profile 'nanopore' is fitted to one MinION pool with 5.8% errors; pools read with fast base calls have 6.4 to 7.0%, and one of them gives back up to 15 strands in 100 fewer than this profile.
 Reads per strand: 10. Copies: molecules of each strand taken from the tube, on average.
 Parity: Reed-Solomon strands per stripe, planned so that a file is lost at most once in 1000 times.
 ╔═════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╗

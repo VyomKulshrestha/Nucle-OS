@@ -325,7 +325,7 @@ impl HardwareProfile {
         match self {
             HardwareProfile::OxfordNanopore => Some(
                 "fitted to one MinION pool with 5.8% errors; pools read with fast base calls have 6.4 to 7.0%, \
-                 and one of them gives back up to 14 strands in 100 fewer than this profile",
+                 and one of them gives back up to 15 strands in 100 fewer than this profile",
             ),
             HardwareProfile::OxfordNanoporeSup => Some("fitted to one PromethION pool with super-accurate base calls"),
             HardwareProfile::Idt | HardwareProfile::ColumnSynthesis => Some("not fitted to any pool: no public reads were found, so the numbers are assumed"),
