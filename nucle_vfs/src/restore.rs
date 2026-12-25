@@ -1953,7 +1953,7 @@ impl<'a> PoolReads<'a> {
         let slots = self.slots().map(|(slots, _)| slots).filter(|slots| slots.start_len <= MOST_STARTING);
         if let Some(slots) = slots {
             let noise = sorted.noise(found);
-            return slots.sort(found, &slots.of_one_start(found, noise), PlaceBy::Likeness(noise), &sorted.votes).0;
+            return slots.sort(found, &slots.of_one_start(found, noise).1, PlaceBy::Likeness(noise), &sorted.votes).0;
         }
         self.droplet_slots(written).sort(found, sorted.clusters(found), PlaceBy::Start, &sorted.votes).0
     }
@@ -2030,16 +2030,19 @@ fn decode_slots(
     let noise = sorted.noise(reads);
     let by_start = if slots.start_len > MOST_STARTING { None } else { Some(slots.of_one_start(reads, noise)) };
     let mut most = 0;
-    if let Some(by_start) = &by_start {
-        let (count, restored) = restore(by_start, PlaceBy::Likeness(noise), 0);
-        if restored.is_some() {
-            return (count, restored);
+    let likeness = PlaceBy::Likeness(noise);
+    if let Some((by_start, with_others)) = &by_start {
+        for clusters in [by_start, with_others] {
+            let (count, restored) = restore(clusters, likeness, 0);
+            most = most.max(count);
+            if restored.is_some() {
+                return (most, restored);
+            }
         }
-        most = count;
     }
     let clusters = sorted.clusters(reads);
-    let by_start = by_start.as_deref().map(|by_start| (by_start, PlaceBy::Likeness(noise), work));
-    for (clusters, by, work) in [Some((clusters, PlaceBy::Start, 0)), Some((clusters, PlaceBy::Likeness(noise), work)), by_start].into_iter().flatten() {
+    let with_others = by_start.as_ref().map(|(_, with_others)| (with_others.as_slice(), likeness, work));
+    for (clusters, by, work) in [Some((clusters, PlaceBy::Start, 0)), Some((clusters, likeness, work)), with_others].into_iter().flatten() {
         let (count, restored) = restore(clusters, by, work);
         most = most.max(count);
         if restored.is_some() {
@@ -2197,11 +2200,16 @@ impl Slots {
     /// length. Strands that are alike but for the number are not mixed, as they
     /// are when all reads are put together by likeness, and what was read as
     /// another's number is a cluster of its own if it holds something else.
-    fn of_one_start(&self, reads: &FileReads, noise: f64) -> Vec<Vec<usize>> {
+    /// Then the same with the reads that start with no number, each alone: a
+    /// few reads of a strand are not enough without them.
+    fn of_one_start(&self, reads: &FileReads, noise: f64) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
+        let mut others: Vec<Vec<usize>> = Vec::new();
         let mut starts: BTreeMap<Vec<u8>, Vec<usize>> = BTreeMap::new();
         for (i, read) in reads.strands.iter().enumerate() {
             if let Some(start) = read.bases().get(..self.start_len).filter(|start| self.by_start.contains_key(*start)) {
                 starts.entry(start.iter().map(|base| base.to_bits()).collect()).or_default().push(i);
+            } else {
+                others.push(vec![i]);
             }
         }
         let mut clusters = parallel_map(&starts.into_values().collect::<Vec<_>>(), |members| -> Vec<Vec<usize>> {
@@ -2210,7 +2218,8 @@ impl Slots {
         })
         .concat();
         clusters.sort_by_key(|cluster| std::cmp::Reverse(cluster.len()));
-        clusters
+        let with_others = clusters.iter().cloned().chain(others).collect();
+        (clusters, with_others)
     }
 
     /// The reads of every data strand and of every parity strand
