@@ -237,3 +237,108 @@ fn without_a_log_every_file_of_an_older_copy_may_be_old() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Codecs with their droplets, so that `extend-fountain` has something to extend.
+fn store_as(dir: &Path, name: &str, content: &str) {
+    std::fs::write(dir.join(name), content).unwrap();
+    done(dir, &["--pool-dir", "p", "store", name, "--codec", "fountain"]);
+}
+
+/// A new version made of the older bytes counted as the file stored again:
+/// `migrate`, and from then on `retrieve` gave ONE where TWO was written, with
+/// exit code 0.
+#[test]
+fn a_new_version_is_not_made_of_older_bytes() {
+    let dir = scratch("migrate");
+    let at = |args: &[&'static str]| -> Vec<&str> { [&["--pool-dir", "p"], args].concat() };
+    let is_older = |name: &'static str| {
+        let (answer, ok, said) = json(&dir, &at(&["retrieve", name]));
+        assert!(!ok && answer["content"] == "ONE" && said.contains("store it again"), "{name}: {answer}{said}");
+    };
+    store_as(&dir, "a.txt", "ONE");
+    store_as(&dir, "a.txt", "TWO");
+    damage(&dir.join("p").join("state.json"));
+    for changed in [false, true] {
+        if changed {
+            store_as(&dir, "b.txt", "b");
+        }
+        for args in [&["migrate", "a.txt", "--codec", "ternary"][..], &["migrate", "a.txt", "-r", "4"], &["extend-fountain", "a.txt", "--droplets", "5"], &["agent", "migrate a.txt to hedges"]] {
+            let (answer, ok, said) = json(&dir, &at(args));
+            let why = answer["error"]["message"].as_str().unwrap();
+            assert!(!ok && why.contains("Store the file again first") && why.contains("'a.txt' is older than"), "{args:?}: {answer}{said}");
+            is_older("a.txt");
+        }
+        assert_eq!(nucle(&dir, &at(&["history", "a.txt"])).1.iter().filter(|b| **b == b'\n').count(), 2, "a version was made");
+    }
+    // What is not older can be migrated, and no other name settles it.
+    done(&dir, &at(&["migrate", "b.txt", "--codec", "ternary"]));
+    done(&dir, &at(&["capacity", "9000000"]));
+    done(&dir, &at(&["rename", "a.txt", "c.txt"]));
+    for _ in 0..2 {
+        is_older("c.txt");
+        assert!(!nucle(&dir, &at(&["migrate", "c.txt", "--codec", "ternary"])).0);
+    }
+    store_as(&dir, "c.txt", "TWO");
+    done(&dir, &at(&["migrate", "c.txt", "--codec", "ternary"]));
+    let (answer, ok, said) = json(&dir, &at(&["retrieve", "c.txt"]));
+    assert!(ok && answer["content"] == "TWO" && answer.get(NOTICE).is_none(), "{answer}{said}");
+
+    // A file that takes the name of one that was lost does not settle it either.
+    store_as(&dir, "last.txt", "last");
+    damage(&dir.join("p").join("state.json"));
+    let (ok, _, said) = nucle(&dir, &at(&["rename", "b.txt", "last.txt"]));
+    assert!(!ok && said.contains("'last.txt' and is missed"), "{said}");
+    done(&dir, &at(&["delete", "last.txt", "--confirm"]));
+    done(&dir, &at(&["rename", "b.txt", "last.txt"]));
+    assert!(json(&dir, &at(&["scan"])).1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The log of a release up to v0.1.98 has no versions. What it says is lost was
+/// forgotten with the first change.
+#[test]
+fn what_an_older_log_says_is_lost_stays_so_after_a_change() {
+    let dir = scratch("older_log");
+    let at = |args: &[&'static str]| -> Vec<&str> { [&["--pool-dir", "p"], args].concat() };
+    for (name, content) in [("a.txt", "ONE"), ("last.txt", "last"), ("a.txt", "TWO")] {
+        store_as(&dir, name, content);
+    }
+    // Two saves are lost, so that one of the files is gone.
+    let state = dir.join("p").join("state.json");
+    let log = dir.join("p").join("audit.log");
+    let before = std::fs::read_to_string(&log).unwrap();
+    let older: String = before.lines().map(|line| {
+        let mut event: Value = serde_json::from_str(line).unwrap();
+        event.as_object_mut().unwrap().remove("saved_as");
+        format!("{event}\n")
+    }).collect();
+    assert_ne!(before, older);
+    let other = scratch("older_log_first");
+    store_as(&other, "a.txt", "ONE");
+    std::fs::copy(other.join("p").join("state.json"), dir.join("p").join("state.json.previous")).unwrap();
+    let first: Value = serde_json::from_str(std::fs::read_to_string(other.join("p").join("audit.log")).unwrap().lines().next().unwrap()).unwrap();
+    let second: Value = serde_json::from_str(older.lines().next().unwrap()).unwrap();
+    std::fs::write(&log, older.replace(second["archive_id"].as_str().unwrap(), first["archive_id"].as_str().unwrap())).unwrap();
+    damage(&state);
+
+    let look = |changed: bool| {
+        let (answer, ok, said) = json(&dir, &at(&["retrieve", "a.txt"]));
+        assert!(!ok && answer["content"] == "ONE" && said.contains("'a.txt'"), "{changed}: {answer}{said}");
+        let (answer, ok, said) = json(&dir, &at(&["bootstrap", "export", "e.fasta", "--force"]));
+        assert!(!ok && answer["files_lost"] == serde_json::json!(["last.txt"]), "{changed}: {answer}{said}");
+    };
+    look(false);
+    for change in [&["store", "b.txt"][..], &["capacity", "9000000"], &["store", "b.txt"]] {
+        std::fs::write(dir.join("b.txt"), "b").unwrap();
+        done(&dir, &at(change));
+        look(true);
+    }
+    store_as(&dir, "a.txt", "TWO");
+    done(&dir, &at(&["delete", "last.txt", "--confirm"]));
+    for args in [&["retrieve", "a.txt"][..], &["bootstrap", "export", "e.fasta", "--force"], &["scan"]] {
+        let (answer, ok, said) = json(&dir, &at(args));
+        assert!(ok && answer.get(NOTICE).is_none(), "{args:?}: {answer}{said}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&other);
+}

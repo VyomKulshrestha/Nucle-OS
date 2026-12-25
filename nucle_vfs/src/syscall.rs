@@ -776,6 +776,30 @@ impl NucleOS {
         }
     }
 
+    /// An error for a file that is older than what was stored last under its name,
+    /// or can be. A new version made of its bytes would pass for that.
+    pub(crate) fn is_the_last_stored(&self, filename: &str) -> Result<(), String> {
+        if !self.may_be_older(filename) {
+            return Ok(());
+        }
+        Err(format!(
+            "'{filename}' is older than what was stored last under that name, or can be: that was lost with a damaged state of the pool. A new version made of this one would \
+             pass for it. Store the file again first"
+        ))
+    }
+
+    /// Notes in the log what is missed when the pool goes on from an older copy of its
+    /// state. Without it a file that a damaged state took looks like one whose
+    /// deletion was not logged; and the log of a release up to v0.1.98, which has no
+    /// versions, is gone by only as long as the state is damaged.
+    fn log_what_is_missed(&self, pool_dir: &std::path::Path, version: u64) {
+        let Older::These(missed) = &self.older else { return };
+        let events = crate::audit::read_events(pool_dir).unwrap_or_default();
+        let names: std::collections::BTreeSet<&String> = missed.iter().collect();
+        let entries: Vec<_> = names.into_iter().map(|name| crate::audit::missed(&events, name, version)).collect();
+        let _ = crate::audit::append_all(pool_dir, &entries);
+    }
+
     /// After a write or a delete nothing newer is missing under a name.
     fn is_settled(&mut self, filename: &str, done: bool) {
         if let (Older::These(names), true) = (&mut self.older, done) {
@@ -1090,6 +1114,9 @@ impl NucleOS {
                     // No one else gets the lock before the log has it, so whoever
                     // does can go by the log (`log_of_save`).
                     self.audit.iter_mut().for_each(|trail| trail.saved(saved.0));
+                    if self.state_is_damaged {
+                        self.log_what_is_missed(pool_dir, saved.0);
+                    }
                     Ok(saved)
                 })
             });
@@ -1429,6 +1456,7 @@ impl NucleOS {
             ));
         }
 
+        self.is_the_last_stored(filename)?;
         let config = current
             .manifest
             .as_ref()
@@ -1861,9 +1889,18 @@ impl NucleOS {
             .get_by_name(old_name)
             .ok_or_else(|| format!("file '{}' not found", old_name))?
             .clone();
+        if self.files_lost().contains(&new_name) {
+            return Err(format!(
+                "by the audit log something was stored as '{new_name}' and is missed, and '{old_name}' would pass for it. Take another name, or delete '{new_name}' first, which \
+                 says that it is not missed"
+            ));
+        }
         let versions_moved = self.catalog.history(old_name).len() + 1;
 
         self.catalog.rename(old_name, new_name)?;
+        if let Older::These(names) = &mut self.older {
+            names.iter_mut().filter(|name| *name == old_name).for_each(|name| *name = new_name.to_string());
+        }
         self.search.remove_file(&current.file_id);
         self.search.register_file(FileMeta {
             file_id: current.file_id.clone(),

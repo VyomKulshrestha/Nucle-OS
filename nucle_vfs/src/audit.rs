@@ -208,6 +208,19 @@ fn after(events: &[AuditEvent], version: u64) -> &[AuditEvent] {
     &events[since..]
 }
 
+/// What an entry is called that says that a file is missed: something newer was
+/// stored under the name, and lost with a damaged state. It is no change.
+const MISSED: &str = "missed";
+
+/// The entry for a file that is missed since the pool was saved as `version`, with
+/// the archive ID that was lost if the log has it.
+pub(crate) fn missed(events: &[AuditEvent], filename: &str, version: u64) -> AuditEvent {
+    let is_of_content = |e: &&AuditEvent| e.is_change() && !["delete", "rename"].contains(&e.operation.as_str());
+    let id = events.iter().rev().filter(is_of_content).find(|e| e.filename == filename).and_then(|e| e.archive_id.clone());
+    let detail = "the pool goes on from an older copy of its state, and what was stored last under this name is not in it".to_string();
+    AuditEvent { saved_as: Some(version), ..AuditEvent::new(MISSED, filename, id, false, detail) }
+}
+
 /// Whether the log has got as far as the save of this version.
 pub(crate) fn has_save(events: &[AuditEvent], version: u64) -> bool {
     events.iter().any(|e| e.saved_as.is_some_and(|v| v >= version))
@@ -231,10 +244,11 @@ pub fn pairs_taken(events: &[AuditEvent]) -> usize {
 /// whether the pool holds an archive ID.
 ///
 /// Releases up to v0.1.98 log a change before it is saved, so what theirs say of a
-/// file is no ground for missing it.
+/// file is no ground for missing it. What was found missing when a damaged state was
+/// opened has an entry of its own.
 pub fn lost_writes(events: &[AuditEvent], version: u64, has: impl Fn(&str) -> bool) -> Vec<String> {
     let mut newest: BTreeMap<&str, &str> = BTreeMap::new();
-    for event in events.iter().filter(|event| event.is_change()) {
+    for event in events.iter().filter(|event| event.is_change() || event.operation == MISSED) {
         let before = newest.remove(event.filename.as_str());
         match (event.operation.as_str(), event.archive_id.as_deref(), event.saved_as) {
             ("delete", ..) => {}
@@ -243,6 +257,7 @@ pub fn lost_writes(events: &[AuditEvent], version: u64, has: impl Fn(&str) -> bo
                 let to = event.detail.strip_prefix("renamed to '").and_then(|rest| rest.rsplit_once("' with "));
                 newest.extend(to.zip(before).map(|((to, _), id)| (to, id)));
             }
+            (MISSED, id, Some(saved_as)) if saved_as <= version => drop(newest.insert(&event.filename, id.unwrap_or_default())),
             (_, Some(id), Some(saved_as)) if saved_as <= version => drop(newest.insert(&event.filename, id)),
             _ => {}
         }

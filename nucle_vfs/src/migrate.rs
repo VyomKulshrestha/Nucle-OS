@@ -38,6 +38,8 @@ pub fn migrate_object(
     let old_file = os.catalog.get_by_name(filename)
         .ok_or_else(|| format!("file '{}' not found", filename))?.clone();
 
+    os.is_the_last_stored(filename)?;
+
     let codec_kind = match new_codec {
         Some(name) => CodecKind::from_codec_name(name).ok_or_else(|| {
             format!(

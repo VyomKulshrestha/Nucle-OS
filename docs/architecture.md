@@ -2401,8 +2401,15 @@ A change is logged after it is saved, under the same lock. So a reader that find
 something lost, in a log that has not got as far as the state, reads the log again
 once the lock is free, for five seconds at most. An entry that is not there then
 never comes, because the process was killed or the disk was full.
-A log without version numbers, of a release up to v0.1.98, is not gone by after a
-change, and before one every file can be older.
+The save that goes on from the copy gives each of these files an entry of its own,
+`missed`. So the log of a release up to v0.1.98, which has no version numbers, is
+enough after that save too. If such a log shows no change that the copy lacks, any
+file can be older, until the next save.
+
+No new version is made of older bytes: it would pass for what was stored last.
+`migrate` and `extend-fountain` refuse such a file, for `nucle agent` too, and
+`rename` moves it with what is said of it, and gives no other file the name of one
+that is missed.
 
 If neither `state.json` nor its copy is there and the audit log has changes in
 it, the pool is not a new one: every command says that its state is gone and
