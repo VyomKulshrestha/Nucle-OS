@@ -84,9 +84,8 @@ pub fn is_encrypted(pool_dir: &Path) -> bool {
     key.exists() || (nucle_durable::previous_path(&key).exists() && !is_plain_state(&head(&state)))
 }
 
-/// How a state that is not encrypted begins, also after an editor or a transfer as
-/// text has changed how its lines end.
-const STATE_STARTS: [&[u8]; 2] = [b"{\n  \"", b"{\r\n  \""];
+/// How a state that is not encrypted begins.
+const STATE_START: &[u8] = b"{\n  \"";
 
 /// The first 4 KB of a file; nothing if it cannot be read.
 fn head(path: &Path) -> Vec<u8> {
@@ -110,7 +109,10 @@ fn is_plain(bytes: &[u8]) -> bool {
 /// Whether these bytes are a state that is not encrypted, whole or damaged. By
 /// chance ciphertext starts like one in a file of 2^40.
 pub(crate) fn is_plain_state(bytes: &[u8]) -> bool {
-    STATE_STARTS.iter().any(|start| bytes.starts_with(start))
+    // Or in another layout, if another program has written it anew.
+    let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let is_object = || text.strip_prefix(b"{").is_some_and(|rest| rest.trim_ascii_start().starts_with(b"\"")) && is_plain(text);
+    bytes.starts_with(STATE_START) || is_object()
 }
 
 /// Whether a file holds what looks like ciphertext: half its bytes are 128 or
@@ -148,39 +150,34 @@ pub(crate) fn encrypt_what_is_beside(state: &Path, saved: &[u8], dek: &Dek) -> R
     if is_plain_file(&previous) {
         nucle_durable::write_atomic(&previous, saved).map_err(|e| left(&previous, e))?;
     }
-    let leftovers = nucle_durable::leftovers(state);
-    let (unfinished, damaged) = leftovers.split_at(2);
-    for path in unfinished.iter().filter(|path| is_plain_file(path)) {
+    for path in nucle_durable::unfinished(state).iter().filter(|path| is_plain_file(path)) {
         std::fs::remove_file(path).map_err(|e| left(path, e))?;
     }
-    if damaged.iter().any(|path| is_plain_file(path)) {
+    if nucle_durable::leftovers(state).iter().any(|path| is_plain_file(path)) {
         rewrite_the_damaged(state, Some(dek), Some(dek))?;
     }
     Ok(())
 }
 
-/// Puts a damaged state that a save has kept into the form that the pool has now,
-/// encrypted with `new` or in plain text, from that under `old`. It can be all that
-/// is left of a file, so it is not removed. One that does not decrypt is damaged
+/// Puts the damaged states that saves have kept into the form that the pool has
+/// now, encrypted with `new` or in plain text, from that under `old`. Each can be all
+/// that is left of a file, so none is removed. One that does not decrypt is damaged
 /// as it was encrypted, and stays what it is.
 pub(crate) fn rewrite_the_damaged(state: &Path, old: Option<&Dek>, new: Option<&Dek>) -> Result<(), String> {
-    let [_, _, unfinished, kept] = nucle_durable::leftovers(state);
-    let failed = |e: std::io::Error| format!("'{}', a damaged state that was kept, could not be rewritten: {e}", kept.display());
-    // A save that was cut off had not given it its name yet.
-    if unfinished.is_file() {
-        std::fs::rename(&unfinished, &kept).map_err(failed)?;
+    let failed = |path: &Path, e: std::io::Error| format!("'{}', a damaged state that was kept, could not be rewritten: {e}", path.display());
+    // A save that was cut off had not given one its name yet.
+    nucle_durable::finish_damaged(state).map_err(|e| failed(state, e))?;
+    for kept in nucle_durable::damaged_paths(state) {
+        let raw = std::fs::read(&kept).map_err(|e| failed(&kept, e))?;
+        let opened = old.and_then(|dek| decrypt_bytes(dek, &raw).ok());
+        let bytes = match (new, opened) {
+            (Some(dek), None) => encrypt_bytes(dek, &raw)?,
+            (None, Some(plain)) => plain,
+            _ => continue,
+        };
+        nucle_durable::write_atomic(&kept, &bytes).map_err(|e| failed(&kept, e))?;
     }
-    let raw = match std::fs::read(&kept) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        raw => raw.map_err(failed)?,
-    };
-    let opened = old.and_then(|dek| decrypt_bytes(dek, &raw).ok());
-    let bytes = match (new, opened) {
-        (Some(dek), None) => encrypt_bytes(dek, &raw)?,
-        (None, Some(plain)) => plain,
-        _ => return Ok(()),
-    };
-    nucle_durable::write_atomic(&kept, &bytes).map_err(failed)
+    Ok(())
 }
 
 fn derive_wrapping_key(passphrase: &str, salt: &[u8]) -> Result<Key, String> {
@@ -282,7 +279,8 @@ pub fn unlock_key_file(pool_dir: &Path, passphrase: &str) -> Result<Dek, String>
 
 fn read_key_file(pool_dir: &Path) -> Result<nucle_durable::Loaded<KeyFile>, String> {
     let path = pool_dir.join(KEY_FILE_NAME);
-    nucle_durable::load(&path, |bytes| Ok(serde_json::from_slice(bytes).map_err(|e| format!("it does not parse as a key file: {e}"))?))
+    let rewrite = |text: &[u8]| Some(nucle_durable::seal(&serde_json::to_string_pretty(&serde_json::from_slice::<KeyFile>(text).ok()?).ok()?));
+    nucle_durable::load_rewritten(&path, rewrite, |bytes| Ok(serde_json::from_slice(bytes).map_err(|e| format!("it does not parse as a key file: {e}"))?))
         .map_err(|e| format!("failed to read the pool's key: {e}"))?
         .ok_or_else(|| format!("failed to read the pool's key: there is no '{}'", path.display()))
 }

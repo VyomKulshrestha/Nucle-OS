@@ -350,7 +350,7 @@ fn read_state_with<T>(
     read: impl Fn(&[u8]) -> Result<T, nucle_durable::Unusable>,
 ) -> Result<Option<nucle_durable::Loaded<(T, String)>>, String> {
     let read = |raw: &[u8], contents: &[u8]| Ok((read(contents)?, identity(raw)));
-    nucle_durable::load(&pool_dir.join(STATE_FILE_NAME), |raw| {
+    nucle_durable::load_rewritten(&pool_dir.join(STATE_FILE_NAME), crate::state::rewrite, |raw| {
         let Some(dek) = dek else { return read(raw, raw) };
         match crate::crypto::decrypt_bytes(dek, raw) {
             // What decrypts is what was encrypted.
@@ -382,7 +382,7 @@ pub(crate) fn ids_on_disk(pool_dir: &std::path::Path, passphrase: Option<&str>) 
 /// opened from the copy of a save before, it says what the audit log has as
 /// changed since. That is the least there is: the log can lack an entry. Also
 /// which files are older than they were.
-fn recovery_message(events: &[crate::audit::AuditEvent], problem: &nucle_durable::Problem, state: &PersistedState) -> (String, Older) {
+fn recovery_message(pool_dir: &std::path::Path, events: &[crate::audit::AuditEvent], problem: &nucle_durable::Problem, state: &PersistedState) -> (String, Older) {
     let why = match problem {
         nucle_durable::Problem::Previous(why) => why,
         nucle_durable::Problem::Unverified(why) => {
@@ -421,7 +421,7 @@ fn recovery_message(events: &[crate::audit::AuditEvent], problem: &nucle_durable
         "{why}. The pool was opened from the copy of an earlier save (version {}, {} files). {lost} The next save keeps the damaged file as '{}'.",
         state.version,
         state.catalog.len(),
-        nucle_durable::damaged_path(std::path::Path::new(STATE_FILE_NAME)).display()
+        nucle_durable::next_damaged_path(&pool_dir.join(STATE_FILE_NAME)).file_name().unwrap_or_default().to_string_lossy()
     );
     (message, older)
 }
@@ -474,7 +474,7 @@ fn remove_all(files: &[std::path::PathBuf]) -> Result<(), String> {
 fn still_with_deleted(state: &std::path::Path) -> Vec<std::path::PathBuf> {
     let saved = std::fs::read(state).ok();
     let copy = [nucle_durable::previous_path(state)].into_iter().filter(|path| path.exists() && std::fs::read(path).ok() != saved);
-    copy.chain(nucle_durable::leftovers(state).into_iter().filter(|path| path.exists())).collect()
+    copy.chain(nucle_durable::leftovers(state)).collect()
 }
 
 /// What becomes of the state a save replaces.
@@ -736,8 +736,9 @@ impl NucleOS {
         let mut os = Self::open_impl(pool_dir, max_files, Some(dek), lock_held)?;
         let state_opened = !os.state_is_damaged;
         let state = pool_dir.join(STATE_FILE_NAME);
-        let plain: Vec<String> = [nucle_durable::previous_path(&state), nucle_durable::damaged_path(&state), state]
+        let plain: Vec<String> = [nucle_durable::previous_path(&state), state.clone()]
             .iter()
+            .chain(&nucle_durable::damaged_paths(&state))
             .filter(|path| crate::crypto::is_plain_file(path))
             .map(|path| format!("'{}'", path.display()))
             .collect();
@@ -879,7 +880,7 @@ impl NucleOS {
             events = log_of_save(pool_dir, persisted.version);
             before = lost_by(&events, persisted.version);
         }
-        let recovered = loaded.problem.as_ref().map(|problem| recovery_message(&events, problem, &persisted));
+        let recovered = loaded.problem.as_ref().map(|problem| recovery_message(pool_dir, &events, problem, &persisted));
         let state_is_damaged = recovered.is_some();
         let (recovered, mut older) = recovered.map_or((None, Older::These(Vec::new())), |(message, older)| (Some(message), older));
         let named = |names: &[&String]| names.iter().map(|name| format!("'{name}'")).collect::<Vec<_>>().join(", ");
@@ -1244,7 +1245,7 @@ impl NucleOS {
             _ => nucle_durable::write_atomic(&nucle_durable::previous_path(&state_path), &bytes).map_err(failed),
         };
         let beside = copied.and_then(|()| match (previous, write_dek) {
-            (Previous::Rewrite, _) => remove_all(&nucle_durable::leftovers(&state_path)[..2]).and_then(|()| crate::crypto::rewrite_the_damaged(&state_path, self.dek.as_ref(), write_dek)),
+            (Previous::Rewrite, _) => remove_all(&nucle_durable::unfinished(&state_path)).and_then(|()| crate::crypto::rewrite_the_damaged(&state_path, self.dek.as_ref(), write_dek)),
             (_, None) => {
                 crate::crypto::forget_the_copy(pool_dir);
                 Ok(())
@@ -1253,7 +1254,7 @@ impl NucleOS {
         });
         if previous == Previous::WithoutDeleted {
             // What a save that was cut off had written. Not the damaged state.
-            let _ = remove_all(&nucle_durable::leftovers(&state_path)[..2]);
+            let _ = remove_all(&nucle_durable::unfinished(&state_path));
         }
         // From here on nothing in plain text belongs to the pool. If that is not
         // noted now, the next save does.
@@ -2955,7 +2956,7 @@ mod tests {
             os.dna_write(name, name.as_bytes(), 1).unwrap();
         }
         // What is left of a damaged state is cleared last, and a folder is not.
-        let damaged = nucle_durable::damaged_path(&dir.join(STATE_FILE_NAME));
+        let damaged = dir.join("state.json.damaged");
         std::fs::create_dir_all(&damaged).unwrap();
         assert!(os.enable_encryption(&dir, "a passphrase").is_err());
         std::fs::remove_dir_all(&damaged).unwrap();

@@ -155,7 +155,7 @@ fn lock_path(path: &Path) -> PathBuf {
 }
 
 fn header(path: &Path) -> Result<Option<Loaded<ImageHeader>>, String> {
-    nucle_durable::load(path, |bytes| {
+    nucle_durable::load_rewritten(path, rewritten, |bytes| {
         check_version(bytes)?;
         let header: ImageHeader = parse(bytes)?;
         Ok(ImageHeader { image: nucle_durable::fingerprint(bytes), ..header })
@@ -178,7 +178,8 @@ pub(crate) fn is_image_file(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else { return false };
     let mut image = name;
     while let Some((before, suffix)) = image.rsplit_once('.') {
-        if !["previous", "damaged", "lock", "tmp"].contains(&suffix.to_ascii_lowercase().as_str()) {
+        let is_number_of_a_damaged_one = suffix.bytes().all(|b| b.is_ascii_digit()) && before.to_ascii_lowercase().ends_with(".damaged");
+        if !["previous", "damaged", "lock", "tmp"].contains(&suffix.to_ascii_lowercase().as_str()) && !is_number_of_a_damaged_one {
             break;
         }
         image = before;
@@ -201,7 +202,7 @@ fn missing(path: &Path) -> String {
 
 pub(crate) fn load<D: Stored>(path: &Path) -> Result<D, String> {
     let read = || -> Result<Loaded<D>, String> {
-        nucle_durable::load(path, D::from_json).map_err(|e| format!("failed to read the device image: {e}"))?.ok_or_else(|| missing(path))
+        nucle_durable::load_rewritten(path, rewritten, D::from_json).map_err(|e| format!("failed to read the device image: {e}"))?.ok_or_else(|| missing(path))
     };
     let mut loaded = read()?;
     if loaded.problem.is_some() {
@@ -228,6 +229,18 @@ fn with_notice<D: Stored>(loaded: Loaded<D>) -> D {
 /// The image's bytes. The seal goes on a line of its own.
 fn sealed<D: Stored>(device: &D) -> Result<Vec<u8>, String> {
     Ok(nucle_durable::seal(&device.to_json()?.replacen('{', "{\n", 1)))
+}
+
+/// An image without its checksum as it is saved now.
+fn rewritten(json: &[u8]) -> Option<Vec<u8>> {
+    fn again<D: Stored>(json: &[u8]) -> Option<Vec<u8>> {
+        sealed(&D::from_json(json).ok()?).ok()
+    }
+    match parse::<ImageHeader>(json).ok()?.backend.as_str() {
+        "synthesis-array" => again::<crate::SynthesisArrayBlockDevice>(json),
+        "rewritable-nanopore" => again::<crate::RewritableNanoporeBlockDevice>(json),
+        _ => None,
+    }
 }
 
 /// Writes the image, on the word of the caller that it holds the lock.
@@ -282,7 +295,7 @@ pub(crate) fn create<D: Stored>(device: &D, path: &Path, replace: bool) -> Resul
         let bytes = sealed(device)?;
         nucle_durable::write_atomic(path, &bytes)
             .map_err(|e| format!("failed to write device image '{}': {e}", path.display()))?;
-        for stale in [previous, nucle_durable::damaged_path(path)] {
+        for stale in [previous].into_iter().chain(nucle_durable::damaged_paths(path)) {
             let _ = std::fs::remove_file(stale);
         }
         device.origin().is_now(&bytes);
@@ -307,7 +320,7 @@ fn under_lock<D: Stored, T>(path: &Path, change: impl FnOnce(&mut D, Current) ->
         return Err(missing(path));
     }
     nucle_durable::locked(&lock_path(path), || {
-        let loaded = nucle_durable::load(path, D::from_json).map_err(|e| format!("failed to read the device image: {e}"))?.ok_or_else(|| missing(path))?;
+        let loaded = nucle_durable::load_rewritten(path, rewritten, D::from_json).map_err(|e| format!("failed to read the device image: {e}"))?.ok_or_else(|| missing(path))?;
         let current = loaded.current();
         change(&mut with_notice(loaded), current)
     })
@@ -454,10 +467,31 @@ mod tests {
         let notice = SynthesisArrayBlockDevice::load(&path).unwrap().recovery_notice().map(str::to_string);
         assert!(notice.as_ref().is_some_and(|notice| notice.contains("checksum")), "{notice:?}");
 
-        // Written anew by another program.
-        std::fs::write(&path, serde_json::from_str::<Value>(&as_text).unwrap().to_string()).unwrap();
-        let notice = SynthesisArrayBlockDevice::load(&path).unwrap().recovery_notice().map(str::to_string);
-        assert!(notice.as_ref().is_some_and(|notice| notice.contains("checksum")), "{notice:?}");
+        // Written anew by another program, with its fields sorted.
+        let anew = serde_json::from_str::<Value>(&as_text).unwrap().to_string();
+        std::fs::write(&path, &anew).unwrap();
+        let image = SynthesisArrayBlockDevice::load(&path).unwrap();
+        assert!(image.recovery_notice().is_none() && image.read_block(1).unwrap() == [7; 16]);
+        image.save(&path).unwrap();
+        std::fs::write(&path, anew.replacen("\"capacity_blocks\":2", "\"capacity_blocks\":2.0", 1).replacen("\"original_size\":16", "\"original_size\":15", 1)).unwrap();
+        assert!(SynthesisArrayBlockDevice::load(&path).unwrap().recovery_notice().is_some_and(|notice| notice.contains("checksum")));
+
+        let path = path.with_file_name("nanopore.json");
+        let mut device = nanopore(2);
+        for byte in [7, 8] {
+            device.write_block(0, &[byte; 16]).unwrap();
+            device.save(&path).unwrap();
+        }
+        let anew = serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap().to_string();
+        std::fs::write(&path, &anew).unwrap();
+        let image = RewritableNanoporeBlockDevice::load(&path).unwrap();
+        assert!(image.recovery_notice().is_none() && image.read_block(0).unwrap() == [8; 16]);
+        crate::update_image(&path, |device| device.write_block(1, &[9; 16]).map_err(|e| e.to_string())).unwrap();
+        assert!(!path.with_file_name("nanopore.json.damaged").exists());
+        // The files of an image are its own, the numbered ones too.
+        for (name, own) in [("nanopore.json.damaged.2", true), ("nanopore.json.damaged", true), ("nanopore.json.2", false)] {
+            assert_eq!(super::is_image_file(&path.with_file_name(name)), own, "{name}");
+        }
     }
 
     /// Those releases go by the format version. They would read the new

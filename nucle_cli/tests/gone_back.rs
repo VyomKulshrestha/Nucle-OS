@@ -433,3 +433,38 @@ fn a_command_that_cannot_log_what_it_did_says_so() {
     assert!(json(&dir, &at(&["scan"])).0.get(NOTICE).is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The second damaged state took the name of the first, and a file that was only in
+/// that was nowhere.
+#[test]
+fn every_damaged_state_is_kept_and_named() {
+    let dir = scratch("every");
+    let state = dir.join("p").join("state.json");
+    let names = ["state.json.damaged", "state.json.damaged.2", "state.json.damaged.3"];
+    let mut damaged = Vec::new();
+    store_as(&dir, "a.txt", "a");
+    for (i, name) in names.iter().enumerate() {
+        std::fs::write(dir.join("b.txt"), format!("b {i}")).unwrap();
+        done(&dir, &["--pool-dir", "p", "store", "b.txt"]);
+        damaged.push(damage(&state));
+        let (_, _, said) = nucle(&dir, &["--pool-dir", "p", "list"]);
+        assert!(said.contains(&format!("keeps the damaged file as '{name}'")), "{said}");
+        done(&dir, &["--pool-dir", "p", "capacity", "9000000"]);
+        for (name, damaged) in names.iter().zip(&damaged) {
+            assert!(std::fs::read(dir.join("p").join(name)).unwrap() == *damaged, "{i}: {name}");
+        }
+    }
+    let all = |said: &str| names.iter().all(|name| said.contains(&format!("{name}'")));
+    let is_kept = |plain: bool| names.iter().zip(&damaged).all(|(name, damaged)| (std::fs::read(dir.join("p").join(name)).unwrap() == *damaged) == plain);
+    let (ok, _, said) = nucle(&dir, &["--pool-dir", "p", "delete", "a.txt", "--confirm"]);
+    assert!(ok && all(&said), "{said}");
+    let key = &["--pool-dir", "p", "--pool-key", "k"][..];
+    let (ok, _, said) = nucle(&dir, &[key, &["encrypt-pool"]].concat());
+    assert!(ok && all(&said) && is_kept(false), "{said}");
+    let (ok, _, said) = nucle(&dir, &[key, &["decrypt-pool"]].concat());
+    assert!(ok && all(&said) && is_kept(true), "{said}");
+    // They are the pool's, and not to be written over.
+    let (ok, _, said) = nucle(&dir, &["--pool-dir", "p", "bootstrap", "export", "p/state.json.damaged.2", "--force"]);
+    assert!(!ok && is_kept(true), "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

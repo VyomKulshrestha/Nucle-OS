@@ -193,6 +193,13 @@ pub(crate) fn write(state: StateToSave) -> Result<Vec<u8>, String> {
     nucle_durable::seal_with(size, |out| Ok(serde_json::to_writer(out, &state)?)).map_err(|e| format!("failed to serialize pool state: {}", e))
 }
 
+/// A state without its checksum as it is saved now, if every number in it can be
+/// read.
+pub(crate) fn rewrite(json: &[u8]) -> Option<Vec<u8>> {
+    let PersistedState { version, pool, catalog, primers_used, max_nucleotides, wrong_numbers } = read(json).ok()?;
+    write(StateToSave { version, pool: &pool, catalog: &catalog, primers_used, max_nucleotides }).ok().filter(|_| wrong_numbers.is_empty())
+}
+
 #[derive(Deserialize)]
 struct Header {
     #[serde(default = "first_format")]

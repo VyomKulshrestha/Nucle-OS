@@ -491,12 +491,6 @@ fn a_pool_is_held_to_its_checksums_however_the_lines_end() {
         let os = NucleOS::open(&dir, 10).unwrap();
         assert!(os.state_is_damaged() && os.recovery_notice().unwrap().contains("'last.txt'"), "{what}: {:?}", os.recovery_notice());
     }
-    // Indented by an editor, it is not known to be what was saved.
-    let value: serde_json::Value = serde_json::from_slice(&good).unwrap();
-    fs::write(&state, serde_json::to_string_pretty(&value).unwrap().replace("  ", "    ")).unwrap();
-    let os = NucleOS::open(&dir, 10).unwrap();
-    assert!(os.state_is_damaged() && os.recovery_notice().unwrap().contains("checksum"), "{:?}", os.recovery_notice());
-
     // A changed count is no count.
     let primers = dir.join("primers.json");
     fs::write(&primers, fs::read_to_string(&primers).unwrap().replace("\"given_out\": 2", "\"given_out\": 1")).unwrap();
@@ -529,5 +523,83 @@ fn a_plain_state_with_other_line_ends_is_no_ciphertext() {
     fs::remove_file(dir.join("key.json")).unwrap();
     fs::write(&state, &plain).unwrap();
     assert_eq!(NucleOS::open(&dir, 10).unwrap().dna_read("last.txt").unwrap(), b"only in the last save");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `jq -c`, Python's `json` and others write a state anew with nothing changed in it.
+/// It counted as damaged, the copy of the save before was opened, and the last store
+/// was gone from the pool.
+#[test]
+fn a_state_that_another_program_wrote_anew_is_what_it_was() {
+    let dir = scratch("anew");
+    let mut os = NucleOS::open(&dir, 10).unwrap();
+    store(&mut os, &dir, "kept.txt", b"in both saves");
+    os.dna_write("\u{fc}ber/\u{1f9ec}.txt", b"a name that others escape", 2).unwrap();
+    os.dna_write("kept.txt", b"its second version", 1).unwrap();
+    store(&mut os, &dir, "last.txt", b"only in the last save");
+    let state = dir.join(STATE_FILE_NAME);
+    let good = fs::read_to_string(&state).unwrap();
+    assert!(good.contains(".0,"), "no number says its type");
+    // As `jq -c` does it, in the order that the fields have, and with them sorted.
+    let compact = good.replacen("{\n  \"sha256\": ", "{\"sha256\":", 1).replacen("\",\n", "\",", 1);
+    assert_eq!(compact.lines().count(), 1);
+    let value: serde_json::Value = serde_json::from_str(&good).unwrap();
+    let sorted = value.to_string();
+    let ascii: String = compact.chars().map(|c| if c.is_ascii() { c.to_string() } else { c.encode_utf16(&mut [0; 2]).iter().map(|unit| format!("\\u{unit:04x}")).collect() }).collect();
+    let no_types = |text: &str| text.replace(".0,", ",").replace(".0}", "}");
+    let texts = [compact.clone(), sorted.clone(), serde_json::to_string_pretty(&value).unwrap(), ascii.clone(), format!("\u{feff}{ascii}\r\n"), no_types(&compact), no_types(&sorted)];
+    let opened = |text: &str| {
+        fs::write(&state, text).unwrap();
+        NucleOS::open(&dir, 10).unwrap()
+    };
+    for text in &texts {
+        let mut os = opened(text);
+        assert_eq!(os.recovery_notice(), None, "{text}");
+        assert_eq!(os.dna_read("last.txt").unwrap(), b"only in the last save");
+        assert_eq!(os.dna_read("\u{fc}ber/\u{1f9ec}.txt").unwrap(), b"a name that others escape");
+        // One base is another, or a name.
+        let strand = value["strands"].as_object().unwrap().values().next().unwrap()[0][4].as_str().unwrap().to_string();
+        let other = format!("{}{}", &strand[..strand.len() - 1], if strand.ends_with('A') { "C" } else { "A" });
+        for (from, to) in [(strand.as_str(), other.as_str()), ("last.txt", "lost.txt")] {
+            let changed = text.replace(from, to);
+            assert_ne!(changed, *text);
+            let os = opened(&changed);
+            assert!(os.state_is_damaged() && os.recovery_notice().unwrap().contains("checksum"), "{from}: {:?}", os.recovery_notice());
+        }
+    }
+    // The pool goes on from it, and what it replaces is no damaged file.
+    let mut os = opened(&texts[6]);
+    store(&mut os, &dir, "after.txt", b"after");
+    let mut os = NucleOS::open(&dir, 10).unwrap();
+    assert!(os.recovery_notice().is_none() && os.dna_read("last.txt").is_ok() && os.dna_read("after.txt").is_ok());
+    assert!(!dir.join("state.json.damaged").exists());
+    // And with no copy to go back to, or as that copy.
+    fs::write(nucle_durable::previous_path(&state), &sorted).unwrap();
+    fs::write(&state, "").unwrap();
+    assert_eq!(NucleOS::open(&dir, 10).unwrap().dna_read("last.txt").unwrap(), b"only in the last save");
+
+    // Its maps in an order that this release does not write, which only the text has.
+    let mut fields = value.clone();
+    fields.as_object_mut().unwrap().remove("sha256");
+    let older = String::from_utf8(nucle_durable::seal(&serde_json::to_string_pretty(&fields).unwrap())).unwrap();
+    let anew: serde_json::Value = serde_json::from_str(&older).unwrap();
+    for text in [older.clone(), anew.to_string(), older.replace("  ", "\t")] {
+        assert_eq!(opened(&text).recovery_notice(), None, "{text}");
+        assert!(opened(&text.replace("last.txt", "lost.txt")).state_is_damaged());
+    }
+    // The primer count and the key, too.
+    for name in ["primers.json", "key.json"] {
+        if name == "key.json" {
+            opened(&good).enable_encryption(&dir, "a passphrase").unwrap();
+        }
+        let open = || if name == "key.json" { NucleOS::open_encrypted(&dir, 10, "a passphrase") } else { NucleOS::open(&dir, 10) };
+        let value: serde_json::Value = serde_json::from_slice(&fs::read(dir.join(name)).unwrap()).unwrap();
+        if name == "primers.json" {
+            fs::write(&state, &good).unwrap();
+        }
+        fs::write(dir.join(name), value.to_string()).unwrap();
+        let os = open().unwrap();
+        assert!(!os.recovery_notice().unwrap_or_default().contains(name), "{name}: {:?}", os.recovery_notice());
+    }
     let _ = fs::remove_dir_all(&dir);
 }

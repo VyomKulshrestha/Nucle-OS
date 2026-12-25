@@ -22,7 +22,9 @@ A command that says a file is stored has flushed it to the disk. The state
 before the last save is kept as `state.json.previous`. If a crash or a bad disk
 leaves `state.json` missing or damaged, every command opens the previous
 state and warns, naming the changes that are lost, until one that changes the pool
-saves it; the damaged file is kept as `state.json.damaged` then. A file that was
+saves it; the damaged file is kept as `state.json.damaged` then, the next one as
+`state.json.damaged.2`, and so on. A state that `jq` or another program has written
+anew with nothing changed in it is not damaged. A file that was
 stored again since is there as it was before. `retrieve` gives those bytes and
 exits with 1, and so do `bootstrap export` and `scan`, also after the pool was
 changed, until the file is stored again or deleted. A file that is gone altogether
@@ -287,7 +289,7 @@ its strands first: one that cannot be read is written as far as it is there and 
 A deleted file's strands are in none of the pool's files afterwards: the state
 from before, which is kept as `state.json.previous` after any other command, is
 replaced by the new one too, so there is no way back. If a damaged state was kept
-as `state.json.damaged`, it stays, since it can be all that is left of other
+as `state.json.damaged`, or more than one with a number after that, it stays, since it can be all that is left of other
 files, and `delete` names it. So do `encrypt-pool` and `decrypt-pool`, which encrypt
 and decrypt it with the pool. The audit log keeps the name.
 
@@ -365,12 +367,14 @@ state, and keep the image before the last write as `<image>.previous`, which is
 opened with a warning if the image is missing or damaged. Which block the lost
 write was to is not known, so `block read` gives a block of that copy and exits
 with 1 (`may_be_old` in `--json`), and leaves the damaged image where it is. A write
-goes on from the copy, and keeps the damaged image as `<image>.damaged`. The blocks
+goes on from the copy, and keeps the damaged image as `<image>.damaged`, the next one as
+`<image>.damaged.2`, and so on. The blocks
 of a rewritable image that were not written since are still read with exit code 1
 then, until they are; what an array holds cannot be rewritten, and is not old.
 An image has at most 4,194,304 blocks and 10,000 copies of a strand. `block create` starts no
 image, without `--force`, where another file has a name the image would use:
-`<image>.previous`, `<image>.damaged` or one of them with `.tmp`. Processes writing to
+`<image>.previous`, `<image>.damaged` with a number or without, or one of them with
+`.tmp`. Processes writing to
 one image take turns. A write reads its block back and fails, leaving the block
 as it was, if it cannot. Releases up to v0.1.98 refuse an image once this one
 has written a block to it. A block they wrote is read with a warning that it

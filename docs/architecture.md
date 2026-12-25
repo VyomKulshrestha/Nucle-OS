@@ -2420,17 +2420,22 @@ after the PC went down 20 seconds after a store, with no earlier copy.
   flushed too. Windows has no such call; NTFS journals the rename.
 - **A checksum.** Pool state, pool keys and block-device images carry the
   SHA-256 of the rest of the document in a `sha256` field. Older releases
-  skip the field, and a file without one, written by them, still opens. An editor
-  or a transfer as text can change how the lines end, or add one: the checksum is
-  read all the same. If the text was changed otherwise, by indenting it for one,
-  the checksum cannot be compared, and the file counts as damaged.
+  skip the field, and a file without one, written by them, still opens. Another
+  program can write such a file anew and leave its values as they are: `jq`,
+  Python's `json`, an editor, a transfer as text. The text is made again as it was
+  saved, and only the checksum says whether it is that. If it is, the file opens
+  without a word, and otherwise it counts as damaged. For this the maps in a state
+  are written in the order of their keys, so that a program that sorts them, or
+  writes `3.0` as `3`, has not taken away what the checksum is of.
 - **The last good copy.** A save keeps the file it replaces as
   `<name>.previous`, and renews that copy only once the new file has the
   current one's name, so a save that fails has changed nothing. When the
   current file is missing or fails its checksum, the previous one is opened,
   with a warning on standard error that says what is wrong with the file and
   what went with it (see [Lost saves](#lost-saves)). The next save moves the
-  damaged file to `<name>.damaged` and leaves the good copy where it is. With
+  damaged file to `<name>.damaged` and leaves the good copy where it is. If one
+  is there, the next is `<name>.damaged.2`, and so on: each can be all that is left
+  of something, and none is replaced by another. With
   no good copy, a file that fails its checksum and still parses is opened with
   a warning: parity can mend the bases of a strand, and every file in a pool is
   checked against its hash when it is read. If nothing can be read, opening is

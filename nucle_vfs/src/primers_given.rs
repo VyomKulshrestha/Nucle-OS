@@ -32,8 +32,12 @@ fn read(pool_dir: &Path) -> Result<usize, String> {
         Err(e) => return Err(format!("'{}' cannot be read: {e}", path.display())),
     };
     let damaged = |why: String| format!("'{}' is damaged: {why}", path.display());
-    nucle_durable::check_seal(&bytes).map_err(damaged)?;
-    serde_json::from_slice::<Given>(&bytes).map(|given| given.given_out).map_err(|e| damaged(e.to_string()))
+    let saved = nucle_durable::as_saved(&bytes, |text| written(&serde_json::from_slice(text).ok()?).ok()).map_err(damaged)?;
+    serde_json::from_slice::<Given>(&saved).map(|given| given.given_out).map_err(|e| damaged(e.to_string()))
+}
+
+fn written(given: &Given) -> Result<Vec<u8>, String> {
+    serde_json::to_string_pretty(given).map(|json| nucle_durable::seal(&json)).map_err(|e| format!("failed to serialize the primer count: {e}"))
 }
 
 /// What is wrong with the file, if anything is.
@@ -52,6 +56,5 @@ pub(crate) fn raise(pool_dir: &Path, given_out: usize) -> Result<(), String> {
         return Ok(());
     }
     let path = pool_dir.join(FILE_NAME);
-    let json = serde_json::to_string_pretty(&Given { given_out }).map_err(|e| format!("failed to serialize the primer count: {e}"))?;
-    nucle_durable::write_atomic(&path, &nucle_durable::seal(&json)).map_err(|e| format!("failed to write '{}': {e}", path.display()))
+    nucle_durable::write_atomic(&path, &written(&Given { given_out })?).map_err(|e| format!("failed to write '{}': {e}", path.display()))
 }

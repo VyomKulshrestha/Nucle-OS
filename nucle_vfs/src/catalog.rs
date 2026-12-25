@@ -22,18 +22,28 @@ pub struct Catalog {
     /// `list()`/`list_prefixed()` (and everything built on them --
     /// `dna_list`, `dna_stat`) only ever see one entry per filename, not
     /// one per historical write.
+    #[serde(serialize_with = "in_order")]
     files: HashMap<String, DnaFile>,
     /// Map from filename to file_id (for lookup by name).
+    #[serde(serialize_with = "in_order")]
     name_index: HashMap<String, String>,
     /// Map from primer_id to file_id.
+    #[serde(serialize_with = "in_order")]
     primer_index: HashMap<String, String>,
     /// Map from filename to its superseded versions, oldest first (the
     /// current version is never in here -- it's in `files`/`name_index`).
     /// Rewriting an existing filename moves what *was* current into this
     /// list rather than deleting it; nothing here ever loses pool strands
     /// until an explicit `remove`/`remove_by_name` (a real `dna_delete`).
-    #[serde(default)]
+    #[serde(default, serialize_with = "in_order")]
     version_history: HashMap<String, Vec<DnaFile>>,
+}
+
+/// Writes a map in the order of its keys, so that one catalog is always one text: a
+/// state that another program has written anew in another order can be held to its
+/// checksum then.
+fn in_order<T: Serialize, S: serde::Serializer>(map: &HashMap<String, T>, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_map(map.iter().collect::<std::collections::BTreeMap<_, _>>())
 }
 
 impl Catalog {

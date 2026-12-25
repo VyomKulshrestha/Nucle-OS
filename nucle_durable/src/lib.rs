@@ -12,15 +12,19 @@
 //! - [`save`] does the same and keeps the file it replaces as
 //!   `<name>.previous`.
 //! - [`seal`] puts a SHA-256 of a JSON document into it, and [`check_seal`]
-//!   compares, however the lines end by now. A document without one, from before
-//!   there were seals, passes.
+//!   compares. [`as_saved`] does so for a document that another program has written
+//!   anew. One without a seal, from before there were seals, passes.
 //! - [`load`] reads a saved file, or the previous copy when the current one
 //!   is missing or damaged, or a damaged one that can still be read when
 //!   there is nothing better, saying which and why.
 //! - [`locked`] runs a function while holding a lock file, so that a
 //!   read-change-write by one process is not interleaved with another's.
 
+mod layout;
+
+use layout::Layout;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -37,16 +41,70 @@ pub fn previous_path(path: &Path) -> PathBuf {
     beside(path, ".previous")
 }
 
-/// Where [`save`] moves a current file that turned out to be damaged.
-pub fn damaged_path(path: &Path) -> PathBuf {
-    beside(path, ".damaged")
+/// The damaged files that saves have kept of `path`, by age: `<name>.damaged`,
+/// `<name>.damaged.2` and so on. Each can be all that is left of something.
+pub fn damaged_paths(path: &Path) -> Vec<PathBuf> {
+    numbered(path, "")
 }
 
-/// What else [`save`] can leave beside a file: a damaged one that was moved,
-/// and what an interrupted save had written.
-pub fn leftovers(path: &Path) -> [PathBuf; 4] {
-    let (previous, damaged) = (previous_path(path), damaged_path(path));
-    [beside(path, ".tmp"), beside(&previous, ".tmp"), beside(&damaged, ".tmp"), damaged]
+/// Where [`save`] moves the current file if that is damaged: beside those that are
+/// kept already, unless one of them is the same.
+pub fn next_damaged_path(path: &Path) -> PathBuf {
+    let kept = damaged_paths(path);
+    let is_the_same = |other: &&PathBuf| {
+        let size = |path: &Path| fs::metadata(path).map(|file| file.len()).ok();
+        size(path).is_some() && size(path) == size(other) && fs::read(path).ok() == fs::read(other).ok()
+    };
+    kept.iter().find(is_the_same).cloned().unwrap_or_else(|| free_damaged_path(path))
+}
+
+fn free_damaged_path(path: &Path) -> PathBuf {
+    let taken = damaged_paths(path).into_iter().chain(numbered(path, ".tmp"));
+    match taken.filter_map(|path| number(&path)).max() {
+        None => beside(path, ".damaged"),
+        Some(last) => beside(path, &format!(".damaged.{}", last.saturating_add(1))),
+    }
+}
+
+/// The number in `<name>.damaged.<number>`, with `.tmp` after it or not.
+fn number(path: &Path) -> Option<u64> {
+    let name = path.file_name()?.to_str()?;
+    let name = name.strip_suffix(".tmp").unwrap_or(name);
+    if name.ends_with(".damaged") { Some(1) } else { name.rsplit_once(".damaged.")?.1.parse().ok() }
+}
+
+/// The files that are called `<name>.damaged<end>` or `<name>.damaged.<number><end>`.
+fn numbered(path: &Path, end: &str) -> Vec<PathBuf> {
+    let first = beside(path, ".damaged");
+    let directory = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let start = first.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_string();
+    let is_one = |name: &str| {
+        let middle = name.strip_prefix(&start).and_then(|rest| rest.strip_suffix(end));
+        middle.is_some_and(|middle| middle.is_empty() || middle.strip_prefix('.').is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())))
+    };
+    let names = fs::read_dir(directory).into_iter().flatten().flatten().filter_map(|entry| entry.file_name().into_string().ok());
+    let mut found: Vec<PathBuf> = names.filter(|name| is_one(name)).map(|name| path.with_file_name(name)).collect();
+    found.sort_by_key(|path| number(path));
+    found
+}
+
+/// What an interrupted [`save`] can have written and not finished.
+pub fn unfinished(path: &Path) -> [PathBuf; 2] {
+    [beside(path, ".tmp"), beside(&previous_path(path), ".tmp")]
+}
+
+/// Gives a damaged file its name that an interrupted [`save`] had set aside.
+pub fn finish_damaged(path: &Path) -> io::Result<()> {
+    numbered(path, ".tmp").into_iter().try_for_each(|aside| {
+        let named = aside.with_extension("");
+        fs::rename(&aside, if named.exists() { free_damaged_path(path) } else { named })
+    })
+}
+
+/// What else [`save`] can leave beside a file.
+pub fn leftovers(path: &Path) -> Vec<PathBuf> {
+    let there = unfinished(path).into_iter().filter(|path| path.exists());
+    there.chain(numbered(path, ".tmp")).chain(damaged_paths(path)).collect()
 }
 
 /// Flushes the directory `path` is in, so a rename in it is on the disk too.
@@ -153,7 +211,7 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
 pub enum Current {
     /// It was read and is whole: it becomes the previous copy.
     Good,
-    /// It is damaged: it is moved to `<name>.damaged`, and the previous copy
+    /// It is damaged: it is moved to [`next_damaged_path`], and the previous copy
     /// stays the last good one.
     Damaged,
 }
@@ -165,7 +223,7 @@ pub enum Current {
 pub fn save(path: &Path, bytes: &[u8], current: Current) -> io::Result<()> {
     let kept = match current {
         Current::Good => previous_path(path),
-        Current::Damaged => damaged_path(path),
+        Current::Damaged => next_damaged_path(path),
     };
     let aside = beside(&kept, ".tmp");
     let tmp = write_beside(path, bytes)?;
@@ -243,20 +301,9 @@ pub fn seal_with(size: usize, write: impl FnOnce(&mut dyn io::Write) -> io::Resu
 /// Where what is sealed starts in a sealed document.
 const SEALED_FROM: usize = SEAL_START.len() + 64 + SEAL_END.len();
 
-/// `text` after a line end, whichever kind of it.
-fn after_line_end(text: &[u8]) -> Option<&[u8]> {
-    text.strip_prefix(b"\n").or_else(|| text.strip_prefix(b"\r\n"))
-}
-
-/// What comes after `SEAL_START`. An editor or a transfer as text can have changed
-/// how the lines end, which means nothing in JSON.
-fn after_seal_start(bytes: &[u8]) -> Option<&[u8]> {
-    after_line_end(bytes.strip_prefix(b"{")?)?.strip_prefix(&SEAL_START.as_bytes()[2..])
-}
-
-/// Whether a document has a seal, whatever it says. [`load`] has checked it.
+/// Whether a document has a seal, whatever it says, where [`seal`] puts it.
 pub fn is_sealed(bytes: &[u8]) -> bool {
-    after_seal_start(bytes).is_some()
+    bytes.starts_with(SEAL_START.as_bytes())
 }
 
 /// Tells one state of a file from another, whoever wrote it.
@@ -270,37 +317,50 @@ fn hash(parts: &[&[u8]]) -> String {
     hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Whether a document [`seal`] made is still what it was. One without a seal
-/// passes: there is nothing to hold it to.
+/// Whether a document [`seal`] made is still what it was, as far as its text can
+/// tell (see [`as_saved`]). One without a seal passes: there is nothing to hold it to.
 pub fn check_seal(bytes: &[u8]) -> Result<(), String> {
+    as_saved(bytes, |_| None).map(drop)
+}
+
+/// The bytes of a document as [`seal`] made them, or why they are not to be had.
+/// One without a seal, from before there were seals, is given as it is.
+///
+/// Another program can have written the document anew, with other line ends, other
+/// blanks, or characters and numbers in another way. The values are what they were,
+/// and the seal is of the text. So the text is made again as it was, first with the
+/// fields in the order they have, then by `rewrite`, which reads a document without
+/// its seal and gives it as it is saved now, sealed. Only the seal says whether that
+/// is what was saved.
+pub fn as_saved(bytes: &[u8], rewrite: impl Fn(&[u8]) -> Option<Vec<u8>>) -> Result<Cow<'_, [u8]>, String> {
     if bytes.is_empty() {
         return Err("it is empty".into());
     }
     if bytes.iter().all(|&b| b == 0) {
         return Err(format!("it is {} zero bytes", bytes.len()));
     }
-    let Some(rest) = after_seal_start(bytes) else {
-        // Only a document from before there were seals has none.
-        let fields = serde_json::from_slice::<std::collections::HashMap<String, serde::de::IgnoredAny>>(bytes);
-        return if fields.is_ok_and(|fields| fields.contains_key("sha256")) {
-            Err("it has a checksum, and something else has written it anew since, so that cannot be checked".into())
-        } else {
-            Ok(())
-        };
-    };
-    let fields = rest.get(64..).and_then(|rest| after_line_end(rest.strip_prefix(b"\",")?));
-    let is_what_was_sealed = |fields: &[u8]| hash(&[b"{\n", fields]).as_bytes() == &rest[..64];
-    match fields {
-        Some(fields) if is_what_was_sealed(fields) || is_what_was_sealed(&with_our_line_ends(fields)) => Ok(()),
-        _ => Err("its contents do not match its checksum".into()),
+    // Some editors put a mark before the text.
+    let text = bytes.strip_prefix(b"\xef\xbb\xbf").filter(|text| text.starts_with(b"{")).unwrap_or(bytes);
+    let is_of = |fields: &[u8], sum: &[u8]| hash(&[b"{\n", fields]).as_bytes() == sum;
+    if let Some((sum, rest)) = text.strip_prefix(SEAL_START.as_bytes()).and_then(|rest| rest.split_at_checked(64)) {
+        if rest.strip_prefix(SEAL_END.as_bytes()).is_some_and(|fields| is_of(fields, sum)) {
+            return Ok(Cow::Borrowed(text));
+        }
     }
-}
-
-/// `text` with its lines ending as [`seal`] has them, and none after the last.
-fn with_our_line_ends(text: &[u8]) -> Vec<u8> {
-    let end = text.iter().rposition(|byte| !b"\r\n".contains(byte)).map_or(0, |last| last + 1);
-    let is_kept = |at: &usize| text[*at] != b'\r' || text.get(at + 1) != Some(&b'\n');
-    (0..end).filter(is_kept).map(|at| text[at]).collect()
+    let changed = || "its contents do not match its checksum".to_string();
+    let Some(sum) = layout::sum_in(text) else {
+        return if is_sealed(text) { Err(changed()) } else { Ok(Cow::Borrowed(text)) };
+    };
+    for layout in [Layout::Compact, Layout::Pretty] {
+        let made = layout::written_as(text, layout).ok_or_else(changed)?;
+        let fields = made.strip_prefix(b"{\n").unwrap_or(&made[1..]);
+        if is_of(fields, sum.as_bytes()) {
+            return Ok(Cow::Owned([SEAL_START.as_bytes(), sum.as_bytes(), SEAL_END.as_bytes(), fields].concat()));
+        }
+    }
+    let values = layout::written_as(text, Layout::WholeNumbers).ok_or_else(changed)?;
+    let saved_now = rewrite(&values).filter(|made| layout::sum_in(made).as_ref() == Some(&sum));
+    saved_now.map(Cow::Owned).ok_or_else(changed)
 }
 
 /// Why a file could not be used.
@@ -371,6 +431,11 @@ impl<T> Loaded<T> {
     }
 }
 
+/// [`load_rewritten`] for a document that can only be made again from its text.
+pub fn load<T>(path: &Path, parse: impl Fn(&[u8]) -> Result<T, Unusable>) -> Result<Option<Loaded<T>>, String> {
+    load_rewritten(path, |_| None, parse)
+}
+
 /// Reads `path` with `parse`, or the previous copy when the current one is
 /// missing, fails its checksum or, having none, does not parse. `None` when
 /// there is neither. A file that fails its checksum and still parses is better
@@ -378,7 +443,10 @@ impl<T> Loaded<T> {
 /// reading a file that is there, such as a missing permission, a file from a
 /// later release, and one that matches its checksum and does not parse are
 /// errors and not a reason to use older data.
-pub fn load<T>(path: &Path, parse: impl Fn(&[u8]) -> Result<T, Unusable>) -> Result<Option<Loaded<T>>, String> {
+///
+/// A file that another program has written anew is read as it was saved, if that can
+/// be told ([`as_saved`], which `rewrite` is for).
+pub fn load_rewritten<T>(path: &Path, rewrite: impl Fn(&[u8]) -> Option<Vec<u8>>, parse: impl Fn(&[u8]) -> Result<T, Unusable>) -> Result<Option<Loaded<T>>, String> {
     let read = |path: &Path| -> Result<Option<Vec<u8>>, String> {
         match fs::read(path) {
             Ok(bytes) => Ok(Some(bytes)),
@@ -386,9 +454,11 @@ pub fn load<T>(path: &Path, parse: impl Fn(&[u8]) -> Result<T, Unusable>) -> Res
             Err(e) => Err(format!("failed to read '{}': {e}", path.display())),
         }
     };
-    let whole = |bytes: &[u8]| {
-        check_seal(bytes).map_err(Unusable::Damaged)?;
-        parse(bytes).map_err(|why| if is_sealed(bytes) { why.in_a_whole_file() } else { why })
+    let whole = |bytes: &[u8]| match as_saved(bytes, &rewrite) {
+        Ok(saved) => parse(&saved).map_err(|why| if is_sealed(&saved) { why.in_a_whole_file() } else { why }),
+        // What a later release saved can only be made again from its text.
+        Err(_) if !is_sealed(bytes) && matches!(parse(bytes), Err(Unusable::Foreign(_))) => parse(bytes),
+        Err(why) => Err(Unusable::Damaged(why)),
     };
     let previous = previous_path(path);
     let foreign = |why: String| {
@@ -518,23 +588,75 @@ mod tests {
         for sealed in [seal(ONE), compact] {
             for (end, last) in [("\n", ""), ("\r\n", ""), ("\n", "\n"), ("\r\n", "\r\n")] {
                 let text = [with(&sealed, end), last.as_bytes().to_vec()].concat();
-                assert!(is_sealed(&text) && check_seal(&text).is_ok(), "{:?}", String::from_utf8_lossy(&text));
+                assert!(check_seal(&text).is_ok(), "{:?}", String::from_utf8_lossy(&text));
                 let digit = text.iter().rposition(u8::is_ascii_digit).unwrap();
                 let mut damaged = text.clone();
                 damaged[digit] ^= 1;
-                assert!(is_sealed(&damaged) && check_seal(&damaged).is_err(), "{:?}", String::from_utf8_lossy(&damaged));
+                assert!(check_seal(&damaged).is_err(), "{:?}", String::from_utf8_lossy(&damaged));
             }
-            // Written anew by something else, so nothing says that it is what was
-            // saved. It does not pass for a document from before there were seals.
+            // Written anew by another program it is made again as it was, and held
+            // to its seal.
             let value: serde_json::Value = serde_json::from_slice(&sealed).unwrap();
             let n = value["n"].clone();
-            for text in [value.to_string(), serde_json::to_string_pretty(&value).unwrap().replace("  ", "\t"), format!("{{\"n\":{n},\"sha256\":{}}}", value["sha256"])] {
-                assert!(check_seal(text.as_bytes()).unwrap_err().contains("checksum"), "{text}");
+            for text in [value.to_string(), serde_json::to_string_pretty(&value).unwrap().replace("  ", "\t"), format!("\u{feff}{{ \"n\" : {n}, \"sha256\":{} }}\n", value["sha256"])] {
+                assert_eq!(as_saved(text.as_bytes(), |_| None).unwrap(), &sealed[..], "{text}");
+                let changed = text.replace('1', "3");
+                assert!(check_seal(changed.as_bytes()).unwrap_err().contains("checksum"), "{changed}");
             }
+        }
+        // Its fields in another order, and a number that says its type no more: only
+        // who knows what it holds can write it as it was.
+        let sealed = seal("{\n  \"b\": 2.0,\n  \"a\": 1\n}");
+        let text = String::from_utf8(sealed.clone()).unwrap();
+        let sum = &text[SEAL_START.len()..][..64];
+        let rewrite = |text: &[u8]| {
+            let fields: std::collections::BTreeMap<String, u32> = serde_json::from_slice(text).ok()?;
+            Some(seal(&format!("{{\n  \"b\": {:?},\n  \"a\": {}\n}}", f64::from(*fields.get("b")?), fields.get("a")?)))
+        };
+        for (text, is_it) in [(format!("{{\"a\":1.0,\"b\":2,\"sha256\":\"{sum}\"}}"), true), (format!("{{\"a\":1,\"b\":3,\"sha256\":\"{sum}\"}}"), false)] {
+            assert!(check_seal(text.as_bytes()).is_err(), "{text}");
+            let saved = as_saved(text.as_bytes(), rewrite);
+            assert_eq!(saved.is_ok_and(|saved| saved == sealed), is_it, "{text}");
         }
         for old in ["{\r\n  \"n\": 1\r\n}", "{\"n\":{\"sha256\":\"0\"}}", "[\"sha256\"]", "\"sha256\""] {
             assert!(!is_sealed(old.as_bytes()) && check_seal(old.as_bytes()).is_ok(), "{old}");
         }
+    }
+
+    /// A second damaged file took the name of the first, which could be all that was
+    /// left of something.
+    #[test]
+    fn a_damaged_file_never_takes_the_name_of_another() {
+        let path = scratch("numbered").join("state.json");
+        let read = |path: &Path| fs::read(path).unwrap();
+        let mut kept: Vec<Vec<u8>> = Vec::new();
+        for i in 0..12u8 {
+            fs::write(&path, [i; 5]).unwrap();
+            let next = next_damaged_path(&path);
+            save(&path, &seal(ONE), Current::Damaged).unwrap();
+            kept.push(vec![i; 5]);
+            assert_eq!(damaged_paths(&path).iter().map(|path| read(path)).collect::<Vec<_>>(), kept);
+            assert_eq!(damaged_paths(&path).last(), Some(&next));
+        }
+        assert!(damaged_paths(&path)[0].ends_with("state.json.damaged") && damaged_paths(&path)[11].ends_with("state.json.damaged.12"));
+        // The same once more is not kept twice, and no gap is filled.
+        fs::write(&path, [4; 5]).unwrap();
+        assert!(next_damaged_path(&path).ends_with("state.json.damaged.5"));
+        save(&path, &seal(ONE), Current::Damaged).unwrap();
+        assert_eq!(damaged_paths(&path).len(), 12);
+        fs::remove_file(&damaged_paths(&path)[0]).unwrap();
+        fs::write(&path, [50; 5]).unwrap();
+        assert!(next_damaged_path(&path).ends_with("state.json.damaged.13"));
+        // One that a save was cut off with counts, and gets its name.
+        fs::write(path.with_file_name("state.json.damaged.13.tmp"), "cut off").unwrap();
+        fs::write(path.with_file_name("state.json.damaged.2.tmp"), "another").unwrap();
+        for other in ["state.json.damaged.x", "state.json.damaged.-1", "state.json.damagedx", "other.json.damaged"] {
+            fs::write(path.with_file_name(other), "not ours").unwrap();
+        }
+        assert!(next_damaged_path(&path).ends_with("state.json.damaged.14") && leftovers(&path).len() == 13);
+        finish_damaged(&path).unwrap();
+        assert_eq!((read(&path.with_file_name("state.json.damaged.13")), read(&path.with_file_name("state.json.damaged.14"))), (b"cut off".to_vec(), b"another".to_vec()));
+        assert!(leftovers(&path) == damaged_paths(&path) && damaged_paths(&path).len() == 13);
     }
 
     /// Every state a crash can leave the pair of files in.
@@ -625,7 +747,7 @@ mod tests {
         fs::write(&path, [0; 50]).unwrap();
         save(&path, &seal(TWO), Current::Damaged).unwrap();
         assert_eq!(fs::read(previous_path(&path)).unwrap(), seal(ONE));
-        assert_eq!(fs::read(damaged_path(&path)).unwrap(), [0; 50]);
+        assert_eq!(fs::read(&damaged_paths(&path)[0]).unwrap(), [0; 50]);
         assert_eq!(fs::read(&path).unwrap(), seal(TWO));
     }
 

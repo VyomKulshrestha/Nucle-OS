@@ -1766,10 +1766,9 @@ fn cmd_encrypt_pool(pool: &PoolAt, finish: bool, json: bool) {
     }
 }
 
-/// Says that a damaged state of the pool is still there, and in which form.
+/// Says which damaged states of the pool are still there, and in which form.
 fn note_damaged_state(pool_dir: &std::path::Path, form: &str) {
-    let kept = nucle_durable::damaged_path(&pool_dir.join(nucle_vfs::syscall::STATE_FILE_NAME));
-    if kept.exists() {
+    for kept in nucle_durable::damaged_paths(&pool_dir.join(nucle_vfs::syscall::STATE_FILE_NAME)) {
         eprintln!("Note: '{}', a damaged state of the pool, is kept, since it can be all that is left of a file. {form}. Remove it if you do not need it.", kept.display());
     }
 }
