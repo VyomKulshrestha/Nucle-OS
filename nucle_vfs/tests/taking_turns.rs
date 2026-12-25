@@ -156,3 +156,84 @@ fn a_second_read_has_nothing_to_record() {
     assert!(os.take_reads().is_empty());
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A copy of a pool's directory, but for its lock.
+fn copy(from: &Path, name: &str) -> PathBuf {
+    let to = pool(name, &[]);
+    fs::create_dir_all(&to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let path = entry.unwrap().path();
+        if path.file_name().unwrap() != ".lock" {
+            fs::copy(&path, to.join(path.file_name().unwrap())).unwrap();
+        }
+    }
+    to
+}
+
+/// An instance knew a pool by how often it was saved. Opened from one pool and
+/// saved into another that was saved as often, it replaced that.
+#[test]
+fn an_instance_is_saved_in_the_pool_it_was_opened_from_only() {
+    for key in [None, Some("a key")] {
+        let open = |dir: &Path| match key {
+            Some(key) => NucleOS::open_encrypted(dir, 10, key).unwrap(),
+            None => NucleOS::open(dir, 10).unwrap(),
+        };
+        let encrypt = |dir: &Path| key.map(|key| NucleOS::open(dir, 10).unwrap().enable_encryption(dir, key).unwrap());
+        let name = |name: &str| format!("{name}_{}", key.is_some());
+        let (a, b) = (pool(&name("own"), &["a.txt"]), pool(&name("other"), &["b.txt"]));
+        encrypt(&a);
+        encrypt(&b);
+        let files = |dir: &Path| open(dir).dna_list("").into_iter().map(|file| file.filename).collect::<Vec<_>>();
+
+        let mut os = open(&a);
+        os.dna_write("new.txt", b"new", 0).unwrap();
+        let theirs = fs::read(b.join("state.json")).unwrap();
+        let refused = os.persist(&b).unwrap_err();
+        assert!(refused.contains("was opened from") && refused.contains(&name("own")), "{refused}");
+        assert!(fs::read(b.join("state.json")).unwrap() == theirs);
+        // Nor where there is no pool, or a copy of its own: the log and the key
+        // stay where it was opened.
+        let nowhere = pool(&name("nowhere"), &[]);
+        assert!(os.persist(&nowhere).is_err() && !nowhere.exists());
+        assert!(os.persist(&copy(&a, &name("copy"))).is_err());
+        // It can be saved where it belongs, by any path that leads there.
+        os.persist(&a.join("..").join(a.file_name().unwrap())).unwrap();
+        assert_eq!(files(&a), ["a.txt", "new.txt"]);
+        os.dna_write("again.txt", b"again", 0).unwrap();
+        os.persist(&a).unwrap();
+
+        // Another pool that was saved as often has taken the place of its own.
+        let mut os = open(&a);
+        let other = pool(&name("as_often"), &["x.txt", "y.txt", "z.txt"]);
+        if key.is_none() {
+            for file in ["state.json", "state.json.previous"] {
+                fs::copy(other.join(file), a.join(file)).unwrap();
+            }
+            os.dna_write("late.txt", b"late", 0).unwrap();
+            let refused = os.persist(&a).unwrap_err();
+            assert!(refused.contains("another"), "{refused}");
+            assert_eq!(files(&a), ["x.txt", "y.txt", "z.txt"]);
+        }
+        for dir in [a, b, other] {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// One that was never in a directory gets the first it is saved in, and does not
+/// take the place of a pool.
+#[test]
+fn a_new_instance_belongs_where_it_is_saved_first() {
+    let (first, second, there) = (pool("first", &[]), pool("second", &[]), pool("there", &["a.txt"]));
+    let mut os = NucleOS::new(10);
+    os.dna_write("n.txt", b"n", 0).unwrap();
+    assert!(os.persist(&there).is_err());
+    os.persist(&first).unwrap();
+    os.persist(&first).unwrap();
+    assert!(os.persist(&second).unwrap_err().contains("was opened from") && !second.exists());
+    assert_eq!(NucleOS::open(&there, 10).unwrap().dna_list("").len(), 1);
+    for dir in [first, there] {
+        let _ = fs::remove_dir_all(dir);
+    }
+}

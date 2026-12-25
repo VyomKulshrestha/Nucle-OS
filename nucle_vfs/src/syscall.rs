@@ -301,22 +301,31 @@ pub const MOST_PRIMER_PAIRS: usize = 1 << 16;
 fn read_persisted_state(
     pool_dir: &std::path::Path,
     dek: Option<&crate::crypto::Dek>,
-) -> Result<Option<nucle_durable::Loaded<PersistedState>>, String> {
+) -> Result<Option<nucle_durable::Loaded<(PersistedState, String)>>, String> {
     read_state_with(pool_dir, dek, crate::state::read)
 }
 
-/// [`read_persisted_state`], with another reader of its contents.
+/// Tells one saved state from every other, by its checksum or its nonce, or all of
+/// it if it has neither.
+fn identity(state: &[u8]) -> String {
+    let start = nucle_durable::is_sealed(state) || !state.starts_with(b"{");
+    nucle_durable::fingerprint(if start { &state[..state.len().min(128)] } else { state })
+}
+
+/// [`read_persisted_state`], with another reader of its contents. Gives the
+/// file's [`identity`] too.
 fn read_state_with<T>(
     pool_dir: &std::path::Path,
     dek: Option<&crate::crypto::Dek>,
     read: impl Fn(&[u8]) -> Result<T, nucle_durable::Unusable>,
-) -> Result<Option<nucle_durable::Loaded<T>>, String> {
+) -> Result<Option<nucle_durable::Loaded<(T, String)>>, String> {
+    let read = |raw: &[u8], contents: &[u8]| Ok((read(contents)?, identity(raw)));
     nucle_durable::load(&pool_dir.join(STATE_FILE_NAME), |raw| {
-        let Some(dek) = dek else { return read(raw) };
+        let Some(dek) = dek else { return read(raw, raw) };
         match crate::crypto::decrypt_bytes(dek, raw) {
             // What decrypts is what was encrypted.
-            Ok(opened) => read(&opened).map_err(nucle_durable::Unusable::in_a_whole_file),
-            Err(_) if crate::crypto::is_allowed_plain(pool_dir, dek, raw) => read(raw),
+            Ok(opened) => read(raw, &opened).map_err(nucle_durable::Unusable::in_a_whole_file),
+            Err(_) if crate::crypto::is_allowed_plain(pool_dir, dek, raw) => read(raw, raw),
             Err(_) if crate::crypto::is_plain_state(raw) => Err(nucle_durable::Unusable::Foreign(NOT_THE_POOLS.to_string())),
             Err(_) => Err("it does not decrypt with the pool's key".to_string().into()),
         }
@@ -336,7 +345,7 @@ pub(crate) fn ids_on_disk(pool_dir: &std::path::Path, passphrase: Option<&str>) 
         Some(passphrase) if crate::crypto::is_encrypted(pool_dir) => Some(crate::crypto::unlock_key_file(pool_dir, passphrase)?),
         _ => None,
     };
-    Ok(read_persisted_state(pool_dir, dek.as_ref())?.map(|loaded| loaded.value.catalog.ids()).unwrap_or_default())
+    Ok(read_persisted_state(pool_dir, dek.as_ref())?.map(|loaded| loaded.value.0.catalog.ids()).unwrap_or_default())
 }
 
 /// The message for a pool whose state file was not simply opened. For one
@@ -501,6 +510,10 @@ pub struct NucleOS {
     /// aren't real user activity worth an audit trail anyway. Set by
     /// `open()`.
     audit: Option<crate::audit::Trail>,
+    /// The directory it is kept in, and which state there it was opened from or
+    /// last saved as. How often a pool was saved does not tell it from another.
+    kept_in: Option<std::path::PathBuf>,
+    state_identity: Option<String>,
     /// See [`Self::recovery_notice`].
     recovery_notice: Option<String>,
     /// See [`Self::may_be_older`].
@@ -547,6 +560,8 @@ impl NucleOS {
             loaded_version: 0,
             max_nucleotides: None,
             audit: None,
+            kept_in: None,
+            state_identity: None,
             recovery_notice: None,
             older: Older::These(Vec::new()),
             state_is_damaged: false,
@@ -703,6 +718,14 @@ impl NucleOS {
         Ok(os)
     }
 
+    /// An error for any directory but the one this instance is kept in. Its log and
+    /// its key are there, and what is in another is another pool.
+    fn belongs_in(&self, pool_dir: &std::path::Path) -> Result<(), String> {
+        let Some(kept_in) = &self.kept_in else { return Ok(()) };
+        let is_same = std::path::absolute(pool_dir).is_ok_and(|dir| dir == *kept_in) || pool_dir.canonicalize().is_ok_and(|dir| kept_in.canonicalize().is_ok_and(|kept_in| dir == kept_in));
+        is_same.then_some(()).ok_or_else(|| format!("this pool was opened from '{}', and cannot be saved in '{}'", kept_in.display(), pool_dir.display()))
+    }
+
     /// Whether something newer was stored under this name than what the pool has,
     /// or can have been: its state was damaged, now or before, and an older copy of
     /// it was opened. True also for a file that the pool has nothing of for that
@@ -750,19 +773,20 @@ impl NucleOS {
             let mut os = Self::new(max_files);
             os.primers_used = crate::primers_given::count(pool_dir, &crate::audit::read_events(pool_dir).unwrap_or_default());
             os.audit = Some(crate::audit::Trail::new(pool_dir));
+            os.kept_in = std::path::absolute(pool_dir).ok();
             os.dek = dek;
             os.lock_held = lock_held;
             return Ok(os);
         };
-        let wrong_numbers = match &loaded.value.wrong_numbers {
+        let (mut persisted, state_identity) = loaded.value;
+        let wrong_numbers = match &persisted.wrong_numbers {
             wrong if wrong.is_empty() => None,
             wrong => Some(format!("the pool's state has numbers that cannot be right: {}. The files concerned may not be readable; the others are not affected", wrong.join(", "))),
         };
         let events = crate::audit::read_events(pool_dir).unwrap_or_default();
-        let recovered = loaded.problem.as_ref().map(|problem| recovery_message(&events, problem, &loaded.value));
+        let recovered = loaded.problem.as_ref().map(|problem| recovery_message(&events, problem, &persisted));
         let state_is_damaged = recovered.is_some();
         let (recovered, mut older) = recovered.map_or((None, Older::These(Vec::new())), |(message, older)| (Some(message), older));
-        let mut persisted = loaded.value;
         // What an older copy lacked that was opened before, and that the pool
         // has gone on from.
         let ids: std::collections::HashSet<String> = persisted.catalog.ids().into_values().flatten().collect();
@@ -822,6 +846,8 @@ impl NucleOS {
             loaded_version: persisted.version,
             max_nucleotides: persisted.max_nucleotides,
             audit: Some(crate::audit::Trail::new(pool_dir)),
+            kept_in: std::path::absolute(pool_dir).ok(),
+            state_identity: Some(state_identity),
             recovery_notice,
             older,
             state_is_damaged,
@@ -1006,12 +1032,15 @@ impl NucleOS {
     /// with `write_dek: None`. The key file names the plain state that is
     /// there in between, so that it can be opened if a run was cut off.
     fn persist_inner(&mut self, pool_dir: &std::path::Path, write_dek: Option<&crate::crypto::Dek>, previous: Previous) -> Result<(), String> {
-        let saved = std::fs::create_dir_all(pool_dir)
-            .map_err(|e| format!("failed to create pool directory '{}': {}", pool_dir.display(), e))
+        let saved = self
+            .belongs_in(pool_dir)
+            .and_then(|()| std::fs::create_dir_all(pool_dir).map_err(|e| format!("failed to create pool directory '{}': {}", pool_dir.display(), e)))
             .and_then(|()| under_lock(pool_dir, self.lock_held, || self.save_state(pool_dir, write_dek, previous)));
         match &saved {
-            Ok((version, _)) => {
+            Ok((version, identity, _)) => {
                 self.loaded_version = *version;
+                self.state_identity = Some(identity.clone());
+                self.kept_in = self.kept_in.take().or_else(|| std::path::absolute(pool_dir).ok());
                 self.state_is_damaged = false;
                 self.dek = write_dek.copied();
                 self.reads.clear();
@@ -1021,7 +1050,7 @@ impl NucleOS {
             }
             Err(e) => self.audit.iter_mut().for_each(|trail| trail.not_saved(e)),
         }
-        let (_, beside) = saved?;
+        let (.., beside) = saved?;
         match (previous, beside) {
             // Whoever encrypts a pool counts on it.
             (Previous::Rewrite, Err(e)) => Err(format!("the pool was saved, but {e}")),
@@ -1034,18 +1063,22 @@ impl NucleOS {
     /// checks that nobody else saved in the meantime, and writes. Returns
     /// the version written, and whether the copies beside it are in the same
     /// form, plain or encrypted.
-    fn save_state(&self, pool_dir: &std::path::Path, write_dek: Option<&crate::crypto::Dek>, previous: Previous) -> Result<(u64, Result<(), String>), String> {
+    fn save_state(&self, pool_dir: &std::path::Path, write_dek: Option<&crate::crypto::Dek>, previous: Previous) -> Result<(u64, String, Result<(), String>), String> {
         let existing = read_state_with(pool_dir, self.dek.as_ref(), crate::state::read_version)?;
         let mut current = nucle_durable::Current::Good;
         let mut new_version = self.loaded_version.saturating_add(1);
         match &existing {
             Some(existing) => {
-                if existing.value != self.loaded_version {
+                let (version, identity) = &existing.value;
+                if *version != self.loaded_version {
                     return Err(format!(
                         "pool at '{}' was changed by another process since this one opened it \
                          (on-disk version {}, expected {}) -- retry the command",
-                        pool_dir.display(), existing.value, self.loaded_version
+                        pool_dir.display(), version, self.loaded_version
                     ));
+                }
+                if Some(identity) != self.state_identity.as_ref() {
+                    return Err(format!("the pool at '{}' is another one than was opened, though it was saved as often -- retry the command", pool_dir.display()));
                 }
                 current = existing.current();
                 if existing.problem.is_some() {
@@ -1105,7 +1138,7 @@ impl NucleOS {
         if let (Some(dek), Ok(())) = (write_dek, &beside) {
             let _ = crate::crypto::allow_plain(pool_dir, dek, &[]);
         }
-        Ok((new_version, beside))
+        Ok((new_version, identity(&bytes), beside))
     }
 
     // -----------------------------------------------------------------------
