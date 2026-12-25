@@ -1405,10 +1405,9 @@ fn rebuild_numbered(
     let size = entry.size as usize;
     let lengths: Vec<usize> = (0..data).map(|i| codec.strand_length(size, i)).collect::<Option<_>>().ok_or(0usize)?;
     let numbers: Vec<Vec<Nucleotide>> = (0..data).map(number_bases).collect::<Option<_>>().ok_or(0usize)?;
-    let clusters = sorted.clusters(reads);
     let mut named = 0;
     let restored = parity_per_stripe(entry, data, header_parity).into_iter().find_map(|p| {
-        let (count, restored) = decode_slots((reads, sorted, clusters), (&numbers, &lengths, p), codec, entry, work);
+        let (count, restored) = decode_slots((reads, sorted), (&numbers, &lengths, p), codec, entry, work);
         named = named.max(count);
         restored
     });
@@ -1517,7 +1516,7 @@ fn rebuild_fountain((reads, sorted): (&FileReads, &Sorted), codec: &FountainCode
         let lengths = vec![len; data];
         let restored = parity_per_stripe(entry, data, header_parity)
             .into_iter()
-            .find_map(|p| decode_slots((reads, sorted, clusters), (&numbers, &lengths, p), codec, entry, work).1);
+            .find_map(|p| decode_slots((reads, sorted), (&numbers, &lengths, p), codec, entry, work).1);
         if let Some(bytes) = restored {
             return Ok(bytes);
         }
@@ -1920,8 +1919,11 @@ const SEED_BASES: usize = 32;
 /// they are, votes and corrects these as a pool's own are, and decodes the
 /// file. Also how many of the strands there are reads of. What is found
 /// without `work` for retries is kept for other files with such strands.
+///
+/// Each read by its own number comes first ([`Slots::by_number`]). The other
+/// ways go by which reads are alike, and strands can be that too.
 fn decode_slots(
-    (reads, sorted, clusters): (&FileReads, &Sorted, &[Vec<usize>]),
+    (reads, sorted): (&FileReads, &Sorted),
     (numbers, lengths, parity_per_stripe): (&[Vec<Nucleotide>], &[usize], usize),
     codec: &dyn DnaCodec,
     entry: &FileEntry,
@@ -1933,8 +1935,7 @@ fn decode_slots(
     let spare = lengths.len() - codec.strands_needed(entry.size as usize, lengths.len());
     let slots = Slots::new(numbers, lengths, parity_per_stripe);
     let slots = if entry.codec == CODEC_TERNARY { slots.of_ternary() } else { slots };
-    let vote = |clusters: &[Vec<usize>], by: PlaceBy, work: u64, accept: &mut dyn FnMut(Vec<DnaStrand>, bool) -> bool| {
-        let (data_groups, parity_groups) = slots.sort(reads, clusters, by, &sorted.votes);
+    let decode = |(data_groups, parity_groups): ByStrand, work: u64, accept: &mut dyn FnMut(Vec<DnaStrand>, bool) -> bool| {
         let count = data_groups.iter().chain(&parity_groups).filter(|group| !group.is_empty()).count();
         if count >= lengths.len() {
             let limit = RetryLimit { work, per_check, spare };
@@ -1945,6 +1946,18 @@ fn decode_slots(
         }
         count
     };
+    let vote = |clusters: &[Vec<usize>], by: PlaceBy, work: u64, accept: &mut dyn FnMut(Vec<DnaStrand>, bool) -> bool| decode(slots.sort(reads, clusters, by, &sorted.votes), work, accept);
+    let mut restored = None;
+    if let Some(groups) = slots.by_number(reads) {
+        let count = decode(groups, 0, &mut |strands, many| {
+            restored = decode_right(codec, strands, many, entry);
+            restored.is_some()
+        });
+        if restored.is_some() {
+            return (count, restored);
+        }
+    }
+    let clusters = sorted.clusters(reads);
     if work == 0 {
         let mut voted = sorted.voted.borrow_mut();
         let (count, sets) = voted.entry((entry.codec, lengths.to_vec(), parity_per_stripe, spare)).or_insert_with(|| {
@@ -1997,6 +2010,9 @@ enum PlaceBy {
     /// differs in from another of its strand.
     Likeness(f64),
 }
+
+/// The reads of every data strand, and those of every parity strand.
+type ByStrand = (Vec<Vec<DnaStrand>>, Vec<Vec<DnaStrand>>);
 
 /// The strands a file was written as: how each starts and how long it is.
 struct Slots {
@@ -2101,9 +2117,28 @@ impl Slots {
         Some(slots.iter().copied().filter(|&slot| self.can_repeat(slot) != has_none).collect())
     }
 
+    /// The reads of every data strand and of every parity strand, by the number
+    /// that each read starts with, if at least half have one and are as long as
+    /// its strand. What else they hold is not looked at: a file that repeats
+    /// itself has strands that differ in the number alone, and other ways take
+    /// these for reads of one.
+    fn by_number(&self, reads: &FileReads) -> Option<ByStrand> {
+        let told = parallel_map(&reads.strands, |read| -> Vec<usize> { self.starting_as(read).into_iter().flatten().filter(|&slot| self.lengths[slot] == read.len()).collect() });
+        if 2 * told.iter().filter(|slots| !slots.is_empty()).count() < reads.strands.len() {
+            return None;
+        }
+        let mut members: Vec<Vec<usize>> = vec![Vec::new(); self.lengths.len()];
+        for (read, slots) in told.into_iter().enumerate() {
+            slots.into_iter().for_each(|slot| members[slot].push(read));
+        }
+        let mut groups = parallel_map(&members, |members| reads.voters(members));
+        let parity = groups.split_off(self.data);
+        Some((groups, parity))
+    }
+
     /// The reads of every data strand and of every parity strand
     /// ([`sort_by_strand`]).
-    fn sort(&self, reads: &FileReads, clusters: &[Vec<usize>], by: PlaceBy, votes: &Votes) -> (Vec<Vec<DnaStrand>>, Vec<Vec<DnaStrand>>) {
+    fn sort(&self, reads: &FileReads, clusters: &[Vec<usize>], by: PlaceBy, votes: &Votes) -> ByStrand {
         sort_by_strand((reads, clusters, by, votes), &self.lengths, self.data, self.start_len, |strand| self.starting_as(strand))
     }
 }
@@ -2118,7 +2153,7 @@ fn sort_by_strand(
     data: usize,
     start_len: usize,
     strands_of: impl Fn(&DnaStrand) -> Option<Vec<usize>> + Sync,
-) -> (Vec<Vec<DnaStrand>>, Vec<Vec<DnaStrand>>) {
+) -> ByStrand {
     /// Reads for each strand that a cluster is worth sharing out with.
     const LEAST_SHARE: usize = 4;
     let mut kinds = lengths.to_vec();

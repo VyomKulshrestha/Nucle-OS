@@ -2988,8 +2988,15 @@ hardware order --in-tube`.
   never has a base twice in a row and a parity strand has one in four, which
   tells them apart in a vote of any number of reads. Two such Yin-Yang strands
   are told apart by their lengths, 150 bases and 152.
-  Yin-Yang strands of equal blocks differ in one base of their number, so they
-  are taken apart in the same way when a file does not come back. Zeros are the
+  Where at least half of the reads start with a number and are as long as its
+  strand, as clean ones and most Illumina reads are, each read goes by its own
+  number and nothing else is looked at. Only if that does not give the file are
+  reads put together that are alike. Doing that first lost text that repeats
+  itself: Yin-Yang writes a line again as the same bases, so that strands differ
+  in the number alone, and two were taken for copies of one.
+  Yin-Yang strands of equal blocks differ in one base of their number, so of
+  noisy reads they are taken apart in the same way as those of HEDGES when a file
+  does not come back. Zeros are the
   limit: Yin-Yang writes them as `TATATA` all along, and nanopore reads lose and
   gain bases there. Of 20 files of zeros, at 10 and 30 reads per strand, all
   came back from Illumina reads; from nanopore reads, 5 and 8 of 100 bytes and
