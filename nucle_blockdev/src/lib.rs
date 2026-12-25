@@ -74,6 +74,11 @@ pub trait ImageDevice: BlockDevice {
     /// block written may be gone.
     fn recovery_notice(&self) -> Option<&str>;
 
+    /// Whether this block can hold something else than what was last written to
+    /// it, because the image is damaged and an older copy of it was opened, or
+    /// was once and the block has not been written since.
+    fn may_be_old(&self, lba: u64) -> bool;
+
     /// Whether what [`BlockDevice::read_block`] returns for this block has
     /// been compared with a checksum. Blocks written by releases up to
     /// v0.1.98 have none, and damage past what their parity can correct can
@@ -109,8 +114,8 @@ pub fn open_image(path: &Path) -> Result<Box<dyn ImageDevice>, String> {
 /// Reads from a saved image of either backend. Reading a rewritable nanopore
 /// changes it: each pass through the pore draws its own noise, and the image
 /// counts them. So such an image is locked and saved again, whatever `read`
-/// comes to, and one that cannot be is still read; the second value then says
-/// why its count was not saved. A synthesis array is not changed or locked.
+/// comes to, and one that cannot be, or is damaged, is still read; the second
+/// value then says why its count was not saved. A synthesis array is not changed or locked.
 pub fn read_image<T>(path: &Path, read: impl FnOnce(&dyn ImageDevice) -> T) -> Result<(T, Option<String>), String> {
     match image_backend(path)? {
         "synthesis-array" => Ok((read(&SynthesisArrayBlockDevice::load(path)?), None)),

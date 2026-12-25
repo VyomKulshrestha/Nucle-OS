@@ -89,7 +89,7 @@ pub fn cmd_shelf_life(args: ShelfLifeArgs, pool_dir: &std::path::Path, passphras
             "shelf_life_years": finite(life),
             "by_temperature": rows,
         });
-        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+        crate::failure::print(&out);
         return;
     }
 

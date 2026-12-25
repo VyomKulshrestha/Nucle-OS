@@ -83,7 +83,7 @@ pub fn cmd_agent(words: &[String], confirm: bool, pool: &PoolAt, json: bool) {
             serde_json::json!({ "tool": step.tool, "arguments": arguments, "ok": step.result.success, "message": step.result.message, "data": step.result.data })
         }).collect();
         let value = serde_json::json!({ "ok": failed.is_none(), "command": command, "plan": plan.map(|plan| plan.description), "steps": steps, "error": failed.as_ref().map(|why| serde_json::json!({ "message": why })) });
-        println!("{}", serde_json::to_string_pretty(&value).unwrap());
+        crate::failure::print(&value);
     } else {
         match &done {
             Ok(report) if failed.is_none() => println!("{report}"),

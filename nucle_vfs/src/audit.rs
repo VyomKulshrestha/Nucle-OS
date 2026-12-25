@@ -20,6 +20,7 @@
 //! content remains readable as a prior version rather than being deleted.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -217,6 +218,31 @@ pub fn pairs_taken_after(events: &[AuditEvent], version: u64) -> usize {
 /// One pair for each file or version that `events` say was stored.
 pub fn pairs_taken(events: &[AuditEvent]) -> usize {
     events.iter().filter(|e| e.is_change() && ["write", "extend-fountain"].contains(&e.operation.as_str())).count()
+}
+
+/// The files whose newest content the pool does not have, though the log has it as
+/// saved by `version` and as neither replaced nor deleted since. That is so when
+/// the pool's state was damaged and an older copy of it was opened. `has` says
+/// whether the pool holds an archive ID.
+///
+/// Releases up to v0.1.98 log a change before it is saved, so what theirs say of a
+/// file is no ground for missing it.
+pub fn lost_writes(events: &[AuditEvent], version: u64, has: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut newest: BTreeMap<&str, &str> = BTreeMap::new();
+    for event in events.iter().filter(|event| event.is_change()) {
+        let before = newest.remove(event.filename.as_str());
+        match (event.operation.as_str(), event.archive_id.as_deref(), event.saved_as) {
+            ("delete", ..) => {}
+            // "renamed to 'b.txt' with 2 version(s)"
+            ("rename", ..) => {
+                let to = event.detail.strip_prefix("renamed to '").and_then(|rest| rest.rsplit_once("' with "));
+                newest.extend(to.zip(before).map(|((to, _), id)| (to, id)));
+            }
+            (_, Some(id), Some(saved_as)) if saved_as <= version => drop(newest.insert(&event.filename, id)),
+            _ => {}
+        }
+    }
+    newest.into_iter().filter(|(_, id)| !has(id)).map(|(name, _)| name.to_string()).collect()
 }
 
 /// Reads every event logged for `pool_dir`, oldest first, skipping any

@@ -65,7 +65,7 @@ pub fn cmd_parity(args: ParityArgs, json: bool) {
             "default_parity": STORE_DEFAULT_PARITY,
             "default_failure_probability": default_failure,
         });
-        println!("{}", serde_json::to_string_pretty(&value).unwrap());
+        crate::failure::print(&value);
         return;
     }
 

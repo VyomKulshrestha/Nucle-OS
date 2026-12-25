@@ -10,6 +10,7 @@
 use crate::support::{PackedGroups, StoredGroups};
 use nucle_durable::{Current, Loaded, Problem, Unusable};
 use serde::Deserialize;
+use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -74,12 +75,44 @@ pub(crate) struct Origin {
     /// not do: an older release saves the image without it.
     image: Mutex<Option<String>>,
     recovery_notice: Option<String>,
+    /// Whether the image is damaged, and this is the copy of an earlier one or
+    /// what can still be read of it.
+    image_is_damaged: bool,
+    /// Blocks that can hold what was in them before they were last written: an
+    /// older copy of the image was opened once, and they have not been written
+    /// since. Which block the lost write was to is not known.
+    may_be_old: BTreeSet<u64>,
 }
 
 impl Origin {
     /// For a device just read from an image of these bytes.
     pub fn of(bytes: &[u8]) -> Self {
-        Self { image: Mutex::new(Some(nucle_durable::fingerprint(bytes))), recovery_notice: None }
+        Self { image: Mutex::new(Some(nucle_durable::fingerprint(bytes))), ..Self::default() }
+    }
+
+    /// With what the image says of its blocks.
+    pub fn with_old_blocks(mut self, may_be_old: Vec<u64>) -> Self {
+        self.recovery_notice = (!may_be_old.is_empty()).then(|| {
+            format!(
+                "This image was damaged once and goes on from the copy of the write before it. {} of its blocks have not been written since and may be older than what was \
+                 last written to them. Writing them again settles it",
+                may_be_old.len()
+            )
+        });
+        self.may_be_old = may_be_old.into_iter().collect();
+        self
+    }
+
+    pub fn old_blocks(&self) -> Vec<u64> {
+        self.may_be_old.iter().copied().collect()
+    }
+
+    pub fn may_be_old(&self, lba: u64) -> bool {
+        self.image_is_damaged || self.may_be_old.contains(&lba)
+    }
+
+    pub fn is_written(&mut self, lba: u64) {
+        self.may_be_old.remove(&lba);
     }
 
     fn image(&self) -> Option<String> {
@@ -103,6 +136,8 @@ pub(crate) trait Stored: Sized {
     fn from_json(bytes: &[u8]) -> Result<Self, Unusable>;
     fn origin(&self) -> &Origin;
     fn origin_mut(&mut self) -> &mut Origin;
+    /// The blocks that have been written and can be written again.
+    fn rewritable_blocks(&self) -> Vec<u64>;
 }
 
 /// The fields every image has.
@@ -178,7 +213,12 @@ pub(crate) fn load<D: Stored>(path: &Path) -> Result<D, String> {
 
 fn with_notice<D: Stored>(loaded: Loaded<D>) -> D {
     let mut device = loaded.value;
-    device.origin_mut().recovery_notice = loaded.problem.map(|problem| match problem {
+    let Some(problem) = loaded.problem else { return device };
+    let old = device.rewritable_blocks();
+    let origin = device.origin_mut();
+    origin.image_is_damaged = true;
+    origin.may_be_old.extend(old);
+    origin.recovery_notice = Some(match problem {
         Problem::Previous(why) => format!("{why}. This is the copy of the write before it; what was written since is lost."),
         Problem::Unverified(why) => format!("{why}. There is no good copy of it, so this is the damaged image; some blocks may not read back, or read back wrong."),
     });
@@ -253,27 +293,39 @@ pub(crate) fn create<D: Stored>(device: &D, path: &Path, replace: bool) -> Resul
 /// Loads the image, changes it and saves it, with no other process able to
 /// do so in between. Nothing is saved if `change` fails.
 pub(crate) fn update<D: Stored, T>(path: &Path, change: impl FnOnce(&mut D) -> Result<T, String>) -> Result<T, String> {
+    under_lock(path, |device, current| {
+        let done = change(device)?;
+        write(device, path, current)?;
+        Ok(done)
+    })
+}
+
+/// Loads the image and gives it to `change` with what is to become of the file
+/// it is in, while no other process can save it.
+fn under_lock<D: Stored, T>(path: &Path, change: impl FnOnce(&mut D, Current) -> Result<T, String>) -> Result<T, String> {
     if !path.exists() && !nucle_durable::previous_path(path).exists() {
         return Err(missing(path));
     }
     nucle_durable::locked(&lock_path(path), || {
         let loaded = nucle_durable::load(path, D::from_json).map_err(|e| format!("failed to read the device image: {e}"))?.ok_or_else(|| missing(path))?;
         let current = loaded.current();
-        let mut device = with_notice(loaded);
-        let done = change(&mut device)?;
-        write(&device, path, current)?;
-        Ok(done)
+        change(&mut with_notice(loaded), current)
     })
 }
 
 /// Loads the image, reads from it and saves it, or only reads if it cannot
-/// be locked or saved: then the second value says why.
+/// be locked or saved: then the second value says why. An older copy that was
+/// opened in the place of a damaged image is not saved: to read is no reason to
+/// give up the damaged one, and the next read has to know of it too.
 pub(crate) fn read_and_save<D: Stored, T>(path: &Path, read: impl FnOnce(&D) -> T) -> Result<(T, Option<String>), String> {
     let mut read = Some(read);
     let mut done = None;
-    let saved = update(path, |device: &mut D| {
+    let saved = under_lock(path, |device: &mut D, current| {
         done = read.take().map(|read| read(device));
-        Ok(())
+        match current {
+            Current::Good => write(device, path, current),
+            Current::Damaged => Err("the image is damaged, and a read does not put the copy of an earlier one in its place".to_string()),
+        }
     });
     match (done, saved) {
         (Some(value), saved) => Ok((value, saved.err())),

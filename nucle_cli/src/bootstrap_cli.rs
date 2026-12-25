@@ -85,6 +85,16 @@ pub fn cmd_export(out: &str, force: bool, all_versions: bool, pool_dir: &Path, p
             lines.join("\n")
         );
     }
+    let older: Vec<String> = export.files.iter().filter(|file| file.current && os.may_be_older(&file.name)).map(|file| format!("'{}'", file.name)).collect();
+    let mut wrong = Vec::new();
+    if !export.names_too_long.is_empty() {
+        wrong.push(format!("{} file(s) are not exported, because their names are too long for the header", export.names_too_long.len()));
+    }
+    if !older.is_empty() {
+        let why = format!("exported as they were before what was stored last under their names, or can be, which was lost with a damaged state of the pool: {}", older.join(", "));
+        eprintln!("Not what was stored last: {why}.");
+        wrong.push(why);
+    }
     let (header_strands, total) = (export.header_strands.len(), names.len());
     if json {
         let files: Vec<serde_json::Value> = export
@@ -95,8 +105,7 @@ pub fn cmd_export(out: &str, force: bool, all_versions: bool, pool_dir: &Path, p
         let left_out: Vec<serde_json::Value> = export.left_out.iter().map(|(name, version)| serde_json::json!({ "name": name, "version": version })).collect();
         let hard_to_make: Vec<serde_json::Value> = hard.iter().map(|file| serde_json::json!({ "name": file.name, "strands": file.strands, "command": file.command })).collect();
         let value = serde_json::json!({ "out": out, "header_strands": header_strands, "total_strands": total, "files": files, "older_versions_left_out": left_out, "hard_to_make": hard_to_make, "names_too_long": export.names_too_long });
-        let too_long = format!("{} file(s) are not exported, because their names are too long for the header", export.names_too_long.len());
-        println!("{}", if export.names_too_long.is_empty() { value } else { crate::failure::with_failure(value, &too_long) });
+        crate::failure::print_line(if wrong.is_empty() { value } else { crate::failure::with_failure(value, &wrong.join("; ")) });
     } else {
         println!("Wrote {total} strands to {out} ({header_strands} header + {} data).", total - header_strands);
         for f in &export.files {
@@ -104,7 +113,7 @@ pub fn cmd_export(out: &str, force: bool, all_versions: bool, pool_dir: &Path, p
         }
         println!("`nucle bootstrap inspect {out}` recovers the file table from the strands alone.");
     }
-    if !export.names_too_long.is_empty() {
+    if !wrong.is_empty() {
         std::process::exit(1);
     }
 }
@@ -138,7 +147,7 @@ pub fn cmd_inspect(file: &str, flank: Option<&str>, json: bool) {
         eprintln!("Note: another archive header among the strands cannot be read: {why}");
     }
     if json {
-        println!("{}", serde_json::to_string_pretty(&header).unwrap());
+        crate::failure::print(&header);
         return;
     }
     println!("Archive header recovered from {} strands", strands.len());

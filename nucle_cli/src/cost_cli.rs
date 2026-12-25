@@ -89,7 +89,7 @@ pub fn cmd_cost(args: CostArgs, json: bool) {
             "lifecycle_kg_co2e_per_year": r.lifecycle_kg_co2e_per_year,
             "assumptions": r.assumptions,
         });
-        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+        crate::failure::print(&out);
         return;
     }
 

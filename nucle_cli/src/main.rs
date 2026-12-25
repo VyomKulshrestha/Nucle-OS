@@ -953,7 +953,7 @@ fn print_made(mut value: serde_json::Value, content: &str, output: Option<Output
         Some(out) => value["output"] = out.path.display().to_string().into(),
         None => value["content"] = content.into(),
     }
-    println!("{}", serde_json::to_string_pretty(&value).unwrap());
+    failure::print(&value);
 }
 
 fn cmd_encode(file: &str, output: Option<OutputFile>, json: bool) {
@@ -1114,7 +1114,7 @@ fn try_open_pool(pool_dir: &std::path::Path, passphrase: Option<&str>) -> Result
         Ok(os) if passphrase.is_some() && !os.is_encrypted() && KEY_BY_FLAG.load(std::sync::atomic::Ordering::Relaxed) => Err(not_encrypted(pool_dir).err().unwrap_or_default()),
         Ok(os) => {
             if let Some(notice) = os.recovery_notice() {
-                eprintln!("Warning: {}", notice);
+                failure::warn(notice);
             }
             Ok(os)
         }
@@ -1212,7 +1212,7 @@ fn try_change_pool_if<T>(pool: &PoolAt, failed: &str, nothing: &str, change: imp
     let why = match nucle_vfs::update::update_if(*pool, change) {
         Ok(done) => {
             if let Some(notice) = done.recovery_notice {
-                eprintln!("Warning: {}", notice);
+                failure::warn(&notice);
             }
             if pool.passphrase.is_some() && !done.encrypted {
                 not_encrypted(pool.dir)?;
@@ -1246,9 +1246,14 @@ fn record_reads(pool: &PoolAt, mut os: NucleOS) {
         return;
     }
     let at = PoolAt { wait: pool.wait.min(std::time::Duration::from_secs(5)), ..*pool };
-    let recorded = nucle_vfs::update::update(at, |os| {
+    // A save would put the older copy that was opened in the place of a damaged
+    // state for good, and the next command would not know of it.
+    if os.state_is_damaged() {
+        return;
+    }
+    let recorded = nucle_vfs::update::update_if(at, |os| {
         os.record_reads(&reads);
-        Ok(())
+        Ok(((), !os.state_is_damaged()))
     });
     let why = match recorded {
         Ok(_) => return,
@@ -1299,7 +1304,7 @@ fn cmd_store(
         if let Some(plan) = plan {
             value["parity_plan"] = serde_json::to_value(plan).unwrap();
         }
-        println!("{}", serde_json::to_string_pretty(&value).unwrap());
+        failure::print(&value);
     } else {
         if let (Some(plan), Some(channel)) = (plan, channel) {
             println!("{}", channel.describe(&plan));
@@ -1307,6 +1312,23 @@ fn cmd_store(
         println!("✓ {}", result);
         println!("\n{}", status);
     }
+}
+
+/// Why what the pool gives for `name` is not what was stored last under it, if
+/// that is so or can be (see [`NucleOS::may_be_older`]).
+fn older(os: &NucleOS, name: &str) -> Option<String> {
+    os.may_be_older(name).then(|| {
+        if os.catalog.contains_name(name) {
+            format!("'{name}' is older than what was stored last under that name, or can be: that was lost with a damaged state of the pool. To settle it, store it again")
+        } else {
+            "it can have been stored, and was then lost with a damaged state of the pool".to_string()
+        }
+    })
+}
+
+/// The answer that a pool has no such file.
+fn not_found(os: &NucleOS, name: &str) -> String {
+    format!("file '{name}' not found{}", older(os, name).map_or_else(String::new, |why| format!(": {why}")))
 }
 
 fn cmd_retrieve(name: &str, version: Option<u32>, to: Option<OutputFile>, pool: &PoolAt, json: bool) {
@@ -1318,6 +1340,11 @@ fn cmd_retrieve(name: &str, version: Option<u32>, to: Option<OutputFile>, pool: 
     }
     let mut os = open_pool(pool.dir, pool.passphrase);
     let name = &stored_as(&os, name);
+    let older = older(&os, name).filter(|_| version.is_none());
+    let answer = |value: serde_json::Value| failure::print(&match &older {
+        Some(why) => failure::with_failure(value, why),
+        None => value,
+    });
     let result = match version {
         Some(version) => os.dna_read_version(name, version),
         None => os.dna_read(name),
@@ -1340,7 +1367,7 @@ fn cmd_retrieve(name: &str, version: Option<u32>, to: Option<OutputFile>, pool: 
                     "output": path.display().to_string(),
                     "recovery_manifest": manifest_opt
                 });
-                println!("{}", serde_json::to_string_pretty(&json_val).unwrap());
+                answer(json_val);
             } else if json {
                 let (is_text, content) = text_or_hex(&data);
                 let json_val = serde_json::json!({
@@ -1351,7 +1378,7 @@ fn cmd_retrieve(name: &str, version: Option<u32>, to: Option<OutputFile>, pool: 
                     "content": content,
                     "recovery_manifest": manifest_opt
                 });
-                println!("{}", serde_json::to_string_pretty(&json_val).unwrap());
+                answer(json_val);
             } else {
                 match to {
                     Some(OutputFile { path, .. }) => println!("✓ Wrote '{}' ({} bytes) to '{}'", name, data.len(), path.display()),
@@ -1373,7 +1400,15 @@ fn cmd_retrieve(name: &str, version: Option<u32>, to: Option<OutputFile>, pool: 
                 }
             }
             record_reads(pool, os);
+            // The bytes are there for whoever wants them, but they are not the
+            // file's.
+            if let Some(why) = older {
+                eprintln!("Retrieve failed: {why}");
+                std::process::exit(1);
+            }
         }
+        // The log has that it was asked for.
+        Err(_) if !os.catalog.contains_name(name) => failed(not_found(&os, name)),
         Err(e) => failed(e),
     }
 }
@@ -1408,11 +1443,11 @@ fn cmd_history(name: &str, pool_dir: &std::path::Path, passphrase: Option<&str>,
     let name = &stored_as(&os, name);
     let versions = os.dna_history(name);
     if versions.is_empty() {
-        fail!("History failed: file '{}' not found", name);
+        fail!("History failed: {}", not_found(&os, name));
     }
 
     if json {
-        println!("{}", serde_json::to_string_pretty(&versions).unwrap());
+        failure::print(&versions);
     } else {
         println!("Version history for '{}':", name);
         for version in &versions {
@@ -1437,7 +1472,7 @@ fn cmd_rename(old_name: &str, new_name: &str, pool: &PoolAt, json: bool) {
         os.dna_rename(&old_name, &new_name)
     });
     if json {
-        println!("{}", serde_json::to_string_pretty(&result).unwrap());
+        failure::print(&result);
     } else {
         println!(
             "Renamed '{}' to '{}' ({} version(s))",
@@ -1459,7 +1494,7 @@ fn cmd_delete(name: &str, confirm: bool, pool: &PoolAt, json: bool) {
         os.dna_delete(&name)
     });
     if json {
-        println!("{}", serde_json::to_string_pretty(&result).unwrap());
+        failure::print(&result);
     } else {
         println!(
             "✓ Deleted '{}' ({} strands across {} version(s))",
@@ -1514,7 +1549,7 @@ fn cmd_migrate(
         if let Some(plan) = plan {
             value["parity_plan"] = serde_json::to_value(plan).unwrap();
         }
-        println!("{}", serde_json::to_string_pretty(&value).unwrap());
+        failure::print(&value);
     } else {
         if let (Some(plan), Some(channel)) = (plan, channel) {
             println!("{}", channel.describe(&plan));
@@ -1533,7 +1568,7 @@ fn cmd_extend_fountain(name: &str, droplets: usize, pool: &PoolAt, json: bool) {
         os.dna_extend_fountain(&name, droplets)
     });
     if json {
-        println!("{}", serde_json::to_string_pretty(&result).unwrap());
+        failure::print(&result);
     } else {
         println!(
             "Extended '{}' to version {} with {} Fountain droplets.",
@@ -1546,7 +1581,7 @@ fn cmd_search(query: &str, top_k: usize, pool_dir: &std::path::Path, passphrase:
     let os = open_pool(pool_dir, passphrase);
     let results = os.dna_search(query, top_k);
     if json {
-        println!("{}", serde_json::to_string_pretty(&results).unwrap());
+        failure::print(&results);
     } else {
         if results.is_empty() {
             println!("No matching files found.");
@@ -1563,7 +1598,7 @@ fn cmd_pool(pool_dir: &std::path::Path, passphrase: Option<&str>, json: bool) {
     let os = open_pool(pool_dir, passphrase);
     let status = os.dna_stat();
     if json {
-        println!("{}", serde_json::to_string_pretty(&status).unwrap());
+        failure::print(&status);
     } else {
         println!("{}", status);
     }
@@ -1574,7 +1609,7 @@ fn cmd_list(prefix: &str, pool_dir: &std::path::Path, passphrase: Option<&str>, 
     let named: std::collections::HashSet<String> = pool_name::under(&os.catalog, prefix).into_iter().collect();
     let files: Vec<_> = os.dna_list("").into_iter().filter(|file| named.contains(&file.filename)).collect();
     if json {
-        println!("{}", serde_json::to_string_pretty(&files).unwrap());
+        failure::print(&files);
     } else if files.is_empty() {
         if prefix.is_empty() {
             println!("No files stored.");
@@ -1608,7 +1643,7 @@ fn cmd_capacity(max_nucleotides: Option<usize>, unlimited: bool, pool: &PoolAt, 
             "max_nucleotides": limit,
             "used_nucleotides": used,
         });
-        println!("{}", serde_json::to_string_pretty(&json_val).unwrap());
+        failure::print(&json_val);
     } else {
         match limit {
             Some(max) => println!("Capacity: {} / {} nucleotides used", used, max),
@@ -1634,7 +1669,7 @@ fn cmd_audit(tail: Option<usize>, pool_dir: &std::path::Path, json: bool) {
     };
 
     if json {
-        println!("{}", serde_json::to_string_pretty(&shown).unwrap());
+        failure::print(&shown);
     } else if shown.is_empty() {
         println!("No audit events recorded yet.");
     } else {
@@ -1665,7 +1700,7 @@ fn cmd_confirm_users(add: Option<String>, remove: Option<String>, pool_dir: &std
     });
 
     if json {
-        println!("{}", serde_json::to_string_pretty(&policy).unwrap());
+        failure::print(&policy);
     } else if policy.allowed_users.is_empty() {
         println!("No confirm-allowlist configured -- any OS user may pass --confirm.");
     } else {
@@ -1692,7 +1727,7 @@ fn cmd_encrypt_pool(pool: &PoolAt, finish: bool, json: bool) {
         })
     };
     if json {
-        println!("{}", serde_json::json!({"status": "encrypted", "files": files}));
+        failure::print_line(serde_json::json!({"status": "encrypted", "files": files}));
     } else {
         println!("✓ Pool at '{}' is now encrypted at rest, with {files} file(s) in it.", pool.dir.display());
     }
@@ -1705,7 +1740,7 @@ fn cmd_decrypt_pool(pool: &PoolAt, json: bool) {
 
     change_what_is_there(pool, "Failed to decrypt pool", "it was not decrypted", |os| os.disable_encryption(pool.dir));
     if json {
-        println!("{}", serde_json::json!({"status": "decrypted"}));
+        failure::print_line(serde_json::json!({"status": "decrypted"}));
     } else {
         println!("✓ Pool at '{}' is no longer encrypted.", pool.dir.display());
     }
@@ -1713,12 +1748,23 @@ fn cmd_decrypt_pool(pool: &PoolAt, json: bool) {
 
 fn cmd_scan(prefix: &str, pool: &PoolAt, json: bool) {
     let mut os = open_pool(pool.dir, pool.passphrase);
-    let report = os.dna_scan_files(&pool_name::under(&os.catalog, prefix));
-    let wrong = format!("{} of {} files cannot be read", report.corrupted, report.total_files);
+    let names = pool_name::under(&os.catalog, prefix);
+    let report = os.dna_scan_files(&names);
+    let mut wrong = Vec::new();
+    if report.corrupted > 0 {
+        wrong.push(format!("{} of {} files cannot be read", report.corrupted, report.total_files));
+    }
+    if os.state_is_damaged() {
+        wrong.push(format!("the state of the pool at '{}' is damaged", pool.dir.display()));
+    }
+    let old = names.iter().filter(|name| os.may_be_older(name)).count();
+    if old > 0 {
+        wrong.push(format!("{old} of {} files are older than what was stored last under their names, or can be", report.total_files));
+    }
+    let wrong = wrong.join("; ");
     if json {
         let value = serde_json::to_value(&report).unwrap();
-        let value = if report.corrupted > 0 { failure::with_failure(value, &wrong) } else { value };
-        println!("{}", serde_json::to_string_pretty(&value).unwrap());
+        failure::print(&if wrong.is_empty() { value } else { failure::with_failure(value, &wrong) });
     } else {
         print!("{}", report);
     }
@@ -1727,7 +1773,8 @@ fn cmd_scan(prefix: &str, pool: &PoolAt, json: bool) {
     // as a retrieve does.
     record_reads(pool, os);
 
-    if report.corrupted > 0 {
+    if !wrong.is_empty() {
+        eprintln!("Scan: {wrong}.");
         std::process::exit(1);
     }
 }
@@ -1741,7 +1788,7 @@ fn cmd_serve(bind: &str, port: u16, pool_dir: &std::path::Path, passphrase: Opti
         }
     };
     if json {
-        println!("{}", serde_json::json!({"serving": format!("http://{addr}/metrics"), "pool_dir": pool_dir.display().to_string()}));
+        failure::print_line(serde_json::json!({"serving": format!("http://{addr}/metrics"), "pool_dir": pool_dir.display().to_string()}));
     } else {
         println!("Serving Prometheus metrics at http://{}/metrics (pool: '{}')", addr, pool_dir.display());
         println!("Press Ctrl+C to stop.");
@@ -1808,7 +1855,7 @@ fn cmd_tenants(base_pool_dir: &std::path::Path, json: bool) {
     });
 
     if json {
-        println!("{}", serde_json::to_string_pretty(&names).unwrap());
+        failure::print(&names);
     } else if names.is_empty() {
         println!("No tenants found under '{}'.", base_pool_dir.join("tenants").display());
     } else {
@@ -1828,7 +1875,7 @@ fn cmd_block(action: BlockAction, json: bool) {
 
     let warn = |device: &dyn ImageDevice| {
         if let Some(notice) = device.recovery_notice() {
-            eprintln!("Warning: {}", notice);
+            failure::warn(notice);
         }
     };
 
@@ -1904,7 +1951,7 @@ fn cmd_block(action: BlockAction, json: bool) {
             let (block_size, capacity_blocks, rewritable, written_blocks) =
                 (device.block_size(), device.capacity_blocks(), device.is_rewritable(), device.written_blocks());
             if json {
-                println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                failure::print(&serde_json::json!({
                     "image": image,
                     "backend": backend,
                     "block_size": block_size,
@@ -1913,7 +1960,7 @@ fn cmd_block(action: BlockAction, json: bool) {
                     "written_blocks": written_blocks,
                     "rewritable": rewritable,
                     "channel": nucle_blockdev::CHANNEL.name(),
-                })).unwrap());
+                }));
             } else {
                 println!("Image:          {}", image);
                 println!("Backend:        {}", backend);
@@ -1933,7 +1980,7 @@ fn cmd_block(action: BlockAction, json: bool) {
             })
             .unwrap_or_else(|e| block_failure(e));
             if json {
-                println!("{}", serde_json::json!({"status": "written", "image": image, "lba": lba, "bytes": data.len()}));
+                failure::print_line(serde_json::json!({"status": "written", "image": image, "lba": lba, "bytes": data.len()}));
             } else {
                 println!("✓ Wrote {} bytes to block {} in '{}'", data.len(), lba, image);
             }
@@ -1942,15 +1989,15 @@ fn cmd_block(action: BlockAction, json: bool) {
             let path = std::path::Path::new(&image);
             let to = OutputFile::new(&output, force);
             to.check().unwrap_or_else(|e| block_failure(e));
-            let (read, not_saved) = nucle_blockdev::read_image(path, |device| {
+            let ((read, verified, may_be_old), not_saved) = nucle_blockdev::read_image(path, |device| {
                 warn(device);
-                (device.read_block(lba), device.is_verified(lba))
+                (device.read_block(lba), device.is_verified(lba), device.may_be_old(lba))
             })
             .unwrap_or_else(|e| block_failure(e));
             if let Some(why) = not_saved {
-                eprintln!("Note: that the block was read could not be saved in the image, so the next read draws the same noise: {why}");
+                eprintln!("Note: that the block was read is not saved in the image, so the next read draws the same noise: {why}");
             }
-            let (data, verified) = (read.0.unwrap_or_else(|e| block_failure(e)), read.1);
+            let data = read.unwrap_or_else(|e| block_failure(e));
             if !verified {
                 eprintln!(
                     "Warning: block {lba} has no checksum, because an older release wrote or saved it, so these bytes cannot be verified; writing \
@@ -1958,10 +2005,21 @@ fn cmd_block(action: BlockAction, json: bool) {
                 );
             }
             to.write(&data).unwrap_or_else(|e| block_failure(e));
+            // Its checksum says that this was written once, and not that it was
+            // the last.
+            let why = may_be_old.then(|| format!("block {lba} may be older than what was last written to it, since an older copy of the image was opened after damage. Its bytes are in '{output}'"));
             if json {
-                println!("{}", serde_json::json!({"status": "read", "image": image, "lba": lba, "bytes": data.len(), "output": output, "verified": verified}));
-            } else {
+                let value = serde_json::json!({"status": "read", "image": image, "lba": lba, "bytes": data.len(), "output": output, "verified": verified && !may_be_old, "may_be_old": may_be_old});
+                failure::print_line(match &why {
+                    Some(why) => failure::with_failure(value, why),
+                    None => value,
+                });
+            } else if !may_be_old {
                 println!("✓ Read {} bytes from block {} into '{}'", data.len(), lba, output);
+            }
+            if let Some(why) = why {
+                eprintln!("Block-device operation failed: {why}");
+                std::process::exit(1);
             }
         }
     }
@@ -2013,7 +2071,7 @@ fn cmd_simulate(file: &str, profile: &str, coverage: usize, copies: f64, storage
                 "years": years, "celsius": celsius, "medium": medium, "decayed_molecules": result.decayed_count
             });
         }
-        println!("{}", serde_json::to_string_pretty(&json_val).unwrap());
+        failure::print(&json_val);
     } else {
         println!("╔══════════════════════════════════════╗");
         println!("║     Synthesis Simulation Results     ║");
@@ -2158,7 +2216,7 @@ fn cmd_bench(file: Option<&str>, profile: &str, json: bool) {
     let report = ComparisonReport::new(results);
 
     if json {
-        println!("{}", serde_json::to_string_pretty(&report).unwrap());
+        failure::print(&report);
     } else {
         println!("Benchmarking codecs on {} bytes of data (profile: {})...", data.len(), profile);
         println!("Recovery is without parity, from {BENCH_READS} reads per strand of {} copies of each.\n", nucle_synth::molecules::DEFAULT_COPIES);
@@ -2263,7 +2321,7 @@ fn cmd_benchmark(file: Option<&str>, profile: &str, redundancy: Option<usize>, c
     }
 
     if json {
-        println!("{}", serde_json::to_string_pretty(&results).unwrap());
+        failure::print(&results);
     } else {
         println!("Reads per strand: {COVERAGE}. Copies: molecules of each strand taken from the tube, on average.");
         match redundancy {
@@ -2352,7 +2410,7 @@ fn cmd_check(source: &str, json: bool) {
                     }],
                     "error": { "message": e.to_string(), "line": null },
                 });
-                println!("{}", serde_json::to_string_pretty(&err_report).unwrap());
+                failure::print(&err_report);
             } else {
                 eprintln!("NucleScript check failed: {}", e);
             }
@@ -2363,7 +2421,7 @@ fn cmd_check(source: &str, json: bool) {
     if json {
         let mut value = serde_json::to_value(&report).unwrap();
         value["language"] = nucle_lang::LANGUAGE_VERSION.into();
-        println!("{}", serde_json::to_string_pretty(&value).unwrap());
+        failure::print(&value);
     } else {
         let source_text = nucle_vfs::input::read_to_string(source).unwrap_or_default();
         for diagnostic in &report.diagnostics {
@@ -2433,7 +2491,7 @@ fn cmd_explain(source: &str, json: bool) {
             "notes": notes,
             "declarations": declarations,
         });
-        println!("{}", serde_json::to_string_pretty(&value).unwrap());
+        failure::print(&value);
         if !ok {
             std::process::exit(1);
         }
@@ -2498,7 +2556,7 @@ fn cmd_fmt(source: &str, check: bool, write: bool, json: bool) {
         } else if !check {
             value["content"] = formatted.into();
         }
-        println!("{}", serde_json::to_string_pretty(&value).unwrap());
+        failure::print(&value);
         if check && !formatted_now {
             std::process::exit(1);
         }
@@ -2541,7 +2599,7 @@ fn cmd_test(source: &str, json: bool) {
             errors = serde_json::json!([{ "level": "error", "message": error.to_string() }]);
         }
         let value = serde_json::json!({ "ok": false, "language": nucle_lang::LANGUAGE_VERSION, "compile_errors": errors, "results": [] });
-        println!("{}", serde_json::to_string_pretty(&value).unwrap());
+        failure::print(&value);
         std::process::exit(1);
     };
     let source_content = match nucle_vfs::input::read_to_string(source) {
@@ -2585,7 +2643,7 @@ fn cmd_test(source: &str, json: bool) {
                 })).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
         });
-        println!("{}", serde_json::to_string_pretty(&json_report).unwrap());
+        failure::print(&json_report);
         if !report.all_passed() {
             std::process::exit(1);
         }
@@ -2659,7 +2717,7 @@ fn cmd_run(source: &str, pool: Option<&PoolAt>, json: bool) {
                 "pool_dir": pool.map(|pool| pool.dir),
                 "saved": false,
             });
-            println!("{}", serde_json::to_string_pretty(&value).unwrap());
+            failure::print(&value);
         } else {
             eprintln!("{text}");
         }
@@ -2722,7 +2780,7 @@ fn print_run(report: &nucle_lang::ExecutionReport, pool_dir: Option<&std::path::
         "saved": pool_dir.is_some() && report.changed,
         "files_in_memory_only": lost,
     });
-    println!("{}", serde_json::to_string_pretty(&value).unwrap());
+    failure::print(&value);
 }
 
 /// What `nucle check` says of a source file.
@@ -2744,7 +2802,7 @@ fn did_not_compile(source: &str, error: &nucle_lang::CompileError, json: bool) -
             "diagnostics": diagnostics_of(source),
             "error": { "message": message, "line": null },
         });
-        println!("{}", serde_json::to_string_pretty(&value).unwrap());
+        failure::print(&value);
     } else {
         eprintln!("NucleScript failed: {error}");
     }
@@ -2849,7 +2907,7 @@ package install <name>` -- see the main NucleOS repository's
 
     if json {
         let files: Vec<String> = files.iter().map(|(path, _)| path.display().to_string()).collect();
-        println!("{}", serde_json::to_string_pretty(&serde_json::json!({"project": project_name, "directory": dir.display().to_string(), "files": files})).unwrap());
+        failure::print(&serde_json::json!({"project": project_name, "directory": dir.display().to_string(), "files": files}));
         return;
     }
 
@@ -2889,13 +2947,13 @@ fn cmd_plan(source: &str, json: bool) {
         "notes": plan.optimiser_notes,
         "steps": steps,
     });
-    println!("{}", serde_json::to_string_pretty(&value).unwrap());
+    failure::print(&value);
 }
 
 fn cmd_packages(json: bool) {
     let manifest = nucle_lang::package::presets_manifest();
     if json {
-        println!("{}", serde_json::to_string_pretty(&[&manifest]).unwrap());
+        failure::print(&[&manifest]);
         return;
     }
     println!("NucleScript packages\n");
@@ -2922,7 +2980,7 @@ fn cmd_package(action: PackageAction, json: bool) {
         PackageAction::List => {
             let index = nucle_lang::package::registry_index();
             if json {
-                println!("{}", serde_json::to_string_pretty(&index).unwrap());
+                failure::print(&index);
             } else {
                 println!("Packages in {}:\n", nucle_lang::package::REGISTRY_INDEX_PATH);
                 for entry in &index.packages {
@@ -2943,7 +3001,7 @@ fn cmd_package(action: PackageAction, json: bool) {
                     "status": "Installed",
                     "package": resolved_name
                 });
-                println!("{}", serde_json::to_string_pretty(&json_val).unwrap());
+                failure::print(&json_val);
             } else {
                 println!("✓ Installed package '{}' successfully.", resolved_name);
             }
@@ -2985,7 +3043,7 @@ fn cmd_package(action: PackageAction, json: bool) {
                     "checksum_status": checksum_status,
                 });
                 let json_val = if verified { json_val } else { failure::with_failure(json_val, &errors.join("; ")) };
-                println!("{}", serde_json::to_string_pretty(&json_val).unwrap());
+                failure::print(&json_val);
             } else {
                 println!("Checksum: {}", checksum_status);
                 if verified {
@@ -3012,7 +3070,7 @@ fn cmd_package(action: PackageAction, json: bool) {
                     "validation_errors": errors,
                     "valid": errors.is_empty()
                 });
-                println!("{}", serde_json::to_string_pretty(&json_val).unwrap());
+                failure::print(&json_val);
             } else {
                 if !errors.is_empty() {
                     println!("⚠ Manifest validation errors found for '{}':", manifest.name);
@@ -3196,9 +3254,9 @@ fn cmd_hardware_capabilities(provider: Option<&str>, json: bool) {
             "live_discovery": false,
         })).collect();
         if values.len() == 1 {
-            println!("{}", serde_json::to_string_pretty(&values[0]).unwrap());
+            failure::print(&values[0]);
         } else {
-            println!("{}", serde_json::to_string_pretty(&values).unwrap());
+            failure::print(&values);
         }
         return;
     }
@@ -3332,9 +3390,9 @@ fn export_vendor(sources: &[String], config_path: &std::path::Path, job_file: &s
             })
             .collect();
         if jobs.len() == 1 {
-            println!("{}", serde_json::to_string_pretty(&jobs[0]).unwrap());
+            failure::print(&jobs[0]);
         } else {
-            println!("{}", serde_json::to_string_pretty(&jobs).unwrap());
+            failure::print(&jobs);
         }
     } else {
         for submission in &submissions {
@@ -3409,7 +3467,7 @@ fn vendor_status(job_file: &std::path::Path, config_path: &std::path::Path, json
         });
         let failed: Vec<String> = failed.collect();
         let value = if failed.is_empty() { value } else { failure::with_failure(value, &failed.join("; ")) };
-        println!("{}", serde_json::to_string_pretty(&value).unwrap());
+        failure::print(&value);
     } else {
         for (entry, status) in &statuses {
             match status {
@@ -3481,7 +3539,7 @@ fn export_single(source: &str, to: ExportTo) {
                     "oligos": strands.oligos,
                     "primers": strands.primers_json(),
                 });
-                println!("{}", serde_json::to_string_pretty(&json_val).unwrap());
+                failure::print(&json_val);
             } else {
                 strands.print();
                 println!("✓ {}", msg);
@@ -3620,7 +3678,7 @@ fn export_multiple(sources: &[String], to: ExportTo) {
             .collect();
         let failed: Vec<String> = results.iter().filter_map(|(sub, _, res)| Some(format!("{}: {}", sub.source, res.as_ref().err()?))).collect();
         let value = if failed.is_empty() { arr.into() } else { failure::with_failure(arr.into(), &failed.join("; ")) };
-        println!("{}", serde_json::to_string_pretty(&value).unwrap());
+        failure::print(&value);
     } else {
         for (sub, _used_provider, res) in &results {
             match res {
@@ -3850,7 +3908,7 @@ fn cmd_doctor(json: bool) {
             "checks": checks_json,
             "status": overall_status
         });
-        println!("{}", serde_json::to_string_pretty(&json_val).unwrap());
+        failure::print(&json_val);
     } else {
         println!("# NucleOS Diagnostics Report");
         println!("\n## Environment Capabilities");
@@ -3883,7 +3941,7 @@ fn cmd_help(json: bool) {
                 serde_json::json!({"name": tool.as_str(), "description": tool.description(), "params": params})
             })
             .collect();
-        println!("{}", serde_json::to_string_pretty(&serde_json::json!({"commands": commands, "agent_tools": tools})).unwrap());
+        failure::print(&serde_json::json!({"commands": commands, "agent_tools": tools}));
         return;
     }
     println!("NucleOS — DNA Storage Engine v0.1.0\n");
@@ -4088,7 +4146,7 @@ fn cmd_stress(size: usize, json: bool) {
                 "violation_pairs": violation_pairs
             }
         });
-        println!("{}", serde_json::to_string_pretty(&final_val).unwrap());
+        failure::print(&final_val);
     } else {
         // -----------------------------------------------------------------------
         // Footer
@@ -4236,7 +4294,7 @@ fn cmd_pipeline(files: usize, size: usize, profile: &str, coverage: usize, copie
             }).collect::<Vec<_>>()
         });
         let json_val = if failed > 0 { failure::with_failure(json_val, &format!("{failed} of {files} files were not recovered")) } else { json_val };
-        println!("{}", serde_json::to_string_pretty(&json_val).unwrap());
+        failure::print(&json_val);
     } else {
         // Results
         println!();

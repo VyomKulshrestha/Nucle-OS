@@ -53,7 +53,7 @@ pub fn cmd_reads(centers: &str, clusters: &str, limit: Option<usize>, blind: boo
                 "recovery_rate": b.recovery_rate(),
             });
         }
-        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+        crate::failure::print(&out);
         return;
     }
 

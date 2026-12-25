@@ -116,7 +116,7 @@ fn a_damaged_image_costs_the_last_write_and_not_the_disk() {
             damages.extend([Some(good[..good.len() / 2].to_vec()), Some(Vec::new()), Some(one_base)]);
         }
         for damage in damages {
-            // Reading a nanopore image saves it, and renews the copy.
+            // Reading a whole nanopore image saves it, and renews the copy.
             fs::write(&previous, &good_previous).unwrap();
             match &damage {
                 Some(bytes) => fs::write(&image, bytes).unwrap(),
@@ -125,12 +125,17 @@ fn a_damaged_image_costs_the_last_write_and_not_the_disk() {
             let output = nucle(&["block", "info", image.to_str().unwrap()]);
             assert!(output.status.success(), "{backend}: {}", said(&output));
             assert!(said(&output).contains("disk.dnaimg") && said(&output).contains("the copy of the write before it"), "{}", said(&output));
-            assert_eq!(read(&dir, &image, 0), Ok(block(0)), "{backend}");
+            // Its blocks are there, and whether they are the last is not known.
+            assert!(read(&dir, &image, 0).unwrap_err().contains("may be older"), "{backend}");
+            assert_eq!(fs::read(dir.join("0.out")).unwrap(), block(0), "{backend}");
             assert!(read(&dir, &image, 1).unwrap_err().contains("never written"), "{backend}");
-            // Written again, the block is there and the image is whole.
-            let output = write(&dir, &image, 1);
-            assert!(output.status.success(), "{backend}: {}", said(&output));
-            assert_eq!(read(&dir, &image, 1), Ok(block(1)), "{backend}");
+            // Written again, the block is there and the image is whole. A block
+            // that can be rewritten has to be, before it is known not to be old.
+            for lba in if backend == "synthesis-array" { vec![1] } else { vec![1, 0] } {
+                let output = write(&dir, &image, lba);
+                assert!(output.status.success(), "{backend}: {}", said(&output));
+            }
+            assert_eq!((read(&dir, &image, 0), read(&dir, &image, 1)), (Ok(block(0)), Ok(block(1))), "{backend}");
             let output = nucle(&["block", "info", image.to_str().unwrap()]);
             assert!(!said(&output).contains("copy"), "{}", said(&output));
         }

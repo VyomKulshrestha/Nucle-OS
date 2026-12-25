@@ -2372,6 +2372,14 @@ used the pool, the copy can be several saves old, and all of them are listed.
 It can also have made the very save the copy is of, so an entry of its own is
 listed only if the copy does not show the change.
 
+A command that only reads saves nothing then, not even what it found out about the
+file. It did, and so the older copy became the pool, and the next command said
+nothing of it. A change does go on from the copy. What is older for that is known
+from the audit log as long as it is so: the newest write of a file whose archive ID
+the pool does not have was lost. The file's next store, or its deletion, ends that.
+A log without version numbers, of a release up to v0.1.98, is not gone by after a
+change, and before one every file can be older.
+
 If neither `state.json` nor its copy is there and the audit log has changes in
 it, the pool is not a new one: every command says that its state is gone and
 exits with 1. It used to open as an empty pool. To start one in the same

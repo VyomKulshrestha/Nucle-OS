@@ -341,19 +341,20 @@ pub(crate) fn ids_on_disk(pool_dir: &std::path::Path, passphrase: Option<&str>) 
 
 /// The message for a pool whose state file was not simply opened. For one
 /// opened from the copy of a save before, it says what the audit log has as
-/// changed since. That is the least there is: the log can lack an entry.
-fn recovery_message(pool_dir: &std::path::Path, problem: &nucle_durable::Problem, state: &PersistedState) -> String {
+/// changed since. That is the least there is: the log can lack an entry. Also
+/// which files are older than they were.
+fn recovery_message(events: &[crate::audit::AuditEvent], problem: &nucle_durable::Problem, state: &PersistedState) -> (String, Older) {
     let why = match problem {
         nucle_durable::Problem::Previous(why) => why,
         nucle_durable::Problem::Unverified(why) => {
-            return format!(
+            let message = format!(
                 "{why}. There is no good copy of it, so the pool was opened as it is (version {}, {} files). `nucle scan` shows which files can still be read.",
                 state.version,
                 state.catalog.len()
             );
+            return (message, Older::These(Vec::new()));
         }
     };
-    let events = crate::audit::read_events(pool_dir).unwrap_or_default();
     // A delete or a rename leaves nothing under the name; a write leaves the
     // file with its archive ID.
     let shows = |event: &crate::audit::AuditEvent| {
@@ -363,10 +364,10 @@ fn recovery_message(pool_dir: &std::path::Path, problem: &nucle_durable::Problem
             _ => versions.any(|file| file.manifest.as_ref().map(|m| &m.archive_id) == event.archive_id.as_ref()),
         }
     };
-    let lost: Vec<String> = crate::audit::changes_after(&events, state.version, shows)
-        .into_iter()
-        .map(|e| format!("{} '{}'", e.operation, e.filename))
-        .collect();
+    let changes = crate::audit::changes_after(events, state.version, shows);
+    let written = changes.iter().filter(|event| !["delete", "rename"].contains(&event.operation.as_str()));
+    let older = if changes.is_empty() && !events.iter().any(|event| event.saved_as.is_some()) { Older::Any } else { Older::These(written.map(|event| event.filename.clone()).collect()) };
+    let lost: Vec<String> = changes.into_iter().map(|e| format!("{} '{}'", e.operation, e.filename)).collect();
     let lost = if lost.is_empty() && events.iter().any(|event| event.saved_as.is_some()) {
         // After a delete, for one, the copy is of the same save.
         "By the audit log no file was stored, renamed or deleted after that save, so no file is missing. A limit set since with `nucle capacity`, or what reading files had noted, can be."
@@ -376,12 +377,22 @@ fn recovery_message(pool_dir: &std::path::Path, problem: &nucle_durable::Problem
     } else {
         format!("Lost with it, by the audit log, at least: {}.", lost.join(", "))
     };
-    format!(
+    let message = format!(
         "{why}. The pool was opened from the copy of an earlier save (version {}, {} files). {lost} The next save keeps the damaged file as '{}'.",
         state.version,
         state.catalog.len(),
         nucle_durable::damaged_path(std::path::Path::new(STATE_FILE_NAME)).display()
-    )
+    );
+    (message, older)
+}
+
+/// Files whose content was stored after what the pool has of them, or that it
+/// has nothing of.
+#[derive(Debug, Clone)]
+enum Older {
+    These(Vec<String>),
+    /// An older copy of the state was opened, and nothing says what came after.
+    Any,
 }
 
 /// What to say about a directory with no pool state in it that is not a new
@@ -492,6 +503,10 @@ pub struct NucleOS {
     audit: Option<crate::audit::Trail>,
     /// See [`Self::recovery_notice`].
     recovery_notice: Option<String>,
+    /// See [`Self::may_be_older`].
+    older: Older,
+    /// See [`Self::state_is_damaged`].
+    state_is_damaged: bool,
     /// Whether the pool's lock is held for as long as this instance lives
     /// (see [`crate::update`]), so that saving must not wait for it.
     lock_held: bool,
@@ -533,6 +548,8 @@ impl NucleOS {
             max_nucleotides: None,
             audit: None,
             recovery_notice: None,
+            older: Older::These(Vec::new()),
+            state_is_damaged: false,
             lock_held: false,
             reads: Vec::new(),
             deleted: false,
@@ -665,7 +682,7 @@ impl NucleOS {
         }
         let (dek, problem) = crate::crypto::unlock(pool_dir, passphrase)?;
         let mut os = Self::open_impl(pool_dir, max_files, Some(dek), lock_held)?;
-        let state_opened = os.recovery_notice.is_none();
+        let state_opened = !os.state_is_damaged;
         let state = pool_dir.join(STATE_FILE_NAME);
         let plain: Vec<String> = [nucle_durable::previous_path(&state), nucle_durable::damaged_path(&state), state]
             .iter()
@@ -684,6 +701,31 @@ impl NucleOS {
             });
         }
         Ok(os)
+    }
+
+    /// Whether something newer was stored under this name than what the pool has,
+    /// or can have been: its state was damaged, now or before, and an older copy of
+    /// it was opened. True also for a file that the pool has nothing of for that
+    /// reason. Storing the file again settles it.
+    pub fn may_be_older(&self, filename: &str) -> bool {
+        match &self.older {
+            Older::These(names) => names.iter().any(|name| name == filename),
+            Older::Any => true,
+        }
+    }
+
+    /// After a write or a delete nothing newer is missing under a name.
+    fn is_settled(&mut self, filename: &str, done: bool) {
+        if let (Older::These(names), true) = (&mut self.older, done) {
+            names.retain(|name| name != filename);
+        }
+    }
+
+    /// Whether `state.json` is damaged, and this is an older copy of it or what
+    /// can still be read of it. A save puts that in its place, so what only
+    /// reads the pool does not save it.
+    pub fn state_is_damaged(&self) -> bool {
+        self.state_is_damaged
     }
 
     /// Adds to what [`Self::recovery_notice`] says.
@@ -716,10 +758,27 @@ impl NucleOS {
             wrong if wrong.is_empty() => None,
             wrong => Some(format!("the pool's state has numbers that cannot be right: {}. The files concerned may not be readable; the others are not affected", wrong.join(", "))),
         };
-        let recovered = loaded.problem.as_ref().map(|problem| recovery_message(pool_dir, problem, &loaded.value));
-        let recovery_notice = [recovered, wrong_numbers].into_iter().flatten().reduce(|a, b| format!("{a} And {b}"));
-        let mut persisted = loaded.value;
         let events = crate::audit::read_events(pool_dir).unwrap_or_default();
+        let recovered = loaded.problem.as_ref().map(|problem| recovery_message(&events, problem, &loaded.value));
+        let state_is_damaged = recovered.is_some();
+        let (recovered, mut older) = recovered.map_or((None, Older::These(Vec::new())), |(message, older)| (Some(message), older));
+        let mut persisted = loaded.value;
+        // What an older copy lacked that was opened before, and that the pool
+        // has gone on from.
+        let ids: std::collections::HashSet<String> = persisted.catalog.ids().into_values().flatten().collect();
+        let lost = crate::audit::lost_writes(&events, persisted.version, |id| ids.contains(id));
+        let still_there: Vec<String> = lost.iter().filter(|name| persisted.catalog.contains_name(name)).map(|name| format!("'{name}'")).collect();
+        let lost_before = (!still_there.is_empty()).then(|| {
+            format!(
+                "The pool was damaged once and goes on from an older copy of it: by the audit log something newer was stored as {} than the pool has. To settle it, store it again or \
+                 delete it",
+                still_there.join(", ")
+            )
+        });
+        if let Older::These(names) = &mut older {
+            names.extend(lost);
+        }
+        let recovery_notice = [recovered, wrong_numbers, lost_before].into_iter().flatten().reduce(|a, b| format!("{a} And {b}"));
         if loaded.problem.is_some() {
             persisted.primers_used += crate::audit::pairs_taken_after(&events, persisted.version);
         }
@@ -764,6 +823,8 @@ impl NucleOS {
             max_nucleotides: persisted.max_nucleotides,
             audit: Some(crate::audit::Trail::new(pool_dir)),
             recovery_notice,
+            older,
+            state_is_damaged,
             lock_held,
             reads: Vec::new(),
             deleted: false,
@@ -951,6 +1012,7 @@ impl NucleOS {
         match &saved {
             Ok((version, _)) => {
                 self.loaded_version = *version;
+                self.state_is_damaged = false;
                 self.dek = write_dek.copied();
                 self.reads.clear();
                 self.may_hold_deleted = if self.deleted { still_with_deleted(&pool_dir.join(STATE_FILE_NAME)) } else { Vec::new() };
@@ -1093,6 +1155,7 @@ impl NucleOS {
             ),
             Err(e) => e.clone(),
         };
+        self.is_settled(filename, result.is_ok());
         self.record_audit("write", filename, archive_id, result.is_ok(), detail);
         result
     }
@@ -2037,6 +2100,7 @@ impl NucleOS {
             Ok(r) => format!("removed {} strands", r.strands_removed),
             Err(e) => e.clone(),
         };
+        self.is_settled(filename, result.is_ok());
         self.record_audit("delete", filename, archive_id, result.is_ok(), detail);
         result
     }

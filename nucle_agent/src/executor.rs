@@ -260,7 +260,13 @@ impl Executor {
                 }
             }
         };
-        retrieve(os).unwrap_or_else(|e: String| ToolResult::err(&e))
+        let mut result = retrieve(os).unwrap_or_else(|e: String| ToolResult::err(&e));
+        if call.get_arg("filename").is_some_and(|name| os.may_be_older(name)) {
+            // It is shown or written, and is not what the sentence asks for.
+            result.success = false;
+            result.message += ". That is older than what was stored last under the name, or can be, which was lost with a damaged state of the pool. To settle it, store it again";
+        }
+        result
     }
 
     /// Execute search_files tool.

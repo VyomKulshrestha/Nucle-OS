@@ -121,6 +121,9 @@ struct RewritableNanoporeImage {
     packed_blocks: Vec<Option<PackedGroups>>,
     write_generation: Vec<u64>,
     read_counter: u64,
+    /// See `Origin::may_be_old`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    may_be_old: Vec<u64>,
 }
 
 impl RewritableNanoporeBlockDevice {
@@ -171,6 +174,7 @@ impl Stored for RewritableNanoporeBlockDevice {
             packed_blocks,
             write_generation: self.write_generation.clone(),
             read_counter: self.read_counter.load(std::sync::atomic::Ordering::Relaxed),
+            may_be_old: self.origin.old_blocks(),
         })
         .map_err(|e| format!("failed to serialize block-device image: {e}"))
     }
@@ -194,7 +198,7 @@ impl Stored for RewritableNanoporeBlockDevice {
             blocks,
             write_generation: image.write_generation,
             read_counter: std::sync::atomic::AtomicU64::new(image.read_counter),
-            origin: Origin::of(bytes),
+            origin: Origin::of(bytes).with_old_blocks(image.may_be_old),
         })
     }
 
@@ -205,11 +209,19 @@ impl Stored for RewritableNanoporeBlockDevice {
     fn origin_mut(&mut self) -> &mut Origin {
         &mut self.origin
     }
+
+    fn rewritable_blocks(&self) -> Vec<u64> {
+        (0..).zip(&self.blocks).filter(|(_, block)| block.is_some()).map(|(lba, _)| lba).collect()
+    }
 }
 
 impl ImageDevice for RewritableNanoporeBlockDevice {
     fn recovery_notice(&self) -> Option<&str> {
         self.origin.recovery_notice()
+    }
+
+    fn may_be_old(&self, lba: u64) -> bool {
+        self.origin.may_be_old(lba)
     }
 
     fn is_verified(&self, lba: u64) -> bool {
@@ -272,6 +284,7 @@ impl BlockDevice for RewritableNanoporeBlockDevice {
         }
         self.blocks[lba as usize] = Some(stored);
         self.write_generation[lba as usize] = generation;
+        self.origin.is_written(lba);
         Ok(())
     }
 }

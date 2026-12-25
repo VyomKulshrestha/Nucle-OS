@@ -234,11 +234,20 @@ impl Stored for SynthesisArrayBlockDevice {
     fn origin_mut(&mut self) -> &mut Origin {
         &mut self.origin
     }
+
+    /// What an older copy has in a block is what was written to it.
+    fn rewritable_blocks(&self) -> Vec<u64> {
+        Vec::new()
+    }
 }
 
 impl ImageDevice for SynthesisArrayBlockDevice {
     fn recovery_notice(&self) -> Option<&str> {
         self.origin.recovery_notice()
+    }
+
+    fn may_be_old(&self, lba: u64) -> bool {
+        self.origin.may_be_old(lba)
     }
 
     fn is_verified(&self, lba: u64) -> bool {

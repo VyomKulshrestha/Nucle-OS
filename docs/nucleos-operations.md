@@ -20,9 +20,13 @@ once it is there.
 
 A command that says a file is stored has flushed it to the disk. The state
 before the last save is kept as `state.json.previous`. If a crash or a bad disk
-leaves `state.json` missing or damaged, the next command opens the previous
-state and warns, naming the changes that are lost; store those files again. The
-damaged file is kept as `state.json.damaged`. To start a pool over, delete the
+leaves `state.json` missing or damaged, every command opens the previous
+state and warns, naming the changes that are lost, until one that changes the pool
+saves it; the damaged file is kept as `state.json.damaged` then. A file that was
+stored again since is there as it was before. `retrieve` gives those bytes and
+exits with 1, and so do `bootstrap export` and `scan`, also after the pool was
+changed, until the file is stored again or deleted. With `--json` the warning is
+in the answer, as `recovery_notice`; a list is under `results` then. To start a pool over, delete the
 pool directory: deleting `state.json` alone brings the previous state back.
 With both copies gone, `list` and every other command says that the pool's
 state is gone and exits with 1; to start an empty pool in the same directory,
@@ -311,7 +315,12 @@ nucle block write rewrite.dnaimg 0 replacement.bin
 
 Images use a versioned JSON envelope, are flushed and checksummed like pool
 state, and keep the image before the last write as `<image>.previous`, which is
-opened with a warning if the image is missing or damaged. `block create` starts no
+opened with a warning if the image is missing or damaged. Which block the lost
+write was to is not known, so `block read` gives a block of that copy and exits
+with 1 (`may_be_old` in `--json`), and leaves the damaged image where it is. A write
+goes on from the copy, and keeps the damaged image as `<image>.damaged`. The blocks
+of a rewritable image that were not written since are still read with exit code 1
+then, until they are; what an array holds cannot be rewritten, and is not old. `block create` starts no
 image, without `--force`, where another file has a name the image would use:
 `<image>.previous`, `<image>.damaged` or one of them with `.tmp`. Processes writing to
 one image take turns. A write reads its block back and fails, leaving the block
