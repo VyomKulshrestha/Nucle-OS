@@ -2987,16 +2987,27 @@ and the way to avoid it, which is `nucle hardware order --in-tube`.
 
 **Which strand.** That depends on the codec:
 
-- HEDGES puts a strand's number in the strand, parity included. Reads sort
-  themselves one by one where single reads decode (a trial of eight decides),
-  otherwise by the consensus of their clusters. Strands that hold the same 16
-  bytes differ only in the bases of the number, of the 12 bits after it and of
-  the checksum, by as few as 3 of 152, so noisy reads of them make one cluster.
-  A file of up to 16 bytes is one data strand, whose parity repeats it, and
-  blocks of zeros are alike too. If a file does not come back and a cluster has
-  more than 1.5 times a strand's share of the reads, its payload is put with
-  each number the file has, each read goes to the strand its two ends are
-  nearest to, and the strands are voted again, three times over.
+- HEDGES puts a strand's number in the strand, parity included. If two in five
+  reads start with a number, give or take one base, they go by it, and the
+  others to the strand whose reads have the same 16 bases somewhere. The strands
+  that decode then say, base by base, how they were written. If some are missing
+  that the file needs, every read is looked at once more: it goes to a missing
+  strand if it has fewer errors against that number's version of the nearest
+  strand than against the strand itself, or if it is like none and starts with
+  that number most nearly. Of 6,000 strands at ten nanopore reads each, 3.5%
+  were missing by the numbers alone if they held random bytes, and 3.9 to 5.2%
+  if they held one line again and again, JSON or pieces of README.md. After this
+  look it is 2.5%, and 2.1 to 2.5% for the text; 0.9% have no read. If that does
+  not give the file, reads sort themselves one by one where single reads decode
+  (a trial of eight decides), otherwise by the consensus of their clusters.
+  Strands that hold the same 16 bytes differ only in the bases of the number, of
+  the 12 bits after it and of the checksum, by as few as 3 of 152, so noisy
+  reads of them make one cluster. A file of up to 16 bytes is one data strand,
+  whose parity repeats it, and blocks of zeros are alike too. If a file does not
+  come back and a cluster has more than 1.5 times a strand's share of the reads,
+  its payload is put with each number the file has, each read goes to the strand
+  its two ends are nearest to, and the strands are voted again, three times
+  over.
 - Ternary and Yin-Yang data strands start with their number. Parity strands were
   said to have none, and these codecs were not restored for that reason, but it
   does not hold: a parity strand is a weighted sum of its stripe's data strands,

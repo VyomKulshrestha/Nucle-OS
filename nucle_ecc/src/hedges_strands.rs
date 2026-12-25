@@ -108,12 +108,17 @@ pub fn hedges_rebuild_data_strands(
 ) -> Recovered<'static> {
     let groups: Vec<&[DnaStrand]> = data_groups.iter().chain(parity_groups).map(Vec::as_slice).collect();
     let hedges = hedges_codec_for(data_groups.len(), parity_groups.len());
-    let mut rows = hedges_decode_rows(&hedges, &groups);
-    let parity_rows = rows.split_off(data_groups.len());
+    hedges_correct_rows(&hedges, &hedges_decode_rows(&hedges, &groups), data_groups.len(), parity_per_stripe)
+}
+
+/// The second half of [`hedges_rebuild_data_strands`]: the `data` strands from
+/// what these and the parity strands after them hold.
+pub fn hedges_correct_rows(hedges: &HedgesCodec, rows: &[Option<Vec<u8>>], data: usize, parity_per_stripe: usize) -> Recovered<'static> {
+    let (rows, parity_rows) = rows.split_at(data);
     let (rows, failed) = if parity_rows.is_empty() {
-        (rows, Vec::new())
+        (rows.to_vec(), Vec::new())
     } else {
-        rs_decode_rows(&rows, &parity_rows, RsConfig::new(parity_per_stripe))
+        rs_decode_rows(rows, parity_rows, RsConfig::new(parity_per_stripe))
     };
     let strands = rows.iter().enumerate().map(|(i, row)| Some(Cow::Owned(hedges.strand_for(i as u32, row.as_ref()?)))).collect();
     Recovered { strands, failed }

@@ -28,7 +28,7 @@ use nucle_codec::fountain::{FountainCodec, FountainConfig};
 use nucle_codec::ternary::{TernaryCodec, TernaryConfig};
 use nucle_codec::screened::{outside_practice, ScreenedTernary, ScreenedYinYang};
 use nucle_codec::yinyang::{YinYangCodec, YinYangConfig};
-use nucle_ecc::hedges_strands::{hedges_codec, hedges_decode_rows, hedges_parity_strands, hedges_rebuild_data_strands, hedges_rows};
+use nucle_ecc::hedges_strands::{hedges_codec, hedges_codec_for, hedges_correct_rows, hedges_decode_rows, hedges_parity_strands, hedges_rows};
 use nucle_ecc::reed_solomon::{ReedSolomon, RsConfig};
 use nucle_ecc::parallel::parallel_map;
 use nucle_ecc::realdata::edit_distance;
@@ -2218,7 +2218,15 @@ impl NucleOS {
             // noise, which RS alone cannot). One slot per data strand, empty
             // where nothing could be restored.
             let recovered: Recovered = if codec_kind == CodecKind::Hedges {
-                hedges_rebuild_data_strands(&sorted.data, &sorted.parity, dna_file.rs_parity_per_stripe)
+                let (data, parity) = (sorted.data.len(), sorted.parity.len());
+                let hedges = hedges_codec_for(data, parity);
+                let rows = hedges_decode_rows(&hedges, &sorted.data.iter().chain(&sorted.parity).map(Vec::as_slice).collect::<Vec<_>>());
+                let recovered = hedges_correct_rows(&hedges, &rows, data, dna_file.rs_parity_per_stripe);
+                // Those that do not decode take the longest.
+                if let (Way::ByStart, Some(found)) = (way, &mut found) {
+                    found.keep(rows);
+                }
+                recovered
             } else if let Some(screened) = Screened::of(codec_kind) {
                 let limit = RetryLimit { work, per_check: 1_000 * dna_file.data_strand_count as u64, spare: 0 };
                 let (retried, file) = screened.read((&sorted.data, &sorted.parity), dna_file.size, dna_file.rs_parity_per_stripe, limit, &is_right);

@@ -564,6 +564,9 @@ struct Sorted {
     /// are of those, of parity strands, and of these for each stripe, and how
     /// the reads were sorted.
     hedges_strands: RefCell<HashMap<StrandCounts, Option<Vec<DnaStrand>>>>,
+    /// What the strands of the one HEDGES file they are of hold, told by their
+    /// numbers, if that is known from before.
+    hedges_by_start: RefCell<Option<Vec<Row>>>,
     /// The droplet each cluster is of a Fountain file's.
     droplets: OnceCell<Vec<Droplet>>,
     /// The strands of a file of another codec, as voted and corrected without
@@ -1238,6 +1241,11 @@ fn rebuild_hedges(reads: &FileReads, (sorted, most_strands): (&Sorted, usize), e
         per_stripe.iter().find_map(|&p| {
             let strands = known.entry((data, parity, p, by)).or_insert_with(|| {
                 let rows: &Option<Vec<Row>> = rows.get_or_init(|| {
+                    if by == SortedBy::Start {
+                        if let Some(rows) = sorted.hedges_by_start.borrow_mut().take().filter(|rows| rows.len() == data + parity) {
+                            return Some(rows);
+                        }
+                    }
                     let groups = sort()?;
                     Some(hedges_decode_rows(&codec, &groups.iter().map(Vec::as_slice).collect::<Vec<_>>()))
                 });
@@ -1248,7 +1256,7 @@ fn rebuild_hedges(reads: &FileReads, (sorted, most_strands): (&Sorted, usize), e
         })
     };
     let by_start = || {
-        let sorted = PoolReads { reads: Cow::Borrowed(reads), entry, fountain: FountainConfig::default() }.by_start()?;
+        let sorted = PoolReads { reads: Cow::Borrowed(reads), entry, fountain: FountainConfig::default(), rows: None }.by_start()?;
         Some([sorted.data, sorted.parity].concat()).filter(|groups| groups.len() == data + parity)
     };
     if let Some(bytes) = restore(SortedBy::Start, &by_start) {
@@ -1277,7 +1285,7 @@ fn rebuild_hedges(reads: &FileReads, (sorted, most_strands): (&Sorted, usize), e
 }
 
 /// What a HEDGES strand holds, if it could be decoded.
-type Row = Option<Vec<u8>>;
+pub(crate) type Row = Option<Vec<u8>>;
 
 /// The `data` strands of a HEDGES file from what these and its parity strands
 /// hold, if Reed-Solomon can make up for all that are missing.
@@ -1897,6 +1905,9 @@ pub(crate) struct PoolReads<'a> {
     entry: &'a FileEntry,
     /// How its droplets are drawn, if it is a Fountain file.
     fountain: FountainConfig,
+    /// What its strands hold if they are told by their numbers, once that was
+    /// found out for a HEDGES file.
+    rows: Option<Vec<Row>>,
 }
 
 impl<'a> PoolReads<'a> {
@@ -1909,11 +1920,16 @@ impl<'a> PoolReads<'a> {
             _ => strand_lengths(entry),
         };
         let found = FileReads { alone, ..reads_by_pair(reads, [pair], vec![lengths]).swap_remove(0) };
-        Self { reads: Cow::Owned(found), entry, fountain }
+        Self { reads: Cow::Owned(found), entry, fountain, rows: None }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
         self.reads.strands.is_empty()
+    }
+
+    /// Keeps what the strands [`Self::by_start`] sorted hold for [`Self::rebuilt`].
+    pub(crate) fn keep(&mut self, rows: Vec<Row>) {
+        self.rows = Some(rows);
     }
 
     /// The file, as [`restore_from_reads`] rebuilds it, or how many of its reads
@@ -1921,7 +1937,11 @@ impl<'a> PoolReads<'a> {
     /// longest where none does.
     pub(crate) fn rebuilt(&self, work: u64) -> Result<Vec<u8>, usize> {
         let parity = usize::from(self.entry.rs_parity.unwrap_or_default());
-        rebuild_with(&FountainCodec::new(self.fountain.clone()), &self.reads, &Tried::new(strand_count(self.entry)), self.entry, parity, work)
+        let tried = Tried::new(strand_count(self.entry));
+        if let Some(rows) = &self.rows {
+            *tried.all.hedges_by_start.borrow_mut() = Some(rows.clone());
+        }
+        rebuild_with(&FountainCodec::new(self.fountain.clone()), &self.reads, &tried, self.entry, parity, work)
     }
 
     pub(crate) fn len(&self) -> usize {
