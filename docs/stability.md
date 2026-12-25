@@ -69,6 +69,20 @@ program, is logged below and recorded by running the test with
 
 ## Log
 
+- **25 December 2026, NucleOS v0.1.99:** headers of formats 1 and 2, written
+  up to v0.1.98, are read from noisy reads much more often.
+  - Header strands of files with names that are alike differ in as few as 15
+    bases, and their reads were voted as one strand. A pool of 25 files at 12
+    nanopore reads gave "sector one is incomplete: found 30 of 31 strands" and
+    none of its files; all 25 come back. In simulated headers of 5 to 100
+    files of which every strand was read, 39 of 40 are whole at 12 nanopore
+    reads, where 13 of 20 were.
+  - If a strand is lost for good, `restore` gives the files that the rest of
+    the table lists for sure, says on standard error which bytes of the table
+    are not known and how many files are not listed, and exits with 1.
+    `--json` has the same text in the new field `header_gap`, which is null
+    for a whole header. `bootstrap inspect` and `--in-tube` do not take such a
+    header, as before.
 - **25 December 2026, NucleOS v0.1.99:** names that lead out of a folder,
   commands that wait for a pool, places with no pool, and failures with
   `--json`.
