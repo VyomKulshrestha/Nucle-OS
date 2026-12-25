@@ -444,6 +444,17 @@ Files of random bytes that were counted, 100 for each row:
 | 100 KB | Illumina | 10 | Yin-Yang | 7 | 81% | 83% |
 | 100 KB | Illumina | 10 | Yin-Yang | 10 | 99% | 98% |
 
+The table was filled with random bytes. Text fares as well: one line again and
+again, a table drawn with lines, JSON, and pieces of README.md and of source
+code were counted in ternary, Yin-Yang and the screened codecs, 40 files of
+1,000 bytes each, at 3 and 5 Illumina and 10 and 20 nanopore reads per strand
+and a parity where some are lost. From 27 to 40 came back, and of random bytes
+29 to 37. Files of zeros are the exception, in Yin-Yang at 10 nanopore reads: 23
+of 40, where of random bytes it was 36. `nucle parity` tries the file itself,
+and with what it plans all 40 came back. Others can be counted with `cargo run
+--release -p nucle_vfs --example recovery -- --content random,line,json --file
+F`.
+
 In 33 of the 39 rows the two are within 3 of each other, and in 36 within 5. In
 the six that are further apart more files came back than expected, by 4 to 8:
 reading tries further ways to sort the reads, which can find a strand that the
