@@ -2604,7 +2604,11 @@ in an export, where a file of one strand is one read. There 2 reads are enough, 
 one that has both primers without an error. Chance has fewer: one read in 600 of other DNA
 starts like the number of a row. A read is of a listed header if at most one
 base in 6 differs from one of its strands. Noisy reads can differ in more, so
-as many reads as are just inside that limit are allowed for on top of the 3.
+as many reads as are just inside that limit are allowed for on top of the 3. Nor
+is a read of another header if it begins as one of these strands and goes on,
+from some base, as one ends, with as few errors in both parts together. One
+molecule in 200 lacks a stretch of its strand, up to half of it, and so do all
+reads of it.
 Of 400 runs of one archive, 300 times through Illumina and the two arrays and
 60 times through nanopore, none had such a note, nor had 300 with random reads
 or random inserts under the primers of a file or a header. Nor had 200 runs of
@@ -2616,9 +2620,12 @@ Beside one read 100 times through nanopore, of 24 whose strands were read once,
 twice, 17 were listed and 7 were said to be incomplete.
 
 These runs used the older channel, in which each read has errors of its own.
-Through [`molecules-1`](channel.md), where several reads can be of one badly made
-molecule, 7 of 40 runs of one archive at 60 Illumina reads per strand had the
-note, for 3 or 4 reads, and 1 of 40 at 60 Nanopore reads. At 10 and 30 none had.
+Through [`molecules-1`](channel.md), where molecules can lack a stretch, 1,000
+runs of one archive had no such note, and none ended with 1 for another archive:
+100 each at 10, 60 and 200 Illumina reads and at 10 and 60 Nanopore reads per
+strand, from 1,000 and from 10 copies. Nor had the header in 20 runs at 200
+Nanopore reads. Of 48 archives read once beside one read 100 times through
+Nanopore, 17 were listed and 31 were said to be incomplete.
 
 **Versions 1 and 2** are still read. They follow the two-level layout the DNA
 Data Storage Alliance described in its 2024 specifications, though not its

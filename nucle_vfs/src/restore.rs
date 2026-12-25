@@ -2624,6 +2624,19 @@ mod tests {
         }
     }
 
+    /// So does one that is read often, with molecules that lack a stretch.
+    #[test]
+    fn an_archive_that_is_read_often_leaves_no_reads_over() {
+        for seed in 0..12 {
+            let mut os = NucleOS::new(4);
+            os.dna_write_with_codec("a file", &random(60, seed), 4, CodecKind::Ternary).unwrap();
+            let reads = reads_of(&os.strands_with_header().unwrap(), HardwareProfile::Illumina, 100, seed);
+            let report = restore_from_reads(&reads, None).unwrap();
+            assert!(report.files[0].bytes.is_some() && report.header_problems.is_empty(), "{seed}: {:?}", report.header_problems);
+            assert_eq!(report.others, OtherReads::default(), "{seed}");
+        }
+    }
+
     /// Archives in one tube that were all read well account for every read,
     /// though their headers have strands that are alike.
     #[test]

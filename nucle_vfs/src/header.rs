@@ -602,6 +602,52 @@ impl<'a> Known<'a> {
     fn errors(&self, read: &DnaStrand) -> Option<usize> {
         self.nearest(read.bases()).map(|(errors, ..)| errors)
     }
+
+    /// Whether a read that is of no whole strand is of these all the same: it
+    /// begins as one does and goes on, from some base, as one ends. Molecules
+    /// lack a stretch of their strand now and then, and all their reads do.
+    /// Counted as errors, the bases that are not there would be too many. A
+    /// read can also begin as one strand and go on as another.
+    fn has_parts(&self, read: &DnaStrand) -> bool {
+        let read = read.bases();
+        let mut strands: BTreeSet<usize> = self.baits.in_common(read).into_iter().take(MOST_ALIKE).map(|(strand, _)| strand).collect();
+        let numbered = RefCell::new(Vec::new());
+        self.starts.any(&DnaStrand::new(read.to_vec()), |start| {
+            numbered.borrow_mut().extend(self.of_start[&start].iter().copied().take(MOST_ALIKE));
+            false
+        });
+        strands.extend(numbered.into_inner());
+        // The errors in the first bases of the read, however many, as the
+        // first of a strand, and in the last as its last.
+        let mut first = vec![usize::MAX; read.len() + 1];
+        let mut last = first.clone();
+        let turned = |bases: &[Nucleotide]| bases.iter().rev().copied().collect::<Vec<_>>();
+        let backwards = turned(read);
+        for strand in strands {
+            let strand = self.baits.baits[strand].bases();
+            fewest_errors(read, strand, &mut first);
+            fewest_errors(&backwards, &turned(strand), &mut last);
+        }
+        let most = read.len() / Baits::ALIKE;
+        first.iter().zip(last.iter().rev()).any(|(first, last)| first.saturating_add(*last) <= most)
+    }
+}
+
+/// The errors in the first bases of a read, for each number of them, as the
+/// first of a strand, however many, where that is less than in `fewest`.
+fn fewest_errors(read: &[Nucleotide], strand: &[Nucleotide], fewest: &mut [usize]) {
+    let mut errors: Vec<usize> = (0..=strand.len()).collect();
+    fewest[0] = 0;
+    for (i, base) in read.iter().enumerate() {
+        let mut before = std::mem::replace(&mut errors[0], i + 1);
+        for (at, of_strand) in strand.iter().enumerate() {
+            let same = before + usize::from(of_strand != base);
+            before = errors[at + 1];
+            errors[at + 1] = same.min(before + 1).min(errors[at] + 1);
+        }
+        let least = errors.iter().min().copied().unwrap_or(usize::MAX);
+        fewest[i + 1] = fewest[i + 1].min(least);
+    }
 }
 
 /// `count` of the numbers below `of`, evenly spaced.
@@ -944,7 +990,8 @@ struct Looked {
 }
 
 /// Reads with both primers of a header, and the number of a row where it has
-/// that, that are like no strand of the headers `known`. None if there are no
+/// that, that are like no strand of the headers `known`, nor like parts of
+/// these ([`Known::has_parts`]). None if there are no
 /// more than chance has among so many reads of something else, and than there
 /// can be of these headers, for the errors in them.
 fn of_no_header(reads: &[DnaStrand], known: &[DnaStrand], codec: &HedgesCodec) -> usize {
@@ -966,7 +1013,8 @@ fn of_no_header(reads: &[DnaStrand], known: &[DnaStrand], codec: &HedgesCodec) -
         return 0;
     }
     let starts = row_starts();
-    let numbered = unlike.iter().filter(|read| starts.fit(read)).count();
+    let numbered: Vec<&DnaStrand> = unlike.iter().copied().filter(|read| starts.fit(read)).collect();
+    let numbered = parallel_map(&numbered, |read| !strands.has_parts(read)).into_iter().filter(|&other| other).count();
     if numbered < LEAST.max(4 * unlike.len() / BY_CHANCE) + nearly_unlike { 0 } else { numbered }
 }
 
@@ -1406,6 +1454,38 @@ mod tests {
         let large = strands(&header(3_000));
         assert!(large.len() > MOST_BAITS, "{}", large.len());
         assert_eq!(of_no_header(&large[MOST_BAITS..], &large, &codec), 0);
+    }
+
+    /// One molecule in 200 lacks a stretch of its strand, of up to half of it,
+    /// and has its primers. An archive that is read often has some, which were
+    /// taken for reads of another. A read can also begin as one strand and go
+    /// on as another.
+    #[test]
+    fn reads_that_lack_a_stretch_of_a_strand_are_not_taken_for_another_header() {
+        let (codec, pair) = (codec(), primers());
+        let strands = |header: &ArchiveHeader| -> Vec<DnaStrand> { header_strands(header).unwrap().iter().map(|strand| pair.untag_strand(strand).unwrap()).collect() };
+        let known = strands(&header(3));
+        let mut other = header(3);
+        other.files.iter_mut().for_each(|f| f.name = f.name.replace("vault", "other archive"));
+        let mut rng = StableRng::seed_from_u64(61);
+        let mut lacking = |strand: &DnaStrand, errors: usize| {
+            let (lost, bases) = (rng.gen_range(10..77), strand.bases());
+            let from = rng.gen_range(18..bases.len() - lost);
+            let mut read = [&bases[..from], &bases[from + lost..]].concat();
+            (0..errors).for_each(|_| read[18 + rng.gen_range(0..40)] = Nucleotide::ALL[rng.gen_range(0..4)]);
+            DnaStrand::new(read)
+        };
+        let short: Vec<DnaStrand> = known.iter().cycle().take(60).map(|strand| lacking(strand, 3)).collect();
+        assert_eq!(of_no_header(&short, &known, &codec), 0);
+        let spliced: Vec<DnaStrand> = (0..known.len() - 1).map(|i| DnaStrand::new([&known[i].bases()[..70], &known[i + 1].bases()[70..]].concat())).collect();
+        assert_eq!(of_no_header(&spliced, &known, &codec), 0);
+
+        // Those of another archive are, whole or not.
+        let others = strands(&other);
+        assert!(of_no_header(&others, &known, &codec) >= others.len() / 2);
+        let short: Vec<DnaStrand> = others.iter().cycle().take(60).map(|strand| lacking(strand, 0)).collect();
+        let noticed = of_no_header(&short, &known, &codec);
+        assert!(noticed >= 20, "{noticed}");
     }
 
     /// At one error in 10 bases, some reads are further from their strand than
