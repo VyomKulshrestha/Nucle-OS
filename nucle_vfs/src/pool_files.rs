@@ -26,6 +26,15 @@ pub fn is_pool_file(path: &Path) -> bool {
     own && is_pool
 }
 
+/// Whether there is a pool in a directory: its state or the key to it, or a log
+/// of changes that says that there was one. What a command left that only looked
+/// does not count.
+pub fn is_there(pool_dir: &Path) -> bool {
+    let [state, key] = [pool_dir.join(STATE_FILE_NAME), pool_dir.join("key.json")];
+    let files = [nucle_durable::previous_path(&state), nucle_durable::previous_path(&key), state, key];
+    files.iter().any(|file| file.exists()) || crate::audit::read_events(pool_dir).is_ok_and(|events| events.iter().any(|event| event.is_change()))
+}
+
 /// What a file on the disk is called when it is stored. A pool that has a file
 /// of this name keeps the next version under it, and otherwise the usual
 /// spelling is the name: [`crate::pool_name::find_or_new`] says which.

@@ -75,7 +75,8 @@ fn retrieve_without_a_prior_store_fails_cleanly_not_silently() {
         .output()
         .expect("failed to spawn nucle-cli for retrieve");
     assert!(!retrieve.status.success());
-    assert!(String::from_utf8_lossy(&retrieve.stderr).contains("not found"));
+    assert!(String::from_utf8_lossy(&retrieve.stderr).contains("there is no pool at"));
+    assert!(!pool_dir.exists(), "a command that only looks made a pool");
 
     let _ = std::fs::remove_dir_all(&pool_dir);
 }

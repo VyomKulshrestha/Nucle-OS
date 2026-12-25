@@ -832,10 +832,15 @@ fn run() {
         Commands::Capacity { max_nucleotides, unlimited } => cmd_capacity(max_nucleotides, unlimited, &pool, cli.json),
         Commands::Audit { tail } => {
             check_the_key(&pool_dir, passphrase.as_deref());
+            must_be_there(&pool_dir).unwrap_or_else(|why| fail!("{why}"));
             cmd_audit(tail, &pool_dir, cli.json)
         }
         Commands::ConfirmUsers { add, remove } => {
             check_the_key(&pool_dir, passphrase.as_deref());
+            // The list can be made before the first file is stored.
+            if add.is_none() && !nucle_vfs::confirm_policy::is_configured(&pool_dir) {
+                must_be_there(&pool_dir).unwrap_or_else(|why| fail!("{why}"));
+            }
             cmd_confirm_users(add, remove, &pool_dir, cli.json)
         }
         Commands::EncryptPool { finish } => cmd_encrypt_pool(&pool, finish, cli.json),
@@ -843,6 +848,9 @@ fn run() {
         Commands::Scan { prefix } => cmd_scan(prefix.as_deref().unwrap_or(""), &pool, cli.json),
         Commands::Serve { port, bind } => {
             check_the_key(&pool_dir, passphrase.as_deref());
+            if let Err(why) = must_be_there(&pool_dir) {
+                eprintln!("Warning: {why}. It is served once it is there.");
+            }
             cmd_serve(&bind, port, &pool_dir, passphrase.as_deref(), cli.json)
         }
         Commands::Tenants => cmd_tenants(&resolve_base_pool_dir(cli.pool_dir.as_deref()), cli.json),
@@ -1077,6 +1085,7 @@ fn open_pool(pool_dir: &std::path::Path, passphrase: Option<&str>) -> NucleOS {
 /// The same for a command that has more to say of a failure.
 fn try_open_pool(pool_dir: &std::path::Path, passphrase: Option<&str>) -> Result<NucleOS, String> {
     check_the_key_is_for(pool_dir, passphrase)?;
+    must_be_there(pool_dir)?;
     let result = match passphrase {
         Some(p) => NucleOS::open_encrypted(pool_dir, MAX_FILES, p),
         None => NucleOS::open(pool_dir, MAX_FILES),
@@ -1092,6 +1101,13 @@ fn try_open_pool(pool_dir: &std::path::Path, passphrase: Option<&str>) -> Result
         }
         Err(e) => Err(format!("Failed to open pool at '{}': {}", pool_dir.display(), e)),
     }
+}
+
+/// Refuses a place with no pool in it, as a mistyped `--pool-dir` is, to a
+/// command that only looks at one or changes what is in it. None is made there.
+fn must_be_there(pool_dir: &std::path::Path) -> Result<(), String> {
+    let there = nucle_vfs::pool_files::is_there(pool_dir);
+    there.then_some(()).ok_or_else(|| format!("there is no pool at '{}'. --pool-dir says where the pool is, and `nucle store` makes one", pool_dir.display()))
 }
 
 /// Files a pool is opened for; it grows when they are used up.
@@ -1125,6 +1141,13 @@ fn not_encrypted(pool_dir: &std::path::Path) -> Result<(), String> {
     }
     eprintln!("Warning: NUCLEOS_POOL_PASSPHRASE is set, and the pool at '{}' is not encrypted. {REPLACED}.", pool_dir.display());
     Ok(())
+}
+
+/// [`change_pool`] for a command that changes what a pool already has.
+fn change_what_is_there<T>(pool: &PoolAt, failed: &str, nothing: &str, change: impl FnOnce(&mut NucleOS) -> Result<T, String>) -> T {
+    check_the_key(pool.dir, pool.passphrase);
+    must_be_there(pool.dir).unwrap_or_else(|why| fail!("{failed}: {why}"));
+    change_pool(pool, failed, nothing, change)
 }
 
 /// [`check_the_key_is_for`] for a command that exits when it fails.
@@ -1386,7 +1409,7 @@ fn cmd_history(name: &str, pool_dir: &std::path::Path, passphrase: Option<&str>,
 }
 
 fn cmd_rename(old_name: &str, new_name: &str, pool: &PoolAt, json: bool) {
-    let result = change_pool(pool, "Rename failed", "nothing was renamed", |os| {
+    let result = change_what_is_there(pool, "Rename failed", "nothing was renamed", |os| {
         let old_name = stored_as(os, old_name);
         let new_name = pool_name::for_rename(&os.catalog, &old_name, new_name)?;
         os.dna_rename(&old_name, &new_name)
@@ -1409,7 +1432,7 @@ fn cmd_delete(name: &str, confirm: bool, pool: &PoolAt, json: bool) {
         );
     }
 
-    let result = change_pool(pool, "Delete failed", "nothing was deleted", |os| {
+    let result = change_what_is_there(pool, "Delete failed", "nothing was deleted", |os| {
         let name = stored_as(os, name);
         os.dna_delete(&name)
     });
@@ -1443,7 +1466,7 @@ fn cmd_migrate(
     pool: &PoolAt,
     json: bool,
 ) {
-    let (name, manifest, plan, outside) = change_pool(pool, "Migration failed", "nothing was migrated", |os| {
+    let (name, manifest, plan, outside) = change_what_is_there(pool, "Migration failed", "nothing was migrated", |os| {
         let name = stored_as(os, name);
         // Plan from the file's own bytes under the codec it will be written
         // with: the new one if given, else the one it has now.
@@ -1483,7 +1506,7 @@ fn cmd_migrate(
 }
 
 fn cmd_extend_fountain(name: &str, droplets: usize, pool: &PoolAt, json: bool) {
-    let result = change_pool(pool, "Fountain extension failed", "nothing was added", |os| {
+    let result = change_what_is_there(pool, "Fountain extension failed", "nothing was added", |os| {
         let name = stored_as(os, name);
         os.dna_extend_fountain(&name, droplets)
     });
@@ -1658,7 +1681,7 @@ fn cmd_decrypt_pool(pool: &PoolAt, json: bool) {
         fail!("Decrypting a pool requires its current passphrase: pass --pool-key <passphrase> or set NUCLEOS_POOL_PASSPHRASE.");
     }
 
-    change_pool(pool, "Failed to decrypt pool", "it was not decrypted", |os| os.disable_encryption(pool.dir));
+    change_what_is_there(pool, "Failed to decrypt pool", "it was not decrypted", |os| os.disable_encryption(pool.dir));
     if json {
         println!("{}", serde_json::json!({"status": "decrypted"}));
     } else {

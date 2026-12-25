@@ -89,8 +89,8 @@ fn the_untenanted_base_pool_is_unaffected_by_tenant_stores() {
         .arg("list")
         .output()
         .expect("failed to spawn nucle-cli for base list");
-    assert!(base_list.status.success());
-    assert!(String::from_utf8_lossy(&base_list.stdout).contains("No files stored"));
+    assert!(!base_list.status.success());
+    assert!(String::from_utf8_lossy(&base_list.stderr).contains("there is no pool at"));
 
     // No state.json directly under pool_dir either -- the tenant's data
     // lives only under tenants/some_tenant/.
@@ -249,8 +249,8 @@ fn folders_that_are_there_keep_their_spelling() {
     std::fs::create_dir_all(tenants.join("bob")).unwrap();
     if std::fs::create_dir(tenants.join("BOB")).is_err() {
         // Here the two names are one folder.
-        let (ok, _) = as_tenant(&pool_dir, "bob", &["list"]);
-        assert!(ok);
+        let (ok, said) = as_tenant(&pool_dir, "bob", &["capacity", "1000000"]);
+        assert!(ok, "{said}");
         return;
     }
     for name in ["bob", "BOB"] {
@@ -277,7 +277,7 @@ fn a_new_tenant_is_called_what_every_system_can_call_a_folder() {
         assert!(!ok && said.contains("Invalid --tenant") && said.contains("every system"), "{name:?}: {said}");
     }
     for name in ["dot.net", "two words", ".hidden", "nullable", "\u{4e2d}\u{6587}"] {
-        let (ok, said) = as_tenant(&pool_dir, name, &["list"]);
+        let (ok, said) = as_tenant(&pool_dir, name, &["capacity", "1000000"]);
         assert!(ok, "{name:?}: {said}");
     }
     let _ = std::fs::remove_dir_all(&pool_dir);

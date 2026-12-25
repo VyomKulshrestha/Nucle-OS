@@ -114,6 +114,9 @@ fn tail_limits_to_the_most_recent_n_events() {
 fn an_empty_pool_reports_no_events_not_an_error() {
     let pool_dir = scratch_dir("empty_pool");
     let _ = std::fs::remove_dir_all(&pool_dir);
+    // A pool that has a limit and nothing else.
+    let made = Command::new(nucle_cli_bin()).arg("--pool-dir").arg(&pool_dir).args(["capacity", "1000000"]).output().unwrap();
+    assert!(made.status.success());
 
     let audit = Command::new(nucle_cli_bin())
         .arg("--pool-dir").arg(&pool_dir)

@@ -23,6 +23,51 @@ fn said(out: &Output) -> String {
     format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
 }
 
+/// `bootstrap export` wrote a header of no files and exited with 0, a listing said
+/// that no files are stored, and `retrieve` made the folder. What only looks at a
+/// pool, or changes what is in one, makes none, and says that there is none.
+#[test]
+fn a_command_that_needs_a_pool_says_that_there_is_none_and_makes_none() {
+    let dir = scratch("mistyped");
+    let commands: &[&[&str]] = &[
+        &["bootstrap", "export", "out.fasta"], &["list"], &["pool"], &["retrieve", "a.txt"], &["retrieve", "a.txt", "-o", "out.txt"], &["history", "a.txt"], &["search", "a"], &["capacity"],
+        &["audit"], &["scan"], &["confirm-users"], &["shelf-life", "--stored", "a.txt"], &["rename", "a.txt", "b.txt"], &["delete", "a.txt", "--confirm"], &["migrate", "a.txt", "-r", "3"],
+        &["extend-fountain", "a.txt", "--droplets", "2"], &["--pool-key", "k", "decrypt-pool"], &["agent", "list files"], &["agent", "retrieve a.txt"], &["agent", "delete a.txt", "--confirm"],
+        &["agent", "migrate a.txt to hedges"],
+    ];
+    std::fs::create_dir_all(dir.join("empty")).unwrap();
+    for place in [&["--pool-dir", "mistyped"][..], &["--pool-dir", "empty"], &[], &["--tenant", "ghost"]] {
+        for args in commands {
+            let out = command(&dir, &[place, args].concat()).output().unwrap();
+            assert!(!out.status.success(), "{place:?} {args:?}: {}", said(&out));
+            // A key is refused for a pool that is not encrypted, whether it is one or not.
+            assert!(said(&out).contains("there is no pool at") || args.contains(&"--pool-key"), "{place:?} {args:?}: {}", said(&out));
+            let there: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            assert!(there.len() == 2 && std::fs::read_dir(dir.join("empty")).unwrap().next().is_none(), "{place:?} {args:?} made {there:?}");
+        }
+    }
+    // The exporter can be started before the pool is there, and says so.
+    let mut serving = command(&dir, &["--pool-dir", "mistyped", "serve", "--port", "19195"]).stderr(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(serving.stderr.take().unwrap()), &mut line).unwrap();
+    serving.kill().unwrap();
+    serving.wait().unwrap();
+    assert!(line.contains("there is no pool at"), "{line}");
+    assert!(!dir.join("mistyped").exists());
+
+    // What makes a pool still does, and a pool with nothing in it is one.
+    assert!(command(&dir, &["--pool-dir", "first", "capacity", "1000000"]).output().unwrap().status.success());
+    let listed = command(&dir, &["--pool-dir", "first", "list"]).output().unwrap();
+    assert!(listed.status.success() && said(&listed).contains("No files stored"), "{}", said(&listed));
+    for args in [&["--pool-dir", "second", "store", "a.txt"][..], &["--pool-dir", "third", "agent", "store a.txt"], &["--pool-dir", "fourth", "confirm-users", "--add", "me"]] {
+        let out = command(&dir, args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", said(&out));
+    }
+    // A list of users is there before the first file is.
+    assert!(said(&command(&dir, &["--pool-dir", "fourth", "confirm-users"]).output().unwrap()).contains("me"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `store CON` waited for somebody to type, and `store NUL` said "Incorrect
 /// function". On other systems `/dev/zero` never ends.
 #[test]

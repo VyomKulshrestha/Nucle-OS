@@ -195,7 +195,7 @@ fn every_command_that_fails_prints_one_json_value_that_says_so() {
         &["check", "nothing.nsl"], &["explain", "none.nsl"], &["fmt", "none.nsl"], &["test", "none.nsl"], &["run", "nothing.nsl"], &["doc", "none.nsl"], &["new", "pool"], &["plan", "none.nsl"],
         &["package", "install", "none"], &["package", "verify", "none"], &["package", "inspect", "none"], &["hardware", "capabilities", "none"], &["hardware", "export", "p.nsl"],
         &["hardware", "export", "p.nsl", "--provider", "none"], &["hardware", "order", "p.nsl", "--vendor", "none", "-o", "x.csv"], &["hardware", "status", "none", "--config", "none"],
-        &["agent", "juggle"], &["agent", "retrieve", "none.txt"], &["--pool-key", "k", "list"], &["--tenant", "..", "list"],
+        &["agent", "juggle"], &["agent", "retrieve", "none.txt"], &["--pool-key", "k", "list"], &["--tenant", "..", "list"], &["--pool-dir", "nowhere", "list"], &["--pool-dir", "nowhere", "agent", "list files"],
         // Which the command line is refused for.
         &["store"], &["juggle"], &["capacity", "many"],
     ];
@@ -226,6 +226,7 @@ fn every_command_that_fails_prints_one_json_value_that_says_so() {
     let out = nucle(&dir, &["--json", "package", "verify", "@nuclescript/presets"]);
     let verified: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert!(!out.status.success() && verified["ok"] == false && verified["verified"] == false, "{verified}");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().filter(|entry| entry.as_ref().unwrap().file_name() == "nowhere").count(), 0);
     let _ = source;
     std::fs::remove_dir_all(dir).unwrap();
 }

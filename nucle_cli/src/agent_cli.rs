@@ -6,11 +6,12 @@
 //! an exit code.
 
 use crate::output_file::OutputFile;
-use crate::{note_strands_outside_practice, record_reads, try_change_pool_if, try_open_pool};
+use crate::{check_the_key_is_for, must_be_there, note_strands_outside_practice, record_reads, try_change_pool_if, try_open_pool};
 use nucle_agent::executor::{exists_already, stored_file, ExecutionReport, Executor, Files, Folder, StepResult};
 use nucle_agent::planner::{Plan, Planner};
 use nucle_agent::tools::{ToolName, ToolResult};
 use nucle_vfs::pool_name::Found;
+use nucle_vfs::syscall::NucleOS;
 use nucle_vfs::update::PoolAt;
 use std::cell::RefCell;
 use std::path::Path;
@@ -115,11 +116,19 @@ fn run(plan: &Plan, confirm: bool, pool: &PoolAt) -> Result<ExecutionReport, Str
     if let Some(name) = plan.deletes().filter(|_| !confirm) {
         return Err(format!("nothing was deleted: this removes '{name}' and every stored version, and there is no way back; rerun with --confirm"));
     }
+    if plan.steps.iter().all(|call| call.tool == ToolName::Help) {
+        // It is about no pool.
+        return Ok(Executor::execute_with(&mut NucleOS::new(1), plan, &Here::default()));
+    }
     if !plan.steps.iter().any(|call| call.tool.changes_pool()) {
         let mut os = try_open_pool(pool.dir, pool.passphrase)?;
         let report = Executor::execute_with(&mut os, plan, &Here::default());
         record_reads(pool, os);
         return Ok(report);
+    }
+    if !plan.steps.iter().any(|call| call.tool == ToolName::StoreFile) {
+        check_the_key_is_for(pool.dir, pool.passphrase)?;
+        must_be_there(pool.dir)?;
     }
     let here = Here::default();
     if let Some((call, path)) = plan.steps.iter().find_map(|call| Some((call, call.get_arg("path")?))) {

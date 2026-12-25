@@ -12,6 +12,12 @@ as `ALICE` for `alice`, is refused. Pool state is atomically replaced under a fi
 lock and guarded by an optimistic version counter, so a stale process refuses
 to overwrite a newer state.
 
+A pool is made by `store`, by `capacity` or `confirm-users --add` with something to
+set, by `encrypt-pool`, and by a program that runs with `--pool-dir`. Any other
+command says that there is no pool at that place, exits with 1 and makes nothing,
+so that a mistyped `--pool-dir` is noticed. `serve` warns of it and serves the pool
+once it is there.
+
 A command that says a file is stored has flushed it to the disk. The state
 before the last save is kept as `state.json.previous`. If a crash or a bad disk
 leaves `state.json` missing or damaged, the next command opens the previous

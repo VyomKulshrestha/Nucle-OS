@@ -320,10 +320,12 @@ fn a_question_does_nothing() {
 #[test]
 fn a_question_changes_nothing() {
     let dir = scratch("question");
-    for sentence in ["pool status", "list files", "search for text files", "help", "show me the pool status", "what files are in the pool?"] {
-        done(&dir, &["agent", sentence]);
+    for sentence in ["pool status", "list files", "search for text files", "show me the pool status", "what files are in the pool?"] {
+        assert!(refused(&dir, &["agent", sentence]).contains("there is no pool at"), "{sentence}");
         assert!(!dir.join(".nucleos").exists(), "{sentence}");
     }
+    done(&dir, &["agent", "help"]);
+    assert!(!dir.join(".nucleos").exists());
     done(&dir, &["store", "readme.txt"]);
     let state = std::fs::read(dir.join(".nucleos/state.json")).unwrap();
     for sentence in ["pool status", "list files", "search for readme", "retrieve missing.txt", "store none.txt", "delete missing.txt"] {

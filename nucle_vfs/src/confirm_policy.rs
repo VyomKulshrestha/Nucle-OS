@@ -39,6 +39,11 @@ pub struct ConfirmPolicy {
     pub allowed_users: Vec<String>,
 }
 
+/// Whether a pool has such a file.
+pub fn is_configured(pool_dir: &Path) -> bool {
+    pool_dir.join(CONFIG_FILE_NAME).exists()
+}
+
 /// Loads `pool_dir/config.json`, or a default (empty allowlist) if it
 /// doesn't exist yet — a pool that's never configured one behaves as if
 /// this module didn't exist.
