@@ -69,6 +69,55 @@ program, is logged below and recorded by running the test with
 
 ## Log
 
+- **25 December 2026, NucleOS v0.1.99:** what is said after damage, orders
+  whose state is not known, and requests without end.
+  - **Run-time fix:** a block-device image or a pool whose file is damaged is
+    opened from the copy of the save before, and what is older in it is said
+    as long as it is so. `nucle block read` gave the older bytes with exit
+    code 0 and as `verified`, `retrieve` an older version of a file, and the
+    read saved the copy for good, so that the next command said nothing. A
+    command that only reads leaves the damaged file where it is.
+    - `block read` of such an image writes the bytes and exits with 1
+      (`may_be_old` in `--json`). After a write goes on from the copy, that is
+      so for the blocks of a rewritable image that were not written since.
+    - `retrieve`, `bootstrap export`, `scan` and the agent exit with 1 for a
+      file that the audit log has a newer write of, until it is stored again
+      or deleted.
+    - A file that is gone altogether is named by every command, `audit`
+      included, until it is stored again or deleted, which `delete` takes the
+      name for. `bootstrap export` (`files_lost` in `--json`) and `scan` exit
+      with 1 for it. The export had exit code 0 and a header without the file.
+    - With `--json` the warning is in the answer of every command, as
+      `recovery_notice`; an answer that is a list is under `results` then.
+  - **Run-time fix:** `nucle hardware status` reads what Twist and IDT say of
+    an order as whole words, a failure first, and calls it Complete only if
+    every word says so. "Incomplete", "not shipped" and "failed, not shipped"
+    were Complete. What is not known, from Illumina and MinKNOW too, is
+    Running with the vendor's words as `message`. Words for a failure are
+    known by how they begin: "cancelling", "QCFailed".
+  - **Run-time fix:** a job is Failed only if its vendor says so. When the
+    vendor could not be asked, with no network, a time-out, a 401, a 500 or an
+    answer that is no JSON, `hardware status` called the job Failed. It says
+    that the state is not known, with the reason, and exits with 1; `--json`
+    has `"status": "Unknown"`. `hardware export` that got no answer says that
+    it is not known whether the batch was submitted, and to look for the order
+    in the account at the vendor before sending it again.
+  - **Run-time fix:** `nucle extend-fountain` refuses more droplets than a
+    file can use, 16 for each segment or 1,024 for a small file, before it
+    makes any. A large number ran without end.
+  - `restore`, `decode` and the others that read a text say that a file is
+    compressed, and with what.
+  - `block create` refuses more than 4,194,304 blocks or 10,000 copies of a
+    strand; a large capacity ended in an abort.
+  - The playground's server answers a request of more than 1,048,576 bytes
+    with 413.
+  - For programs that use the library: `NucleOS::persist` refuses a directory
+    other than the one the pool was opened from, and another pool in its
+    place; an instance of one pool could replace another that was saved as
+    often. `JobStatus` has the variants `RunningAs` and `Unknown`,
+    `ImageDevice` a method `may_be_old`; `NucleOS::may_be_older`, `files_lost`
+    and `state_is_damaged`, `audit::lost_writes`,
+    `nucle_blockdev::check_dimensions`.
 - **25 December 2026, NucleOS v0.1.99:** measured numbers. Simulated reads
   come from a new channel, `molecules-1`, fitted to real pools
   ([channel.md](channel.md)); the numbers a program's checker works with are
@@ -96,10 +145,11 @@ program, is logged below and recorded by running the test with
     `E-STORE-UNSATISFIABLE-RECOVERY`, which they did not before, because
     strands are lost now: `simulate_store.nsl` and `wet_lab_run.nsl`, which
     ask for more than 99.5%.
-  - Known: `nucle restore` can say "perhaps another archive" of a single
-    archive that is read often, since several reads can come from one badly
-    made molecule: in 7 of 40 simulated runs at 60 Illumina reads per strand,
-    and in none at 10.
+  - `nucle restore` could say "perhaps another archive" of one archive that
+    was read often, since a molecule that lacks a stretch gives many reads
+    alike: in 7 of 40 simulated runs at 60 Illumina reads per strand. Such
+    reads are taken for the strand they are a damaged copy of, and in 1,000
+    runs it is not said.
   - `nucle parity` and `store --channel` take the share of strands without a
     read from 100,000 draws. They simulated 4,000 strands, which at 10 reads
     gave anything from 0.6 to 1.2% where it is 0.9%.
