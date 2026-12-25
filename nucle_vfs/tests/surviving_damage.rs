@@ -460,3 +460,74 @@ fn a_file_that_was_lost_is_not_taken_for_one_of_another_spelling() {
     assert_eq!(os.dna_read("in//a.txt").unwrap(), b"another file");
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// The files of a pool as an editor or a transfer as text leaves them.
+fn end_lines_with_crlf(path: &Path) {
+    let bytes = fs::read(path).unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    fs::write(path, text.replace('\n', "\r\n")).unwrap();
+}
+
+/// The checksum of a state with CRLF at the ends of its lines was not looked at, so
+/// a damaged strand was opened without a word.
+#[test]
+fn a_pool_is_held_to_its_checksums_however_the_lines_end() {
+    let dir = two_saves("crlf");
+    let state = dir.join(STATE_FILE_NAME);
+    let good = fs::read(&state).unwrap();
+    for name in [STATE_FILE_NAME, "state.json.previous", "primers.json", "audit.log"] {
+        end_lines_with_crlf(&dir.join(name));
+    }
+    let as_text = fs::read(&state).unwrap();
+    assert_ne!(as_text, good);
+    let mut os = NucleOS::open(&dir, 10).unwrap();
+    assert_eq!(os.recovery_notice(), None);
+    assert_eq!((os.dna_read("last.txt").unwrap(), os.primers_used()), (b"only in the last save".to_vec(), 2));
+    assert_eq!(nucle_vfs::audit::read_events(&dir).unwrap().iter().filter(|event| event.is_change()).count(), 2);
+
+    for (what, damage) in damages(&as_text) {
+        let Some(damage) = damage else { continue };
+        fs::write(&state, damage).unwrap();
+        let os = NucleOS::open(&dir, 10).unwrap();
+        assert!(os.state_is_damaged() && os.recovery_notice().unwrap().contains("'last.txt'"), "{what}: {:?}", os.recovery_notice());
+    }
+    // Indented by an editor, it is not known to be what was saved.
+    let value: serde_json::Value = serde_json::from_slice(&good).unwrap();
+    fs::write(&state, serde_json::to_string_pretty(&value).unwrap().replace("  ", "    ")).unwrap();
+    let os = NucleOS::open(&dir, 10).unwrap();
+    assert!(os.state_is_damaged() && os.recovery_notice().unwrap().contains("checksum"), "{:?}", os.recovery_notice());
+
+    // A changed count is no count.
+    let primers = dir.join("primers.json");
+    fs::write(&primers, fs::read_to_string(&primers).unwrap().replace("\"given_out\": 2", "\"given_out\": 1")).unwrap();
+    fs::write(&state, &as_text).unwrap();
+    let mut os = NucleOS::open(&dir, 10).unwrap();
+    assert!(os.recovery_notice().unwrap().contains("primers.json"), "{:?}", os.recovery_notice());
+    // The next save writes them as they were.
+    store(&mut os, &dir, "after.txt", b"after");
+    assert!(!fs::read(&state).unwrap().contains(&b'\r') && !fs::read(&primers).unwrap().contains(&b'\r'));
+    assert_eq!(NucleOS::open(&dir, 10).unwrap().recovery_notice(), None);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A state in plain text is known for one by how it begins.
+#[test]
+fn a_plain_state_with_other_line_ends_is_no_ciphertext() {
+    let dir = two_saves("crlf_encrypted");
+    let state = dir.join(STATE_FILE_NAME);
+    end_lines_with_crlf(&state);
+    let plain = fs::read(&state).unwrap();
+    NucleOS::open(&dir, 10).unwrap().enable_encryption(&dir, "a passphrase").unwrap();
+    let encrypted = fs::read(&state).unwrap();
+    // It was not written with the key, so it is refused and not called damaged.
+    fs::write(&state, &plain).unwrap();
+    let why = NucleOS::open_encrypted(&dir, 10, "a passphrase").err().expect("a plain state was opened");
+    assert!(why.contains("not encrypted"), "{why}");
+    fs::write(&state, &encrypted).unwrap();
+    // A release up to v0.1.98 leaves the key's copy behind when it decrypts.
+    NucleOS::open_encrypted(&dir, 10, "a passphrase").unwrap().dna_read("last.txt").unwrap();
+    fs::remove_file(dir.join("key.json")).unwrap();
+    fs::write(&state, &plain).unwrap();
+    assert_eq!(NucleOS::open(&dir, 10).unwrap().dna_read("last.txt").unwrap(), b"only in the last save");
+    let _ = fs::remove_dir_all(&dir);
+}

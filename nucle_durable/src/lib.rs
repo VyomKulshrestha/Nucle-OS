@@ -12,7 +12,8 @@
 //! - [`save`] does the same and keeps the file it replaces as
 //!   `<name>.previous`.
 //! - [`seal`] puts a SHA-256 of a JSON document into it, and [`check_seal`]
-//!   compares. A document without one, from before there were seals, passes.
+//!   compares, however the lines end by now. A document without one, from before
+//!   there were seals, passes.
 //! - [`load`] reads a saved file, or the previous copy when the current one
 //!   is missing or damaged, or a damaged one that can still be read when
 //!   there is nothing better, saying which and why.
@@ -242,9 +243,20 @@ pub fn seal_with(size: usize, write: impl FnOnce(&mut dyn io::Write) -> io::Resu
 /// Where what is sealed starts in a sealed document.
 const SEALED_FROM: usize = SEAL_START.len() + 64 + SEAL_END.len();
 
+/// `text` after a line end, whichever kind of it.
+fn after_line_end(text: &[u8]) -> Option<&[u8]> {
+    text.strip_prefix(b"\n").or_else(|| text.strip_prefix(b"\r\n"))
+}
+
+/// What comes after `SEAL_START`. An editor or a transfer as text can have changed
+/// how the lines end, which means nothing in JSON.
+fn after_seal_start(bytes: &[u8]) -> Option<&[u8]> {
+    after_line_end(bytes.strip_prefix(b"{")?)?.strip_prefix(&SEAL_START.as_bytes()[2..])
+}
+
 /// Whether a document has a seal, whatever it says. [`load`] has checked it.
 pub fn is_sealed(bytes: &[u8]) -> bool {
-    bytes.starts_with(SEAL_START.as_bytes())
+    after_seal_start(bytes).is_some()
 }
 
 /// Tells one state of a file from another, whoever wrote it.
@@ -267,12 +279,28 @@ pub fn check_seal(bytes: &[u8]) -> Result<(), String> {
     if bytes.iter().all(|&b| b == 0) {
         return Err(format!("it is {} zero bytes", bytes.len()));
     }
-    let Some(rest) = bytes.strip_prefix(SEAL_START.as_bytes()) else { return Ok(()) };
-    let fields = rest.get(64..).and_then(|rest| rest.strip_prefix(SEAL_END.as_bytes()));
+    let Some(rest) = after_seal_start(bytes) else {
+        // Only a document from before there were seals has none.
+        let fields = serde_json::from_slice::<std::collections::HashMap<String, serde::de::IgnoredAny>>(bytes);
+        return if fields.is_ok_and(|fields| fields.contains_key("sha256")) {
+            Err("it has a checksum, and something else has written it anew since, so that cannot be checked".into())
+        } else {
+            Ok(())
+        };
+    };
+    let fields = rest.get(64..).and_then(|rest| after_line_end(rest.strip_prefix(b"\",")?));
+    let is_what_was_sealed = |fields: &[u8]| hash(&[b"{\n", fields]).as_bytes() == &rest[..64];
     match fields {
-        Some(fields) if hash(&[b"{\n", fields]).as_bytes() == &rest[..64] => Ok(()),
+        Some(fields) if is_what_was_sealed(fields) || is_what_was_sealed(&with_our_line_ends(fields)) => Ok(()),
         _ => Err("its contents do not match its checksum".into()),
     }
+}
+
+/// `text` with its lines ending as [`seal`] has them, and none after the last.
+fn with_our_line_ends(text: &[u8]) -> Vec<u8> {
+    let end = text.iter().rposition(|byte| !b"\r\n".contains(byte)).map_or(0, |last| last + 1);
+    let is_kept = |at: &usize| text[*at] != b'\r' || text.get(at + 1) != Some(&b'\n');
+    (0..end).filter(is_kept).map(|at| text[at]).collect()
 }
 
 /// Why a file could not be used.
@@ -479,6 +507,34 @@ mod tests {
         assert!(check_seal(&sealed[..40]).is_err());
         assert!(check_seal(b"").is_err() && check_seal(&[0; 900]).unwrap_err().contains("900 zero bytes"));
         check_seal(ONE.as_bytes()).unwrap();
+    }
+
+    /// An editor, or a transfer as text, changes the ends of the lines. The document
+    /// was taken for one without a seal then, whatever else was changed in it.
+    #[test]
+    fn a_seal_is_read_however_the_lines_end() {
+        let with = |bytes: &[u8], end: &str| String::from_utf8(bytes.to_vec()).unwrap().replace('\n', end).into_bytes();
+        let compact = seal_with(3, |out| out.write_all(b"{\"n\":[1,2]}")).unwrap();
+        for sealed in [seal(ONE), compact] {
+            for (end, last) in [("\n", ""), ("\r\n", ""), ("\n", "\n"), ("\r\n", "\r\n")] {
+                let text = [with(&sealed, end), last.as_bytes().to_vec()].concat();
+                assert!(is_sealed(&text) && check_seal(&text).is_ok(), "{:?}", String::from_utf8_lossy(&text));
+                let digit = text.iter().rposition(u8::is_ascii_digit).unwrap();
+                let mut damaged = text.clone();
+                damaged[digit] ^= 1;
+                assert!(is_sealed(&damaged) && check_seal(&damaged).is_err(), "{:?}", String::from_utf8_lossy(&damaged));
+            }
+            // Written anew by something else, so nothing says that it is what was
+            // saved. It does not pass for a document from before there were seals.
+            let value: serde_json::Value = serde_json::from_slice(&sealed).unwrap();
+            let n = value["n"].clone();
+            for text in [value.to_string(), serde_json::to_string_pretty(&value).unwrap().replace("  ", "\t"), format!("{{\"n\":{n},\"sha256\":{}}}", value["sha256"])] {
+                assert!(check_seal(text.as_bytes()).unwrap_err().contains("checksum"), "{text}");
+            }
+        }
+        for old in ["{\r\n  \"n\": 1\r\n}", "{\"n\":{\"sha256\":\"0\"}}", "[\"sha256\"]", "\"sha256\""] {
+            assert!(!is_sealed(old.as_bytes()) && check_seal(old.as_bytes()).is_ok(), "{old}");
+        }
     }
 
     /// Every state a crash can leave the pair of files in.

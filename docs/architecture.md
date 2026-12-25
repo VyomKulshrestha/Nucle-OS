@@ -2420,7 +2420,10 @@ after the PC went down 20 seconds after a store, with no earlier copy.
   flushed too. Windows has no such call; NTFS journals the rename.
 - **A checksum.** Pool state, pool keys and block-device images carry the
   SHA-256 of the rest of the document in a `sha256` field. Older releases
-  skip the field, and a file without one, written by them, still opens.
+  skip the field, and a file without one, written by them, still opens. An editor
+  or a transfer as text can change how the lines end, or add one: the checksum is
+  read all the same. If the text was changed otherwise, by indenting it for one,
+  the checksum cannot be compared, and the file counts as damaged.
 - **The last good copy.** A save keeps the file it replaces as
   `<name>.previous`, and renews that copy only once the new file has the
   current one's name, so a save that fails has changed nothing. When the

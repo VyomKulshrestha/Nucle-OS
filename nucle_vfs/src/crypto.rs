@@ -81,11 +81,12 @@ pub fn is_encrypted(pool_dir: &Path) -> bool {
     let key = pool_dir.join(KEY_FILE_NAME);
     let state = pool_dir.join(STATE_FILE_NAME);
     let state = if state.exists() { state } else { nucle_durable::previous_path(&state) };
-    key.exists() || (nucle_durable::previous_path(&key).exists() && !head(&state).starts_with(STATE_START))
+    key.exists() || (nucle_durable::previous_path(&key).exists() && !is_plain_state(&head(&state)))
 }
 
-/// How a state that is not encrypted begins.
-const STATE_START: &[u8] = b"{\n  \"";
+/// How a state that is not encrypted begins, also after an editor or a transfer as
+/// text has changed how its lines end.
+const STATE_STARTS: [&[u8]; 2] = [b"{\n  \"", b"{\r\n  \""];
 
 /// The first 4 KB of a file; nothing if it cannot be read.
 fn head(path: &Path) -> Vec<u8> {
@@ -109,7 +110,7 @@ fn is_plain(bytes: &[u8]) -> bool {
 /// Whether these bytes are a state that is not encrypted, whole or damaged. By
 /// chance ciphertext starts like one in a file of 2^40.
 pub(crate) fn is_plain_state(bytes: &[u8]) -> bool {
-    bytes.starts_with(STATE_START)
+    STATE_STARTS.iter().any(|start| bytes.starts_with(start))
 }
 
 /// Whether a file holds what looks like ciphertext: half its bytes are 128 or

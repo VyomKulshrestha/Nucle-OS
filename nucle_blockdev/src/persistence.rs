@@ -429,6 +429,37 @@ mod tests {
         }
     }
 
+    /// The checksum of an image with CRLF at the ends of its lines was not looked at.
+    #[test]
+    fn an_image_is_held_to_its_checksum_however_its_lines_end() {
+        use crate::ImageDevice;
+        let path = scratch("crlf").join("disk.json");
+        let mut array = array(2);
+        for lba in [0, 1] {
+            array.write_block(lba, &[7; 16]).unwrap();
+            array.save(&path).unwrap();
+        }
+        let as_text = String::from_utf8(std::fs::read(&path).unwrap()).unwrap().replace('\n', "\r\n");
+        std::fs::write(&path, &as_text).unwrap();
+        let whole = SynthesisArrayBlockDevice::load(&path).unwrap();
+        assert!(whole.recovery_notice().is_none() && whole.read_block(1).unwrap() == [7; 16]);
+        assert!(crate::persistence::is_image_file(&path));
+
+        // One base of a strand is another.
+        let is_base = |c: char| "ACGT".contains(c);
+        let at = (0..as_text.len()).find(|&i| as_text.is_char_boundary(i) && as_text[i..].chars().take(40).filter(|&c| is_base(c)).count() == 40).unwrap() + 20;
+        let base = if &as_text[at..=at] == "C" { "A" } else { "C" };
+        let damaged = format!("{}{base}{}", &as_text[..at], &as_text[at + 1..]);
+        std::fs::write(&path, damaged).unwrap();
+        let notice = SynthesisArrayBlockDevice::load(&path).unwrap().recovery_notice().map(str::to_string);
+        assert!(notice.as_ref().is_some_and(|notice| notice.contains("checksum")), "{notice:?}");
+
+        // Written anew by another program.
+        std::fs::write(&path, serde_json::from_str::<Value>(&as_text).unwrap().to_string()).unwrap();
+        let notice = SynthesisArrayBlockDevice::load(&path).unwrap().recovery_notice().map(str::to_string);
+        assert!(notice.as_ref().is_some_and(|notice| notice.contains("checksum")), "{notice:?}");
+    }
+
     /// Those releases go by the format version. They would read the new
     /// blocks as ternary strands, and drop their layout and checksum when
     /// they save the image.
