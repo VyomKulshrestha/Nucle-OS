@@ -1278,6 +1278,7 @@ mod tests {
     /// The strands of files that are named alike and are as large differ in a
     /// few bases. Their reads were sorted together, and the vote gave one of
     /// them: of the 41 strands for 25 files, 8 were missing.
+    /// Every strand is read here: a header without parity cannot replace one.
     #[test]
     fn an_older_header_is_read_though_its_strands_are_alike() {
         use nucle_codec::base::StrandCollection;
@@ -1287,7 +1288,7 @@ mod tests {
             let mut old = header(files);
             old.files.iter_mut().for_each(|f| (f.primer, f.rs_parity) = (None, None));
             let strands = StrandCollection::from_strands(old.to_strands().unwrap(), 0);
-            let reads = NoiseEngine::new(SimulationConfig::realistic(HardwareProfile::OxfordNanopore, copies, seed)).simulate(&strands).pool.strands;
+            let reads = NoiseEngine::new(SimulationConfig::independent_copies(HardwareProfile::OxfordNanopore, copies, seed)).simulate(&strands).pool.strands;
             let reads: Vec<DnaStrand> = reads.into_iter().map(|read| read.sequence).collect();
             assert!(read_headers(&reads) == [Ok(old)], "{files} files at {copies}: {:?}", read_header(&reads).err());
         }
