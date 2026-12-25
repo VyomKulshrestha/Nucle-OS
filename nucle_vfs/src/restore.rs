@@ -44,7 +44,7 @@ use nucle_codec::ternary::{TernaryCodec, TernaryConfig};
 use nucle_codec::yinyang::{YinYangCodec, YinYangConfig};
 use nucle_ecc::cluster::{cluster_reads, ClusterConfig};
 use nucle_ecc::consensus::{build_consensus, build_consensus_with_length};
-use nucle_ecc::hedges_strands::{hedges_codec_for, hedges_rebuild_data_strands, HEDGES_PER_READ_EXPANSIONS};
+use nucle_ecc::hedges_strands::{hedges_codec_for, hedges_decode_rows, HEDGES_PER_READ_EXPANSIONS};
 use nucle_ecc::parallel::{one_of_few, parallel_map};
 use nucle_ecc::pipeline::{pack_bases, retry_decode_knowing, rs_decode_rows, unpack_bases, KnownVotes, RetryLimit, StrandLayout, RETRY_WORK};
 use nucle_ecc::realdata::edit_distance;
@@ -507,6 +507,8 @@ type StrandCounts = (usize, usize, usize, SortedBy);
 /// How reads were given to the strands of a HEDGES file.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum SortedBy {
+    /// The number they start with ([`PoolReads::by_start`]).
+    Start,
     Clusters,
     /// With clusters of several strands taken apart.
     Nearest,
@@ -1218,7 +1220,6 @@ fn rebuild_hedges(reads: &FileReads, (sorted, most_strands): (&Sorted, usize), e
     }
     let codec = hedges_codec_for(data, parity);
     let wide = usize::from(codec.index_bytes() > 2);
-    let (named, single) = sorted.hedges_named[wide].get_or_init(|| hedges_named(reads, &codec, most_strands));
     let place = |by_index: &mut Vec<Vec<usize>>, named: &[Named]| {
         for Named { strand, members } in named {
             if let Some(slot) = strand.as_ref().and_then(|(index, _)| by_index.get_mut(*index as usize)) {
@@ -1227,39 +1228,148 @@ fn rebuild_hedges(reads: &FileReads, (sorted, most_strands): (&Sorted, usize), e
         }
         by_index.iter().filter(|members| !members.is_empty()).count()
     };
-    let decode = |by_index: &[Vec<usize>], parity_per_stripe: usize| -> Option<Vec<DnaStrand>> {
-        let by_index: Vec<Vec<DnaStrand>> = parallel_map(by_index, |members| reads.voters(members));
-        let (data_groups, parity_groups) = by_index.split_at(data);
-        hedges_rebuild_data_strands(data_groups, parity_groups, parity_per_stripe).strands.into_iter().map(|strand| strand.map(Cow::into_owned)).collect()
-    };
     let per_stripe = parity_per_stripe(entry, data, header_parity);
     // `sort` gives the reads of each strand, and is asked once for all files
     // with as many strands.
-    let restore = |by: SortedBy, sort: &dyn Fn() -> Option<Vec<Vec<usize>>>| {
+    let restore = |by: SortedBy, sort: &dyn Fn() -> Option<Vec<Vec<DnaStrand>>>| {
         let mut known = sorted.hedges_strands.borrow_mut();
+        let rows = OnceCell::new();
+        let more = OnceCell::new();
         per_stripe.iter().find_map(|&p| {
-            let strands = known.entry((data, parity, p, by)).or_insert_with(|| decode(&sort()?, p));
+            let strands = known.entry((data, parity, p, by)).or_insert_with(|| {
+                let rows: &Option<Vec<Row>> = rows.get_or_init(|| {
+                    let groups = sort()?;
+                    Some(hedges_decode_rows(&codec, &groups.iter().map(Vec::as_slice).collect::<Vec<_>>()))
+                });
+                let rows = rows.as_deref()?;
+                hedges_corrected(&codec, rows, data, p).or_else(|| hedges_corrected(&codec, more.get_or_init(|| hedges_filled(reads, &codec, rows)), data, p))
+            });
             decode_right(&codec, strands.clone()?, false, entry)
         })
     };
+    let by_start = || {
+        let sorted = PoolReads { reads: Cow::Borrowed(reads), entry, fountain: FountainConfig::default() }.by_start()?;
+        Some([sorted.data, sorted.parity].concat()).filter(|groups| groups.len() == data + parity)
+    };
+    if let Some(bytes) = restore(SortedBy::Start, &by_start) {
+        return Ok(bytes);
+    }
+    let (named, single) = sorted.hedges_named[wide].get_or_init(|| hedges_named(reads, &codec, most_strands));
+    let voters = |by_index: &[Vec<usize>]| parallel_map(by_index, |members| reads.voters(members));
     let mut by_index: Vec<Vec<usize>> = vec![Vec::new(); data + parity];
     let mut count = place(&mut by_index, named);
-    if let Some(bytes) = (count >= data).then(|| restore(SortedBy::Clusters, &|| Some(by_index.clone()))).flatten() {
+    if let Some(bytes) = (count >= data).then(|| restore(SortedBy::Clusters, &|| Some(voters(&by_index)))).flatten() {
         return Ok(bytes);
     }
     // Not on the first look at which file a pair's reads are.
     if work == 0 {
         return Err(count);
     }
-    if let Some(bytes) = restore(SortedBy::Nearest, &|| hedges_told_apart(reads, named, &codec, data + parity)) {
+    if let Some(bytes) = restore(SortedBy::Nearest, &|| Some(voters(&hedges_told_apart(reads, named, &codec, data + parity)?))) {
         return Ok(bytes);
     }
     let single = sorted.hedges_single[wide].get_or_init(|| name_clusters(reads, &codec, single.iter().map(|&i| vec![i]).collect(), most_strands));
     count = place(&mut by_index, single);
-    if let Some(bytes) = (count >= data).then(|| restore(SortedBy::Single, &|| Some(by_index.clone()))).flatten() {
+    if let Some(bytes) = (count >= data).then(|| restore(SortedBy::Single, &|| Some(voters(&by_index)))).flatten() {
         return Ok(bytes);
     }
     Err(count)
+}
+
+/// What a HEDGES strand holds, if it could be decoded.
+type Row = Option<Vec<u8>>;
+
+/// The `data` strands of a HEDGES file from what these and its parity strands
+/// hold, if Reed-Solomon can make up for all that are missing.
+fn hedges_corrected(codec: &HedgesCodec, rows: &[Row], data: usize, parity_per_stripe: usize) -> Option<Vec<DnaStrand>> {
+    let (rows, parity) = rows.split_at(data);
+    let rows = if parity.is_empty() { rows.to_vec() } else { rs_decode_rows(rows, parity, RsConfig::new(parity_per_stripe)).0 };
+    (0..).zip(rows).map(|(number, row)| Some(codec.strand_for(number, &row?))).collect()
+}
+
+/// `rows` with those that did not decode, as far as they do from reads that
+/// are of none of the strands that did.
+///
+/// What a strand holds says how it was written, base by base, which tells far
+/// better whether a read is of it than other reads do. Most strands that did not
+/// decode have two to four reads, some of which start as no strand does or were
+/// put with strands that are alike. Text that repeats itself has many that hold
+/// the same: the other of these is written as the first would be with its
+/// number, and a read is of the one it has fewer errors in.
+fn hedges_filled(reads: &FileReads, codec: &HedgesCodec, rows: &[Row]) -> Vec<Row> {
+    /// Bases of a stretch, and from one to the next. A read with 6 errors in 100
+    /// bases has one stretch in three as it was written.
+    const STRETCH: usize = 16;
+    const STEP: usize = 8;
+    /// How far a read's lost and gained bases can shift one.
+    const SHIFT: usize = 4;
+    /// Strands that are looked at for a read. Where more are alike, they are
+    /// for the most part of one kind, and the read is left out.
+    const MOST: usize = 512;
+    /// The share of its bases that a read can differ in from its strand.
+    const UNLIKE: f64 = 0.25;
+    /// Errors in the bases of a number, up to which a read that is like no
+    /// strand is taken to start with it.
+    const MOST_IN_NUMBER: usize = 5;
+    let missing: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].is_none()).collect();
+    if missing.is_empty() || 2 * missing.len() > rows.len() {
+        return rows.to_vec();
+    }
+    let written: Vec<Option<DnaStrand>> = (0..).zip(rows).map(|(number, row)| Some(codec.strand_for(number, row.as_ref()?))).collect();
+    let mut having: HashMap<(usize, &[Nucleotide]), Vec<usize>> = HashMap::new();
+    for (i, strand) in written.iter().enumerate() {
+        let Some(strand) = strand else { continue };
+        for from in (0..(strand.len() + 1).saturating_sub(STRETCH)).step_by(STEP) {
+            having.entry((from, &strand.bases()[from..from + STRETCH])).or_default().push(i);
+        }
+    }
+    let number_len = 8 * codec.index_bytes();
+    let numbers: Vec<Motif> = parallel_map(&(0..rows.len() as u32).collect::<Vec<_>>(), |&i| {
+        let number = DnaStrand::new(codec.strand_for(i, &[]).bases()[..number_len].to_vec());
+        Motif::new(&number, number_len)
+    });
+    // The errors in a number, and how far off the start of the read it is.
+    let in_number = |read: &DnaStrand, i: usize| {
+        let start = &read.bases()[..read.len().min(number_len + SHIFT)];
+        numbers[i].starts(start).map(|(at, errors)| at + errors).min().unwrap_or(number_len)
+    };
+    let of = parallel_map(&reads.strands, |read| -> Option<usize> {
+        let mut alike: Vec<usize> = Vec::new();
+        for from in (0..(read.len() + 1).saturating_sub(STRETCH)).step_by(STEP) {
+            for at in (from.saturating_sub(SHIFT)..=from + SHIFT).filter(|at| at + STRETCH <= read.len()) {
+                let strands = having.get(&(from, &read.bases()[at..at + STRETCH])).map_or(&[][..], Vec::as_slice);
+                if strands.len() > MOST {
+                    return None;
+                }
+                alike.extend_from_slice(strands);
+            }
+        }
+        alike.sort_unstable();
+        alike.dedup();
+        let errors = |strand: &DnaStrand| edit_distance(read.bases(), strand.bases());
+        let nearest = alike.into_iter().filter_map(|i| Some((errors(written[i].as_ref()?), i))).min();
+        let Some((least, nearest)) = nearest.filter(|&(errors, _)| errors as f64 <= UNLIKE * read.len() as f64) else {
+            let mut starts: Vec<(usize, usize)> = missing.iter().map(|&i| (in_number(read, i), i)).collect();
+            starts.sort_unstable();
+            return match starts[..] {
+                [(first, _), (second, _), ..] if first == second => None,
+                [(first, i), ..] if first <= MOST_IN_NUMBER => Some(i),
+                _ => None,
+            };
+        };
+        let its_own = in_number(read, nearest);
+        let row = rows[nearest].as_ref()?;
+        let others = missing.iter().filter(|&&i| in_number(read, i) < its_own).map(|&i| (errors(&codec.strand_for(i as u32, row)), i));
+        others.min().filter(|&(errors, _)| errors < least).map(|(_, i)| i)
+    });
+    let mut groups: Vec<Vec<DnaStrand>> = vec![Vec::new(); rows.len()];
+    for (read, i) in reads.strands.iter().zip(of) {
+        if let Some(i) = i {
+            groups[i].push(read.clone());
+        }
+    }
+    let filled = hedges_decode_rows(codec, &groups.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    rows.iter().zip(filled).map(|(row, filled)| row.clone().or(filled)).collect()
 }
 
 /// The reads of each of a HEDGES file's `strands`, where some strands were
@@ -1783,7 +1893,7 @@ fn one_error_off(starts: &HashMap<Vec<Nucleotide>, Vec<usize>>, len: usize, read
 /// by strand as [`restore_from_reads`] sorts them, with a catalog entry in
 /// place of the header.
 pub(crate) struct PoolReads<'a> {
-    reads: FileReads,
+    reads: Cow<'a, FileReads>,
     entry: &'a FileEntry,
     /// How its droplets are drawn, if it is a Fountain file.
     fountain: FountainConfig,
@@ -1799,7 +1909,7 @@ impl<'a> PoolReads<'a> {
             _ => strand_lengths(entry),
         };
         let found = FileReads { alone, ..reads_by_pair(reads, [pair], vec![lengths]).swap_remove(0) };
-        Self { reads: found, entry, fountain }
+        Self { reads: Cow::Owned(found), entry, fountain }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -2529,7 +2639,7 @@ mod tests {
         assert!(100 * placed.len() > 98 * found.reads.strands.len(), "{} of {} were placed", placed.len(), found.reads.strands.len());
         // The simulation knows which strand each read is of.
         let from: HashMap<DnaStrand, usize> =
-            result.pool.strands.iter().flat_map(|read| PoolReads::find(&[&read.sequence], pair, &header.files[0], None, true).reads.strands.into_iter().map(|strand| (strand, read.source))).collect();
+            result.pool.strands.iter().flat_map(|read| PoolReads::find(&[&read.sequence], pair, &header.files[0], None, true).reads.into_owned().strands.into_iter().map(|strand| (strand, read.source))).collect();
         let astray = placed.iter().filter(|(strand, read)| from[*read] != *strand).count();
         assert_eq!(astray, 0, "of {}", placed.len());
     }

@@ -12,9 +12,22 @@
 //! number of the strand each read is of instead, which a sequencer does not
 //! give, to see what the sorting costs.
 //!
-//! Every run stores `--size` random bytes in a pool of its own and reads
-//! them back; run `i` uses the same bytes and the same noise seed for every
-//! row. Each row gives the files that came back, with a 95% Wilson interval.
+//! Every run stores `--size` bytes in a pool of its own and reads them back;
+//! run `i` uses the same bytes and the same noise seed (`--seed` and `i`) for
+//! every row. Each row gives the files that came back, with a 95% Wilson
+//! interval.
+//!
+//! The bytes are random. `--content random,line,table,json,zeros` takes other
+//! kinds as well, each a row: one line of text again and again, a table drawn
+//! with lines, JSON records and zeros, another of each kind for every run but
+//! the zeros. `--file F` takes a piece of a file, from another place in every
+//! run. A text in HEDGES against random bytes:
+//!
+//! ```bash
+//! cargo run --release -p nucle_vfs --example recovery -- --codec hedges \
+//!     --channel nanopore --copies 1000 --parity 8 --size 6000 --runs 100 \
+//!     --content random,line,table,json --file README.md
+//! ```
 
 use nucle_codec::stable_rng::StableRng;
 use nucle_synth::noise::SimulationConfig;
@@ -43,6 +56,34 @@ fn interval(hits: usize, runs: usize) -> (f64, f64) {
     (end(centre - half), end(centre + half))
 }
 
+/// `size` bytes of a kind, others for each run.
+fn content(kind: &str, size: usize, run: u64) -> Vec<u8> {
+    let mut rng = StableRng::seed_from_u64(0xB17E5 ^ run);
+    match kind {
+        "random" => (0..size).map(|_| rng.gen_u8()).collect(),
+        "line" => {
+            let words = ["request", "served", "in", "12 ms", "from", "cache", "node", "retry", "ok", "warning:"];
+            let line: Vec<&str> = (0..rng.gen_range(2..9)).map(|_| words[rng.gen_range(0..words.len())]).collect();
+            format!("2026-12-25 10:{:02}:00 INFO {}\n", rng.gen_range(0..60), line.join(" ")).bytes().cycle().take(size).collect()
+        }
+        "table" => {
+            let line = "═".repeat(rng.gen_range(20..40));
+            (0..).flat_map(|i| format!("╔{line}╗\n║ Files: {i:>width$} ║\n╚{line}╝\n", width = line.chars().count() - 9).into_bytes()).take(size).collect()
+        }
+        "json" => {
+            let first = rng.gen_range(0..100_000);
+            (first..).flat_map(|id| format!("{{\"id\": {id}, \"name\": \"sample {}\", \"value\": {}, \"ok\": true}},\n", id % 7, id * 31 % 1_000).into_bytes()).take(size).collect()
+        }
+        "zeros" => vec![0; size],
+        file => {
+            let all = std::fs::read(file).unwrap_or_else(|why| panic!("there is no content '{file}', and no such file: {why}"));
+            assert!(all.len() >= size, "{file} has {} bytes, and --size asks for {size}", all.len());
+            let from = rng.gen_range(0..all.len() - size + 1);
+            all[from..from + size].to_vec()
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let option = |name: &str, default: &str| -> Vec<String> {
@@ -55,12 +96,17 @@ fn main() {
 
     let labelled = args.iter().any(|a| a == "--labelled");
     println!("{size} bytes, {runs} runs a row, reads sorted by {}\n", if labelled { "labels" } else { "what is in them" });
-    println!("| Channel | Reads per strand | Codec | Parity | Copies | Files back | 95% interval |");
-    println!("|---|---:|---|---:|---:|---:|---:|");
+    let of_files = if args.iter().any(|a| a == "--file") { option("--file", "") } else { Vec::new() };
+    let kinds = option("--content", if of_files.is_empty() { "random" } else { "" });
+    let contents: Vec<String> = kinds.into_iter().filter(|kind| !kind.is_empty()).chain(of_files).collect();
+    println!("| Channel | Reads per strand | Codec | Parity | Copies | Content | Files back | 95% interval |");
+    println!("|---|---:|---|---:|---:|---|---:|---:|");
     for channel in option("--channel", "illumina") {
         for reads in option("--reads", "10") {
             for codec in option("--codec", "ternary") {
-                for (parity, copies) in option("--parity", "2").iter().flat_map(|p| option("--copies", "1000,10").into_iter().map(move |c| (p.clone(), c))) {
+                let copies = option("--copies", "1000,10");
+                let rows = option("--parity", "2").into_iter().flat_map(|p| copies.iter().map(move |c| (p.clone(), c.clone())));
+                for ((parity, copies), kind_of_file) in rows.flat_map(|row| contents.iter().map(move |kind| (row.clone(), kind))) {
                     let kind = CodecKind::from_codec_name(&codec).unwrap_or_else(|| panic!("no codec is called {codec}"));
                     let coverage: u32 = reads.parse().expect("--reads takes numbers");
                     let molecules: f64 = copies.parse().expect("--copies takes numbers");
@@ -68,8 +114,7 @@ fn main() {
                     // One file after the other: reading one uses every core
                     // already, and a HEDGES search takes tens of megabytes.
                     let one = |run: u64| {
-                        let mut rng = StableRng::seed_from_u64(0xB17E5 ^ run);
-                        let data: Vec<u8> = (0..size).map(|_| rng.gen_u8()).collect();
+                        let data = content(kind_of_file, size, run);
                         let mut os = NucleOS::new(10).with_noise(SimulationConfig::realistic(profile(&channel), coverage, seed + run).with_copies(molecules));
                         os.labelled_reads = labelled;
                         let parity = if parity == "planned" {
@@ -85,11 +130,11 @@ fn main() {
                     let back: Vec<Result<bool, String>> = (0..runs as u64).map(one).collect();
                     let parity = if parity == "planned" { format!("planned, {:.0}", planned as f64 / runs as f64) } else { parity };
                     match back.iter().find_map(|run| run.as_ref().err()) {
-                        Some(why) => println!("| {channel} | {reads} | {codec} | {parity} | {copies} | {why} | |"),
+                        Some(why) => println!("| {channel} | {reads} | {codec} | {parity} | {copies} | {kind_of_file} | {why} | |"),
                         None => {
                             let hits = back.iter().filter(|run| **run == Ok(true)).count();
                             let (low, high) = interval(hits, runs);
-                            println!("| {channel} | {reads} | {codec} | {parity} | {copies} | {hits} / {runs} | {low:.0}-{high:.0}% |");
+                            println!("| {channel} | {reads} | {codec} | {parity} | {copies} | {kind_of_file} | {hits} / {runs} | {low:.0}-{high:.0}% |");
                         }
                     }
                 }

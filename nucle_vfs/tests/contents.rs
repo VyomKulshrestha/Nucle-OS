@@ -188,3 +188,23 @@ fn text_comes_back_from_noisy_reads_as_random_bytes_do() {
     }
     assert!(lost.is_empty(), "{} did not come back:\n{}", lost.len(), lost.join("\n"));
 }
+
+/// Through nanopore a quarter of the reads start as no strand of a HEDGES file
+/// does. Those of strands that hold the same were put with any of these or left
+/// out, and twice as many strands did not decode as of random bytes.
+#[test]
+fn text_in_hedges_comes_back_from_nanopore_reads_as_random_bytes_do() {
+    let files = if std::env::var_os("NUCLE_ALL_CONTENTS").is_some() { 40 } else { 1 };
+    let mut lost = Vec::new();
+    for (name, bytes) in contents(3_000).into_iter().filter(|(name, _)| ["one line again and again", "JSON", "random"].contains(&name.as_str())) {
+        for seed in 0..files {
+            let mut os = NucleOS::new(4).with_noise(SimulationConfig::realistic(HardwareProfile::OxfordNanopore, 10, seed * 977 + 5));
+            os.dna_write_with_codec("file", &bytes, 6, CodecKind::Hedges).unwrap();
+            if let Err(why) = os.dna_read("file") {
+                lost.push(format!("{name}, seed {seed}: {why}"));
+            }
+        }
+    }
+    // Some are lost at this parity, whatever they hold.
+    assert!(lost.len() <= files as usize / 10, "{} did not come back:\n{}", lost.len(), lost.join("\n"));
+}
