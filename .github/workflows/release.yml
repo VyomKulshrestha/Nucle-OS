@@ -39,6 +39,17 @@ jobs:
         with:
           toolchain: 1.96.1
           targets: ${{ matrix.target }}
+      # `nucle --version` says which release it is, so the tag and Cargo.toml must agree.
+      - name: Check the version against the tag
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          if [ "v$version" != "$TAG" ]; then
+            echo "Cargo.toml has version $version, and the tag is $TAG"
+            exit 1
+          fi
       - run: cargo build --release -p nucle-cli ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
       - name: Stage binary
         shell: bash

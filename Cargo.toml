@@ -19,7 +19,8 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+# The release: `nucle --version` prints it, and release.yml refuses a tag of another number.
+version = "0.1.100"
 edition = "2021"
 authors = ["Vyom Kulshrestha"]
 license = "MIT"

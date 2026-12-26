@@ -3,9 +3,9 @@
 NucleScript has a language version of its own: **1.0**. The Rust crates
 that implement it (`nucle_lang`, `nucle-cli` and the rest) stay at 0.x and
 can change their APIs between releases; the language does not. `nucle
---version` prints both (`nucle 0.1.0 (NucleScript 1.0)`), `nucle check
---json` reports `"language": "1.0"`, and code can read
-`nucle_lang::LANGUAGE_VERSION`.
+--version` prints the release and the language (`nucle 0.1.100 (NucleScript
+1.0)`; releases up to v0.1.99 all said 0.1.0), `nucle check --json` reports
+`"language": "1.0"`, and code can read `nucle_lang::LANGUAGE_VERSION`.
 
 ## What 1.0 is
 
@@ -69,6 +69,8 @@ program, is logged below and recorded by running the test with
 
 ## Log
 
+- **26 December 2026, NucleOS v0.1.100:** `nucle --version` says which release it
+  is. It said 0.1.0 in every release up to v0.1.99.
 - **25 December 2026, NucleOS v0.1.99:** HEDGES files from noisy reads.
   - **Run-time fix:** more files in HEDGES come back from noisy reads, and
     text as often as random bytes. Reads that start as no strand does were
