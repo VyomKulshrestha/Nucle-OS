@@ -11,9 +11,9 @@
 \usepackage{graphicx}
 \usepackage{listings}
 \usepackage{xcolor}
-\usepackage[margin=2.5cm]{geometry}
+\usepackage[a4paper,hmargin=2.5cm,top=2cm,bottom=2.2cm]{geometry}
 \usepackage{enumitem}
-\usepackage[font=small,labelfont=bf]{caption}
+\usepackage[font=footnotesize,labelfont=bf]{caption}
 \usepackage{xurl}
 \usepackage[hidelinks]{hyperref}
 
@@ -47,8 +47,8 @@
   framesep=4pt,
   xleftmargin=6pt,
   xrightmargin=6pt,
-  aboveskip=8pt,
-  belowskip=8pt,
+  aboveskip=6pt,
+  belowskip=6pt,
   captionpos=b
 }
 
@@ -63,145 +63,145 @@
 \newcommand{\clo}{\mathsf{clo}}
 \newcommand{\app}{\mathbin{+\!\!+}}
 \newcommand{\nsl}[1]{\texttt{#1}}
+\newcommand{\run}[1]{\Downarrow^{#1}}
+\newcommand{\went}{\mathsf{went}}
+\newcommand{\failed}{\mathsf{failed}}
+\newcommand{\gave}{\mathsf{gave}}
+\newcommand{\cut}{\mathsf{cut}}
+\newcommand{\seen}{\mathit{bind}}
+% The release that will hold the scripts and tables made for this report: to be set.
+\newcommand{\nextrelease}{v0.1.100}
+% Marks in the table of decoders: ahead of NucleOS, behind it, or neither.
+\newcommand{\ahead}{\rlap{$^{+}$}}
+\newcommand{\behind}{\rlap{$^{-}$}}
+\newcommand{\level}{}
+\makeatletter
+\newcommand{\rowsof}[1]{\@@input #1 }% \input, where a table's rows can stand
+\makeatother
 
 \title{NucleScript: A Programming Language for DNA Data Storage\\
 with Checked Effects and Channel-Typed Pools}
 \author{Vyom Kulshrestha\\
 \small Independent Researcher, India\\
 \small ORCID \href{https://orcid.org/0009-0009-1434-7148}{0009-0009-1434-7148}}
-\date{Technical report, version 4, 26 November 2026\\
-\small NucleScript 1.0, NucleOS v0.1.95\\
-\small \href{https://doi.org/10.5281/zenodo.24559216}{doi:10.5281/zenodo.24559216}}
+\date{Technical report, version 5, 31 December 2026\\
+\small NucleScript 1.0, NucleOS v0.1.99\\
+\small \href{https://doi.org/10.5281/zenodo.25826156}{doi:10.5281/zenodo.25826156}}
 
 \begin{document}
-\maketitle
+\frenchspacing
+\vspace*{-1.6cm}
+{\let\newpage\relax\maketitle}
 
 \begin{abstract}
-Programs that store data in DNA order costly synthesis and sequencing,
-destroy material when they delete, and read through noisy channels whose
-error rates depend on the instrument, yet they are written as scripts
-that nothing checks before they run. NucleScript is a programming
-language for these programs. A pool's type names the
-sequencer profile it was read through and an error rate that consensus
-lowers by a share measured on real reads. Operations that synthesise, sequence or delete have effects, each
-needs a confirmation written at the operation, and a function type can
-bound the effects of the closures passed through it. NucleScript is
-implemented in Rust as part of NucleOS, which supplies the codecs
-(ternary, DNA Fountain, Yin-Yang, HEDGES), Reed--Solomon parity, a noise
-simulator with channels measured from real oligo pools, and consensus and
-clustering of real reads. The checker is checked in two ways. A runtime
-monitor runs the shipped examples and generated programs and compares
-what each did with what the checker promised. A Lean~4
-proof shows, for a core calculus with closures that take closures as
-arguments, aliases, closures the checker cannot see into, higher-order
-and generic functions, pools, \nsl{Result} and enum values, loops and
-early returns, that an accepted program performs only confirmed
-operations, only effects the checker reports, and nothing a closure's
-ceiling forbids, and that a well-typed one never reaches a call it cannot
-make or a \nsl{?} or \nsl{match} meeting a value it cannot take. A checker
-extracted from those rules, proved to follow them, agrees with the Rust
-checker on 20,000 generated programs. Together these found twelve
-defects in the checker, all fixed. On public data, a
-NucleScript program decodes 99.73\% and 96.94\% of the strands of two
-Illumina oligo pools with their labels, and 99.73\% and 95.82\% without
-them; the same decoder recovers 94.7\% of 2,000 MinION clusters. No
-NucleScript program has yet driven a real synthesis or sequencing run.
+Programs that store data in DNA order costly synthesis and sequencing and
+destroy material when they delete, yet they are written as scripts that
+nothing checks before they run. NucleScript is a programming language for
+them. A pool's type names the channel it was read through, an operation that
+costs or destroys carries its confirmation in the source, and a function's
+type can bound what a closure passed to it may do. A Lean~4 proof shows, for
+a core of the language, that an accepted program keeps these promises at
+every point of every run, even one that never ends, and that the list of
+ways to get stuck is complete. The Rust checker agrees with one proved in
+Lean on 100,000 generated programs. An earlier version of it had agreed on
+20,000 and still let a delete written as an argument run unreported: what a
+generator cannot write, no number of programs tests. Language models that
+attacked the code found 20 of 35 defects in it, and a run now enforces the
+promises itself. On 43 public pools with 44.5~million reads, the storage
+system underneath rebuilds clearly more strands than BBS, the strongest
+decoder run beside it, on 21 pools, 18 of them from one study, and clearly
+fewer on 7, mostly of nanopore reads. Its simulated channel is held against
+pools it was not fitted to, and is too kind to some. Random test data had
+hidden that one codec lost text. No NucleScript program has yet driven a
+real synthesis or sequencing run.
 \end{abstract}
 
 \section{Introduction}
 
 DNA data storage writes a file by synthesising short oligonucleotides
 that encode it, and reads the file back by sequencing them
-\cite{church2012,goldman2013,erlich2017,organick2018}. Each write costs
-money and laboratory time. Each read costs more and returns many noisy,
-unordered copies of each strand, so a decoder has to cluster them, take a
+\cite{church2012,goldman2013,erlich2017,organick2018}. A write costs
+money and laboratory time. A read returns many noisy, unordered copies of
+each strand, so a decoder has to tell which strand each read is of, take a
 consensus, and fill the gaps with an outer code. Deleting data means
-destroying physical material. The channel is very different across
-instruments: Illumina reads miss about one base in a thousand, while
-nanopore reads get several percent wrong.
+destroying material. The channel differs widely between instruments:
+in the public pools used here, Illumina reads of accurate synthesis have one
+to three wrong bases in a thousand and early nanopore reads six in a hundred.
 
 The software around this is a set of libraries and simulators
-\cite{chamaeleo,mesa,storalator,dnatoolkit}, driven by scripts. Nothing
-checks such a script before it runs. A script can delete a pool's
-contents without anyone confirming it, store data at a redundancy that
-the chosen sequencer cannot recover from, or ask for a retention period
-the storage medium cannot reach. In ordinary programs such mistakes cost
-a rerun. Here they cost a synthesis order or a pool of molecules.
+\cite{chamaeleo,mesa,storalator,dnatoolkit}, driven by scripts that nothing
+checks before they run. A script can delete a pool's contents without
+anyone confirming it, or store data at a redundancy that the chosen
+sequencer cannot recover from. Such mistakes cost a synthesis order or a pool of molecules.
 
-NucleScript is a programming language that makes these properties part
-of a program's types. This
-report describes the language and its implementation, and then asks how
-far its checker can be trusted. Its contributions are:
+NucleScript is a programming language that makes these properties part of a
+program's types and effects. It runs on NucleOS, a storage system with
+codecs, parity, consensus, and a simulated channel. A language with such
+promises invites two questions: whether the checker keeps them, and whether
+what the system says about recovery is true of real reads. This report is
+mainly about the answers. Its contributions are:
 
-\begin{itemize}[leftmargin=*,itemsep=2pt]
-\item A language design (Sections~\ref{sec:lang} and~\ref{sec:types}):
-  pools typed by the channel they were read through, effects for
-  synthesis, sequencing and deletion whose confirmations are written at
-  the operation and checked at compile time, and effect ceilings on
-  function types that bound what a closure passed through them may do.
-\item An implementation inside NucleOS (Section~\ref{sec:impl}), with
-  four codecs, Reed--Solomon parity, channels measured from real oligo
-  pools, decoding of real reads, an editor extension and a stability
-  promise for language version~1.0.
-\item A runtime monitor and a random program generator that check the
-  checker's promises on running programs (Section~\ref{sec:monitor}).
-\item A proof in Lean~4 \cite{lean4} that the type and effect rules
-  keep all four of the checker's promises for a core calculus of the
-  language, and a checker Lean can run, proved to follow the rules, that
-  is compared with the Rust checker on generated programs
-  (Section~\ref{sec:proof}). With the monitor, this work found twelve
-  defects in the checker, all now fixed.
-\item An evaluation of decoding on public sequencing data
-  (Section~\ref{sec:eval}): a MinION dataset and two Illumina oligo pools,
-  the latter decoded from inside a NucleScript program.
-\end{itemize}
+\begin{enumerate}[leftmargin=*,itemsep=1pt,topsep=3pt]
+\item A proof in Lean~4 \cite{lean4} that, for a core of the language, an
+  accepted program keeps the checker's promises at every point of every run,
+  with an interpreter in Lean which shows that the list of ways a run can
+  be stuck is complete; and a comparison of the Rust checker with one proved in
+  Lean on 100,000 generated programs (Section~\ref{sec:proof}).
+\item An attack on the checker by programs written to get around it, and a
+  run that holds every operation to the promises itself, so that a mistake
+  of the checker ends the run before anything is deleted
+  (Section~\ref{sec:guard}).
+\item A count of what each way of checking found and what each missed, and
+  the reason why 20,000 agreeing programs had missed a delete in an
+  argument (Section~\ref{sec:methods}).
+\item A read benchmark that others can rerun, on 43 pools of six public
+  datasets, with published decoders run on the same reads
+  (Section~\ref{sec:reads}).
+\item A simulated channel held against pools that took no part in fitting
+  it, and a compile-time warning that rests on it
+  (Section~\ref{sec:channel}).
+\item Measurements of whole files: an indel-correcting code beside a ternary
+  one, planned parity, why Fountain files cannot use parity once a droplet is
+  lost, and defects that random test data hides (Section~\ref{sec:files}).
+\end{enumerate}
 
-The limits come first: no NucleScript program has driven a real
-synthesizer or sequencer, and the decoding results use datasets other
-groups produced. Section~\ref{sec:limits} lists the rest.
+Sections~\ref{sec:lang} and~\ref{sec:impl} describe the language and the
+system as far as these need it. The limits come first: no NucleScript
+program has driven a real synthesizer or sequencer, the reads were made by
+other groups, whole files were read back only through the simulated channel,
+and the proof is about a core of the language.
+Section~\ref{sec:limits} lists the rest.
+
+\paragraph{Changes from version 4.} Version~4 of this report
+\cite{version4}, on release v0.1.95, said that every program the checker accepts keeps the
+promises. That held for the core that was proved, and for runs that end. In the releases up to v0.1.98 the
+implementation accepted programs outside of what its test generators wrote, among
+them one with a delete as the argument of a call, that ran a delete it had
+reported as Pure. The twelve defects listed there are 35 now, and Section~\ref{sec:methods} tells how they came to light. The
+measurements of reads and files are new; the pool that version~4 decoded to 96.94\%, and 95.82\% without labels, now gives 96.99\% and 95.77\%.
 
 \section{Background}
 \label{sec:background}
 
-\paragraph{Writing.} Oligo pools are synthesised in parallel on arrays,
-typically 100 to 350 nucleotides per strand. Synthesis is cheaper and
-more accurate when the GC content stays near half and runs of one base
-(homopolymers) are short. It introduces substitutions, insertions and
-deletions, and some strands are lost altogether. A codec maps bits to
-bases while respecting these constraints: the rotating ternary code of
-Goldman et al.~\cite{goldman2013}, DNA Fountain's screened LT code
-\cite{erlich2017}, the Yin-Yang code \cite{yinyang}, and HEDGES
-\cite{hedges}, which corrects insertions and deletions directly.
+Oligo pools are synthesised in parallel on arrays, typically 100 to 350 nucleotides (nt) per strand. Synthesis introduces
+substitutions, insertions and deletions, makes some strands in small amounts, and has limits on GC content and runs of one base. A codec maps
+bits to bases: the rotating ternary code of Goldman et al.~\cite{goldman2013}, DNA Fountain's screened LT code, whose strands are
+called droplets \cite{erlich2017}, the Yin-Yang code \cite{yinyang}, and HEDGES \cite{hedges}, which corrects insertions and deletions in a single
+read.
 
-\paragraph{Reading.} A sequencer returns reads in no particular order,
-several per strand. Coverage varies from strand to strand, roughly
-log-normally, and some strands get no reads. Illumina reads have mostly
-substitutions; nanopore reads have substitutions, insertions and
-deletions at a few percent each. Decoding clusters the reads by strand
-\cite{rashtchian2017}, takes a consensus per cluster
-\cite{trellisbma}, and lets an outer erasure code such as Reed--Solomon
-fill in strands that are missing or wrong.
+A sequencer returns reads in no particular order, and their number varies from strand to strand. Some strands get none. Illumina
+reads have mostly substitutions, nanopore reads also insertions and deletions. Reads are clustered by strand \cite{rashtchian2017}, each
+cluster gives a consensus \cite{trellisbma}, and an outer erasure code such as Reed--Solomon fills in strands that are missing or wrong.
+In storage, strands break at a rate that has been measured in bone \cite{allentoft2012}, in silica \cite{grass2015} and in
+dry anoxic capsules \cite{coudy2021} and that depends on the temperature.
 
-\paragraph{Keeping.} DNA decays. Strand breaks follow Arrhenius kinetics,
-measured for DNA in bone \cite{allentoft2012}, in silica
-\cite{grass2015} and in dry anoxic capsules \cite{coudy2021}, so whether
-a file is still readable after a given time depends on the medium, the
-temperature and the strand length.
-
-\section{The language by example}
+\section{The language}
 \label{sec:lang}
 
-A NucleScript program declares pools and runs operations on them.
-Listing~\ref{lst:hero} declares a pool written with the Yin-Yang codec at
-4$\times$ redundancy and read on Illumina.
+A NucleScript program declares pools and runs operations on them. Listing~\ref{lst:hero} writes a file into a pool and decodes it back.
 
-\begin{lstlisting}[caption={A pool, a simulated read, a consensus and a pipeline (\texttt{hero.nsl}).},label=lst:hero]
-pool medical_archive: DnaPool {
-    codec: YinYang,
-    redundancy: 4x,
-    profile: Illumina
-}
-
+\begin{lstlisting}[float=t,caption={A pool, a simulated read, a consensus and a pipeline (\texttt{hero.nsl}).},label=lst:hero]
+pool medical_archive: DnaPool { codec: YinYang, redundancy: 4x, profile: Illumina }
 let noisy: Pool<Illumina, 0.35%> = simulate medical_archive under Illumina
 let recovered: Pool<Recovered> = consensus_vote(noisy, coverage: 10x)
 
@@ -213,43 +213,33 @@ pipeline archive_patient_records {
 }
 \end{lstlisting}
 
-The pool declaration is checked at compile time against the constraints
-of Section~\ref{sec:background}. The type \nsl{Pool<Illumina, 0.35\%>}
-says the simulated read went through the Illumina profile and carries
-its error rate; \nsl{consensus\_vote} at 10$\times$ coverage gives a
-recovered pool with a lower rate. The pipeline encodes a real file,
-adds parity strands, stores them in the simulated pool, and
-\nsl{verify roundtrip} decodes the file back and compares it byte for
-byte.
+\paragraph{Pools typed by their channel.} The type of a pool is
+\nsl{Pool<}$P$\nsl{, }$r$\nsl{>}, where $P$ is a sequencer profile or
+\nsl{Recovered} and $r$ an error rate. \nsl{consensus\_vote} at coverage $c$
+multiplies the rate by the share of its error that a consensus of $c$ reads
+left on three sets of real reads, the worst of the three at each coverage:
+0.87 at 2 reads, 0.060 at 5 and 0.037 at 10, so that the 5\% of a Nanopore
+pool becomes 0.18\% at 10x. Where branches produce pools, the result has the
+worse rate. A declared rate that disagrees with the inferred one is an error.
+Functions can be generic over the profile, and a generic body is checked again
+for each profile it is called with.
 
-\paragraph{Effects and confirmations.} Storing, synthesising, sequencing
-and deleting have effects. A delete needs \nsl{confirm physical\_key}
-written on the same statement, and \nsl{synthesise} and \nsl{sequence}
-need \nsl{confirm hardware}. Wrapping an operation in a function does not
-hide it:
+\paragraph{Effects and confirmations.} An operation may have three effects:
+Synthesis ($\Syn$), Sequencing ($\Seq$) and Destructive ($\Des$). A delete
+needs \nsl{confirm physical\_key} written on the same statement, and
+\nsl{synthesise} and \nsl{sequence} need \nsl{confirm hardware}. A \nsl{store}
+has the effect Synthesis and needs no confirmation. The effects of a function
+are the union of those in its body, so wrapping an operation does not hide it.
+\nsl{nucle explain} reports the worst effect of each top-level declaration, in
+the order $\mathsf{Pure} < \Seq < \Syn < \Des$, before anything runs.
 
-\begin{lstlisting}[caption={A delete inside a function, without its confirmation.},label=lst:purge]
-fn purge() returns Void {
-    delete "old_archive.bin" from archive
-}
-let result: Void = purge()
-\end{lstlisting}
-
-The checker rejects Listing~\ref{lst:purge} twice, once at the delete and
-once at the call, which is Destructive because the function is. Adding
-the confirmation to the delete, where the effect originates, fixes both.
-\nsl{nucle explain} prints each top-level declaration's effect before
-anything runs.
-
-\paragraph{Effect ceilings.} Higher-order functions take closures. A
-parameter's type can carry a ceiling, and every closure bound into that
-slot must fit it:
+\paragraph{Effect ceilings.} The type of a closure can carry a ceiling, and
+every closure bound into such a slot must fit it:
 
 \begin{lstlisting}[caption={A closure parameter with a ceiling (\texttt{effect\_annotated\_closure.nsl}, shortened).},label=lst:ceiling]
 fn archive_with_cleanup_policy(cleanup: Fn() -> Void confirm physical_key) returns Void {
     let x: Void = cleanup()
 }
-
 fn run_cleanup() returns Void {
     let purge_expired: Fn() -> Void confirm physical_key = fn() -> Void {
         delete "sample_a.txt" from archive confirm physical_key
@@ -258,760 +248,753 @@ fn run_cleanup() returns Void {
 }
 \end{lstlisting}
 
-Inside \nsl{archive\_with\_cleanup\_policy}, the call \nsl{cleanup()} is
-trusted to be Destructive and confirmed without seeing the closure,
-because each closure that can reach the parameter was checked where it
-was bound. A closure that stored as well as deleted would be rejected
-there.
+Inside \nsl{archive\_with\_cleanup\_policy} the call \nsl{cleanup()} is trusted
+to delete at most, without a look at the closure, because each closure that can
+reach the parameter was checked where it was bound. There are four ceilings:
+$\allowed(\nsl{hardware}) = \{\Syn,\Seq\}$, $\allowed(\nsl{synthesis}) = \{\Syn\}$,
+$\allowed(\nsl{sequencing}) = \{\Seq\}$ and $\allowed(\nsl{physical\_key}) =
+\{\Des\}$. The checker compares the whole set of effects: a closure that stores
+and deletes has the worst effect Destructive, which \nsl{physical\_key} allows,
+but its store does not fit. A closure whose body the checker cannot see,
+such as one returned by a function, may do anything unless its type names a
+ceiling.
 
-\paragraph{Results, retention and real reads.} Operations that can fail
-at run time return \nsl{Result}, which \nsl{?} and \nsl{match} take
-apart. Listing~\ref{lst:retain} asks for ten thousand years of
-readability, which a pool kept in bone at 25\,$^\circ$C cannot give, and
-falls back to an encapsulated pool at $-20$\,$^\circ$C. The check runs
-against the strands actually written, using the published decay
-kinetics of the pool's storage medium.
+\paragraph{The rest.} Operations that can fail return a
+\nsl{Result}, which \nsl{?} and \nsl{match} take apart. A \nsl{store} can ask for
+a retention time, checked against the decay of the pool's storage
+medium, or for a share of files that come back, and \nsl{decode reads} decodes
+real sequencing reads. There are enums, package imports, \nsl{test}
+blocks, compile-time \nsl{if} and loops over lists, and a loop over the files a pool holds, which runs with
+the program. Since NucleScript 1.0, of 7 November 2026, later 1.x releases accept and run what 1.0 accepts, except for
+fixes of soundness and of run-time defects, which are logged.
 
-\begin{lstlisting}[caption={A retention requirement with a fallback (\texttt{retention\_policy.nsl}, shortened).},label=lst:retain]
-pool shelf: DnaPool { codec: Ternary, redundancy: 3x, profile: Twist, storage: bone at 25C }
-pool capsule: DnaPool { codec: YinYang, redundancy: 3x, profile: Twist, storage: encapsulated at -20C }
-
-fn archive_for(target: File) returns Result<DnaFile, Str> {
-    let attempt: Result<DnaFile, Str> = store target into shelf { retain: 10000y }
-    let saved: DnaFile = match attempt {
-        Ok(file) => file,
-        Err(reason) => (store target into capsule { retain: 10000y })?
-    }
-}
-\end{lstlisting}
-
-Finally, \nsl{decode reads} takes real sequencing reads and the designed
-references, decodes them with and without the dataset's cluster labels,
-and stops the program if recovery falls short:
-
-\begin{lstlisting}[caption={Decoding real MinION reads (\texttt{real\_reads.nsl}, with paths from the repository root).},label=lst:reads]
-decode reads "nucle_ecc/tests/fixtures/cnr/Clusters.txt"
-    against "nucle_ecc/tests/fixtures/cnr/Centers.txt" {
-    blind,
-    expect recovery > 90%
-}
-\end{lstlisting}
-
-The language also has functions generic over a pool's profile
-(\nsl{fn recover\_from<P>(source: Pool<P, 0.35\%>)}), user enums with
-exhaustive matching, package imports, \nsl{test} blocks with
-\nsl{assert}, and compile-time \nsl{if} and \nsl{for}.
-
-\section{Types and effects}
-\label{sec:types}
-
-\subsection{Pools typed by their channel}
-
-A pool's type is \nsl{Pool<}$P$\nsl{, }$r$\nsl{>}, where $P$ is a
-sequencer profile or \nsl{Recovered}, and $r$ an error rate in percent.
-Simulating a pool under profile $P$ gives the profile's default rate
-(0.35\% for Illumina, 5\% for Nanopore, 0.03\% for Twist and 0.05\% for
-IDT). \nsl{consensus\_vote} at coverage $c \ge 2$ multiplies the rate by
-the share of error a consensus of $c$ reads left on real reads: the
-published decoder (partial-order vote, then median polish to the strand
-length) run on every strand with at least $c$ reads, keeping its first
-$c$, on the MinION sample of Section~\ref{sec:eval} and both Illumina
-pools. The type takes the worst of the three at each coverage, never lets
-it rise with coverage, and does not extrapolate past the last coverage
-measured. The MinION reads are the worst at every coverage: they keep
-0.93 of their error at 2 reads, 0.079 at 5 and 0.037 at 10, so a
-Nanopore pool's 5\% becomes 0.18\% at 10x. Earlier versions divided the
-rate by $c^2$, which promised 0.05\%. Where branches produce pools,
-as in the arms of a \nsl{match}, the result takes the worse rate: the
-type promises only the noise every branch can guarantee. A declared rate
-that disagrees with the inferred one is an error.
-
-Functions can be generic over the profile. A generic body is checked
-again for each profile it is called with, so a warning that applies only
-to Nanopore fires at a Nanopore call and not an Illumina one. A recovery
-expectation such as \nsl{expect recovery > 99.9\%} is checked against the
-profile and coverage, and the optimizer raises redundancy that is too low
-for the chosen profile before anything is stored.
-
-\subsection{Effects}
-
-An operation may have three effects: Synthesis ($\Syn$), Sequencing
-($\Seq$) and Destructive ($\Des$). \nsl{nucle explain} reports the worst
-of a declaration's effects in the order
-$\mathsf{Pure} < \Seq < \Syn < \Des$. The checker keeps the whole set,
-because ceilings need it. Table~\ref{tab:rules} gives the rules. $\Gamma$
-holds the program's functions, the closures \nsl{let}-bound so far in the
-enclosing blocks, and the ceilings of annotated \nsl{Fn} parameters.
-
-\begin{table}[t]
-\centering
-\small
-\begin{tabularx}{\linewidth}{@{}lX@{}}
-\toprule
-Form & Effects \\
-\midrule
-\nsl{store f into p} & $\{\Syn\}$ \\
-\nsl{simulate store}, \nsl{retrieve}, \nsl{decode reads}, declarations & $\emptyset$ \\
-\nsl{delete f from p} & $\{\Des\}$ \\
-\nsl{synthesise ...}, \nsl{sequence ...} & $\{\Syn\}$, $\{\Seq\}$ \\
-a pipeline with a \nsl{store into} step & $\{\Syn\}$ \\
-a closure literal & $\emptyset$: defining one runs nothing \\
-$f(a_1,\dots,a_n)$, $f$ a function or closure in $\Gamma$ & $E(\text{body of } f) \cup E(a_i)$ for each closure $a_i$ passed to an unannotated \nsl{Fn} parameter \\
-$p(\dots)$, $p$ typed \nsl{Fn(...) -> T confirm hardware} & $\{\Syn, \Seq\}$; \nsl{confirm synthesis} gives $\{\Syn\}$ and \nsl{confirm sequencing} $\{\Seq\}$ \\
-$p(\dots)$, $p$ typed \nsl{Fn(...) -> T confirm physical\_key} & $\{\Des\}$ \\
-$p(a_1,\dots,a_n)$, $p$ an unannotated \nsl{Fn} parameter & $\bigcup_i E(a_i)$; the call that passed the closure in $p$ adds its effects \\
-$g(a_1,\dots,a_n)$, $g$ a closure the checker cannot trace & every effect \\
-\nsl{match}, \nsl{if} & the union over every arm or branch, taken or not \\
-a block $d_1 \dots d_n$ & $\bigcup_i E(d_i)$, with \nsl{let} bindings of closures, aliases and annotated types entering $\Gamma$ \\
-\bottomrule
-\end{tabularx}
-\caption{Effect rules. A recursive call contributes $\emptyset$ to its own
-strongly connected component, which gives the least fixed point: a
-recursive function that deletes is still Destructive.}
-\label{tab:rules}
-\end{table}
-
-\paragraph{Confirmation.} Every operation that needs a confirmation
-carries it on its own statement. A call is confirmed when every operation
-its effects come from is. A \nsl{store} needs no confirmation; the
-checker warns about stores that are not simulated.
-
-\paragraph{Ceilings.} Binding a closure $c$ into a slot with ceiling $k$,
-by passing it to an annotated parameter or \nsl{let}-binding it with an
-annotated type, requires $E(c) \subseteq \allowed(k)$ and requires every
-operation in $c$ to be confirmed. Here
-$\allowed(\nsl{hardware}) = \{\Syn, \Seq\}$ and
-$\allowed(\nsl{physical\_key}) = \{\Des\}$. Comparing the whole set matters: a closure that
-stores and deletes has worst effect Destructive, which fits
-\nsl{confirm physical\_key}, but its store does not.
-
-\paragraph{Closures the checker cannot see into.} A closure returned by a
-function, or taken out of an enum, is a value whose body the effect walk
-never meets. A call through one has every effect, so it fits no ceiling
-unless the \nsl{Fn} type it comes through declares one, which the checker
-enforced where the closure was created.
-
-\paragraph{Parameters without a ceiling.} Inside its function, a call
-through an unannotated \nsl{Fn} parameter counts as $\emptyset$, because
-each call site adds the effects of the closure it passes. That is right
-for reporting and wrong under a ceiling: a function that passes such a
-parameter on to a \nsl{confirm hardware} slot runs whatever closure its
-own caller chose under that ceiling. So where a ceiling is checked, a
-call through an unannotated parameter has every effect.
-
-\section{Implementation}
+\section{The system underneath}
 \label{sec:impl}
 
-NucleScript is implemented in the NucleOS workspace: 14 Rust crates and
-about 56,000 lines of Rust, of which the compiler crate \nsl{nucle\_lang}
-is about 19,000. A program goes through a lexer and parser, a type and
-effect checker that also resolves compile-time \nsl{if} and \nsl{for}, a
-mid-level representation, an optimizer that raises redundancy for the
-chosen profile and coverage, and either a simulation backend or an
-interpreter that runs the operations against the NucleOS virtual file
-system. A \nsl{for f in files of pool} loop is the one construct that
-runs at run time, once per file the pool holds. The effect rules of
-Table~\ref{tab:rules} live in \nsl{effects.rs} (959 lines) and the
-ceiling check in
-\nsl{typeck::check\_fn\_effect\_compatibility}.
+NucleOS is a workspace of 15 Rust crates with 111,000 lines of code, tests
+included, of which the language takes 39,000. It has 1,783 tests, which CI runs
+on Linux, Windows and macOS. A program goes through a parser, a type checker that resolves
+compile-time \nsl{if} and loops, a walk that works out effects on the program
+that is left, and an interpreter that runs it against a virtual file system.
 
-The layers underneath are:
-
-\begin{itemize}[leftmargin=*,itemsep=2pt]
-\item \textbf{Codecs.} Ternary, DNA Fountain, Yin-Yang and HEDGES, with a
-  self-describing archive header from which the file table can be
-  recovered from a shuffled dump of strands.
-\item \textbf{Error correction.} Reed--Solomon over strand bases, with
-  parity planned from a measured channel and a target failure rate;
-  partial-order consensus followed by a length-aware median polish; and
-  clustering of unlabelled reads by MinHash sketches, locality-sensitive
-  hashing and a banded edit distance, with a merge threshold fitted to
-  the reads.
-\item \textbf{Simulation.} A noise engine with literature profiles and two
-  profiles measured from 1.7~million real Illumina read pairs
-  (Section~\ref{sec:eval}), plus Arrhenius decay for three storage media.
-\item \textbf{Hardware boundary.} \nsl{nucle hardware order} turns a
-  program's stores into an oligo-pool order sheet for Twist or IDT,
-  checked against the limits each vendor publishes, optionally with one
-  primer pair on every oligo so the whole pool amplifies in one PCR.
-  \nsl{nucle restore} rebuilds HEDGES files from sequencing reads alone,
-  finding each file's reads by its primer pair and the strand order in
-  the strands. A pilot kit in \texttt{scripts/pilot} predicts a first run
-  from the measured channels; adapters for vendor APIs exist but no order
-  has been placed.
-\item \textbf{Tooling.} A language server, a VS Code extension, a
-  formatter, a test runner, documentation generation, a playground
-  compiled to WebAssembly, and a standard library package written in
-  NucleScript itself.
+\begin{itemize}[leftmargin=*,itemsep=1pt,topsep=3pt]
+\item \textbf{Codecs.} Ternary, DNA Fountain, Yin-Yang and HEDGES at rate 1/2,
+  and screened forms of Yin-Yang and ternary, which write each strand in the best of 16 ways to
+  stay within the limits that Twist and IDT publish.
+\item \textbf{Parity.} Reed--Solomon over stripes of up to 256 strands. A strand
+  that is wrong throughout is wrong at every position of the stripe, so the
+  positions are decoded together, as interleaved codes
+  \cite{bleichenbacher2003,schmidt2009}. Such a strand then mostly costs one parity
+  strand, as a lost one does, and one more for all of them. A result has
+  to agree with the stored part of the file's hash.
+\item \textbf{Consensus.} The path through a partial-order graph of the reads that
+  makes them most likely, fitted to the strand length, which the codec fixes, by a median-string search.
+\item \textbf{Reading without labels.} A file's reads are found by its primers, in
+  either direction, and sorted by the strand number at their start, by likeness, or
+  both. A header with parity and a code of its own, written as strands beside the
+  data, lists the files, so that \nsl{nucle restore} rebuilds them from reads alone.
+\item \textbf{Orders.} \nsl{nucle hardware order} writes an order sheet for Twist or
+  IDT, checked against their published limits. No order has been placed.
 \end{itemize}
 
-The workspace has 1,000 tests. NucleScript 1.0 was declared on 7 November
-2026 with a stability promise: every 1.x release accepts and runs what
-1.0 accepts, with the same effects and confirmations, except for
-soundness fixes, each of which is logged. A frozen corpus of the 33
-example programs that shipped with 1.0 records, for each, whether it is
-accepted, its diagnostic codes, and each declaration's effect; every
-release must reproduce it. None of the soundness fixes of
-Section~\ref{sec:monitor}, each logged as an exception to the promise,
-changed any of the 33.
-
-\section{Checking the checker}
-\label{sec:monitor}
-
-The checker makes four promises about any program it accepts:
-\begin{enumerate}[leftmargin=*,itemsep=2pt]
-\item \textbf{Confirmation.} No operation runs without the confirmation
-  it needs.
-\item \textbf{Effect reports.} No top-level declaration performs an
-  operation with a worse effect than \nsl{nucle explain} reports.
-\item \textbf{Effect ceilings.} A closure bound into a
-  \nsl{confirm hardware} slot never deletes while it runs, and one bound
-  into a \nsl{confirm physical\_key} slot never stores, synthesises or
-  sequences.
-\item \textbf{Value shapes.} Every value bound, passed or returned has a
-  shape its declared type allows, and \nsl{?} and \nsl{match} only meet
-  the values they are typed for.
-\end{enumerate}
-
-\paragraph{The monitor.} While a program runs, the interpreter records
-every store and delete that reaches the virtual file system, with its
-effect, whether its source carried its confirmation, and which top-level
-declaration was running. It records a fault when a value fails its
-declared type, including a declared pool whose profile is not the one a
-\nsl{Pool<Profile>} names. A closure takes on the ceiling of every slot
-it is bound into, the interpreter keeps the ceilings of the closure calls
-in progress, and an operation that exceeds one is a fault. A test then
-checks each trace against the four promises.
-
-\paragraph{The generator.} Programs come from the shipped examples (30 of
-the 31 compile, and they run 48 stores and deletes) and from a generator
-in the style of QuickCheck \cite{quickcheck} and Csmith \cite{csmith}.
-It writes functions, closures held in \nsl{let}s, higher-order functions
-with and without ceilings, closures passed inline or by name, closures
-returned from functions and passed on under second names, functions
-generic over a profile, functions that recurse until the call-depth limit
-stops them, functions that forward a closure parameter to a function
-with a ceiling, \nsl{Result} functions using \nsl{?} and \nsl{match},
-pipelines, and stores with retention requirements. About one delete in
-twenty-five drops its confirmation and about one closure in twenty is
-given a ceiling it does not fit, so rejections are exercised too.
-
-\paragraph{Results.} In CI, 300 generated programs run on every push:
-209 are accepted, and they run 2,637 stores and 369 deletes. A run of
-5,000 programs on 26 November 2026 accepted 3,384, ran 44,988 stores and
-5,325 deletes, and broke no promise. The reports are close to exact: of
-the 42,711 top-level declarations that ran an operation, 322 were
-reported with a worse effect than they performed, mostly calls through a
-closure the checker cannot trace. The rules allow that, since every arm
-counts whether it runs or not and a run that stops early never reaches
-its later operations.
-
-\paragraph{What it found.} The monitor's first run failed on five shipped
-examples and 159 of the 300 generated programs. Table~\ref{tab:defects}
-lists the twelve defects found since. Defects 6 to 8 came while writing
-the rules down for the proof of Section~\ref{sec:proof}: the calculus
-made it plain that a closure can leave the scope the effect walk watches,
-and its ceiling rule had to say what a parameter without a ceiling may
-do inside one. The generator was then extended to write such programs.
-On the code before those fixes it flagged 70 of its 300 programs for the
-first two, and one for the third. Each defect is pinned by a regression
-test that fails on the code before its fix.
-
-\begin{table}[t]
-\centering
-\small
-\begin{tabularx}{\linewidth}{@{}rXl@{}}
-\toprule
-& Defect & Found by \\
-\midrule
-1 & Pipelines that store were reported Pure. & monitor \\
-2 & A closure bound inside a function body was invisible to the effect walk, so a function that deleted through its own closure was Pure. & monitor \\
-3 & Through defect 2, a delete could pass a \nsl{confirm hardware} ceiling. & monitor \\
-4 & A store could pass a \nsl{confirm physical\_key} ceiling when the same closure also deleted, because ceilings compared only the worst effect. & monitor \\
-5 & A \nsl{Void} function returned its last binding at run time. & monitor \\
-6 & A call through a closure returned from a function counted as Pure and fit every ceiling. & calculus, generator \\
-7 & At top level, \nsl{let again: Fn() -> Void = wipe} was never evaluated, so \nsl{again()} found nothing to call. & calculus, generator \\
-8 & A function could pass its own unannotated \nsl{Fn} parameter into a \nsl{confirm hardware} slot, and a caller could then give it a closure that deletes. & calculus, generator \\
-9 & A closure handed to a call through a parameter was dropped from the effect report: a delete passed that way was reported Pure and ran under \nsl{confirm hardware}. & calculus \\
-10 & A closure bound by \nsl{let} that called its own argument fit a ceiling, which a literal that does could not. & Lean checker \\
-11 & A \nsl{let} in a generic function annotated with its type parameter, \nsl{let held: Pool<P> = source}, made every call to the function fail. & calculus \\
-12 & A parameter of enum type could not be given a second name. & Lean checker \\
-\bottomrule
-\end{tabularx}
-\caption{Defects in the checker found by the runtime monitor, by
-formalising the rules, by the generator extended afterwards, and by
-comparing the Rust checker with the Lean one
-(Section~\ref{sec:compare}). All are fixed.}
-\label{tab:defects}
-\end{table}
-
-\section{A machine-checked core}
+\section{The promises, proved for every run}
 \label{sec:proof}
 
-Testing shows that the programs run so far kept their promises. To show
-that every accepted program does, the type, effect and confirmation rules were
-written down in Lean~4 \cite{lean4} for a core of the language, and all
-four promises proved for it. The rules and theorems take 2,247 lines,
-and the runnable checker of Section~\ref{sec:compare} another 883, with no
-library beyond Lean's core; the theorems rest on Lean's standard axioms
-\texttt{propext} and \texttt{Quot.sound}, and CI rebuilds the proof on
-every push and fails if any step rests on \texttt{sorry}.
+The checker makes four promises about a program it accepts.
 
-\subsection{The core calculus}
+\begin{enumerate}[leftmargin=*,itemsep=1pt,topsep=3pt]
+\item \textbf{Confirmation.} No operation runs without the confirmation it needs.
+\item \textbf{Effect reports.} No top-level declaration performs an operation with a
+  worse effect than \nsl{nucle explain} reports for it.
+\item \textbf{Effect ceilings.} No operation runs inside the call of a closure whose
+  ceiling does not allow it.
+\item \textbf{Value shapes.} A value that is bound, passed or returned conforms to the
+  type declared for it, and \nsl{?} and \nsl{match} meet only values they can take.
+\end{enumerate}
 
-Effects are the three base effects; effect sets are predicates on them.
-Statements are:
+The rules behind them are written down in Lean~4 for a core of the language and
+proved to keep all four. The proofs have 6,089 lines, of which the calculus and its
+theorems take 3,130, an interpreter 1,327, and a checker that Lean can run 1,568 with
+its parser. They hold 185 theorems, use no library beyond Lean's own, and rest on the
+axioms \texttt{propext} and \texttt{Quot.sound}. CI rebuilds them on every push and
+fails if a step is left open or a declaration adds or rests on another axiom.
+
+\subsection{The core}
+
+Types and values are:
 \[
 \begin{array}{rcl}
-s & ::= & \mathsf{op}(o) \mid s_1; s_2 \mid s_1 \oplus s_2
-  \mid \mathsf{let}\ x{:}k = \mathsf{fn}(\bar{q}{:}\bar{k})\{s_b\};\ s
-  \mid \mathsf{let}\ x = y;\ s \\
-  & \mid & \mathsf{let}\ x{:}k = \mathsf{opaque}(\bar{q}{:}\bar{k})\{s_b\};\ s
-  \mid x(\bar{y}) \mid f(\bar{y}) \mid \mathsf{loop}\ s \mid \mathsf{stop} \\
-  & \mid & \mathsf{let}\ x = v;\ s \mid \mathsf{let}\ x{:}\tau = y?;\ s
-  \mid \mathsf{match}\ y\ \{t(z) \Rightarrow s_1 \mid s_2\}
-  \mid \mathsf{nomatch}\ y \\
-v & ::= & \mathsf{pool}(P) \mid \mathsf{outcome}(b) \mid E{::}t(b) \\
-\tau & ::= & \mathsf{Fn}(\bar{k}) \mid \mathsf{Pool}\langle P\rangle
-  \mid \mathsf{Pool}\langle\alpha\rangle \mid b
-  \mid \mathsf{Result}\langle\tau, \tau\rangle \mid E
+T & ::= & \mathsf{Fn}(\bar{T}) \to T\ [\mathsf{confirm}\ c] \mid \mathsf{Pool}\langle P\rangle
+  \mid \mathsf{Pool}\langle\alpha\rangle \mid b \mid \mathsf{Result}\langle T, T\rangle \mid E \\
+v & ::= & \mathsf{pool}(P) \mid \mathsf{outcome}(b) \mid b \mid \mathsf{Ok}(y) \mid \mathsf{Err}(y) \mid E{::}t(y)
 \end{array}
 \]
-An operation $o$ has an optional effect and a flag saying whether its
-confirmation was written. $s_1 \oplus s_2$ is a branch (\nsl{if} or
-\nsl{match}) of which either side may run. $k$ is an optional ceiling.
-$\mathsf{opaque}\{s_b\}$ is a closure the rules cannot see into, such as
-one returned by a function: $s_b$ is what it does, which the effect rule
-for calls never looks at. Named functions capture nothing and take
-parameters of any type $\tau$, a closure parameter with or without a
-ceiling; a pool parameter may name a type parameter $\alpha$, and a call
-to such a function carries the profiles the checker inferred for it. A
-closure takes closures $\bar{q}$ as arguments of its own, each with or
-without a ceiling $k_i$, and a call to a closure carries the ceilings its
-type gives the closure's parameters. $\mathsf{loop}\ s$ is a loop over a
-pool's files, which runs $s$ zero or more times, and $\mathsf{stop}$ ends
-the function or closure it is in. Values that are not closures are
-declared pools, the \nsl{Result<b, Str>} a \nsl{store} or \nsl{delete}
-gives back ($\mathsf{outcome}(b)$, after the operation itself), and enum
-variants carrying a plain value $b$ such as a \nsl{Str}.
-$\mathsf{let}\ x{:}\tau = y?$ binds what an \nsl{Ok} holds and returns on
-an \nsl{Err}. A \nsl{match} is a chain of arms: each runs its body on its
-variant and the arms after it otherwise, and the chain ends in a wildcard
-arm or in $\mathsf{nomatch}$, reached when no arm matched. Files,
-strands and sequences add nothing and are left out.
-
-\paragraph{Semantics.} A closure value $\clo(\bar{q}, s_b, \rho, ks)$
-holds its parameters, its body, its captured environment and the
-ceilings of the slots it was bound into. The big-step judgment $\rho \vdash_{cs} s \Downarrow t$ runs
-$s$ under the ceilings $cs$ of the closure calls in progress and produces
-the list $t$ of events it performed; each event records an effect,
-whether its confirmation was written, and $cs$, as the monitor's trace
-does. The rules that matter are the closure call, which binds the
-closure's parameters to the arguments and runs the body under
-$ks \app cs$, and argument binding, which adds a parameter's ceiling to
-the value's $ks$. Both check each argument against its parameter's type,
-as the monitor does; there a generic $\mathsf{Pool}\langle\alpha\rangle$
-takes any pool, since a running program no longer knows $\alpha$:
-\begin{mathpar}
-\inferrule
-  {\rho(x) = \clo(\bar{q}{:}\bar{k}, s_b, \rho', ks) \\
-   \rho_a = [q_i \mapsto \rho(y_i) \text{ under } k_i] \\
-   \rho_a \app \rho' \vdash_{ks \app cs} s_b \Downarrow t}
-  {\rho \vdash_{cs} x(\bar{y}) \Downarrow t}
-\and
-\inferrule
-  {P(f) = (\bar{p}{:}\bar{k},\ s_f) \\
-   \rho_f = [p_i \mapsto \rho(x_i) \text{ under } k_i] \\
-   \rho_f \vdash_{cs} s_f \Downarrow t}
-  {\rho \vdash_{cs} f(\bar{x}) \Downarrow t}
-\end{mathpar}
-
-\paragraph{Rules.} The judgment $\Gamma \vdash s : R, U$ gives a
-statement two things: $R$, the effects it may have itself, and $U$, the
-parameters without a ceiling whose closures it may call. A name in
-$\Gamma$ is bound either to $\known(R, U, \bar{q})$, a closure with
-parameters $\bar{q}$ whose effects are known, or to $\param(p)$, a
-parameter without a ceiling, with $R(\param(p)) = \emptyset$ and
-$U(\param(p)) = [p]$. A closure's $U$ may name its own parameters, which
-each call fills; the rest of it is its outer part. $R$ is what
-\nsl{nucle explain} reports; a call adds the effects of the closures it
-passes for $U$. A closure fits a ceiling only if it calls no parameter
-without one:
+and statements are:
 \[
-\fits(k, R, U) \iff \forall c.\ k = c \Rightarrow U = [\,] \wedge R \subseteq \allowed(c)
+\begin{array}{rcl}
+s & ::= & \mathsf{op}(o) \mid s; s \mid s \oplus s \mid \mathsf{loop}\ s \mid \mathsf{return}\ y
+  \mid \mathsf{let}\ x = v;\ s \mid \mathsf{let}\ x{:}k = y;\ s \\
+  & \mid & \mathsf{let}\ x{:}k = \mathsf{fn}(\bar{p}{:}\bar{T}) \to T\,\{s\};\ s
+  \mid \mathsf{let}\ x = g(\bar{y});\ s \mid \mathsf{let}\ x = f(\bar{y});\ s \\
+  & \mid & \mathsf{let}\ x{:}T = y?;\ s \mid \mathsf{match}\ y\ \{t(z) \Rightarrow s \mid s\} \mid \mathsf{nomatch}\ y
+\end{array}
 \]
-This is the rule defect~8 broke, and since a closure's own parameters are
-in its $U$ when it calls them, one that calls its arguments fits no
-ceiling, the rule defect~10 broke. The rules for closures and calls are:
+An operation $o$ has an optional effect and a flag for whether its confirmation was
+written. $s \oplus s$ is a branch of which either side may run, $\mathsf{loop}$ goes over
+the files of a pool any number of times, and $k$ is an optional ceiling. Closures ($g$)
+and named functions ($f$) take and return values of every type of the core. A closure
+can call itself, take closures to any depth, and be put into a \nsl{Result} or an enum
+and come out again. A function can be generic over the profile $\alpha$ of a pool. The
+result of an operation is the value $\mathsf{outcome}(b)$, either an \nsl{Ok} or an
+\nsl{Err}. A \nsl{match} is a chain of arms that ends in a wildcard or in
+$\mathsf{nomatch}$.
+
+\subsection{Runs that end, fail, or go on}
+
+A big-step semantics says what a program does if it ends. A function that deletes a
+file and calls itself does not end, so theorems about ended runs say nothing of what it
+deletes. The core therefore has two relations. $\mathsf{Eval}$ holds of runs that ended.
+The second, written
+\[
+\rho \vdash_{cs} s \run{n} t \,\triangleright\, r, \qquad
+r ::= \went \mid \failed \mid \gave\,v \mid \cut,
+\]
+says that $s$ in environment $\rho$, under the ceilings $cs$ of the closure calls in
+progress, can begin $n$ statements, perform the list $t$ of events, and then stand as $r$
+says: past its end, failed, with a value for its caller, or cut with more to do. An
+event records an operation's effect, whether its confirmation was written, and $cs$. Four
+of the rules are:
+\begin{mathpar}
+\inferrule{ }{\rho \vdash_{cs} s \run{0} [\,] \triangleright \cut}
+\and
+\inferrule{ }{\rho \vdash_{cs} s \run{1} [\,] \triangleright \failed}
+\and
+\inferrule{\mathit{eff}(o) = e}{\rho \vdash_{cs} \mathsf{op}(o) \run{1} [(e, \mathit{conf}(o), cs)] \triangleright \went}
+\\
+\inferrule
+  {\rho(g) = \clo(\bar{p}{:}\bar{T}, T, s_g, \rho', ks) \\
+   \rho(\bar{y}) \text{ conform to } \bar{T} \\
+   \rho'[\bar{p} \mapsto \rho(\bar{y}) \text{ under } \bar{T}] \vdash_{ks \app cs} s_g \run{n} t \triangleright r \\\\
+   r \neq \cut \\ \mathit{value}_T(r) = v \text{ conforms to } T \\
+   \rho[x \mapsto v \text{ under } T] \vdash_{cs} s \run{m} t' \triangleright r'}
+  {\rho \vdash_{cs} \mathsf{let}\ x = g(\bar{y});\ s \run{n+m+1} t \app t' \triangleright r'}
+\end{mathpar}
+The first lets a run be cut before any statement. The second lets a function fail at any
+statement it comes to. The implementation does so when a file is not there or a call is
+refused because 64 are in progress, and since the core does not say when, the theorems
+hold wherever it happens. A failure ends the function. $\mathit{value}_T$ gives its caller
+an \nsl{Err} if $T$ is a \nsl{Result}, and otherwise nothing, so that the caller fails
+too. The fourth runs a closure under the ceilings $ks$ of the slots it was bound into, with its own name in $\rho'$, and
+``under $T$'' adds to the value the ceiling of $T$, if $T$ is a closure type that names one. Two more rules are for a body that was cut, which cuts the call,
+and one that gives its caller nothing. Lean
+proves that $\mathsf{Eval}$ is the part of this relation that was not cut, and that a run
+can be cut just before any of the operations it performed.
+
+\subsection{The rules}
+
+The judgment $\Gamma \vdash s : R, U$ gives a statement the effects $R$ it may have itself
+and the set $U$ of parameters without a ceiling whose closures it may call. $R$ is what
+\nsl{nucle explain} reports. A name is bound to $\known(R, U, \bar{p})$, a closure with
+parameters $\bar{p}$ whose effects are known; to $\param(p)$, a parameter without a
+ceiling, for which $R$ is empty and $U$ is $\{p\}$; or to $\mathsf{data}$, with what its type
+says about closures inside. A closure fits a ceiling if it stays within it and calls no
+parameter without one, since such a parameter may hold anything:
+\[
+\fits(k, R, U) \iff \forall c.\ k = c \Rightarrow U = \emptyset \wedge R \subseteq \allowed(c).
+\]
+The rules for closures and calls are:
 \begin{mathpar}
 \inferrule
-  {\Gamma, \bar{q}{:}\bar{k} \vdash s_b : R_b, U_b \\ \fits(k, R_b, U_b) \\
-   \Gamma, x{:}\known(R_b, U_b, \bar{q}) \vdash s : R, U}
-  {\Gamma \vdash \mathsf{let}\ x{:}k = \mathsf{fn}(\bar{q}{:}\bar{k})\{s_b\};\ s : R, U}
-\and
-\inferrule
-  {\Gamma(y) = b \\ \Gamma, x{:}b \vdash s : R, U}
-  {\Gamma \vdash \mathsf{let}\ x = y;\ s : R, U}
+  {b = \known(R_g, U_g, \bar{p}) \\ \bar{p} \text{ fresh for } \Gamma \\ \Gamma, x{:}b, \bar{p}{:}\bar{T} \vdash s_g : R', U' \\\\
+   R' \subseteq R_g \\ U' \subseteq U_g \\ \fits(k, R_g, U_g) \\ \Gamma, x{:}b \vdash s : R, U}
+  {\Gamma \vdash \mathsf{let}\ x{:}k = \mathsf{fn}(\bar{p}{:}\bar{T}) \to T\,\{s_g\};\ s : R, U}
 \\
 \inferrule
-  {\Gamma, \bar{q}{:}\bar{k} \vdash s_b : R_b, U_b \\ \fits(k, R_b, U_b) \\
-   \Gamma, x{:}\known(\opq(k), \cdot, \cdot) \vdash s : R, U}
-  {\Gamma \vdash \mathsf{let}\ x{:}k = \mathsf{opaque}(\bar{q}{:}\bar{k})\{s_b\};\ s : R, U}
-\and
-\inferrule
-  {\Gamma(x) = b \\ \Gamma \vdash \bar{y} \triangleright \bar{k} : R_a, U_a}
-  {\Gamma \vdash x(\bar{y}) : R(b) \cup R_a,\ \mathit{outer}(b) \app U_a}
+  {\Gamma(g) = b \\ \Gamma \vdash_{b} \bar{y} \triangleright \bar{T} : R_a, U_a \\ \Gamma, x{:}\seen(T) \vdash s : R, U}
+  {\Gamma \vdash \mathsf{let}\ x = g(\bar{y});\ s : R(b) \cup \mathit{args}_b(R_a) \cup R,\ \mathit{outer}(b) \cup \mathit{args}_b(U_a) \cup U}
 \\
 \inferrule
-  {P(f) = (\bar{p}{:}\bar{k},\ s_f) \\ \Gamma \vdash \bar{x} \triangleright \bar{p}{:}\bar{k} : R_a, U_a}
-  {\Gamma \vdash f(\bar{x}) : \Phi(f) \cup R_a,\ U_a}
+  {f(\bar{p}{:}\bar{T}) \to T \\ \Gamma \vdash \bar{y} \triangleright \bar{T} : R_a, U_a \\ \Gamma, x{:}\seen(T) \vdash s : R, U}
+  {\Gamma \vdash \mathsf{let}\ x = f(\bar{y});\ s : \Phi(f) \cup R_a \cup R,\ U_a \cup U}
 \end{mathpar}
-where $\opq(\cdot)$ is every effect without a ceiling and $\allowed(c)$
-with one, which is defect~6's fix. The argument judgment
-$\Gamma \vdash \bar{x} \triangleright \bar{p}{:}\bar{k} : R_a, U_a$ adds
-$R(b)$ and $U(b)$ for each argument bound to $b$ that goes to a parameter
-without a ceiling, and requires $U(b) = [\,]$ and
-$R(b) \subseteq \allowed(c)$ for one with ceiling $c$. A closure call
-checks its arguments against the ceilings $\bar{k}$ of the closure's
-parameters the same way. A call to a closure the rules can see adds what
-goes to its parameters without a ceiling, a call through a parameter adds
-every argument, which defect~9's fix counts too, and when $x$ holds a
-closure with a ceiling, which cannot call its arguments, they add
-nothing. Inside a closure body an own parameter with ceiling $c$ is
-bound as $\known(\allowed(c), [\,], [\,])$, like a function's, so a
-closure held to a ceiling may call it. The opaque binding's uses are its
-own parameters without a ceiling and none with one. A closure's
-parameter may reuse a name in scope; a closure in scope that runs the
-outer parameter of that name counts, inside the body, as doing anything,
-since the name there means the new parameter. A value that is not a
-closure binds its name to $\known(\emptyset, [\,], [\,])$, and so does a
-function's parameter whose type is not a closure's, which the argument
-check keeps from holding one. What \nsl{?} or a \nsl{match} arm takes
-out of a value counts as doing anything, and a \nsl{match} has the
-effects of all its arms. $\Phi(f)$ is the
-effect of calling $f$; a program is accepted when each function body's
-$R$ is within its $\Phi$. The least fixed point the checker computes
-(Table~\ref{tab:rules}) is one such $\Phi$.
+Parameters are told apart by a number, and fresh means that no name in $\Gamma$ uses one of $\bar{p}$.
+A closure's $U$ may name its own parameters, which each call fills, and $\mathit{outer}(b)$ is
+the rest. The argument judgment gives the effects $R_a$ and the uses $U_a$ of the closures that go to parameters
+without a ceiling, and asks each that goes to a parameter with a ceiling to fit it. If $b$ is itself a parameter without a ceiling, $\vdash_b$ adds the effects of the latter
+too, since the rules cannot see which of them it runs. $\mathit{args}_b(X)$ is $X$ if $b$ may call what it is passed, that is if it is a parameter without a ceiling or has parameters of its own, and empty otherwise.
+Of a value that a call returns,
+only the type is known, and the same holds for what \nsl{?} or \nsl{match} takes out of
+another value. $\seen(T)$ is a closure that may do
+anything if $T$ is a closure type without a ceiling, and one that does at most
+$\allowed(c)$ under a ceiling $c$, which it was held to where it went in. $\Phi(f)$ is the effect
+of calling $f$, and a program is accepted if the effects of every function's body are within its $\Phi$. The
+least fixed point that the implementation computes is one such $\Phi$. The return type, to which the rule for $\mathsf{return}$ holds what a body gives back, is left out of the judgment here.
 
 \subsection{Theorems}
 
-Write $\mathit{eff}(ev)$, $\mathit{conf}(ev)$ and $\mathit{ceil}(ev)$ for
-an event's effect, confirmation flag and ceilings.
-
-\begin{theorem}[Effect reports]
-If every function of $P$ is accepted, $\cdot \vdash s : R, U$ and
-$[\,] \vdash_{[\,]} s \Downarrow t$, then $\mathit{eff}(ev) \in R$ for
-every $ev \in t$.
-\end{theorem}
-
-\begin{theorem}[Effect ceilings]
-Under the same assumptions, $\mathit{eff}(ev) \in \allowed(c)$ for every
-$ev \in t$ and every $c \in \mathit{ceil}(ev)$.
-\end{theorem}
+Let $P$ be a program whose functions the rules accept, $s$ its top level with
+$\cdot \vdash s : R, U$, and $\cdot \vdash_{[\,]} s \run{n} t \triangleright r$ any run of it, ended or cut.
 
 \begin{theorem}[Confirmation]
-If every operation in $s$ and in the bodies of $P$ carries the
-confirmation it needs and $[\,] \vdash_{[\,]} s \Downarrow t$, then
-$\mathit{conf}(ev)$ holds for every $ev \in t$.
+If every operation written in $P$ and $s$ carries the confirmation it needs, so does every event in $t$.
 \end{theorem}
+\begin{theorem}[Effect reports]
+The effect of every event in $t$ is in $R$.
+\end{theorem}
+\begin{theorem}[Effect ceilings]
+Every event in $t$ is allowed by every ceiling it was performed under.
+\end{theorem}
+
+For the fourth promise a second set of rules gives every name a type and asks that calls,
+\nsl{?} and \nsl{match} meet values they can take. An inductive predicate
+$\mathsf{Stuck}$ lists what a run should never come to: a call of a name that holds no
+closure, of an unknown function, or with arguments that do not conform; a returned value
+of another type than declared; a variant nobody declared; a \nsl{?} on something other than a
+\nsl{Result}, or one that binds a value of the wrong type; a \nsl{match} none of whose arms fits.
 
 \begin{theorem}[Value shapes]
-If every function body of $P$ is shaped and so is $s$, a run of $s$ from
-nothing never gets stuck: it calls no name without a value or that holds
-something other than a closure, passes no argument that does not conform
-to its parameter's type, applies \nsl{?} only to a \nsl{Result} and binds
-what it gives only to a type it conforms to, and never reaches a
-\nsl{match} none of whose arms fits.
+A program that follows these rules is never stuck, and what each of its functions gives
+its caller is of the type it is declared to return, whether it came to its end or failed.
 \end{theorem}
 
-A statement is shaped when every call passes values of the types its
-parameters want, after the call's profiles are put for the callee's type
-parameters, every \nsl{let} gives its name the type of its value,
-\nsl{?} meets a \nsl{Result}, and each arm of a \nsl{match} names a
-variant its scrutinee may still be. The arms after an arm see the
-scrutinee at a type with that variant removed, so $\mathsf{nomatch}$ is
-shaped only once every variant has had an arm.
+A list can miss a case, and ``never stuck'' would then promise less than it seems to. So an
+interpreter $\mathit{interp}$ runs a statement for a given number $n$ of steps, reading the
+choices a run may make (which branch, another pass or not, whether an operation works,
+whether to fail here) from a list $\ell$. It has to answer for every statement and environment
+that the run ended, is stuck, or is still running.
 
-The proof needs an invariant the rules do not state: a closure value does
-at most what the binding that holds it says, given what the enclosing
-function's parameters hold, besides what its own arguments do, and calls
-none of its arguments if the binding says it does not. With $\sigma$ mapping each parameter to the
-effects its closures may have, a binding means
-$\llbracket b \rrbracket_\sigma = R(b) \cup \bigcup_{p \in \mathit{outer}(b)} \sigma(p)$,
-and $\mathit{ValOk}_B(\clo(s_b, \rho', ks))$ holds when, for some
-$\Gamma'$ and $\sigma'$ with $\Gamma' \vdash s_b : R, U$ and
-$\rho'$ matching $\Gamma'$ under $\sigma'$,
-$\llbracket \known(R, U) \rrbracket_{\sigma'}$ is within $B$ and within
-$\allowed(c)$ for each $c \in ks$. An environment matches a context when
-each name's value is $\mathit{ValOk}$ for its binding's meaning.
+\begin{theorem}[The list is complete]
+If $\mathit{interp}$ answers ``ended'', the run is an $\mathsf{Eval}$; if ``stuck'', the statement
+is $\mathsf{Stuck}$; if ``still running'', the run has begun exactly $n$ statements. With $\ell$ fixed, more
+steps carry the same run further. Every $\mathsf{Eval}$, every cut run and every $\mathsf{Stuck}$ is
+reached by some $n$ and $\ell$.
+\end{theorem}
 
-\begin{lemma}
-If $\rho \vdash_{cs} s \Downarrow t$, $\Gamma \vdash s : R, U$ and $\rho$
-matches $\Gamma$ under $\sigma$, then for every $ev \in t$,
-$\mathit{eff}(ev) \in \llbracket \known(R, U) \rrbracket_\sigma$, and every
-$c \in \mathit{ceil}(ev)$ is in $cs$ or allows $\mathit{eff}(ev)$.
-\end{lemma}
+It follows that a program with the right shapes, for any choices and after any number of
+steps, has ended or is still running. As an example the proofs work through a function that
+deletes a file and calls itself. The checker accepts it and reports Destructive, it is still running after
+any number of steps if nothing fails, and for every $n$ it has a run with $n$ deletes, each
+confirmed.
 
-A value that is not a closure satisfies $\mathit{ValOk}_B$ for every
-$B$, and what a \nsl{Result} holds satisfies it for every effect.
+The first three proofs are by induction on the run. The invariant that carries them
+is about values: a closure does at most what the binding that holds it says, given what the
+parameters of the enclosing function hold, besides what its own arguments do, and it calls
+none of its arguments if the binding says that it does not. Every other value holds only closures that
+keep what its type says. The shape theorem has a second invariant, that every name holds a value
+of its type with each type parameter standing for the profile that the call gave it, so that
+one check of a generic body covers every profile.
 
-The proof is by induction on the evaluation. In the call to a named
-function, the callee's environment matches its parameter context under
-the constant $\sigma_f = \lambda p.\ R_a \cup \bigcup_{q \in U_a}
-\sigma(q)$: each parameter without a ceiling is bounded by everything the
-call passes, which is coarse but enough, and each parameter with a
-ceiling holds a value that took the ceiling on. A closure call extends
-the closure's $\sigma'$ with its own parameters bounded by the arguments,
-which leaves everything it captured meaning what it meant, because what
-the body can see by name runs no parameter its own hide; the context
-hidden names leave behind asks nothing of their values. The theorems
-follow with $\sigma = \lambda p.\ \emptyset$, since a whole program
-starts with no parameters and no ceilings in force.
-
-The shape theorem rests on a second invariant: every name holds a value
-of its type, with each type parameter standing for the profile the call
-gave it. A generic body is checked once with $\alpha$ abstract. A call
-composes the profiles it gives $\alpha$ with those its caller's
-parameters stand for, so the one check covers every instantiation,
-including a generic function calling another with a profile it does not
-know yet.
-
-\subsection{Checking the Rust checker against the rules}
+\subsection{The Rust checker beside a proved one}
 \label{sec:compare}
 
-The Lean rules were written by hand from \nsl{effects.rs} and
-\nsl{typeck.rs}, so the two could drift apart. A function
-$\mathit{check}$ computes a statement's $R$ and $U$ or rejects it, and
-$\mathit{check\_sound}$ proves that whatever it returns is a derivation of
-the rules, so the four theorems hold for every program it accepts. It is
-built into a program, \texttt{nsl-check}, and a test generates programs
-in the core, writes each as NucleScript and for \texttt{nsl-check}, and
-fails if the two checkers differ on whether a program is accepted or on
-its worst effect. CI runs 1,000 on every push.
+The rules were written from reading the Rust code, not generated from it. To tie the two, a Lean function
+$\mathit{check}$ computes a statement's $R$ and $U$ or rejects it, and a theorem shows that whatever
+it returns follows the rules, so the theorems above hold for every program it accepts.
+Compiled to a program, it is compared with the Rust checker on generated programs: the two must
+agree on whether each is accepted and on its worst effect. What the core has no form for, an
+operation inside an expression, an \nsl{if} or a loop over a list, is lowered by the test before
+the Lean checker sees it, and names are given to it both as written and told apart.
 
-Its first run found 40 disagreements, which came down to two places where
-the Rust type checker rejected programs the rules accept, neither
-unsound. Once the core and the generator covered closures that take
-arguments, it found two more: defect~10, which the Rust checker accepted
-unsoundly, and a rule of the Lean core that counted the arguments of a
-call through a slot with a ceiling, which cannot run them; the Rust
-checker had that one right. Before defects~9 and~10 were fixed, the
-generator of that time found six programs the Rust checker accepted and
-the rules reject.
+CI compares 1,000 programs on every push. A run of 100,000 on 24 December 2026 found no
+disagreement. The checkers accepted 31,933 of them; 88,362 use a name again, 81,309 have an operation inside
+an expression, and 91,838 an \nsl{if} or a loop over a list. To see how sensitive the comparison is, one check was
+removed, the ceiling where a closure goes into a slot through a value: 10,000 programs showed it in 390
+cases for an \nsl{Ok(...)}, 115 for the result of a call and 8 for a \nsl{?}.
 
-The generator now also writes closure parameters with ceilings,
-parameters that reuse a name in scope, two pools of different profiles
-passed to functions that take one profile or are generic over it, the
-\nsl{Result}s of stores, deletes and functions, \nsl{?} in functions that
-return a \nsl{Result}, enum values, and \nsl{match}es with an arm for
-each variant or a wildcard, with a wrong profile, a \nsl{?} of the wrong
-type or a missing arm now and then. Writing the value rules found
-defect~11 by hand; the comparison found defect~12, which 151 of 20,000
-programs hit, and a Lean rule that took a pool parameter for a closure,
-so that a closure with a ceiling that passed one on fit no ceiling,
-which three programs hit; the Rust checker had that one right.
-A run of 20,000 programs on 26 November 2026 accepted 10,580 and found no
-disagreement: 4,540 match on an enum or a \nsl{Result}, 447 use \nsl{?},
-756 call a generic function and 2,449 take a pool as a parameter.
+\paragraph{What this does not show.} The theorems are about the core. The comparison ties the Rust checker to
+the rules where its generator reaches, by testing, and it compares verdicts. That
+the runs of the implementation are among the core's was checked by reading the interpreter and is not proved. The core leaves out
+generic closures, two enums with one name, strands and sequences, and error rates, which exist only while checking. The lowering
+is not proved. The generator leaves out three kinds of program that the Rust checker refuses and the rules accept, without either being unsound: a closure that binds itself to a ceiling in its own body,
+one on a single profile passed for one on any, and a body that ends in a plain value where it returns a \nsl{Result}. A run is cut between statements, never inside an operation.
 
-\subsection{What the proof does not cover}
+\section{The checker attacked, and a run held to its promises}
+\label{sec:guard}
 
-The comparison ties the Rust checker to the rules only where the
-generator reaches; it is testing, not proof. The core's functions return
-nothing: a call to one returning a \nsl{Result} is taken to give a
-\nsl{Result} of its declared type, so the shape of a returned value
-rests on testing. The core also leaves out \nsl{Ok} and \nsl{Err} written
-out, enum variants carrying more than a plain value (a closure carried by
-an enum is still an opaque closure), closures that take pools, generic
-closures, a second name for a pool or a \nsl{Result}, and strands,
-sequences and files.
-
-\section{Decoding real reads}
-\label{sec:eval}
-
-Simulated noise only tests a model of the channel, so NucleOS also
-decodes public sequencing data.
-
-\paragraph{MinION reads.} The Clustered Nanopore Reads dataset
-\cite{trellisbma} has 10,000 Twist-synthesised strands of 110 nt and
-269,709 Oxford Nanopore MinION reads. On its first 2,000 clusters, at
-5.77\% raw per-base error, the partial-order vote alone recovers 81.8\%
-of strands exactly. Its failures share one shape: a homopolymer called
-one base short or long, or junk bases at an end, shared by a majority of
-the cluster's reads. A median-string polish that knows the strand length
-the codec wrote raises exact recovery to 94.7\% and lowers residual error
-from 0.338\% to 0.100\%. With the labels discarded, clustering at an edit
-distance of 15\% of the length gives 2,096 clusters, all pure, and
-recovers 94.70\%, against 94.65\% with the true labels.
-
-\paragraph{Illumina oligo pools.} Gimpel et al.~\cite{gimpel2026}
-synthesised one benchmark pool of 11,293 strands of 129 nt under a high-
-and a low-fidelity scenario and sequenced both on an Illumina iSeq 100
-(ENA study ERP173549). Read~1 of each pair was assigned to its reference
-by 12-mer voting and trimmed of adapter, keeping up to 30 reads per
-reference. Table~\ref{tab:illumina} gives the results. The nanopore
-merge threshold lost five points here: 15\% edit distance joins distinct
-strands when reads are 99.8\% accurate, and many references in this pool
-are tandem repeats a few bases apart. Clustering now measures the noise
-first, from the distance between sampled reads and their nearest
-look-alikes, and sets the threshold from it: 0.03 for the clean pool,
-0.05 for the noisy one and 0.15 for MinION.
+Before the release of v0.1.99 the checker was attacked by programs written to make an
+accepted program do what the checker had not reported. The programs of all rounds are in the repository (Section~\ref{sec:avail}), with a script that runs them on any build, and Table~\ref{tab:attack}
+gives what they do on three states of the code. Most were written to break the language, and many
+are variations of one idea, so the counts say nothing about how often an ordinary program would meet such a hole.
 
 \begin{table}[t]
 \centering
-\small
-\begin{tabular}{@{}lrr@{}}
+\footnotesize
+\begin{tabular}{@{}lrrr@{}}
 \toprule
-Decoder & High fidelity & Low fidelity \\
+ & v0.1.98 & Before the guard & v0.1.99 \\
 \midrule
-\multicolumn{3}{@{}l}{\emph{Rust examples: 306,408 and 292,119 reads, 0.16\% and 1.70\% raw error}} \\
-Partial-order vote & 99.74\% & 95.41\% \\
-Vote and length-aware median polish & 99.76\% & 96.81\% \\
-Labels discarded, nanopore threshold (0.15) & 93.93\% & 92.16\% \\
-Labels discarded, fitted threshold & 99.71\% & 95.79\% \\
-\midrule
-\multicolumn{3}{@{}l}{\emph{NucleScript program: 306,715 and 292,942 reads, 0.22\% and 1.85\% raw error}} \\
-Labels kept & 99.73\% & 96.94\% \\
-Labels discarded, fitted threshold & 99.73\% & 95.82\% \\
+Programs with a delete that ran and was not reported & 35 & 55 & \textbf{0} \\
+Programs with a delete that ran and was not in the plan & 90 & 6 & \textbf{0} \\
+Programs that hung or ended in an internal error & 18 & 8 & \textbf{0} \\
+Programs accepted & 1,381 & 1,936 & 1,656 \\
 \bottomrule
 \end{tabular}
-\caption{Strands recovered exactly from the two ERP173549 pools. The
-NucleScript rows come from \texttt{decode reads} on pools a separate
-script rebuilds from ENA; its adapter trimming keeps slightly more
-reads.}
-\label{tab:illumina}
+\caption{6,919 distinct programs written to get around the checker, on the release before, on the code of 24 December before
+the last rounds of the attack (commit \texttt{6019752}), and on the release with the guard. A delete counts as unreported if the checker accepts the program, a run
+deletes a file, and \nsl{nucle explain} reports no Destructive top-level declaration. The plan is what \nsl{nucle plan} lists before a run. A run of over 40 seconds counts as a hang.}
+\label{tab:attack}
 \end{table}
 
-The NucleScript rows come from a program of two \nsl{decode reads}
-statements, run on pools that a standard-library Python script rebuilds
-from the published reads and references. Its trimming differs slightly:
-in the low-fidelity pool only about two reads in three carry an exact
-copy of the adapter, which was synthesised with the oligo and carries its
-errors, so the script also finds the adapter by part of its sequence and
-otherwise cuts at 129 nt. Every recovery figure is within 0.13 points of
-the Rust examples'. Both pools took 20 minutes with a release build.
+The middle column is the instructive one. That code had passed several reviews, the generated programs of
+Section~\ref{sec:methods} and the comparison with the Lean checker, and yet more of these programs ran an unreported delete on it than on the release before. It accepts more kinds of program than that release, and the last
+rounds of programs were aimed at it. Each round of the attack found holes after the one before had been closed, and nothing said
+that the next round would be the last.
 
-\paragraph{Measured channels.} The same reads give the simulator two
-measured profiles (Figure~\ref{fig:channels}). An error that both mates
-of a read pair share is in the molecule; the rest was added by the
-sequencer. In the high-fidelity pool the reads miss 0.075\% of bases by
-substitution, 0.0056\% by insertion and 0.028\% by deletion, and 91\% of
-reads are error-free; in the low-fidelity pool the rates are 0.98\%,
-0.10\% and 0.43\%, and 19.3\% of reads are error-free. Coverage per oligo
-is log-normal with $\sigma$ of 0.77 and 1.14 in log space. The
-measurement also showed that the Illumina profile overstated the
-sequencer's own insertions and deletions 5 to 40 times; it now uses
-$2 \times 10^{-5}$.
+So the interpreter no longer takes the checker's word. Before a store, a delete, a \nsl{synthesise} or a \nsl{sequence} does
+anything, one gate asks three things: that the operation carries its own confirmation, that \nsl{nucle explain} reports
+its effect for the top-level declaration that is running, and that every ceiling of the closure calls in progress allows it. The
+confirmation is read from the operation's source, and the ceilings travel with the closure's value, so neither depends on what the
+checker took a name to mean. Values are held to the declared type of the place they go to, at a \nsl{let}, an argument, a
+return and an enum's payload, with exceptions kept for programs of 1.0: a value that can do nothing in the wrong place, such as what \nsl{retrieve} gives under a name of another type, stops no run. If any of this fails, the run stops before the operation, says that nothing of it was
+done and that the checker is at fault, and no \nsl{match} or \nsl{?} can catch it.
+
+This is defence in depth and no part of the proof. With four of the last holes opened again in the checker, the guard
+stopped all 76 programs that had deleted through them, before the delete. It must also leave right programs alone. In its
+first version (commit \texttt{f98eb4d}) it stopped one program of the table that the checker only warns about, and which v0.1.98 ran. In v0.1.99 it stopped none of the
+1,656 accepted programs of the table, none of 80 more among 144 later ones (of which three or four run for over 40 seconds, simulating reads of HEDGES files), and none of the 2,857 accepted ones among the 5,833 programs of the last long run of the generator. What it costs in
+time was not measured.
+
+\section{What each way of checking caught, and what it missed}
+\label{sec:methods}
+
+Six ways of checking were used on the implementation.
+
+\begin{itemize}[leftmargin=*,itemsep=1pt,topsep=3pt]
+\item \textbf{The monitor.} The interpreter records every store and delete with its effect, its confirmation, and the
+  declaration and closures that were running, and a test compares the trace with the four promises. It runs the shipped examples
+  and generated programs, in the tradition of QuickCheck \cite{quickcheck} and Csmith \cite{csmith}.
+\item \textbf{Writing the rules down} for the proof.
+\item \textbf{Rust against Lean}, the comparison of Section~\ref{sec:compare}, which has a generator of its own.
+\item \textbf{Review by language models}, which read the code and wrote programs to break it, before, during and after each fix. Unlike the others it cannot be rerun; the programs it left can.
+\item \textbf{Every combination.} One test writes 31 ways to bind a name, or fail to, in 14 places, with calls before, in and after the binding: 28,080 programs.
+  Another takes the 38 kinds of declarations and expressions from the syntax tree and puts each in 10 places, among them a loop, a \nsl{test}, an import and
+  the last line of a body, and fails if a cell has no program and no reason why there can be none.
+\item \textbf{The guard} of Section~\ref{sec:guard}.
+\end{itemize}
+
+\begin{table}[t]
+\centering
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}Xrrr@{}}
+\toprule
+State of the code and of the generators & Monitor & Rust against Lean & Every combination \\
+\midrule
+First run of the monitor, November & 159 of 300 & & \\
+Closures that leave their scope still open & 70 of 300 & & \\
+\addlinespace
+Operations as arguments and reused names open, generators as they were & \textbf{0 of 5,000} & \textbf{0 of 20,000} & \\
+The same defects, generators widened & 227 of 1,000 & 331 of 20,000 & \\
+\addlinespace
+Effects fixed, the other uses of names not & 74 of 1,000 & 751 of 20,000 & 1,506 of 21,024 \\
+All of that fixed but items of nested loops & 22 of 1,000 & 30 of 20,000 & 78 of 28,080 \\
+Two enums of one name open & 58 of 1,000 & not in the core & 1,263 of 22,449 \\
+\addlinespace
+v0.1.99 & 0 of 5,833 & 0 of 100,000 & 0 of 28,080 \\
+\bottomrule
+\end{tabularx}
+\caption{Generated programs that broke a promise (monitor), on which the two checkers disagreed, or that did something other than reported (every
+combination), by the state of the code. The row for enums has combinations of its own.}
+\label{tab:states}
+\end{table}
+
+\subsection{Twenty thousand agreeing programs}
+
+In November the monitor had run 5,000 generated programs without a broken promise, and the Rust checker
+agreed with the proved one on 20,000. Both ran on code that accepted this:
+
+\begin{lstlisting}[caption={Accepted without a confirmation, reported Pure, and deleted, in releases up to v0.1.98.},label=lst:hole]
+fn note(r: Result<Void, Str>) returns Void { }
+let t: Void = note(delete "a.txt" from archive)
+\end{lstlisting}
+
+The walk that works out effects joined the effects of a call's body and of the closures it passes, and did not look at the other
+arguments. A delete in an argument needed no confirmation, was missing from the report, and passed every ceiling. A language model found it by
+reading the code and trying the form. It noted that no test and no example wrote \nsl{(delete}.
+
+Three sets of evidence had the same gap, for reasons that are easy to state afterwards. In the core, calls take names as arguments, so
+the form cannot be written, and the proof is silent about it. The comparison generated programs of the core, so it could not write the
+form either. The monitor's generator could have, but every operation in it was a statement
+or the whole of a \nsl{let}. The checker, the rules and both generators came from one project with one idea of what a program looks
+like. The number of programs says how thoroughly that idea was tried.
+
+Reused names show a second kind of gap. The effect walk looked a name up among the functions first, then the closures, then the
+parameters, while the type checker and the interpreter took the innermost binding, so a harmless function answered for a closure of
+the same name that deletes. The Lean rules had this right, and the Lean checker rejects such a program when it is given one. The generator gave a new name
+to almost everything it bound, so it never was. Table~\ref{tab:states} has the measurement: the third row and the
+fourth are of the same defects, before and after the generators could write them.
+
+\subsection{The defects by class}
+
+Table~\ref{tab:classes} sorts all 35 defects found in the checker, the interpreter and the plan of the language that bear on the four promises,
+as \texttt{docs/soundness.md} describes them. Each is pinned by a regression test.
+Rust against Lean also found two mistakes in the Lean rules, both too strict, where the Rust checker was right.
+
+\begin{table}[t]
+\centering
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{5.3cm}r>{\raggedright\arraybackslash}p{3.5cm}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Class & Defects & Found by & Why it had been missed \\
+\midrule
+A form whose effects are not counted: pipelines, closures bound in a body, operations and calls as arguments & 5 &
+  monitor 2, rules 1, review 2 & Generators wrote operations as statements; the core has none in an argument. \\
+\addlinespace
+A ceiling compared with too little: with the worst effect only, or with a closure whose effects were not known & 5 &
+  monitor 2, rules 2, Rust against Lean 1 & No generated closure left the function that made it or called what it was passed. \\
+\addlinespace
+A name that means one thing to the checker and another to the run: shadowing, loops, tests, imports, enums of one name & 16 &
+  review 15, every combination 1 & Generators gave almost every binding a name of its own. The core has one enum of each name. \\
+\addlinespace
+A value under a type it does not have & 4 & monitor 1, review 3 & Generators gave every value its own type. \\
+\addlinespace
+A right program refused, or a value missing when it runs & 5 & rules 2, Rust against Lean 3 & No generated program gave a second name to a parameter. \\
+\midrule
+All & 35 & \multicolumn{2}{>{\raggedright\arraybackslash}p{8.2cm}@{}}{monitor 5, rules 5, Rust against Lean 4, review 20, every combination 1} \\
+\bottomrule
+\end{tabularx}
+\caption{Defects in the implementation of the language, by class, with the way of checking that found each first.}
+\label{tab:classes}
+\end{table}
+
+Two things follow for others who test a checker. First, the widened generators were first to none of these defects, and then found
+those they had been taught. Their worth is in the regressions: they keep a hole shut that somebody else has found. Second, the test that puts every
+kind of form in every place needs no idea of what a program looks like, since the compiler asks for a row when the syntax
+tree gains a variant. With seven of the later holes opened again it found five by itself, and it found one that nothing else had.
+
+Review by language models has the opposite weakness. It found the most, and nothing says when it is done: three of the holes that let a delete through
+were found in code that earlier reviews had passed. Hence the guard. The counts do not rank the methods, since each was applied to what the ones before it had left, and review came last.
+
+\subsection{Beyond the language}
+
+The whole system was worked over in the same way before the release of v0.1.99, and the list kept of it has 225 entries: 72 on stored bytes that were lost, wrong or could not be
+read back, 57 on the language, 26 on plans, orders and exports, 26 on time, memory and crashes, 12 on numbers, and 32 on messages, tests and the
+proof. Of these, 142 were found by language models that attacked the code or reviewed a change, 79 in passing or by measuring, and 4 because a test failed, though what a test catches while it is being
+made never reaches such a list. The list is not in the repository; the fixes are logged there, in \texttt{docs/stability.md} and in the history.
+
+\section{Strands rebuilt from public reads}
+\label{sec:reads}
+
+Decoding results are hard to compare, and a lack of common benchmarks is named as a problem of the field \cite{gimpel2026,unacorm}.
+This benchmark can be rerun by others: a script fetches the data, pinned by checksum,
+and the counts behind every figure are in the repository.
+
+\begin{table}[t]
+\centering
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}Xrrr@{}}
+\toprule
+Dataset & Contents & Pools & Strands $\times$ nt & Reads \\
+\midrule
+CNR \cite{trellisbma} & Twist, MinION & 1 & $10{,}000 \times 110$ & 269,709 \\
+DNAformer \cite{dnaformer} & Twist; MinION R9.4.1 and Illumina & 2 & $110{,}000 \times 140$ & 5,538,424 \\
+ERP173549 \cite{gimpel2026} & six codecs, high- and low-fidelity synthesis, each at 1,000 copies and four dilutions; Illumina & 10 & $11{,}293 \times 129$ & 11,312,594 \\
+DNA-MGC+ \cite{mgcplus} & three codecs in six settings; Illumina and PromethION R10.4.1 called three ways & 4 & $11{,}787 \times 130$ & 4,947,534 \\
+LCRC \cite{lcrc} & two syntheses, one pool aged; Illumina and MinION & 6 & $11{,}745 \times 160$ & 839,645 \\
+Ageing series \cite{gimpel2023} & GenScript and Twist, two designs each, aged 0 to 7 days; Illumina & 20 & $\approx 12{,}200 \times 102$--$117$ & 21,621,745 \\
+\midrule
+All & & 43 & & 44,529,651 \\
+\bottomrule
+\end{tabularx}
+\caption{The public datasets of the read benchmark. Reads are those assigned to a strand.}
+\label{tab:data}
+\end{table}
+
+\paragraph{Rules.} Reads that are already assigned to their strand go in, and one strand comes out, which counts only if it equals its
+reference base for base. Each pool (Table~\ref{tab:data}) is scored with all its reads and with at most 1, 2, 3, 5, 10 and 20 per strand, drawn with a fixed
+seed. A decoder is told the strand length and nothing else. Shares are of the strands that have a read. CNR and
+DNAformer come assigned by their publishers. For the others a read goes to the strand that most of its 12-mers come from, which uses the
+references and is easier than what a real decode has to do.
+
+\paragraph{Decoders.} NucleOS and BBS 0.3.0 \cite{bbs} were run on all 43 pools, CPL \cite{dnaformer} and ACOR 0.2.0 \cite{acor} on 15, at
+least one from each dataset, and Trellis BMA \cite{trellisbma}, which needs half an hour for 1,000 strands, on 1,000 strands of CNR. Each
+was built from its authors' code and given the same reads at its default settings; CPL looks at 32 reads of a strand at most.
+With all reads, ACOR and CPL give the figures published for them by ACOR's authors \cite{acor}: 94.33\% and 98.75\% of the strands of CNR and DNAformer
+for ACOR, to the last digit, and 94.88\% and 98.43\% for CPL against 95.01\% and 98.44\%. BBS gives 95.96\% and 98.90\% where that table has 94.77\% and
+98.75\%, probably because the program has been rewritten since.
+
+\paragraph{Intervals.} Two decoders are compared on the strands that only one of them gets right, with an interval for paired
+proportions \cite{agresti2005}. With some 400 comparisons, about 20 intervals of 95\% would leave out zero by chance, so a decoder is
+said to lead only if a 99.9\% interval leaves out zero. Differences are given as measured, in percentage points, with the lowest and highest where several pools are meant. Decoding times were not taken
+on an idle machine and are left out.
+
+\begin{figure}[p]
+\centering
+\includegraphics[width=\linewidth]{figures/benchmark.pdf}
+\caption{Strands rebuilt exactly by NucleOS less those rebuilt by BBS, on the 43 pools, with all reads and with at most three per strand. The two
+panels have different scales. The ageing series is read by Illumina and has two libraries that were not aged.}
+\label{fig:bench}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}l@{\hspace{8pt}}rrrr@{\hspace{16pt}}rrrr@{\hspace{5pt}}}
+\toprule
+ & \multicolumn{4}{c}{All reads} & \multicolumn{4}{c}{At most 3 reads per strand} \\
+\cmidrule(r{12pt}){2-5}\cmidrule{6-9}
+Pool & NucleOS & BBS & CPL & ACOR & NucleOS & BBS & CPL & ACOR \\
+\midrule
+\rowsof{figures/benchmark_table.tex}
+\bottomrule
+\end{tabular}
+\caption{Strands rebuilt exactly, in \% of the strands with a read, on the 15 pools that four decoders were run on. $^{+}$ marks a decoder that leads
+NucleOS and $^{-}$ one that NucleOS leads, by the rule in the text. Bold: a lead on all others in the row.}
+\label{tab:decoders}
+\end{table}
+
+\paragraph{Where NucleOS leads.} With all reads it leads BBS on 21 of the 43 pools and BBS leads on 7
+(Figure~\ref{fig:bench}, Table~\ref{tab:decoders}). The count flatters it, since the ageing series is 20 of the pools and 18 of the leads; with ten reads per strand each leads on 9. It is ahead where synthesis left many deletions. The reads of
+the ten GenScript pools of that series lack 1.6 to 2.0 bases in 100, those of the Twist pools 0.1 to 0.3. On the GenScript pools it leads by
+0.5 to 1.1 points with all reads and by 6.8 to 10.7 points with three. On the five pools of low-fidelity synthesis of ERP173549 it leads by 2.3 to
+4.2 points with three reads, and with all reads on the two with the fewest copies.
+
+\paragraph{Where others lead.} BBS is better on noisy nanopore reads. With all reads it leads by 1.5 points on
+CNR (99.9\% interval 0.9 to 2.1), 0.6 on DNAformer, 0.9 on the fast calls of DNA-MGC+ and 3.5 (2.3 to 4.7) on those of LCRC, and with three reads by 9.3 on
+DNAformer. With one read per strand it leads on 20 pools, by up to 2.1 points, and never trails: it fits a single read to the length of the strand, where NucleOS hands
+it back as it is. It leads on all five high-fidelity pools of ERP173549 with three reads, by 0.2 to 0.5 points. ACOR leads on DNAformer's nanopore reads at every depth tested, on the fast
+calls of LCRC with all reads, and on its low-cost pool from three nanopore reads. CPL leads on no pool with all reads, on one with ten, and trails on all 15 with three. On 1,000 strands of CNR, Trellis BMA rebuilds 70.6\%, close to the 69.6\% that the paper on
+BBS reports for it on the whole set \cite{bbs}, where
+NucleOS rebuilds 94.5\% and BBS 96.6\%. With ten reads per strand or more, NucleOS and BBS are within 1.7 points on 42 of the 43 pools, and 3.4 to 3.6 apart on the fast calls of LCRC.
+
+\paragraph{What the decoder had seen.} Parts of these figures are not a test on unseen reads. The length-aware search was written with the first 2,000 strands of CNR
+in view, and the present consensus was worked out on CNR and on up to 2,000 strands of each of eleven other pools of DNA-MGC+, LCRC and
+ERP173549. DNAformer and the ageing series were not used. So NucleOS's largest leads are on reads it had not seen, and so is one of its clearest deficits.
+
+\paragraph{A property of the CNR set.} Its 10,000 reference strands are windows of one cyclic sequence of 262,144 bases, 26 bases apart on average and
+110 long, and three quarters of the cycle follow from the first quarter by a fixed rule. The set holds at most 65,536 independent bases. This
+gives nothing to a decoder that works on one cluster at a time, as all five here do. A method that carries statistics from one cluster to
+another, or one trained on some of the strands and tested on others, has seen most of the test. Its publishers mention
+long-range dependencies; \texttt{cnr\_cycle.py} in the repository rebuilds the cycle.
+
+\paragraph{Without labels, and from a program.} When NucleOS has to cluster the reads itself, it rebuilds 94.35\% of CNR against 94.48\%. The statement \nsl{decode reads}, run by a NucleScript program on the two undiluted pools of ERP173549 with up to 30 reads per strand, gives
+99.74\% and 96.99\% with labels and 99.73\% and 95.77\% without.
+
+\paragraph{What no decoder can mend.} In the low-fidelity pool diluted to five copies per strand, 1,457 of 11,293 strands have no read, and of the
+others the best decoder run here gets 80.3\% right from a hundred reads each. Those reads are copies of a few molecules and repeat their errors.
+
+\section{A channel held against pools it was not fitted to}
+\label{sec:channel}
+
+This project's figures for whole files come from simulated reads. The simulator of v0.1.98 made every read a molecule of its own and lost strands read by read, so that at five reads per strand fewer than 1 in 100,000 was lost, and files came back that a real tube would not give back. In real pools a strand is missing because no molecule of it was in the tube or was read.
+
+The channel of v0.1.99, \texttt{molecules-1}, follows molecules. Each strand is made in an amount of its own, log-normal with a share of weak strands,
+and each molecule with its own errors. A sample holds a Poisson number of each strand's molecules, storage breaks some, PCR copies them unequally, and the
+sequencer draws reads in proportion and adds errors of its own. There is no rate of lost strands: a strand is lost when no read of it was
+drawn. Errors of synthesis are in every read of a molecule, so with few molecules no number of reads votes them out. DT4DDS
+\cite{gimpel2023} models the same steps, and its measurements are used here.
 
 \begin{figure}[t]
 \centering
-\includegraphics[width=\linewidth]{../docs/images/erp173549_error_profiles.png}
-\caption{The two ERP173549 pools. (a, b) Read-1 error by position, single
-read (solid) and both mates agreeing (dashed). (c) Substitutions by
-sequencing cycle. (d) Molecule-level and sequencer rates against the
-earlier defaults. (e) Indels by homopolymer length. (f) Reads per oligo
-over the mean.}
-\label{fig:channels}
+\includegraphics[width=\linewidth]{figures/channel.pdf}
+\caption{The simulated channel beside the real pools, with 95\% intervals. (a) Strands without a read. Filled squares: the pool took part in fitting the amounts of
+strands. For the eight diluted pools, all above 1\%, the number of molecules was counted from the pool's own reads; a cross shows the prediction when it is taken from the other dilutions instead. A pool
+where 0.0\% were missing is drawn at 0.03. (b) Strands rebuilt from at most five of their reads, in \% of all strands.}
+\label{fig:channel}
 \end{figure}
+
+\paragraph{The test.} Each real pool's own strands are sent through the channel at the pool's own depth, and both sets of reads are measured and decoded
+by the same code (Figure~\ref{fig:channel}). The two pools of ERP173549 were each diluted to four copy numbers, eight runs in all, of which four took part in fitting the amounts of strands. In the
+other four the channel leaves 3.5, 13.1, 4.0 and 9.1\% of the strands without a read, and the real pools 3.2, 13.1, 4.5 and 9.5\%.
+
+This tests the spread of the amounts only. The number of molecules in each run was counted from its own reads, by how often two
+reads of a strand share an insertion, because the copies a dilution was meant to hold are not what was sequenced: the run diluted to 2 copies held 3.2 molecules per strand, and
+that diluted to 50 held 20.9. If the number is predicted from the other three runs of the pool, so that nothing of the run itself is used, the channel gives 2.8,
+19.8, 5.2 and 8.1\%, which is 0.85 to 1.5 times what the pools lack; over all eight runs it is 0.6 to 1.6 times. With the copies as named it gives 4.1, 22.5, 2.8 and 7.2\%. So the loss that comes from few molecules is
+modelled well once the molecules are known, and knowing them is the hard part.
+For files, the channel is if anything too kind at few molecules. An estimate made apart from it, from the strands that real pools lack, gives back 27 to 45 of 100 ternary files of 1~KB from four Illumina
+reads at 10 molecules per strand and 4 parity strands, where the channel gives back 58. At 1,000 molecules it gives about 80, and the channel 78.
+
+At full copy numbers fewer than 1\% of strands are missing, and the channel is wrong by up to 0.5 points either way on pools it was not fitted to. Twist's pools from four laboratories
+differ from each other by more than the error of the fit: at three reads per strand they lack 6.5 to 13.9\% where one profile says 8.3\%.
+
+\paragraph{Where it is wrong.} The nanopore profile was fitted to one early MinION pool. On two pools of fast nanopore calls it was not fitted to, it rebuilds too many strands,
+by 6.3 and 14.6 points on LCRC's and 9.5 and 8.1 on DNA-MGC+'s at three and five reads. On DNAformer's MinION pool it rebuilds 28 points too few at three reads and 7 too few at 30, in part because the publishers
+kept only reads whose first 12 bases are right. Real errors repeat between the reads of a strand more often than simulated ones, and no one number for that
+fits the two fast pools. On Illumina pools the two agree within 4.1 points at every depth tested. The nanopore results of the next section are for a pool as clean as the one it was fitted to.
+
+\paragraph{A warning that rests on it.} The checker warns if a \nsl{store} is not expected to bring its file back as often as it asks for, or 95\% of the time if it does not ask. It looks up how strands fare at the pool's profile and depth in a
+table made with the channel, and counts what they cost in parity. For 39 combinations of file size, codec, channel, depth and parity, 100 files each were
+sent through the channel to compare. In 32 the share that came back is within 3 points of what the checker expects, and in the other seven more came back, by 4 to 8 points. All six
+combinations where fewer than 95 came back have the warning, and so have seven where 95 or more did. This shows that the calculation agrees with the simulation, and nothing about a tube.
+
+\section{Files}
+\label{sec:files}
+
+This section sends whole files through the channel of Section~\ref{sec:channel} and reads them back from reads without labels,
+which are found by their primers and sorted by their contents.
+
+\subsection{An indel code beside a ternary one}
+
+HEDGES \cite{hedges} corrects insertions and deletions inside a strand and decodes a single read. NucleOS decodes each read of a strand by itself and takes a payload that two reads
+agree on. Only where that fails does it decode the consensus, with costs that follow how many reads agreed on each base. The implementation is NucleOS's own, at rate 1/2. Table~\ref{tab:hedges} compares it with the ternary code at the same parity.
+
+\begin{table}[t]
+\centering
+\footnotesize
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+ & & \multicolumn{2}{c}{1,000 molecules per strand} & \multicolumn{2}{c}{10 molecules per strand} \\
+\cmidrule(lr){3-4}\cmidrule(l){5-6}
+Channel & Reads & Ternary & HEDGES & Ternary & HEDGES \\
+\midrule
+Array, low fidelity & 6 & 76 (67--83) & 98 (93--99) & 27 (19--36) & 93 (86--97) \\
+Array, low fidelity & 3 & 1 (0--5) & 34 (25--44) & 0 (0--4) & 15 (9--23) \\
+Array, high fidelity & 3 & 100 (96--100) & 96 (90--98) & 91 (84--95) & 84 (76--90) \\
+Twist, nanopore & 6 & 66 (56--75) & 100 (96--100) & 31 (23--41) & 100 (96--100) \\
+Twist, nanopore & 3 & 0 (0--4) & 37 (28--47) & 0 (0--4) & 19 (13--28) \\
+\bottomrule
+\end{tabular}
+\caption{Files of 1~KB of random bytes that came back, of 100, with 95\% intervals, at 16 parity strands per stripe. Reads are the average per strand. Simulated channel. From three Illumina reads of a Twist pool all files came back in both codes. The counts at 10 molecules are if anything too high (Section~\ref{sec:channel}).}
+\label{tab:hedges}
+\end{table}
+
+HEDGES wins where insertions and deletions decide, and pays for it: such a file takes 80 strands against 58. Where few strands are read wrong, as in the
+high-fidelity pool, the same 16 parity strands do more for the 42 data strands of the ternary code than for HEDGES's 64.
+
+\subsection{Parity planned and counted}
+
+\nsl{nucle parity} sends a file's own strands through the channel, counts how many have no read, do not decode, or
+decode wrongly, and gives the smallest parity that keeps the computed chance of losing the file under a target, 1 in 1,000 unless told otherwise. A lost strand and one that is wrong throughout cost one parity strand each,
+and strands with a few wrong symbols cost two for each of them that is wrong in the same place. The plan takes the shares of undecoded and wrong strands at the upper end of their intervals, so it asks for more than is needed on average.
+
+With parity planned for each file, HEDGES files came back 100 times in 100 in eight cases: from three reads on both arrays and on nanopore, and from six on the low-fidelity array, each at 1,000 and at 10 molecules. The plans averaged 27 to 68 strands. To see
+whether the target holds, 3,000 files of 1~KB (512 bytes in HEDGES) were read in each of four cases, at a parity near the plan for one such file: ternary from 10 nanopore reads at 20 parity strands
+(plan 19) and from 10 Illumina reads at 7 (plan 8), Yin-Yang from 10 nanopore reads at 25 (24), and HEDGES from 6 reads of the low-fidelity array at 17 (19). None of the 12,000 was lost. For each case
+that puts the chance of loss under the target of 0.1\% with 95\% confidence.
+
+\subsection{Why Fountain files cannot use their parity}
+
+The strands of the other codecs carry their number. A Fountain droplet carries the seed that says which segments it sums. Reed--Solomon parity is over the places of the droplets in the order they were written, and once a droplet is
+lost nothing in the others says which one it was, so their places are unknown and the parity cannot replace it. The original code has a small Reed--Solomon code in every droplet that shows an error \cite{erlich2017}; NucleOS's droplets have none. NucleOS had planned parity for such files, 16 strands per stripe for 10~KB from 10 Illumina reads, where 20 of 20 come back
+with none.
+
+What a Fountain file has are droplets to spare, half as many as it needs. A lost droplet does no harm, but one that was read wrong spoils the file if it is used. From five Illumina reads per strand, 114 of 9,342 droplets
+of a 100~KB file were wrong. A set of droplets in which every segment cancels must sum to zero, so the spare ones are checks on the others. NucleOS sorts the droplets by how clear their votes were and tells the wrong ones by these checks, a portion at a time. Of files of 50 and 100~KB from five Illumina
+reads, none of 10 came back without this and all 10 with it. In the final count 20 of 20 came back at each of six sizes from 1 to 100~KB. From 10 nanopore reads one droplet in seven is wrong and this is not enough: 4 of 20 files of 10~KB came
+back, and 11 of 40 in another count. A third more droplets brought back 37 of those 40, but nothing helps at 50~KB, and the planner then names another codec.
+
+\subsection{Files from the strands alone}
+
+\nsl{nucle restore} rebuilds files from a sequencer's reads and nothing else, in all six codecs. The header, itself strands with parity and a primer pair of its own, names each file, its codec, size and primers and a part of its hash. A
+pool's own read of the same reads does no better: of 200 files of 1,000 bytes with 8 parity strands, from 10 nanopore reads and 10 molecules per strand, the pool gave back 152 in ternary and 110 in
+Yin-Yang, and \nsl{restore} 156 and 112 (at 10 molecules the channel is kind).
+
+\subsection{What random test data hides}
+\label{sec:text}
+
+Until this release the tests that rebuild files from reads, and the counts of files published for this system, used random bytes. The Yin-Yang code writes a repeated line as the same bases each time, so strands of a log or a table differ in
+their number alone. \nsl{restore} sorted reads by likeness first and took such strands for copies of one. Of 31 kinds of content (a repeated line, source code, tables, JSON, zeros and others), 24 did not come back from their own export, in which every strand is present and without an
+error. Random bytes always did.
+
+A second case was quieter. From 10 nanopore reads per strand, 3.5\% of the strands of random bytes in HEDGES did not decode, but 3.9 to 5.2\% of those of a README, JSON and a repeated line. The strands were no harder to decode when each was given its own reads (1.0 against 1.1\%); again it was the sorting.
+Reads now go by their number first and are compared once more with the strands that did decode, which leaves 2.1 to 2.5\% for both.
+
+\begin{table}[t]
+\centering
+\footnotesize
+\begin{tabular}{@{}llrrrrrrrr@{}}
+\toprule
+Codec & Reads & Parity & Random & Line & Table & JSON & README & Source & Zeros \\
+\midrule
+Yin-Yang & Illumina 5 & 2 & 35 & 37 & 36 & 36 & 37 & 38 & 39 \\
+Yin-Yang & nanopore 10 & 9 & 36 & 38 & 39 & 38 & 40 & 38 & \textbf{23} \\
+Ternary & Illumina 5 & 2 & 34 & 32 & 33 & 33 & 34 & 33 & 34 \\
+Ternary & nanopore 10 & 6 & 36 & 36 & 37 & 33 & 35 & 36 & 33 \\
+Yin-Yang, screened & nanopore 10 & 7 & 34 & 34 & 35 & 35 & 32 & 36 & 38 \\
+Ternary, screened & nanopore 10 & 5 & 33 & 32 & 35 & 31 & 27 & 28 & 34 \\
+\bottomrule
+\end{tabular}
+\caption{Files of 1,000 bytes that came back, of 40, by content, after the cure, at a parity chosen so that about four in five files of random bytes come back. Reads are per strand. Six of 16 combinations; all are in \texttt{docs/channel.md}. Simulated channel.}
+\label{tab:text}
+\end{table}
+
+Table~\ref{tab:text} has the counts after the cure. In the 16 combinations of codec and reads, of which three cells were not run, one kind of content is still worse than random bytes by more than chance: zeros in Yin-Yang from
+nanopore reads, which the code writes as \texttt{TATATA} throughout, and which its screened form does not.
+
+Random payloads leave out the inputs for which a codec's strands are alike. A test of a storage codec should also read back text, a file that repeats itself and a file of one byte value, by the path a user would take.
 
 \section{Related work}
 \label{sec:related}
 
-\paragraph{Languages for designing DNA.} Cello compiles Verilog into
-genetic circuits \cite{cello}, Eugene constrains how biological parts
-compose \cite{eugene}, GSL describes genome edits \cite{gsl}, and SBOL is
-a data standard for such designs \cite{sbol}. Their values are biological
-parts; NucleScript's are stored files and pools read through noisy
-machines. They meet at the strand: NucleScript's sequence literals are
-checked for GC content, homopolymers and hairpins, as such tools also do.
+\paragraph{Languages near DNA.} Cello compiles Verilog into genetic circuits \cite{cello}, and GSL describes genome edits \cite{gsl}. Their values are
+biological parts; NucleScript's are files and pools read through noisy machines. BioCoder writes laboratory protocols as programs
+\cite{biocoder}. Puddle is a runtime for digital microfluidics that corrects droplet errors as a program runs \cite{puddle}. It is the
+nearest relative, a full stack over physical operations that can fail, and it drives real hardware.
+AtlasBase advertises a ``Molecular Expression Language'' that translates code into molecular instructions for its storage platform
+\cite{mxl}; no public description of the language was found in December 2026. Nor did the search find another language with
+types for the channel a pool was read through or with effects for synthesis, sequencing and deletion.
 
-\paragraph{Languages for laboratory work.} BioCoder writes protocols as
-programs \cite{biocoder}. Puddle is an operating system and runtime for
-digital microfluidics that corrects droplet errors as a program runs
-\cite{puddle}. Puddle is the nearest relative in spirit, a full stack
-over physical operations that can fail, and unlike NucleScript it drives
-real hardware. NucleScript checks before anything runs instead: Puddle
-handles failure dynamically and NucleScript plans for it statically.
+\paragraph{DNA storage systems.} Bornholt et al.\ designed an archival system with random access through primers \cite{bornholt2016},
+Organick et al.\ stored and randomly accessed about 200~MB \cite{organick2018}, and Takahashi et al.\ automated the whole cycle
+\cite{takahashi2019}. These ran real synthesis and sequencing, which NucleOS has not. Recent systems work treats DNA as a block device:
+the Liquid-State Drive keeps its translation tables on SSDs \cite{lsd}, and HORIZON spreads writes over primer pairs to cut read amplification
+\cite{horizon}. Chamaeleo \cite{chamaeleo}, MESA \cite{mesa}, DNA-Storalator \cite{storalator} and the DNA Storage Toolkit \cite{dnatoolkit} are
+libraries and simulators.
 
-\paragraph{DNA storage systems.} Bornholt et al.\ designed an archival
-system with random access through PCR primers \cite{bornholt2016};
-Organick et al.\ stored and randomly accessed about 200~MB
-\cite{organick2018}; Takahashi et al.\ automated the whole cycle in one
-device \cite{takahashi2019}. Chamaeleo \cite{chamaeleo}, MESA
-\cite{mesa}, DNA-Storalator \cite{storalator} and the DNA Storage Toolkit
-\cite{dnatoolkit} are libraries and simulators. NucleOS covers similar
-ground; what they lack is a language over those parts with types and
-effects a compiler checks. The systems papers ran real synthesis and
-sequencing, which NucleOS has not.
+\paragraph{Measuring codecs and decoders.} Gimpel et al.\ compared codecs in the laboratory and in simulation and asked for harmonised benchmarks
+\cite{gimpel2026}; two of the datasets used here are theirs. An open platform for running codecs side by side appeared in August 2026 \cite{unacorm}. Both
+compare codecs, where Section~\ref{sec:reads} compares consensus decoders on fixed reads. Khodaiemehr et al.\ fitted channels to 17 public datasets and
+find that in accurate pools read at low depth, unread strands, uneven coverage and indexing cost far more than sequence errors \cite{khodaiemehr}. A newer decoder, CCP-DP, uses evidence across clusters \cite{ccpdp}.
 
-\paragraph{Effects and physical quantities in types.} NucleScript's
-effects follow the effect systems of Lucassen and Gifford
-\cite{lucassen1988}: a function's effect is the join of its body's. Koka
-carries effects in function types \cite{koka}, as NucleScript's ceilings
-do. An error rate in a pool's type is closest to units of measure
-\cite{kennedy1997}, a physical quantity the checker carries.
+\paragraph{Effects and quantities in types.} NucleScript's effects follow Lucassen and Gifford \cite{lucassen1988}: the effect of a function is the
+join of its body's. Koka carries effects in function types \cite{koka}, as ceilings do. An error rate in a type is close to units of measure
+\cite{kennedy1997}.
 
-\paragraph{Testing and proving checkers.} The monitor and generator
-follow QuickCheck \cite{quickcheck} and Csmith \cite{csmith}. The proof
-is an induction over a big-step semantics with a semantic invariant on
-closure values, mechanised in Lean \cite{lean4}. The method is standard;
-what the proof adds is the rules it covers, in particular closures the
-checker cannot trace, parameters without a ceiling and generic bodies
-checked once for every profile, all of which the implementation got wrong
-until the rules were written down.
+\paragraph{Semantics of runs that do not end.} Leroy and Grall give big-step rules for divergence by coinduction \cite{leroy2009}. Owens et al.\
+\cite{owens2016} and Amin and Rompf \cite{amin2017} use interpreters with fuel, for compilers and for type soundness. The core here keeps an inductive relation with a cut, which suits
+promises about what has happened so far, and uses an interpreter with fuel to show that its list of stuck states is complete.
+
+\paragraph{Proved models beside real implementations.} The closest work is Cedar, an authorisation language whose validator is modelled and proved
+in Lean and compared with its Rust implementation on generated inputs \cite{cedar,cedar2024}. Its authors report four bugs found by the proofs and 21 by testing, and state
+that testing cannot find what lies outside of its generators. The numbers here are of such a case: a hole that a proof and two generators had missed, how many
+programs found it once the generators could write it, and what else had to look. Unlike Cedar, the promises here are about the effects of a
+running program, the comparison is of verdicts only, and the implementation enforces the promises
+again at run time, as an execution monitor in Schneider's sense \cite{schneider2000}. A study of 320 typing bugs in compilers for JVM languages asks the same question of larger systems, what let them pass \cite{chaliasos2021}.
 
 \section{Limitations}
 \label{sec:limits}
 
-\begin{itemize}[leftmargin=*,itemsep=2pt]
-\item \textbf{No wet-lab run.} No NucleScript program has driven a real
-  synthesis or sequencing run. The order sheets have not been submitted.
-  The real-read results use public datasets made by others.
-\item \textbf{IDT's template.} IDT's oPools page takes Excel files only
-  and, without an account, shows neither its template nor its column
-  names, so NucleOS writes a CSV to paste into it. The length and pool
-  size limits it checks matched the page on 8 November 2026.
-\item \textbf{The proof covers a core.} See Section~\ref{sec:proof}:
-  returned values and the rest of the language rest on testing.
-\item \textbf{Error-rate types are estimates.} The rates come from
-  published profiles and from the measured channels of one study, and the
-  consensus share from three read sets, the MinION one only 50 strands.
-  No Twist or IDT reads were measured, and they say nothing about a lab's
-  own instruments.
-\item \textbf{Synthesis and sequencing share a ceiling}, and
-  \nsl{store} needs no confirmation, by design.
-\item \textbf{Restoring from reads covers HEDGES.} The other codecs keep
-  their strand order in the pool directory, so \nsl{nucle restore} lists
-  their files without rebuilding them.
+\begin{itemize}[leftmargin=*,itemsep=1pt,topsep=3pt]
+\item \textbf{No wet-lab run.} No NucleScript program has driven a real synthesis or sequencing run, and no order sheet has been submitted. The
+  real reads come from public datasets, and whole files were read back only through the simulated channel.
+\item \textbf{The proof covers a core.} The implementation is tied to it by testing, and it is known to have been wrong outside of it. The run enforces the promises, and that the
+  guard itself is right rests on tests.
+\item \textbf{Consensus was tuned on part of the benchmark,} on four of its six datasets, and BBS is better on noisy nanopore reads and with one read per strand.
+\item \textbf{Assigned reads.} For four datasets reads were assigned to strands with the references at hand, and two of the publishers kept only reads that are right in some
+  positions. A real decode loses strands that Section~\ref{sec:reads} does not show.
+\item \textbf{The channel has errors of its own.} It is wrong by up to 28 points on nanopore pools it was not fitted to, is if anything too kind to files at few molecules, and does not simulate amounts that follow from the sequence, or errors of the first cycles
+  of PCR. For IDT and column synthesis its numbers are assumptions.
+\item \textbf{Error rates in types are estimates.} The consensus share comes from three sets of reads, one of 50 strands, and says nothing about a laboratory's own
+  instruments.
+\item \textbf{Small counts.} Most counts are of 20 to 100 files of 1 to 100~KB, with wide intervals.
+\item \textbf{One implementer.} There is one implementation, whose defects were sorted inside the project, and no study of how others use the language.
 \end{itemize}
 
 \section{Availability}
+\label{sec:avail}
 
-NucleOS and NucleScript are MIT-licensed at
-\url{https://github.com/VyomKulshrestha/Nucle-OS}, and this report
-describes release v0.1.95. Every release from v0.1.74 is archived on
-Zenodo (all versions:
+NucleOS and NucleScript are MIT-licensed at \url{https://github.com/VyomKulshrestha/Nucle-OS}. This report describes release v0.1.99, archived as
+\href{https://doi.org/10.5281/zenodo.25643012}{doi:10.5281/zenodo.25643012} (all versions:
 \href{https://doi.org/10.5281/zenodo.24552558}{doi:10.5281/zenodo.24552558}). A playground runs in the browser at
-\url{https://nuclescript.github.io/playground/}. In the repository:
+\url{https://nuclescript.github.io/playground/}.
 
-\begin{itemize}[leftmargin=*,itemsep=1pt]
-\item \texttt{proofs/}: the Lean proof and \texttt{nsl-check}, built with
-  \texttt{lake build} on Lean 4.35.0.
-\item \texttt{soundness.rs} and \texttt{soundness\_regressions.rs} in
-  \texttt{nucle\_lang/tests/}: the monitor's tests and the regressions.
-  \texttt{NSL\_SOUNDNESS\_PROGRAMS} sets how many programs are generated.
-\item \texttt{nucle\_lang/tests/lean\_differential.rs}: the comparison of
-  the two checkers, which finds \texttt{nsl-check} through the variable
-  \texttt{NSL\_LEAN\_CHECKER}.
-\item \texttt{scripts/pilot/}: the order sheets, dry run and read-back of
-  a first wet-lab run, not yet ordered.
-\item \texttt{scripts/erp173549/}: \texttt{prepare.py} rebuilds the
-  Illumina pools and \texttt{decode.nsl} decodes them. The references are
-  GPL-3.0, so no copy ships with the repository.
-\end{itemize}
+In v0.1.99, \texttt{proofs/} holds the proofs, for Lean 4.35.0, and \texttt{nucle\_lang/tests/} the tests of Section~\ref{sec:methods}. The page
+\texttt{docs/soundness.md} describes both and each defect of Table~\ref{tab:classes}. What Sections~\ref{sec:reads} and~\ref{sec:channel} rest on is in \texttt{scripts/benchmark/} and
+\texttt{scripts/channel/}, with all tables and the commands behind them in \texttt{docs/benchmark.md} and \texttt{docs/channel.md}. Added for this report, and in the
+repository from release \nextrelease\ on, are the programs of Section~\ref{sec:guard} in \texttt{scripts/attacks/}, with a script that prints a column of Table~\ref{tab:attack} for any build, the
+figures' script in \texttt{scripts/paper/}, and the whole of Table~\ref{tab:text}. Not in the repository are the list of defects of the whole system in
+Section~\ref{sec:methods} and the 76 programs that the guard was tried on in Section~\ref{sec:guard}.
 
 \begin{thebibliography}{99}
-\small
+\footnotesize
+\setlength{\itemsep}{0pt}\setlength{\parsep}{0pt}\setlength{\parskip}{0pt}
+
+\bibitem{agresti2005}
+A.~Agresti and Y.~Min.
+\newblock Simple improved confidence intervals for comparing matched proportions.
+\newblock \emph{Statistics in Medicine}, 24(5):729--740, 2005.
+\newblock doi:10.1002/sim.1781.
 
 \bibitem{allentoft2012}
 M.~E. Allentoft, M.~Collins, D.~Harker, et al.
@@ -1019,23 +1002,51 @@ M.~E. Allentoft, M.~Collins, D.~Harker, et al.
 \newblock \emph{Proceedings of the Royal Society B}, 279(1748):4724--4733, 2012.
 \newblock doi:10.1098/rspb.2012.1745.
 
+\bibitem{amin2017}
+N.~Amin and T.~Rompf.
+\newblock Type soundness proofs with definitional interpreters.
+\newblock In \emph{POPL 2017}, pages 666--679, 2017.
+\newblock doi:10.1145/3009837.3009866.
+
 \bibitem{biocoder}
 V.~Ananthanarayanan and W.~Thies.
 \newblock BioCoder: A programming language for standardizing and automating biology protocols.
 \newblock \emph{Journal of Biological Engineering}, 4:13, 2010.
 \newblock doi:10.1186/1754-1611-4-13.
 
-\bibitem{eugene}
-L.~Bilitchenko, A.~Liu, S.~Cheung, et al.
-\newblock Eugene -- a domain specific language for specifying and constraining synthetic biological parts, devices, and systems.
-\newblock \emph{PLoS ONE}, 6(4):e18882, 2011.
-\newblock doi:10.1371/journal.pone.0018882.
+\bibitem{unacorm}
+A.~An\v{z}el, C.~Anyabolu, L.~Wimbes, et al.
+\newblock The Unified Evaluation App for DNA Data Storage Codecs.
+\newblock arXiv:2608.09673, 2026.
+
+\bibitem{mxl}
+AtlasBase.
+\newblock Compute.
+\newblock \url{https://www.atlasbase.com/compute}, read on 26 December 2026.
+
+\bibitem{dnaformer}
+D.~Bar-Lev, I.~Orr, O.~Sabary, T.~Etzion, and E.~Yaakobi.
+\newblock Scalable and robust DNA-based storage via coding theory and deep learning.
+\newblock \emph{Nature Machine Intelligence}, 7(4):639--649, 2025.
+\newblock doi:10.1038/s42256-025-01003-z. Reads: doi:10.5281/zenodo.17473983.
+
+\bibitem{bleichenbacher2003}
+D.~Bleichenbacher, A.~Kiayias, and M.~Yung.
+\newblock Decoding of interleaved Reed Solomon codes over noisy data.
+\newblock In \emph{ICALP 2003}, LNCS 2719, pages 97--108, 2003.
+\newblock doi:10.1007/3-540-45061-0\_9.
 
 \bibitem{bornholt2016}
 J.~Bornholt, R.~Lopez, D.~M. Carmean, et al.
 \newblock A DNA-based archival storage system.
 \newblock In \emph{ASPLOS '16}, pages 637--649, 2016.
 \newblock doi:10.1145/2872362.2872397.
+
+\bibitem{chaliasos2021}
+S.~Chaliasos, T.~Sotiropoulos, G.-P. Drosos, C.~Mitropoulos, D.~Mitropoulos, and D.~Spinellis.
+\newblock Well-typed programs can go wrong: a study of typing-related bugs in JVM compilers.
+\newblock \emph{Proceedings of the ACM on Programming Languages}, 5(OOPSLA):1--30, 2021.
+\newblock doi:10.1145/3485500.
 
 \bibitem{storalator}
 G.~Chaykin, O.~Sabary, N.~Furman, et al.
@@ -1061,11 +1072,23 @@ D.~Coudy, M.~Colotte, A.~Luis, S.~Tuffet, and J.~Bonnet.
 \newblock \emph{PLOS ONE}, 16(11):e0259868, 2021.
 \newblock doi:10.1371/journal.pone.0259868.
 
+\bibitem{cedar2024}
+J.~W. Cutler, C.~Disselkoen, A.~Eline, et al.
+\newblock Cedar: A new language for expressive, fast, safe, and analyzable authorization.
+\newblock \emph{Proceedings of the ACM on Programming Languages}, 8(OOPSLA1):670--697, 2024.
+\newblock doi:10.1145/3649835.
+
 \bibitem{lean4}
 L.~de~Moura and S.~Ullrich.
 \newblock The Lean 4 theorem prover and programming language.
 \newblock In \emph{Automated Deduction -- CADE 28}, LNCS 12699, pages 625--635, 2021.
 \newblock doi:10.1007/978-3-030-79876-5\_37.
+
+\bibitem{cedar}
+C.~Disselkoen, A.~Eline, S.~He, et al.
+\newblock How we built Cedar: A verification-guided approach.
+\newblock In \emph{FSE 2024 Companion}, pages 351--357, 2024.
+\newblock doi:10.1145/3663529.3663854.
 
 \bibitem{erlich2017}
 Y.~Erlich and D.~Zielinski.
@@ -1073,17 +1096,17 @@ Y.~Erlich and D.~Zielinski.
 \newblock \emph{Science}, 355(6328):950--954, 2017.
 \newblock doi:10.1126/science.aaj2038.
 
-\bibitem{sbol}
-M.~Galdzicki, K.~P. Clancy, E.~Oberortner, et al.
-\newblock The Synthetic Biology Open Language (SBOL) provides a community standard for communicating designs in synthetic biology.
-\newblock \emph{Nature Biotechnology}, 32(6):545--550, 2014.
-\newblock doi:10.1038/nbt.2891.
-
 \bibitem{gimpel2026}
 A.~L. Gimpel, A.~Remschak, W.~J. Stark, R.~Heckel, and R.~N. Grass.
 \newblock Comparison of state-of-the-art error-correction coding for sequence-based DNA data storage.
-\newblock \emph{Nature Communications}, 2026.
+\newblock \emph{Nature Communications}, 17:3963, 2026.
 \newblock doi:10.1038/s41467-026-70548-3. Reads: ENA study ERP173549.
+
+\bibitem{gimpel2023}
+A.~L. Gimpel, W.~J. Stark, R.~Heckel, and R.~N. Grass.
+\newblock A digital twin for DNA data storage based on comprehensive quantification of errors and biases.
+\newblock \emph{Nature Communications}, 14:6026, 2023.
+\newblock doi:10.1038/s41467-023-41729-1. Reads: ENA PRJEB65931.
 
 \bibitem{goldman2013}
 N.~Goldman, P.~Bertone, S.~Chen, et al.
@@ -1097,17 +1120,52 @@ R.~N. Grass, R.~Heckel, M.~Puddu, D.~Paunescu, and W.~J. Stark.
 \newblock \emph{Angewandte Chemie International Edition}, 54(8):2552--2555, 2015.
 \newblock doi:10.1002/anie.201411378.
 
+\bibitem{bbs}
+Z.~Gu, H.~Xin, P.~Sharma, G.~Y. Goh, L.~Wong, and N.~Nagarajan.
+\newblock Efficient trace reconstruction in DNA storage systems using bidirectional beam search.
+\newblock \emph{iScience}, 28(11):113791, 2025.
+\newblock doi:10.1016/j.isci.2025.113791.
+
+\bibitem{acor}
+L.~Han, H.~Wu, S.~Jia, and G.~Qu.
+\newblock ACOR: incremental evidence accumulation towards real-time DNA storage reconstruction.
+\newblock arXiv:2610.36500, 2026.
+
 \bibitem{kennedy1997}
 A.~J. Kennedy.
 \newblock Relational parametricity and units of measure.
 \newblock In \emph{POPL '97}, pages 442--455, 1997.
 \newblock doi:10.1145/263699.263761.
 
+\bibitem{mgcplus}
+R.~Khabbaz, J.~Mateos, M.~Antonini, and S.~Kas Hanna.
+\newblock DNA-MGC+: A versatile codec for reliable and resource-efficient data storage on synthetic DNA.
+\newblock arXiv:2603.14527, 2026.
+\newblock Reads: doi:10.5281/zenodo.18848901.
+
+\bibitem{khodaiemehr}
+H.~Khodaiemehr, M.~Aliasgari, and C.~Feng.
+\newblock Where DNA data storage loses its bits.
+\newblock Preprint, Research Square, 2026.
+\newblock doi:10.21203/rs.3.rs-11653509/v1.
+
+\bibitem{version4}
+V.~Kulshrestha.
+\newblock NucleScript: A Programming Language for DNA Data Storage with Checked Effects and Channel-Typed Pools.
+\newblock Technical report, version 4, 26 November 2026.
+\newblock doi:10.5281/zenodo.24559216.
+
 \bibitem{koka}
 D.~Leijen.
 \newblock Koka: Programming with row polymorphic effect types.
 \newblock \emph{EPTCS}, 153:100--126, 2014.
 \newblock doi:10.4204/EPTCS.153.8.
+
+\bibitem{leroy2009}
+X.~Leroy and H.~Grall.
+\newblock Coinductive big-step operational semantics.
+\newblock \emph{Information and Computation}, 207(2):284--304, 2009.
+\newblock doi:10.1016/j.ic.2007.12.004.
 
 \bibitem{lucassen1988}
 J.~M. Lucassen and D.~K. Gifford.
@@ -1127,17 +1185,23 @@ L.~Organick, S.~D. Ang, Y.-J. Chen, et al.
 \newblock \emph{Nature Biotechnology}, 36(3):242--248, 2018.
 \newblock doi:10.1038/nbt.4079.
 
-\bibitem{yinyang}
-Z.~Ping, S.~Chen, G.~Zhou, et al.
-\newblock Towards practical and robust DNA-based data archiving using the yin--yang codec system.
-\newblock \emph{Nature Computational Science}, 2:234--242, 2022.
-\newblock doi:10.1038/s43588-022-00231-2.
+\bibitem{owens2016}
+S.~Owens, M.~O. Myreen, R.~Kumar, and Y.~K. Tan.
+\newblock Functional big-step semantics.
+\newblock In \emph{ESOP 2016}, pages 589--615, 2016.
+\newblock doi:10.1007/978-3-662-49498-1\_23.
 
 \bibitem{chamaeleo}
 Z.~Ping, H.~Zhang, S.~Chen, et al.
 \newblock Chamaeleo: a robust library for DNA storage coding schemes.
 \newblock \emph{bioRxiv}, 2020.
 \newblock doi:10.1101/2020.01.02.892588.
+
+\bibitem{yinyang}
+Z.~Ping, S.~Chen, G.~Zhou, et al.
+\newblock Towards practical and robust DNA-based data archiving using the yin--yang codec system.
+\newblock \emph{Nature Computational Science}, 2:234--242, 2022.
+\newblock doi:10.1038/s43588-022-00231-2.
 
 \bibitem{hedges}
 W.~H. Press, J.~A. Hawkins, S.~K. Jones, J.~M. Schaub, and I.~J. Finkelstein.
@@ -1150,11 +1214,28 @@ C.~Rashtchian, K.~Makarychev, M.~R\'acz, et al.
 \newblock Clustering billions of reads for DNA data storage.
 \newblock In \emph{Advances in Neural Information Processing Systems 30 (NeurIPS 2017)}, 2017.
 
+\bibitem{schmidt2009}
+G.~Schmidt, V.~R. Sidorenko, and M.~Bossert.
+\newblock Collaborative decoding of interleaved Reed--Solomon codes and concatenated code designs.
+\newblock \emph{IEEE Transactions on Information Theory}, 55(7):2991--3012, 2009.
+\newblock doi:10.1109/TIT.2009.2021308.
+
+\bibitem{schneider2000}
+F.~B. Schneider.
+\newblock Enforceable security policies.
+\newblock \emph{ACM Transactions on Information and System Security}, 3(1):30--50, 2000.
+\newblock doi:10.1145/353323.353382.
+
 \bibitem{mesa}
 M.~Schwarz, M.~Welzel, T.~Kabdullayeva, et al.
 \newblock MESA: automated assessment of synthetic DNA fragments and simulation of DNA synthesis, storage, sequencing and PCR errors.
 \newblock \emph{Bioinformatics}, 36(11):3322--3326, 2020.
 \newblock doi:10.1093/bioinformatics/btaa140.
+
+\bibitem{horizon}
+A.~Sensintaffar, R.~Kiran, Y.~Chen, M.~Zheng, and B.~Li.
+\newblock HORIZON: A read-efficient firmware for DNA storage with horizontal layout.
+\newblock arXiv:2608.24839, 2026.
 
 \bibitem{dnatoolkit}
 P.~Sharma, G.~G. Yipeng, B.~Gao, et al.
@@ -1191,6 +1272,22 @@ X.~Yang, Y.~Chen, E.~Eide, and J.~Regehr.
 \newblock Finding and understanding bugs in C compilers.
 \newblock In \emph{PLDI '11}, pages 283--294, 2011.
 \newblock doi:10.1145/1993498.1993532.
+
+\bibitem{ccpdp}
+Z.~Zhang, G.~Qu, and H.~Wu.
+\newblock CCP-DP: Cross-cluster context-guided phase dynamic programming for DNA storage sequence reconstruction.
+\newblock arXiv:2610.36559, 2026.
+
+\bibitem{lcrc}
+Y.~Zhang, R.~Qin, Q.~Ge, Q.~Guo, and W.~Chen.
+\newblock From spacecraft ranging to massive DNA data storage: Composite ranging codes as indices and error correction references.
+\newblock \emph{Science Advances}, 12(16):eaec1469, 2026.
+\newblock doi:10.1126/sciadv.aec1469. Reads: SRA PRJNA1276869.
+
+\bibitem{lsd}
+J.~Zhou, M.~Dong, F.~Wang, et al.
+\newblock Liquid-State Drive: A case for DNA block device for enormous data.
+\newblock In \emph{23rd USENIX Conference on File and Storage Technologies (FAST 25)}, pages 557--571, 2025.
 
 \end{thebibliography}
 
