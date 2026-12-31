@@ -266,6 +266,11 @@ deleted in it, and a run has to do the same.
 `nucle_lang/tests/held_to_its_promises.rs` runs programs that the checker
 refuses, without the checker, and finds each stopped with its file still there.
 
+[scripts/attacks](../scripts/attacks/README.md) holds 7,063 programs that were
+written to get around the checker before v0.1.99, and a script that runs them on
+any build of `nucle`. Of the 6,919 that were there when the guard was finished,
+v0.1.98 runs 35 with a delete that it does not report, and v0.1.99 runs none.
+
 `nucle_lang/tests/soundness.rs` runs programs and checks each trace against
 the promises: no unconfirmed delete ran, no declaration exceeded its
 reported effect, and no fault was recorded, so a run that had to stop is a
