@@ -69,7 +69,7 @@ program, is logged below and recorded by running the test with
 
 ## Log
 
-- **26 December 2026, NucleOS v0.1.100:** `nucle --version` says which release it
+- **31 December 2026, NucleOS v0.1.100:** `nucle --version` says which release it
   is. It said 0.1.0 in every release up to v0.1.99.
 - **25 December 2026, NucleOS v0.1.99:** HEDGES files from noisy reads.
   - **Run-time fix:** more files in HEDGES come back from noisy reads, and

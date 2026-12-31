@@ -1655,15 +1655,17 @@ issue? See [SECURITY.md](SECURITY.md) instead of opening a public issue.
 
 [paper/nuclescript.pdf](paper/nuclescript.pdf), "NucleScript: A
 Programming Language for DNA Data Storage with Checked Effects and
-Channel-Typed Pools", is a 16-page technical report archived on Zenodo as
-version 4,
-[doi:10.5281/zenodo.24559216](https://doi.org/10.5281/zenodo.24559216)
+Channel-Typed Pools", is a 20-page technical report archived on Zenodo as
+version 5,
+[doi:10.5281/zenodo.25826156](https://doi.org/10.5281/zenodo.25826156)
 (all versions:
 [doi:10.5281/zenodo.24057684](https://doi.org/10.5281/zenodo.24057684)). It
-covers the language, its type and effect rules, the runtime monitor, the
-Lean proof of all four promises and its comparison with the Rust checker,
-the twelve defects they found, and decoding of real MinION and Illumina
-reads. Its source is
+covers the language and its Lean proof for every run of a program, also those
+that never end; the programs written to attack the checker, which
+[scripts/attacks](scripts/attacks/README.md) runs on any build, and the guard
+that holds a run to its promises; what each way of checking found and missed;
+the read benchmark against published decoders; the simulated channel beside
+real pools; and files read back, from text as well as random bytes. Its source is
 `paper/nuclescript.tex`; rebuild it with `cd paper && tectonic
 nuclescript.tex`.
 
