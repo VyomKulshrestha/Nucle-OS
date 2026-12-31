@@ -454,6 +454,30 @@ and with what it plans all 40 came back. Others can be counted with `cargo run
 --release -p nucle_vfs --example recovery -- --content random,line,json --file
 F`.
 
+Files that came back of 40, by what they hold, at 1,000 copies. The parity was
+chosen so that some four in five of the files of random bytes came back, as near
+as whole numbers allow, and the noise has the same seeds in every column.
+`recovery` draws other files, so its counts differ by chance:
+
+| Codec | Reads per strand | Parity | Random | Line | Table | JSON | README.md | Source | Zeros |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Yin-Yang | Illumina, 3 | 5 | 36 | 36 | 36 | 36 | 36 | 36 | 37 |
+| Yin-Yang | Illumina, 5 | 2 | 35 | 37 | 36 | 36 | 37 | 38 | 39 |
+| Yin-Yang | Nanopore, 10 | 9 | 36 | 38 | 39 | 38 | 40 | 38 | 23 |
+| Yin-Yang | Nanopore, 20 | 4 | 36 | 40 | 40 | 40 | 40 | 38 | 38 |
+| ternary | Illumina, 3 | 7 | 33 | 32 | 33 | 33 | 34 | 34 | 34 |
+| ternary | Illumina, 5 | 2 | 34 | 32 | 33 | 33 | 34 | 33 | 34 |
+| ternary | Nanopore, 10 | 6 | 36 | 36 | 37 | 33 | 35 | 36 | 33 |
+| ternary | Nanopore, 20 | 1 | 29 | 27 | 32 | 28 | 28 | 32 | 27 |
+| `yin-yang-screened` | Illumina, 3 | 5 | 33 | 34 | 33 | 33 | 33 | 32 | 33 |
+| `yin-yang-screened` | Illumina, 5 | 2 | 37 | 36 | 36 | 35 | 37 | 35 | 35 |
+| `yin-yang-screened` | Nanopore, 10 | 7 | 34 | 34 | 35 | 35 | 32 | 36 | 38 |
+| `yin-yang-screened` | Nanopore, 20 | 3 | 32 | 33 | 34 | 38 | 28 | 35 | 31 |
+| `ternary-screened` | Illumina, 3 | 7 | 34 | 32 | 33 | 33 | 34 | 30 | 34 |
+| `ternary-screened` | Illumina, 5 | 2 | 34 | 33 | 33 | 33 | not run | not run | not run |
+| `ternary-screened` | Nanopore, 10 | 5 | 33 | 32 | 35 | 31 | 27 | 28 | 34 |
+| `ternary-screened` | Nanopore, 20 | 1 | 29 | 27 | 34 | 29 | 28 | 32 | 29 |
+
 In 32 of the 39 rows the two are within 3 of each other, and in 36 within 5. In
 the seven that are further apart more files came back than expected, by 4 to 8:
 reading tries further ways to sort the reads, which can find a strand that the
