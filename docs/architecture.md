@@ -2803,7 +2803,7 @@ module doc spells out the constants. Version and strand counts take 16 bits
 each in version 1 and 32 in version 2. A version that is not known is refused
 rather than misread. Headers of several orders in one tube are told apart by
 their number of sector-one strands (`ArchiveHeader::every_from_strands`).
-Releases up to v0.1.99 look for a sector zero, so they find no header in an
+Releases up to v0.1.98 look for a sector zero, so they find no header in an
 export or an order sheet written with version 3.
 
 A header is whatever the reads say it is, so its numbers are checked before
