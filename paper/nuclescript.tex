@@ -530,7 +530,7 @@ Programs accepted & 1,381 & 1,936 & 1,656 \\
 \bottomrule
 \end{tabular}
 \caption{6,919 distinct programs written to get around the checker, on the release before, on the code of 24 December before
-the last rounds of the attack (commit \texttt{6019752}), and on the release with the guard. A delete counts as unreported if the checker accepts the program, a run
+the last rounds of the attack (commit \texttt{60197523}), and on the release with the guard. A delete counts as unreported if the checker accepts the program, a run
 deletes a file, and \nsl{nucle explain} reports no Destructive top-level declaration. The plan is what \nsl{nucle plan} lists before a run. A run of over 40 seconds counts as a hang.}
 \label{tab:attack}
 \end{table}
@@ -550,7 +550,7 @@ done and that the checker is at fault, and no \nsl{match} or \nsl{?} can catch i
 
 This is defence in depth and no part of the proof. With four of the last holes opened again in the checker, the guard
 stopped all 76 programs that had deleted through them, before the delete. It must also leave right programs alone. In its
-first version (commit \texttt{f98eb4d}) it stopped one program of the table that the checker only warns about, and which v0.1.98 ran. In v0.1.99 it stopped none of the
+first version (commit \texttt{0ced61d}) it stopped one program of the table that the checker only warns about, and which v0.1.98 ran. In v0.1.99 it stopped none of the
 1,656 accepted programs of the table, none of 80 more among 144 later ones (of which three or four run for over 40 seconds, simulating reads of HEDGES files), and none of the 2,857 accepted ones among the 5,833 programs of the last long run of the generator. What it costs in
 time was not measured.
 
