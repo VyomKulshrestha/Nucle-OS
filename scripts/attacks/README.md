@@ -11,7 +11,7 @@ cargo build --release -p nucle-cli
 python scripts/attacks/check.py target/release/nucle-cli
 ```
 
-| | v0.1.98 | 6019752 | v0.1.99 |
+| | v0.1.98 | 60197523 | v0.1.99 |
 |---|---:|---:|---:|
 | Programs with a delete that ran and was not reported | 35 | 55 | 0 |
 | Programs with a delete that ran and was not in the plan | 90 | 6 | 0 |
@@ -19,7 +19,7 @@ python scripts/attacks/check.py target/release/nucle-cli
 | Programs accepted | 1,381 | 1,936 | 1,656 |
 | Programs that the guard stopped | no guard | no guard | 0 |
 
-`6019752` is a commit of 24 December 2026, before the last rounds of the attack
+`60197523` is a commit of 24 December 2026, before the last rounds of the attack
 and before the guard, which stops a run before an operation that was not reported.
 
 Most of these programs were written to break the language, and many are
